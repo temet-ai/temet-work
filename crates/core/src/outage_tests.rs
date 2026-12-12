@@ -45,6 +45,27 @@ fn quota_pauses_every_machine_preserves_one_probe_and_reopens_only_after_its_suc
     );
     assert!(w.quota_events(AT + 15 * MINUTE - 1).is_empty());
     let due = AT + 15 * MINUTE;
+    let mut fresh = w.clone();
+    end(&mut fresh, "refiner-1");
+    for e in fresh.quota_events(due) {
+        fresh.apply_at(due, &e);
+    }
+    let pending = fresh.quotas[&key].clone();
+    let named = |id: &str| Event::AgentAccount {
+        agent: AgentId::new(id),
+        account: launch.account.clone().unwrap(),
+    };
+    fresh.apply_at(due, &started("refiner-3", "1"));
+    assert!(fresh.quota_recovering(&AgentId::new("refiner-3")));
+    fresh.apply_at(due, &named("refiner-3"));
+    assert_eq!(fresh.quotas[&key], pending);
+    fresh.apply_at(due, &working("refiner-3"));
+    fresh.apply_at(due, &changed("refiner-3", AgentState::Idle));
+    assert_eq!(fresh.quotas[&key], pending, "a named account succeeded");
+    fresh.apply_at(due, &changed("refiner-3", AgentState::Ended));
+    fresh.apply_at(due, &started("refiner-4", "1"));
+    fresh.apply_at(due, &named("refiner-2"));
+    assert!(fresh.quota_recovering(&AgentId::new("refiner-4")));
     let probes = w.quota_events(due);
     assert_eq!(probes.len(), 1);
     w.apply_at(due, &probes[0]);
@@ -72,6 +93,15 @@ fn quota_pauses_every_machine_preserves_one_probe_and_reopens_only_after_its_suc
         w.quota_events(due + MINUTE).is_empty(),
         "no second probe while this one runs"
     );
+    let mut w = World::from_loaded(w.objects(), BTreeMap::new());
+    launch.account = None;
+    let wait = w.launch_wait(&launch, "hex", due + MINUTE).unwrap();
+    assert_eq!(wait.until_ms, None);
+    assert!(
+        wait.reason
+            .contains("probe outcome unknown for refiner-1 on local")
+    );
+    assert_eq!(w.quota_due_ms(due + MINUTE), None);
     w.apply_at(due + 1, &limit);
     assert_eq!(w.quotas[&key].failures, 2);
     assert_eq!(w.quotas[&key].retry_ms, due + 1 + 30 * MINUTE);

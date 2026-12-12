@@ -36,12 +36,14 @@ They contain the failed recovery count, next recovery time, last error line, sel
 probe, agent id and whether its recovery turn was sent. `QuotaProbe` records the account,
 retry time and admitted session or work. A successful recovery removes the fact. Existing
 limited sessions seed these facts during migration. Problems sends the account, error,
-retry time and recovery agent to clients.
+retry time and recovery agent to clients during a cooldown. While the outcome of a
+sent recovery turn is unknown, Problems identifies the account, agent and machine.
 
 ## Where it sends data
 
-Local agent programs receive `TEMET_WORK_DAEMON` as an empty value, selecting the local
-socket even when the terminal service inherited an address for another daemon.
+Local agent programs receive an empty `TEMET_WORK_DAEMON` and the absolute pathname
+of the daemon's listener in `TEMET_WORK_SOCKET`. These values override any address or
+socket the terminal service inherited.
 
 The Codex launch command selects three fields for the terminal title. The terminal and
 subscribers to its title events can see the thread title, project name and run state.

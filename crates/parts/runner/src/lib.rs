@@ -877,6 +877,7 @@ pub struct Runners {
     /// The folder of the daemon's own programs, put first on a local agent's
     /// `PATH`.
     programs: Programs,
+    local_socket: Option<PathBuf>,
     /// Where each new agent's secret comes from.
     secrets: Secrets,
     /// The latest reading of each live agent's session, from the program the
@@ -1026,6 +1027,13 @@ impl Default for Zone {
 }
 
 impl Runners {
+    /// Gives local agents the pathname of this daemon's listener.
+    #[must_use]
+    pub fn local_socket(mut self, socket: Option<&Path>) -> Self {
+        self.local_socket = socket.map(Path::to_path_buf);
+        self
+    }
+
     /// Reads error times in `zone`, instead of the machine's, which is read
     /// when the part is made.
     #[must_use]
@@ -1946,7 +1954,7 @@ impl Runners {
                 .filter(|m| m != LOCAL);
             let mut program = program.clone();
             if machine.is_none()
-                && let Ok(env) = daemon_env(None, None, self.programs.0.as_deref())
+                && let Ok(env) = daemon_env(None, None, None, self.programs.0.as_deref())
             {
                 program
                     .env
@@ -2015,7 +2023,7 @@ impl Runners {
             self.sign_in_reads.insert(account.clone());
             let mut program = program.clone();
             if account.machine.0 == LOCAL
-                && let Ok(env) = daemon_env(None, None, self.programs.0.as_deref())
+                && let Ok(env) = daemon_env(None, None, None, self.programs.0.as_deref())
             {
                 program
                     .env
@@ -2323,6 +2331,7 @@ impl Runners {
         let path = match daemon_env(
             remote.as_deref(),
             socket.as_deref(),
+            self.local_socket.as_deref(),
             self.programs.0.as_deref(),
         ) {
             Ok(env) => {
@@ -3858,6 +3867,7 @@ fn continue_due(
 fn daemon_env(
     remote_daemon_host: Option<&str>,
     socket: Option<&str>,
+    local_socket: Option<&Path>,
     programs: Option<&Path>,
 ) -> Result<Vec<(String, String)>, String> {
     if let Some(host) = remote_daemon_host {
@@ -3882,7 +3892,12 @@ fn daemon_env(
             dir.join("temet-work").to_string_lossy().into_owned(),
         ));
     }
-    if let Some(socket) = std::env::var_os("TEMET_WORK_SOCKET").filter(|s| !s.is_empty()) {
+    if let Some(socket) = local_socket {
+        let path = socket
+            .to_str()
+            .ok_or_else(|| format!("this daemon's socket {} is not UTF-8", socket.display()))?;
+        env.push(("TEMET_WORK_SOCKET".to_string(), path.to_string()));
+    } else if let Some(socket) = std::env::var_os("TEMET_WORK_SOCKET").filter(|s| !s.is_empty()) {
         env.push((
             "TEMET_WORK_SOCKET".to_string(),
             socket.to_string_lossy().into_owned(),
@@ -4276,6 +4291,7 @@ impl Part for Runners {
             for a in world.agents.values() {
                 if (a.state == AgentState::Ended && !world.launch_pending(&a.id))
                     || self.terminals.contains_key(&a.id.0)
+                    || world.quota_recovering(&a.id)
                 {
                     continue;
                 }
@@ -4847,7 +4863,7 @@ impl Part for Runners {
                     .extend(["--opened".into(), "--since".into(), since.to_string()]);
                 let machine = (agent.machine.0 != LOCAL).then(|| agent.machine.0.clone());
                 if machine.is_none()
-                    && let Ok(env) = daemon_env(None, None, self.programs.0.as_deref())
+                    && let Ok(env) = daemon_env(None, None, None, self.programs.0.as_deref())
                 {
                     program
                         .env
@@ -5917,6 +5933,13 @@ mod tests {
     /// in a folder of its own, and a reviewer started on each through `part`:
     /// reviewer-1 on ankh#1 in terminal t1, reviewer-2 on ankh#2 in t2.
     fn two_in_review(part: &mut Runners) -> World {
+        two_reviewers(part, |_, _, _| {})
+    }
+
+    fn two_reviewers(
+        part: &mut Runners,
+        configure: impl Fn(&mut World, &str, &mut Launch),
+    ) -> World {
         let mut w = world();
         w.apply(&Event::FolderAdded {
             folder: FolderId::new("f2"),
@@ -5960,7 +5983,7 @@ mod tests {
                 replies: Vec::new(),
                 tests: None,
             });
-            let launch = w
+            let mut launch = w
                 .launch(
                     &GroupId::new("watch"),
                     Role::Reviewer,
@@ -5968,6 +5991,7 @@ mod tests {
                     None,
                 )
                 .expect("launch");
+            configure(&mut w, key, &mut launch);
             let run = Effect::Run {
                 launch: Box::new(launch),
                 before: None,
@@ -6725,6 +6749,87 @@ mod tests {
         second.list(vec![]);
         let polled = step(&mut part, &mut w, 62_000);
         assert!(ended(&polled, &agent), "{polled:?}");
+    }
+
+    #[test]
+    fn another_runners_list_cannot_end_a_sent_quota_probe_after_restart() {
+        use temet_work_core::model::AgentAccount;
+        use temet_work_core::{Claims, Host};
+
+        let mut first = Lists::named("first");
+        let mut second = Lists::named("second");
+        let mut part = Runners::default();
+        part.add(Box::new(first.clone()));
+        part.add(Box::new(second.clone()));
+        let mut w = two_reviewers(&mut part, |w, key, launch| {
+            w.daemon_host = Some("watch.invalid".into());
+            let (runner, machine) = match key {
+                "1" => ("first", "ankh.invalid"),
+                _ => ("second", "lancre.invalid"),
+            };
+            global_runner(w, runner);
+            launch.machine = MachineId::new(machine);
+            launch.account = Some(AgentAccount {
+                name: "night".into(),
+                folder: "/home/vimes/night".into(),
+            });
+        });
+        for key in ["1", "2"] {
+            w.apply(&Event::Told {
+                issue: IssueId::new("ankh", key),
+                upto: 0,
+            });
+        }
+        let a = TerminalId("ankh.invalid/t1".into());
+        let b = TerminalId("lancre.invalid/t1".into());
+        first.fake.end_in_error(&a, LIMIT);
+        second.fake.end_in_error(&b, LIMIT);
+        first.fake.keep_working(&a);
+        still(&mut part, &mut w, nov27(16, 40));
+        still(&mut part, &mut w, nov27(16, 55));
+        assert_eq!(first.fake.typed().lock().unwrap().len(), 1);
+        assert!(second.fake.typed().lock().unwrap().is_empty());
+        drop(part);
+
+        let mut w = World::from_loaded(w.objects(), w.catalog.clone());
+        w.claims = Some(Claims {
+            global: true,
+            issues: w.issues.keys().cloned().collect(),
+            ..Claims::default()
+        });
+        let mut part = Runners::default();
+        part.add(Box::new(second.clone()));
+        second.fake.reconnect();
+        second.list(vec!["reviewer-2"]);
+        let mut host = Host::new(w, vec![Box::new(part)]);
+        for at in [nov27(17, 0), nov27(20, 0)] {
+            host.advance(at).unwrap();
+            let status = temet_work_core::text::text(host.world(), host.problems());
+            assert!(status.contains("quota fake account night"), "{status}");
+            assert!(
+                status.contains("probe outcome unknown for reviewer-1 on ankh.invalid"),
+                "{status}"
+            );
+            assert!(!status.contains("sends continue"), "{status}");
+            assert!(second.fake.typed().lock().unwrap().is_empty());
+        }
+
+        first.fake.end_program(&a);
+        let mut part = Runners::default();
+        part.add(Box::new(first.clone()));
+        part.add(Box::new(second.clone()));
+        second.fake.reconnect();
+        let mut host = Host::new(host.world().clone(), vec![Box::new(part)]);
+        host.advance(nov27(20, 1)).unwrap();
+        assert!(second.fake.typed().lock().unwrap().is_empty());
+        host.advance(nov27(20, 31)).unwrap();
+        host.advance(nov27(20, 32)).unwrap();
+        assert_eq!(first.fake.typed().lock().unwrap().len(), 1);
+        assert_eq!(
+            *second.fake.typed().lock().unwrap(),
+            [fake::Keyed::Send(b, CONTINUE.into())]
+        );
+        assert!(host.world().quotas.is_empty());
     }
 
     /// A named fake runner whose feed hands the part the full list a test sets,
@@ -8245,6 +8350,7 @@ mod tests {
             daemon_env(
                 Some("omit"),
                 Some("/run/user/1000/temet-work/daemon.sock"),
+                None,
                 None
             ),
             Ok(vec![(
@@ -8252,16 +8358,25 @@ mod tests {
                 "ssh://omit/run/user/1000/temet-work/daemon.sock".to_string()
             )])
         );
-        let env = daemon_env(None, None, Some(Path::new("/opt/watch/bin"))).expect("env");
+        let socket = Path::new("/run/user/1000/temet-work/daemon.sock");
+        let env =
+            daemon_env(None, None, Some(socket), Some(Path::new("/opt/watch/bin"))).expect("env");
         assert!(env.contains(&(DAEMON_VAR.to_string(), String::new())));
-        let inherited = BTreeMap::from([(
-            DAEMON_VAR.to_string(),
-            "ssh://ankh/run/watch/daemon.sock".to_string(),
-        )]);
+        let inherited = BTreeMap::from([
+            (
+                DAEMON_VAR.to_string(),
+                "ssh://ankh/run/watch/daemon.sock".to_string(),
+            ),
+            (
+                "TEMET_WORK_SOCKET".to_string(),
+                "/run/stale.sock".to_string(),
+            ),
+        ]);
         for programs in [None, Some(Path::new("/opt/watch/bin"))] {
             let mut child = inherited.clone();
-            child.extend(daemon_env(None, None, programs).expect("local"));
+            child.extend(daemon_env(None, None, Some(socket), programs).expect("local"));
             assert_eq!(child[DAEMON_VAR], "", "programs={programs:?}");
+            assert_eq!(child["TEMET_WORK_SOCKET"], socket.to_str().expect("path"));
         }
         assert!(
             env.contains(&(
@@ -8275,20 +8390,32 @@ mod tests {
                 .any(|(k, v)| k == "PATH" && v.starts_with("/opt/watch/bin:")),
             "{env:?}"
         );
-        let remote =
-            daemon_env(Some("omit"), None, Some(Path::new("/opt/watch/bin"))).expect("env");
+        let remote = daemon_env(
+            Some("omit"),
+            None,
+            Some(socket),
+            Some(Path::new("/opt/watch/bin")),
+        )
+        .expect("env");
+        assert_eq!(
+            remote,
+            vec![(DAEMON_VAR.to_string(), "ssh://omit".to_string())]
+        );
         assert!(
             remote.iter().all(|(k, _)| k != "TEMET_WORK_BIN"),
             "{remote:?}"
         );
-        let why = daemon_env(Some("omit"), Some("daemon.sock"), None).expect_err("refused");
+        let why =
+            daemon_env(Some("omit"), Some("daemon.sock"), Some(socket), None).expect_err("refused");
         assert!(
             why.contains("TEMET_WORK_SOCKET") && why.contains("absolute"),
             "{why}"
         );
-        assert!(
-            daemon_env(None, Some("daemon.sock"), None).is_ok(),
-            "a local agent is unaffected"
+        assert_eq!(
+            daemon_env(None, Some("daemon.sock"), Some(socket), None).expect("local"),
+            env.into_iter()
+                .filter(|(k, _)| k != "PATH" && k != "TEMET_WORK_BIN")
+                .collect::<Vec<_>>()
         );
     }
 

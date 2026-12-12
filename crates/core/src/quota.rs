@@ -132,6 +132,14 @@ impl World {
         };
         let Some(a) = self.agents.get(id) else { return };
         let Some(key) = Key::of(a) else { return };
+        if matches!(event, Event::AgentAccount { .. })
+            && let Some(q) = self.quotas.get_mut(&Key::new(&key.runtime, None))
+            && q.agent.as_ref() == Some(id)
+            && !matches!(q.probe, Some(Probe::Agent { .. }))
+        {
+            q.agent = None;
+            q.sent = false;
+        }
         if let Some(q) = self.quotas.get_mut(&key)
             && q.agent.is_none()
             && q.probe.as_ref().is_some_and(|p| p.matches(a))
@@ -141,9 +149,27 @@ impl World {
         }
     }
 
+    fn pending_quota_probe(&self, q: &Quota) -> Option<String> {
+        if !q.sent {
+            return None;
+        }
+        let id = q.agent.as_ref()?;
+        let machine = self
+            .agents
+            .get(id)
+            .map_or("unknown host", |a| a.machine.0.as_str());
+        Some(format!("probe outcome unknown for {id} on {machine}"))
+    }
+
     /// New launches wait unless the global stream selected this recovery start.
     pub fn quota_launch_wait(&self, launch: &Launch, key: &Key) -> Option<Wait> {
         let q = self.quotas.get(key)?;
+        if let Some(pending) = self.pending_quota_probe(q) {
+            return Some(Wait {
+                reason: format!("{key}: {pending}"),
+                until_ms: None,
+            });
+        }
         let admitted =
             q.agent.is_none() && q.probe.as_ref().is_some_and(|p| p.matches_launch(launch));
         (!admitted).then(|| Wait {
@@ -235,15 +261,15 @@ impl World {
         self.quotas
             .iter()
             .map(|(key, q)| {
-                (
-                    format!("quota {key}"),
+                let problem = self.pending_quota_probe(q).unwrap_or_else(|| {
                     format!(
                         "{}; retry after {} ms; recovery agent: {}",
                         q.line,
                         q.retry_ms,
                         q.agent.as_ref().map_or("none", |a| a.0.as_str())
-                    ),
-                )
+                    )
+                });
+                (format!("quota {key}"), problem)
             })
             .collect()
     }

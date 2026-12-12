@@ -535,7 +535,6 @@ impl World {
         self.record_outage(None, event);
         let before = self.on_limit_before(event);
         let out = self.change(event);
-        self.bind_quota_probe(event);
         self.note_limit(before, None);
         self.updated.note(&self.issues, None);
         self.note_activity(event, None);
@@ -557,7 +556,6 @@ impl World {
         self.record_outage(Some(at_ms), event);
         let before = self.on_limit_before(event);
         let mut out = self.change(event);
-        self.bind_quota_probe(event);
         self.note_limit(before, Some(at_ms));
         self.updated.note(&self.issues, Some(at_ms));
         self.note_activity(event, Some(at_ms));
@@ -2580,6 +2578,7 @@ impl World {
             self.finish_pieces(&mut out);
         }
         self.record_probe_start(event);
+        self.bind_quota_probe(event);
         self.settle_slots();
         out.retain(|e| {
             !self.waits_for_scope(e)

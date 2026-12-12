@@ -76,10 +76,22 @@ pub const BUILD: &str = env!("TEMET_WORK_BUILD");
 /// The parts, with the code-host part's copies of each repository beside `log`, and
 /// the runtimes, runners and trackers of `extensions` beside the compiled-in ones.
 /// An extension whose id is one of this build's own is refused, naming it.
-#[cfg_attr(not(feature = "codehost"), allow(unused_variables))]
 pub fn parts_with_extensions(
     log: Option<&Path>,
     extensions: &ext::Extensions,
+) -> Result<Vec<Box<dyn Part>>, String> {
+    parts_with_listener(log, extensions, None)
+}
+
+/// The parts with the pathname of the daemon's Unix listener for local agents.
+#[cfg_attr(
+    not(all(feature = "codehost", feature = "runner")),
+    allow(unused_variables)
+)]
+pub fn parts_with_listener(
+    log: Option<&Path>,
+    extensions: &ext::Extensions,
+    listener: Option<&Path>,
 ) -> Result<Vec<Box<dyn Part>>, String> {
     #[allow(unused_mut)]
     let mut parts: Vec<Box<dyn Part>> = Vec::new();
@@ -107,7 +119,7 @@ pub fn parts_with_extensions(
     #[cfg(feature = "runner")]
     {
         #[allow(unused_mut)]
-        let mut part = runner::Runners::default();
+        let mut part = runner::Runners::default().local_socket(listener);
         #[cfg(feature = "runner-herdr")]
         part.add(Box::new(herdr::runner::Herdr::default().build(BUILD)));
         #[cfg(feature = "runner-tmux")]

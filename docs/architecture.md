@@ -62,6 +62,12 @@ and nothing more: it does not make the sender a person or an agent, and the traf
 encrypted. A command exists once, in
 the daemon, and every front end uses it by name.
 
+A local agent gets the absolute path of its daemon's listening socket in
+`TEMET_WORK_SOCKET` and an empty `TEMET_WORK_DAEMON`. The daemon resolves a relative
+socket path in its startup directory, before the agent changes to a worktree. For a
+socket passed by the service manager it reads the pathname from the listener.
+A remote agent uses SSH and needs an absolute path for a custom socket.
+
 ## Crates
 
 The workspace has one small core, the parts, and the services. A part is one job of the loop
@@ -302,9 +308,16 @@ recovery turn, preferring an existing session still needed by its work. Only tha
 sent `continue`; when none remains, one eligible launch is admitted. A successful recovery
 turn clears the pause, including a completed first turn reported before any working status
 was seen. A failed recovery waits 30 minutes, then 60, then 2 hours each time.
-The cooldown, selected probe and whether it was sent survive a restart. Other sessions'
-errors do not extend the wait or admit more probes. The reset time printed by the runtime
-is not parsed. The migration seeds account pauses from sessions already at a usage limit.
+The cooldown, selected probe and whether it was sent survive a restart. While a sent
+probe has no result, Problems shows `probe outcome unknown` with the agent and machine.
+The account stays paused even if that machine goes offline. Another runner's terminal
+list cannot establish that the turn ended. A runner can confirm the end explicitly or
+report the terminal missing after it previously saw it. A confirmed end without success
+starts the failed recovery delay before another machine can try.
+
+Other sessions' errors do not extend the wait or admit more probes. The reset time
+printed by the runtime is not parsed. The migration seeds account pauses from sessions
+already at a usage limit.
 An error that is not a usage limit on an available account is treated as idle: reminded,
 then stopped.
 A reminder starts a turn, which may end on the same error, or on another. When the daemon saw that turn working for at least `remind_after` (ten minutes by

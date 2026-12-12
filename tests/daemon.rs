@@ -20,6 +20,9 @@ use tracker::{FakeTracker, TrackedIssue};
 
 mod short_dir;
 
+#[path = "daemon/routing.rs"]
+mod routing;
+
 #[path = "common/mod.rs"]
 mod common;
 
@@ -5456,6 +5459,7 @@ mod setup {
 fn the_daemon_starts_agents_from_what_it_synced_and_keeps_their_setup() {
     checks![
         a_synced_issue_gets_a_refiner_in_a_labelled_terminal,
+        routing::an_agent_reaches_its_daemon_from_another_folder,
         #[cfg(feature = "store-jsonl")]
         a_start_over_an_older_log_names_a_persons_project_model_as_replaced_and_runs_the_agents,
         #[cfg(feature = "harness-codex")]

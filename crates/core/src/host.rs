@@ -435,7 +435,11 @@ pub(crate) fn of_a_stopped_agent(key: &str) -> bool {
 /// The problem an agent stopped at a prompt or on an error is listed as, with
 /// its key; none for an agent in any other state. `place` says where it runs, as
 /// ` in PATH`, or is empty.
-pub(crate) fn stopped(agent: &Agent, place: impl FnOnce() -> String) -> Option<(String, String)> {
+pub(crate) fn stopped(
+    world: &World,
+    agent: &Agent,
+    place: impl FnOnce() -> String,
+) -> Option<(String, String)> {
     match &agent.state {
         AgentState::Blocked { reason } => Some((
             format!("{BLOCKED}{}", agent.id),
@@ -451,7 +455,12 @@ pub(crate) fn stopped(agent: &Agent, place: impl FnOnce() -> String) -> Option<(
             } else {
                 format!(": {line}")
             };
-            let next = if agent.state.on_limit() {
+            let next = if crate::quota::Key::of(agent)
+                .and_then(|key| world.quotas.get(&key))
+                .is_some_and(|q| q.sent)
+            {
+                "waiting for the account recovery turn".to_string()
+            } else if agent.state.on_limit() {
                 format!(
                     "the daemon sends continue {} min after it",
                     crate::limit::wait_ms(agent.limits_in_row) / 60_000
@@ -1683,7 +1692,7 @@ impl Host {
                     .folder_of(agent)
                     .map_or_else(String::new, |f| format!(" in {}", f.display()))
             };
-            if let Some((key, line)) = stopped(agent, place) {
+            if let Some((key, line)) = stopped(&self.world, agent, place) {
                 self.problems.insert(key, line);
             }
         }

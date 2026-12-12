@@ -849,7 +849,7 @@ fn shown(world: &World, problems: &BTreeMap<String, String>) -> BTreeMap<String,
     let stopped: BTreeMap<String, String> = world
         .agents
         .values()
-        .filter_map(|a| host::stopped(a, String::new))
+        .filter_map(|a| host::stopped(world, a, String::new))
         .collect();
     problems
         .iter()

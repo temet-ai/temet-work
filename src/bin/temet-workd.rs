@@ -163,8 +163,17 @@ fn run() -> Result<(), String> {
         .build()
         .map_err(|e| format!("cannot start the runtime: {e}"))?;
     let entered = runtime.enter();
-    let parts = temet_work::parts_with_extensions(Some(&log_path), &extensions)
-        .map_err(|e| format!("{}: {e}", config_path.display()))?;
+    let configured_socket = socket::path();
+    let local_socket = (!once)
+        .then(|| {
+            let startup = std::env::current_dir()
+                .map_err(|e| format!("cannot find the daemon's startup directory: {e}"))?;
+            socket::daemon_path(&configured_socket, &startup, passed.as_ref())
+        })
+        .transpose()?;
+    let parts =
+        temet_work::parts_with_listener(Some(&log_path), &extensions, local_socket.as_deref())
+            .map_err(|e| format!("{}: {e}", config_path.display()))?;
     let keep = runtime.block_on(store_for(&parsed, &config_path))?;
     #[allow(unused_mut)]
     let mut starting =
@@ -213,23 +222,20 @@ fn run() -> Result<(), String> {
             host.set_problem(temet_work::daemon::PERSON_TOKEN_PROBLEM, Some(why));
         }
     }
-    let socket_path = socket::path();
+    let socket_path = local_socket.expect("the daemon has a listener pathname");
     let listener = match passed {
         Some(listener) => {
-            let at = listener
-                .local_addr()
-                .ok()
-                .and_then(|a| a.as_pathname().map(std::path::Path::to_path_buf));
-            match at {
-                Some(at) if at == socket_path => eprintln!(
+            if socket_path == configured_socket {
+                eprintln!(
                     "temet-workd: listening at {}, the service manager's socket",
-                    at.display()
-                ),
-                at => eprintln!(
-                    "temet-workd: listening on the service manager's socket at {}, but temet-work looks for it at {}",
-                    at.map_or_else(|| "no path".into(), |a| a.display().to_string()),
                     socket_path.display()
-                ),
+                );
+            } else {
+                eprintln!(
+                    "temet-workd: listening on the service manager's socket at {}, but temet-work looks for it at {}",
+                    socket_path.display(),
+                    configured_socket.display()
+                );
             }
             listener
         }
