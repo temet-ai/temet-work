@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use temet_work_core::ids::{AgentId, IssueId};
-use temet_work_core::model::{AgentState, Stage};
+use temet_work_core::model::{AgentState, Stage, StepResult};
 use temet_work_core::settings::Choice;
 use temet_work_core::{Batch, Event, Object, ObjectKey, World};
 
@@ -130,13 +130,22 @@ pub async fn verify(
         else {
             return false;
         };
-        let Some(id) = stored.by_loop.as_ref().and_then(|l| l.agent.as_ref()) else {
+        let Some(work) = &stored.by_loop else {
             return false;
         };
-        if !pruned_agents.contains(id)
+        let Some(id) = &work.agent else {
+            return false;
+        };
+        let agent_end = match &stored.result {
+            Some(StepResult::Done(())) => work.note.is_none(),
+            Some(StepResult::Note(note)) => work.note.as_ref() == Some(note),
+            Some(StepResult::Failed(_) | StepResult::Stopped(()) | StepResult::Lost(())) => true,
+            Some(StepResult::Replaced(_)) | None => false,
+        };
+        if !agent_end
+            || !pruned_agents.contains(id)
             || !matches!(kept.get(&ObjectKey::Agent(id.clone())),
                 Some(Object::Agent(a)) if a.state == AgentState::Ended && a.issue.as_ref() == Some(&stored.issue))
-            || stored.is_open()
             || stored.ended_ms.is_none()
             || !open.is_open()
             || open.ended_ms.is_some()

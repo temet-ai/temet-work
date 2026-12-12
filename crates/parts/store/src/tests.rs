@@ -1217,6 +1217,17 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
     let after = loaded(store.as_ref())?;
     ensure(after.writes.is_empty(), "a pruned write is still loaded")?;
     ensure(
+        after.steps == world.steps
+            && after.runs_of(&twelve()) == world.runs_of(&twelve())
+            && [1, 4].iter().all(|n| {
+                after
+                    .steps
+                    .get(&(twelve(), *n))
+                    .is_some_and(|s| s.ended_ms.is_some() && !s.is_open())
+            }),
+        "pruning changed saved steps or lost agent ends from runs",
+    )?;
+    ensure(
         temet_work_core::text::text(&after, &Default::default())
             == temet_work_core::text::text(&started, &Default::default()),
         "the status after a prune is not the one before it",
@@ -1234,7 +1245,27 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
             && retained_steps == [1, 4].map(|n| format!("{:?}", ObjectKey::Step(twelve(), n))),
         &format!("verify after a prune found {checked:?}"),
     )?;
-    Ok(())
+
+    let mut wrong_stage = after.steps[&(twelve(), 1)].clone();
+    wrong_stage.stage = "review".into();
+    let mut wrong_end = after.steps[&(twelve(), 4)].clone();
+    wrong_end.result = Some(temet_work_core::model::StepResult::Replaced(AgentId::new(
+        "carrot",
+    )));
+    let mut changed = Batch::default();
+    for step in [wrong_stage, wrong_end] {
+        changed
+            .changes
+            .put
+            .insert(ObjectKey::Step(twelve(), step.step), Object::Step(step));
+    }
+    block_on(store.commit(vec![changed])).map_err(|e| format!("a step write failed: {e}"))?;
+    let checked = block_on(crate::history::verify(store.as_ref(), Default::default()))
+        .map_err(|e| format!("a verify failed: {e}"))?;
+    ensure(
+        checked.differs == retained_steps,
+        &format!("verify missed a wrong stage or an impossible agent end: {checked:?}"),
+    )
 }
 
 /// Every event after `after`, of `kinds`, read a page of `limit` at a time.
