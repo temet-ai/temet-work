@@ -1305,7 +1305,14 @@ impl World {
     }
 
     pub(crate) fn project_flow(&self, project: &ProjectId) -> Flow {
-        self.own_flow(project).unwrap_or_else(|| DEFAULT.clone())
+        self.project_flow_with_fallback(project).0
+    }
+
+    pub(crate) fn project_flow_with_fallback(&self, project: &ProjectId) -> (Flow, bool) {
+        match self.own_flow(project) {
+            Some(flow) => (flow, false),
+            None => (DEFAULT.clone(), true),
+        }
     }
 
     /// `project`'s stage file and role files as last read, or the default set

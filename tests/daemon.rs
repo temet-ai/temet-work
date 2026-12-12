@@ -1890,6 +1890,7 @@ mod settings_commands {
         let shown = done(send(
             &second,
             Command::Settings {
+                json: false,
                 target: Target::Global,
                 role: None,
             },
@@ -1932,6 +1933,7 @@ mod settings_commands {
             &mut host,
             None,
             Command::Settings {
+                json: false,
                 target: Target::parse("ankh#1"),
                 role: Some(Role::Author),
             },
@@ -1949,6 +1951,7 @@ mod settings_commands {
             &mut host,
             None,
             Command::Settings {
+                json: false,
                 target: Target::parse("ankh#1"),
                 role: Some(Role::Reviewer),
             },
@@ -2061,6 +2064,7 @@ mod settings_commands {
         done(refiner(&mut host, plan));
         let mut shown = |role| {
             let command = Command::Settings {
+                json: false,
                 target: Target::parse("ankh#1"),
                 role: Some(role),
             };

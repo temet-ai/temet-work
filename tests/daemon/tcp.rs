@@ -643,6 +643,7 @@ fn one_of_each() -> Vec<Command> {
             key: "sync_every".into(),
         },
         Command::Settings {
+            json: false,
             target: Target::Global,
             role: None,
         },

@@ -881,6 +881,20 @@ fn each_arm_starts_with_its_setup_and_a_corpus_variant_reaches_its_arm_after_a_r
     for i in v.iter().chain([&c]) {
         run.sync(i);
     }
+    let check_source = |world: &World, issue: &IssueId, key: &str, experiment: ExperimentId| {
+        let source = world
+            .settings_read(&Target::Issue(issue.clone()), Some(Role::Author))
+            .unwrap()
+            .into_iter()
+            .find(|row| row.key == key)
+            .unwrap()
+            .source
+            .unwrap();
+        assert_eq!(source.level, "experiment", "{key}");
+        assert_eq!(source.experiment, Some(experiment.0.to_string()), "{key}");
+        assert_eq!(source.scope, Some(issue.to_string()), "{key}");
+    };
+    check_source(&run.w, &v[0], "model", id);
     let chosen = run.w.chosen(&core(), Role::Author, Some(&v[0]));
     assert_eq!(
         (
@@ -1010,6 +1024,7 @@ fn each_arm_starts_with_its_setup_and_a_corpus_variant_reaches_its_arm_after_a_r
         value: Value::Text("candle".into()),
         by: "person".into(),
     });
+    check_source(&run.w, &v[0], VARIANT, id);
     let answers = |w: &World| {
         let task = |i: &IssueId| Scope::Task(i.clone());
         let level = |i: &IssueId| {

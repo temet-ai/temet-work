@@ -276,6 +276,9 @@ pub enum Command {
     },
     /// Every setting in effect at a target, and the level that set each.
     Settings {
+        /// Whether to return typed rows with defaults and sources.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
         /// Where.
         target: Target,
         /// The role to read them for.

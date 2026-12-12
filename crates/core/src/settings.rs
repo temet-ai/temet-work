@@ -7,6 +7,9 @@ use crate::ids::{IssueId, ProjectId};
 use crate::model::Role;
 use crate::world::World;
 
+mod read;
+pub use read::{SettingRow, Source};
+
 /// The value of a setting.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
@@ -1241,17 +1244,21 @@ impl World {
         if let Some((value, id)) = experiment {
             return Some(experiment_resolved(scope, value, id));
         }
-        let value = match self.catalog.get(key) {
-            Some(c) => c.default.clone().map(Value::Text),
-            None => builtin(key),
-        }
-        .or_else(|| builtin(key))?;
+        let value = self.setting_default(key)?;
         Some(Resolved {
             value,
             level: Level::BuiltIn,
             scope: None,
             by: None,
         })
+    }
+
+    fn setting_default(&self, key: &str) -> Option<Value> {
+        self.catalog
+            .get(key)
+            .and_then(|c| c.default.clone())
+            .map(Value::Text)
+            .or_else(|| builtin(key))
     }
 
     /// The key that answers `key` over `scope` for `role`: for `model` that is
@@ -1621,7 +1628,14 @@ impl World {
                 scope: Some(Scope::Project(issue.project.clone())),
                 by: Some(crate::flow::FILE.into()),
             }),
-            (None, _, _) if key == "runtime" => self.resolve(scope, Some(role), key),
+            (None, _, _) => self.agent_fallback(scope, role, key),
+            _ => None,
+        }
+    }
+
+    fn agent_fallback(&self, scope: &Scope, role: Role, key: &str) -> Option<Resolved> {
+        match key {
+            "runtime" => self.resolve(scope, Some(role), key),
             _ => None,
         }
     }

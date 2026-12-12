@@ -504,6 +504,7 @@ fn commands() -> Vec<Command> {
             key: "merge".into(),
         },
         Command::Settings {
+            json: false,
             target: Target::Global,
             role: None,
         },

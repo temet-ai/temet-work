@@ -472,6 +472,7 @@ mod tests {
                 agent: AgentId::new("author-1"),
             },
             Command::Settings {
+                json: false,
                 target: crate::settings::Target::Global,
                 role: None,
             },

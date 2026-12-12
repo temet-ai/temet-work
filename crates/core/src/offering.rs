@@ -1449,6 +1449,11 @@ impl World {
                     crate::version::Target::Issue { issue } | crate::version::Target::Workflow { issue },
             }
             | C::Issue { issue, .. }
+            | C::Settings {
+                target: crate::settings::Target::Issue(issue),
+                json: true,
+                ..
+            }
             | C::Notes {
                 issue: Some(issue), ..
             }
