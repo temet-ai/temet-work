@@ -3871,7 +3871,13 @@ agent = "clerk"
         host.advance(60_000).expect("sync the filed pieces");
         let read = ask(
             &mut host,
-            Request::new(None, Command::Issue { issue: two.clone() }),
+            Request::new(
+                None,
+                Command::Issue {
+                    issue: two.clone(),
+                    json: false,
+                },
+            ),
         );
         assert!(
             matches!(&read, Reply::Done { text } if text.contains("The watch needs a clock.")),
