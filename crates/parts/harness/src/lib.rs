@@ -1164,7 +1164,7 @@ impl Part for Harnesses {
     /// Turns the loop's decision to start an agent into a program to run, with
     /// the runtime the loop chose for it ([`Brief::runtime`]), else this build's
     /// default.
-    fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
+    fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
         if let Effect::ReadCorpus { ask } = effect {
             return self.read_corpus(ask);
         }
@@ -1224,6 +1224,9 @@ impl Part for Harnesses {
             Ok(r) => r,
             Err(e) => return Outcome::Failed(e),
         };
+        if let Some(wait) = world.launch_wait(&launch, runtime.id(), now_ms) {
+            return Outcome::Failed(wait.reason);
+        }
         if let Some(why) = corpus_refused(runtime, self.corpus(runtime.id()).is_some(), &launch) {
             return Outcome::Failed(why);
         }

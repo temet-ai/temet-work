@@ -88,17 +88,7 @@ impl World {
     /// while worked on or fixed, and in review while [`Issue::fixing_in_review`]; a reviewer in
     /// review and an arbiter with the arbiter, each only until the approval is in.
     pub fn needs(&self, issue: &Issue, role: Role) -> bool {
-        if role == Role::Arbiter && issue.stage != Stage::Done && issue.open_question().is_some() {
-            return true;
-        }
-        match (issue.stage, role) {
-            (Stage::Refining, Role::Refiner)
-            | (Stage::Working | Stage::Fixing { .. }, Role::Author) => true,
-            (Stage::InReview { .. }, Role::Author) => issue.fixing_in_review(),
-            (Stage::InReview { .. }, Role::Reviewer)
-            | (Stage::Arbitration { .. }, Role::Arbiter) => !issue.review_ok,
-            _ => false,
-        }
+        crate::lifecycle::demand(issue, role) == crate::lifecycle::Demand::Needed
     }
 
     /// The message a `tell` from `by` records, or why it is refused. Only an

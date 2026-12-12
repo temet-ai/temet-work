@@ -840,6 +840,8 @@ pub struct Runners {
     refused: BTreeMap<String, Refused>,
     /// The agents whose terminal is starting, by the runner starting it.
     starting: BTreeMap<String, usize>,
+    /// Starts cancelled before their terminal returned.
+    cancelled_starts: BTreeSet<String>,
     /// The agents whose start is to resume an earlier agent's session: that
     /// agent, the session's id and the numbers of the messages the resume was
     /// started to hear, until the start comes back.
@@ -880,6 +882,7 @@ pub struct Runners {
     /// The folder of the daemon's own programs, put first on a local agent's
     /// `PATH`.
     programs: Programs,
+    local_socket: Option<PathBuf>,
     /// Where each new agent's secret comes from.
     secrets: Secrets,
     /// The latest reading of each live agent's session, from the program the
@@ -1031,6 +1034,13 @@ impl Default for Zone {
 }
 
 impl Runners {
+    /// Gives local agents the pathname of this daemon's listener.
+    #[must_use]
+    pub fn local_socket(mut self, socket: Option<&Path>) -> Self {
+        self.local_socket = socket.map(Path::to_path_buf);
+        self
+    }
+
     /// Reads error times in `zone`, instead of the machine's, which is read
     /// when the part is made.
     #[must_use]
@@ -1245,7 +1255,7 @@ impl Runners {
         for a in world
             .agents
             .values()
-            .filter(|a| world.reminds(a) && world.looks_after(&a.id))
+            .filter(|a| world.reminds(a) && world.looks_after(&a.id) && !world.quota_paused(a))
         {
             let before = counts.remove(&a.id.0);
             work.extend(self.remind_one(world, a, before, seen, now_ms, next));
@@ -1646,10 +1656,10 @@ impl Runners {
         for (agent, refused) in std::mem::take(&mut self.refused) {
             let id = AgentId::new(agent.clone());
             let dropped = seen.get(&id) == Some(&AgentState::Ended)
-                || world
-                    .agents
-                    .get(&id)
-                    .is_none_or(|a| a.state == AgentState::Ended || world.waiting_on(a));
+                || world.agents.get(&id).is_none_or(|a| {
+                    a.state == AgentState::Ended
+                        || (world.waiting_on(a) && !world.launch_pending(&id))
+                });
             let Some((i, terminal)) = self.terminals.get(&agent).cloned().filter(|_| !dropped)
             else {
                 continue;
@@ -1771,7 +1781,7 @@ impl Runners {
             if world
                 .agents
                 .get(&AgentId::new(m.agent.clone()))
-                .is_some_and(|a| on_limit(a, seen))
+                .is_some_and(|a| on_limit(a, seen) || world.quota_paused(a))
             {
                 keep.push(m);
                 continue;
@@ -1860,7 +1870,17 @@ impl Runners {
             .filter(|a| !world.before_move(a) && world.looks_after(&a.id))
             .filter(|a| world.person_stopped(&a.id).is_none())
             .filter_map(|a| {
-                let at = continue_due(a, seen)?;
+                if world.quota_paused(a) {
+                    if !matches!(
+                        seen.get(&a.id).unwrap_or(&a.state),
+                        AgentState::Errored { .. }
+                    ) {
+                        return None;
+                    }
+                } else {
+                    continue_due(a, seen)?;
+                }
+                let at = world.quota_continue_ms(a)?;
                 next.at(at);
                 (now_ms >= at).then(|| (a.id.clone(), at))
             })
@@ -1941,7 +1961,7 @@ impl Runners {
                 .filter(|m| m != LOCAL);
             let mut program = program.clone();
             if machine.is_none()
-                && let Ok(env) = daemon_env(None, None, self.programs.0.as_deref())
+                && let Ok(env) = daemon_env(None, None, None, self.programs.0.as_deref())
             {
                 program
                     .env
@@ -2010,7 +2030,7 @@ impl Runners {
             self.sign_in_reads.insert(account.clone());
             let mut program = program.clone();
             if account.machine.0 == LOCAL
-                && let Ok(env) = daemon_env(None, None, self.programs.0.as_deref())
+                && let Ok(env) = daemon_env(None, None, None, self.programs.0.as_deref())
             {
                 program
                     .env
@@ -2169,6 +2189,12 @@ impl Runners {
         before: Option<&Program>,
         resume: Option<&ResumeRun>,
     ) -> Outcome {
+        if self.starting.contains_key(&launch.agent.0) {
+            return Outcome::Failed(format!("{} is already starting", launch.agent));
+        }
+        if let Some(wait) = world.launch_wait(launch, runtime, self.due_ms) {
+            return Outcome::Failed(wait.reason);
+        }
         let brief = &launch.brief;
         let scope = world.agent_scope(&launch.group, brief.issue.as_ref());
         let chosen = match self.pick(world, &scope, brief.role) {
@@ -2312,6 +2338,7 @@ impl Runners {
         let path = match daemon_env(
             remote.as_deref(),
             socket.as_deref(),
+            self.local_socket.as_deref(),
             self.programs.0.as_deref(),
         ) {
             Ok(env) => {
@@ -2478,24 +2505,20 @@ impl Runners {
                 .chain(under)
                 .chain(variant)
                 .chain(not_resumed)
+                .chain([Event::LaunchPending {
+                    agent: launch.agent.clone(),
+                }])
                 .collect(),
             work,
         }
     }
 
     /// Stops `agent`'s terminal for the loop ([`Effect::StopAgent`]). One whose
-    /// terminal is still starting ends now, and its terminal is stopped once it is
-    /// up.
+    /// terminal is still starting keeps its slot until that terminal is stopped.
     fn stop_asked(&mut self, agent: &AgentId) -> Outcome {
         if self.starting.contains_key(&agent.0) {
-            return Outcome::Done {
-                events: vec![Event::AgentChanged {
-                    agent: agent.clone(),
-                    state: AgentState::Ended,
-                    lost: false,
-                }],
-                effects: Vec::new(),
-            };
+            self.cancelled_starts.insert(agent.0.clone());
+            return Outcome::done();
         }
         let refusal = self.refused.get(&agent.0).map(|r| {
             (
@@ -2531,26 +2554,39 @@ impl Runners {
         now_ms: u64,
     ) -> Outcome {
         self.starting.remove(&agent);
+        let cancelled = self.cancelled_starts.remove(&agent);
         let id = AgentId::new(agent.clone());
         let ended = world
             .agents
             .get(&id)
             .is_some_and(|a| a.state == AgentState::Ended);
+        let result = match result {
+            Err(NotUp { sent: true, .. }) if self.terminals.contains_key(&agent) => {
+                Ok(self.terminals[&agent].1.clone())
+            }
+            result => result,
+        };
         match result {
-            Ok(terminal) if ended => {
+            Ok(terminal) if ended || cancelled => {
                 self.start_failed.remove(&(runner, machine.clone()));
                 self.started_here.remove(&agent);
-                Outcome::later(self.stop_work(&agent, runner, terminal, Stop::Ended))
+                self.terminals
+                    .insert(agent.clone(), (runner, terminal.clone()));
+                Outcome::later(self.stop_work(
+                    &agent,
+                    runner,
+                    terminal,
+                    if ended { Stop::Ended } else { Stop::Asked },
+                ))
             }
             Ok(terminal) => {
                 self.start_failed.remove(&(runner, machine.clone()));
                 self.terminals.insert(agent.clone(), (runner, terminal));
                 self.started_here.insert(agent);
-                Outcome::done()
-            }
-            Err(NotUp { sent: true, .. }) if !ended && self.terminals.contains_key(&agent) => {
-                self.start_failed.remove(&(runner, machine.clone()));
-                Outcome::done()
+                Outcome::Done {
+                    events: vec![Event::LaunchSettled { agent: id.clone() }],
+                    effects: Vec::new(),
+                }
             }
             Err(NotUp { why, sent }) => {
                 if sent {
@@ -2559,10 +2595,21 @@ impl Runners {
                 self.started_here.remove(&agent);
                 remember_failure(&mut self.start_failed, (runner, machine), now_ms, &why);
                 if ended {
-                    return Outcome::done();
+                    return Outcome::Done {
+                        events: (!sent)
+                            .then_some(Event::LaunchSettled { agent: id })
+                            .into_iter()
+                            .collect(),
+                        effects: Vec::new(),
+                    };
                 }
                 Outcome::Done {
-                    events: vec![Event::AgentNotStarted { agent: id, why }],
+                    events: std::iter::once(Event::AgentNotStarted {
+                        agent: id.clone(),
+                        why,
+                    })
+                    .chain((!sent).then_some(Event::LaunchSettled { agent: id }))
+                    .collect(),
                     effects: Vec::new(),
                 }
             }
@@ -2597,6 +2644,14 @@ impl Runners {
                     self.refused.remove(&agent);
                     self.unknown.remove(&agent);
                     self.end_session(&agent);
+                    return Outcome::Done {
+                        events: world
+                            .launch_pending(&id)
+                            .then_some(Event::LaunchSettled { agent: id })
+                            .into_iter()
+                            .collect(),
+                        effects: Vec::new(),
+                    };
                 }
                 Err(e) => {
                     let failures = self
@@ -2686,6 +2741,11 @@ impl Runners {
         Outcome::Done {
             events: idle
                 .into_iter()
+                .chain(
+                    world
+                        .launch_pending(&id)
+                        .then_some(Event::LaunchSettled { agent: id.clone() }),
+                )
                 .chain([Event::AgentChanged {
                     agent: id,
                     state: AgentState::Ended,
@@ -3815,6 +3875,7 @@ fn continue_due(
 fn daemon_env(
     remote_daemon_host: Option<&str>,
     socket: Option<&str>,
+    local_socket: Option<&Path>,
     programs: Option<&Path>,
 ) -> Result<Vec<(String, String)>, String> {
     if let Some(host) = remote_daemon_host {
@@ -3830,7 +3891,7 @@ fn daemon_env(
             format!("ssh://{host}{socket}"),
         )]);
     }
-    let mut env = Vec::new();
+    let mut env = vec![(DAEMON_VAR.to_string(), String::new())];
     if let Some(dir) = programs {
         let path = std::env::var("PATH").unwrap_or_default();
         env.push(("PATH".to_string(), format!("{}:{path}", dir.display())));
@@ -3839,7 +3900,12 @@ fn daemon_env(
             dir.join("temet-work").to_string_lossy().into_owned(),
         ));
     }
-    if let Some(socket) = std::env::var_os("TEMET_WORK_SOCKET").filter(|s| !s.is_empty()) {
+    if let Some(socket) = local_socket {
+        let path = socket
+            .to_str()
+            .ok_or_else(|| format!("this daemon's socket {} is not UTF-8", socket.display()))?;
+        env.push(("TEMET_WORK_SOCKET".to_string(), path.to_string()));
+    } else if let Some(socket) = std::env::var_os("TEMET_WORK_SOCKET").filter(|s| !s.is_empty()) {
         env.push((
             "TEMET_WORK_SOCKET".to_string(),
             socket.to_string_lossy().into_owned(),
@@ -4078,9 +4144,7 @@ impl Part for Runners {
                     .is_some_and(|a| a.state == AgentState::Ended)
                     || seen.get(&id) == Some(&AgentState::Ended);
                 if ended {
-                    if (matches!(u.status, Status::Gone | Status::Lost)
-                        || self.unknown.contains(&agent))
-                        && !self.stopped.contains(&agent)
+                    if !self.stopped.contains(&agent)
                         && !self.unstopped.contains_key(&agent)
                         && !self.stopping.contains(&agent)
                     {
@@ -4123,6 +4187,14 @@ impl Part for Runners {
                         stops.insert(agent, (i, u.terminal.clone()));
                     }
                     continue;
+                }
+                if !self.starting.contains_key(&agent)
+                    && !self.stopping.contains(&agent)
+                    && !self.refused.contains_key(&agent)
+                    && !self.unstopped.contains_key(&agent)
+                    && world.launch_pending(&id)
+                {
+                    events.push(Event::LaunchSettled { agent: id.clone() });
                 }
                 let past = matches!(u.status, Status::Working | Status::Error { .. })
                     || u.turns.is_some_and(|n| n > 0);
@@ -4198,7 +4270,20 @@ impl Part for Runners {
                     },
                 };
                 if before == Some(&state) {
-                    continue;
+                    if state != AgentState::Idle
+                        || u.turns.is_none_or(|n| n == 0)
+                        || !world.quota_recovering(&id)
+                        || seen.contains_key(&id)
+                    {
+                        continue;
+                    }
+                    events.push(Event::AgentChanged {
+                        agent: id.clone(),
+                        state: AgentState::Working {
+                            doing: String::new(),
+                        },
+                        lost: false,
+                    });
                 }
                 seen.insert(id.clone(), state.clone());
                 events.push(Event::AgentChanged {
@@ -4212,7 +4297,10 @@ impl Part for Runners {
         let mut judges: BTreeMap<String, usize> = BTreeMap::new();
         if listed_any {
             for a in world.agents.values() {
-                if a.state == AgentState::Ended || self.terminals.contains_key(&a.id.0) {
+                if (a.state == AgentState::Ended && !world.launch_pending(&a.id))
+                    || self.terminals.contains_key(&a.id.0)
+                    || world.quota_recovering(&a.id)
+                {
                     continue;
                 }
                 let scope = world.agent_scope(&a.group, a.issue.as_ref());
@@ -4239,6 +4327,17 @@ impl Part for Runners {
                     Some((r, _)) => *r == i,
                     None => judges.get(name) == Some(&i),
                 };
+                if judged_here
+                    && !alive.contains(name)
+                    && !self.starting.contains_key(name)
+                    && !self.started_here.contains(name)
+                    && world.launch_pending(&a.id)
+                {
+                    events.push(Event::LaunchSettled {
+                        agent: a.id.clone(),
+                    });
+                    self.unknown.remove(name);
+                }
                 if judged_here
                     && a.state != AgentState::Ended
                     && !alive.contains(name)
@@ -4466,7 +4565,13 @@ impl Part for Runners {
                     return Outcome::done();
                 }
                 Outcome::Done {
-                    events: vec![Event::AgentNotStarted { agent: id, why }],
+                    events: vec![
+                        Event::AgentNotStarted {
+                            agent: id.clone(),
+                            why,
+                        },
+                        Event::LaunchSettled { agent: id },
+                    ],
                     effects: Vec::new(),
                 }
             }
@@ -4506,6 +4611,7 @@ impl Part for Runners {
                     .and_then(|a| a.issue.clone());
                 if let (true, false, Some((from, session_id, hears)), Some(resumed)) =
                     (up, ended, resuming.clone(), resumed.clone())
+                    && matches!(&outcome, Outcome::Done { .. })
                 {
                     let mut events = vec![match resumed {
                         Ok(()) => {
@@ -4522,7 +4628,7 @@ impl Part for Runners {
                             why: format!("cannot resume its session {session_id}: {why}"),
                         },
                     }];
-                    if let Some(issue) = issue {
+                    if let Some(ref issue) = issue {
                         events.extend(hears.into_iter().map(|n| Event::MessageHeard {
                             issue: issue.clone(),
                             message: n,
@@ -4530,10 +4636,14 @@ impl Part for Runners {
                             resumed: true,
                         }));
                     }
-                    return Outcome::Done {
-                        events,
-                        effects: Vec::new(),
-                    };
+                    if let Outcome::Done {
+                        events: settled,
+                        effects,
+                    } = outcome
+                    {
+                        events.extend(settled);
+                        return Outcome::Done { events, effects };
+                    }
                 }
                 if let (Some((_, _, hears)), Some(issue)) = (resuming, issue)
                     && !hears.is_empty()
@@ -4743,6 +4853,7 @@ impl Part for Runners {
     }
 
     fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
+        self.due_ms = now_ms;
         match effect {
             Effect::ReadOpened {
                 issue,
@@ -4775,7 +4886,7 @@ impl Part for Runners {
                     .extend(["--opened".into(), "--since".into(), since.to_string()]);
                 let machine = (agent.machine.0 != LOCAL).then(|| agent.machine.0.clone());
                 if machine.is_none()
-                    && let Ok(env) = daemon_env(None, None, self.programs.0.as_deref())
+                    && let Ok(env) = daemon_env(None, None, None, self.programs.0.as_deref())
                 {
                     program
                         .env
@@ -5015,10 +5126,13 @@ mod tests {
 
     /// Runs `argv` as an author on ankh#1 and applies what the part reports.
     fn run(part: &mut Runners, w: &mut World, argv: &[&str]) -> AgentId {
-        match run_events(part, w, argv).as_slice() {
-            [Event::AgentStarted { agent, .. }] => agent.clone(),
-            other => panic!("{other:?}"),
-        }
+        run_events(part, w, argv)
+            .into_iter()
+            .find_map(|event| match event {
+                Event::AgentStarted { agent, .. } => Some(agent),
+                _ => None,
+            })
+            .expect("an agent started")
     }
 
     /// Runs `argv` as an author on ankh#1, applies what the part reports and
@@ -5115,6 +5229,8 @@ mod tests {
             Event::AgentStarted { .. },
             Event::AgentAccount { .. },
             Event::AgentVariant { variant: used, .. },
+            Event::LaunchPending { .. },
+            Event::LaunchSettled { .. },
         ] = events.as_slice()
         else {
             panic!("{events:?}");
@@ -5154,6 +5270,8 @@ mod tests {
                 issue_text,
                 ..
             },
+            Event::LaunchPending { .. },
+            Event::LaunchSettled { .. },
         ] = events.as_slice()
         else {
             panic!("{events:?}");
@@ -5228,7 +5346,7 @@ mod tests {
         assert!(
             matches!(events.as_slice(), [Event::AgentStarted {
             role: Role::Reviewer, model: Some(model), effort: Some(effort), ..
-        }] if model == "opus" && effort == "high"),
+        }, Event::LaunchPending { .. }, Event::LaunchSettled { .. }] if model == "opus" && effort == "high"),
             "{events:?}"
         );
         assert_eq!(
@@ -5842,6 +5960,13 @@ mod tests {
     /// in a folder of its own, and a reviewer started on each through `part`:
     /// reviewer-1 on ankh#1 in terminal t1, reviewer-2 on ankh#2 in t2.
     fn two_in_review(part: &mut Runners) -> World {
+        two_reviewers(part, |_, _, _| {})
+    }
+
+    fn two_reviewers(
+        part: &mut Runners,
+        configure: impl Fn(&mut World, &str, &mut Launch),
+    ) -> World {
         let mut w = world();
         w.apply(&Event::FolderAdded {
             folder: FolderId::new("f2"),
@@ -5885,7 +6010,7 @@ mod tests {
                 replies: Vec::new(),
                 tests: None,
             });
-            let launch = w
+            let mut launch = w
                 .launch(
                     &GroupId::new("watch"),
                     Role::Reviewer,
@@ -5893,6 +6018,7 @@ mod tests {
                     None,
                 )
                 .expect("launch");
+            configure(&mut w, key, &mut launch);
             let run = Effect::Run {
                 launch: Box::new(launch),
                 before: None,
@@ -6435,6 +6561,8 @@ mod tests {
             Event::AgentStarted {
                 agent, issue: None, ..
             },
+            Event::LaunchPending { .. },
+            Event::LaunchSettled { .. },
         ] = events.as_slice()
         else {
             panic!("{events:?}");
@@ -6648,6 +6776,87 @@ mod tests {
         second.list(vec![]);
         let polled = step(&mut part, &mut w, 62_000);
         assert!(ended(&polled, &agent), "{polled:?}");
+    }
+
+    #[test]
+    fn another_runners_list_cannot_end_a_sent_quota_probe_after_restart() {
+        use temet_work_core::model::AgentAccount;
+        use temet_work_core::{Claims, Host};
+
+        let mut first = Lists::named("first");
+        let mut second = Lists::named("second");
+        let mut part = Runners::default();
+        part.add(Box::new(first.clone()));
+        part.add(Box::new(second.clone()));
+        let mut w = two_reviewers(&mut part, |w, key, launch| {
+            w.daemon_host = Some("watch.invalid".into());
+            let (runner, machine) = match key {
+                "1" => ("first", "ankh.invalid"),
+                _ => ("second", "lancre.invalid"),
+            };
+            global_runner(w, runner);
+            launch.machine = MachineId::new(machine);
+            launch.account = Some(AgentAccount {
+                name: "night".into(),
+                folder: "/home/vimes/night".into(),
+            });
+        });
+        for key in ["1", "2"] {
+            w.apply(&Event::Told {
+                issue: IssueId::new("ankh", key),
+                upto: 0,
+            });
+        }
+        let a = TerminalId("ankh.invalid/t1".into());
+        let b = TerminalId("lancre.invalid/t1".into());
+        first.fake.end_in_error(&a, LIMIT);
+        second.fake.end_in_error(&b, LIMIT);
+        first.fake.keep_working(&a);
+        still(&mut part, &mut w, nov27(16, 40));
+        still(&mut part, &mut w, nov27(16, 55));
+        assert_eq!(first.fake.typed().lock().unwrap().len(), 1);
+        assert!(second.fake.typed().lock().unwrap().is_empty());
+        drop(part);
+
+        let mut w = World::from_loaded(w.objects(), w.catalog.clone());
+        w.claims = Some(Claims {
+            global: true,
+            issues: w.issues.keys().cloned().collect(),
+            ..Claims::default()
+        });
+        let mut part = Runners::default();
+        part.add(Box::new(second.clone()));
+        second.fake.reconnect();
+        second.list(vec!["reviewer-2"]);
+        let mut host = Host::new(w, vec![Box::new(part)]);
+        for at in [nov27(17, 0), nov27(20, 0)] {
+            host.advance(at).unwrap();
+            let status = temet_work_core::text::text(host.world(), host.problems());
+            assert!(status.contains("quota fake account night"), "{status}");
+            assert!(
+                status.contains("probe outcome unknown for reviewer-1 on ankh.invalid"),
+                "{status}"
+            );
+            assert!(!status.contains("sends continue"), "{status}");
+            assert!(second.fake.typed().lock().unwrap().is_empty());
+        }
+
+        first.fake.end_program(&a);
+        let mut part = Runners::default();
+        part.add(Box::new(first.clone()));
+        part.add(Box::new(second.clone()));
+        second.fake.reconnect();
+        let mut host = Host::new(host.world().clone(), vec![Box::new(part)]);
+        host.advance(nov27(20, 1)).unwrap();
+        assert!(second.fake.typed().lock().unwrap().is_empty());
+        host.advance(nov27(20, 31)).unwrap();
+        host.advance(nov27(20, 32)).unwrap();
+        assert_eq!(first.fake.typed().lock().unwrap().len(), 1);
+        assert_eq!(
+            *second.fake.typed().lock().unwrap(),
+            [fake::Keyed::Send(b, CONTINUE.into())]
+        );
+        assert!(host.world().quotas.is_empty());
     }
 
     /// A named fake runner whose feed hands the part the full list a test sets,
@@ -6882,7 +7091,7 @@ mod tests {
             let outcome = run_on(&mut part, "far", Some(trust_far()));
             assert!(
                 matches!(&outcome, Outcome::Done { events, .. }
-                    if matches!(events.as_slice(), [Event::AgentStarted { .. }])),
+                    if matches!(events.as_slice(), [Event::AgentStarted { .. }, Event::LaunchPending { .. }, Event::LaunchSettled { .. }])),
                 "start {round}: {outcome:?}"
             );
         }
@@ -6981,11 +7190,13 @@ mod tests {
         let events = start_in_place(&mut part, &mut w, resume_lost());
         let [
             Event::AgentStarted { agent, .. },
+            Event::LaunchPending { .. },
             Event::SessionResumed {
                 agent: resumed,
                 from,
                 session_id,
             },
+            Event::LaunchSettled { .. },
         ] = events.as_slice()
         else {
             panic!("{events:?}");
@@ -7124,6 +7335,7 @@ mod tests {
                         resumed: true,
                         ..
                     },
+                    Event::LaunchSettled { .. },
                 ]
             ),
             "{events:?}"
@@ -7167,7 +7379,9 @@ mod tests {
         let events = start_in_place(&mut part, &mut w, resume_lost());
         let [
             Event::AgentStarted { agent, .. },
+            Event::LaunchPending { .. },
             Event::SessionNotResumed { from, why, .. },
+            Event::LaunchSettled { .. },
         ] = events.as_slice()
         else {
             panic!("{events:?}");
@@ -7204,6 +7418,8 @@ mod tests {
             matches!(events.as_slice(), [
                 Event::AgentStarted { .. },
                 Event::SessionNotResumed { why, .. },
+                Event::LaunchPending { .. },
+                Event::LaunchSettled { .. },
             ] if why == "gemini resumes no session"),
             "{events:?}"
         );
@@ -7228,7 +7444,9 @@ mod tests {
             let events = start_in_place(&mut part, &mut w, resume_lost());
             let [
                 Event::AgentStarted { agent, .. },
+                Event::LaunchPending { .. },
                 Event::SessionResumed { .. },
+                Event::LaunchSettled { .. },
             ] = events.as_slice()
             else {
                 panic!("{events:?}");
@@ -7758,7 +7976,9 @@ mod tests {
         assert!(
             matches!(events.as_slice(), [
                 Event::AgentStarted { agent, .. },
+                Event::LaunchPending { .. },
                 Event::AgentNotStarted { agent: not, why: said },
+                Event::LaunchSettled { .. },
             ] if agent == not && said == why),
             "recorded as it was decided, then as not started: {events:?}"
         );
@@ -7893,7 +8113,7 @@ mod tests {
         let outcome = reader_on(&mut part, "far");
         assert!(
             matches!(&outcome, Outcome::Done { events, .. }
-                if matches!(events.as_slice(), [Event::AgentStarted { .. }])),
+                if matches!(events.as_slice(), [Event::AgentStarted { .. }, Event::LaunchPending { .. }, Event::LaunchSettled { .. }])),
             "{outcome:?}"
         );
         let scripts = scripts_of(&calls);
@@ -7971,7 +8191,9 @@ mod tests {
         assert!(
             matches!(&outcome, Outcome::Done { events, .. } if matches!(events.as_slice(), [
                 Event::AgentStarted { .. },
+                Event::LaunchPending { .. },
                 Event::AgentNotStarted { why: said, .. },
+                Event::LaunchSettled { .. },
             ] if said == why)),
             "{outcome:?}"
         );
@@ -7982,7 +8204,7 @@ mod tests {
         let outcome = run_on(&mut part, "far", None);
         assert!(
             matches!(&outcome, Outcome::Done { events, .. }
-                if matches!(events.as_slice(), [Event::AgentStarted { .. }])),
+                if matches!(events.as_slice(), [Event::AgentStarted { .. }, Event::LaunchPending { .. }, Event::LaunchSettled { .. }])),
             "{outcome:?}"
         );
         assert_eq!(
@@ -8027,7 +8249,7 @@ mod tests {
         let outcome = reader_beside(&mut part, "far", true);
         assert!(
             matches!(&outcome, Outcome::Done { events, .. }
-                if matches!(events.as_slice(), [Event::AgentStarted { .. }])),
+                if matches!(events.as_slice(), [Event::AgentStarted { .. }, Event::LaunchPending { .. }, Event::LaunchSettled { .. }])),
             "{outcome:?}"
         );
         let scripts = scripts_of(&calls);
@@ -8063,7 +8285,7 @@ mod tests {
         let outcome = reader_beside(&mut part, "far", true);
         assert!(
             matches!(&outcome, Outcome::Done { events, .. }
-                if matches!(events.as_slice(), [Event::AgentStarted { .. }])),
+                if matches!(events.as_slice(), [Event::AgentStarted { .. }, Event::LaunchPending { .. }, Event::LaunchSettled { .. }])),
             "{outcome:?}"
         );
         assert_eq!(
@@ -8090,7 +8312,7 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_elsewhere_reaches_the_daemon_over_ssh_and_a_local_one_keeps_its_environment() {
+    fn an_agent_elsewhere_uses_ssh_and_a_local_one_overrides_the_runners_daemon_address() {
         let (starts, problem) = start_on("mac", Some("omit"));
         assert_eq!(problem, None);
         let env = env_of(&starts[0]);
@@ -8106,7 +8328,7 @@ mod tests {
         assert_eq!(problem, None);
         let env = env_of(&starts[0]);
         assert_eq!(starts[0].machine, None);
-        assert!(!env.contains_key("TEMET_WORK_DAEMON"), "{env:?}");
+        assert_eq!(env.get("TEMET_WORK_DAEMON"), Some(&""), "{env:?}");
         assert!(env["PATH"].contains(':'), "{env:?}");
         assert!(env.contains_key("TEMET_WORK_AGENT"));
 
@@ -8156,6 +8378,7 @@ mod tests {
             daemon_env(
                 Some("omit"),
                 Some("/run/user/1000/temet-work/daemon.sock"),
+                None,
                 None
             ),
             Ok(vec![(
@@ -8163,7 +8386,26 @@ mod tests {
                 "ssh://omit/run/user/1000/temet-work/daemon.sock".to_string()
             )])
         );
-        let env = daemon_env(None, None, Some(Path::new("/opt/watch/bin"))).expect("env");
+        let socket = Path::new("/run/user/1000/temet-work/daemon.sock");
+        let env =
+            daemon_env(None, None, Some(socket), Some(Path::new("/opt/watch/bin"))).expect("env");
+        assert!(env.contains(&(DAEMON_VAR.to_string(), String::new())));
+        let inherited = BTreeMap::from([
+            (
+                DAEMON_VAR.to_string(),
+                "ssh://ankh/run/watch/daemon.sock".to_string(),
+            ),
+            (
+                "TEMET_WORK_SOCKET".to_string(),
+                "/run/stale.sock".to_string(),
+            ),
+        ]);
+        for programs in [None, Some(Path::new("/opt/watch/bin"))] {
+            let mut child = inherited.clone();
+            child.extend(daemon_env(None, None, Some(socket), programs).expect("local"));
+            assert_eq!(child[DAEMON_VAR], "", "programs={programs:?}");
+            assert_eq!(child["TEMET_WORK_SOCKET"], socket.to_str().expect("path"));
+        }
         assert!(
             env.contains(&(
                 "TEMET_WORK_BIN".to_string(),
@@ -8176,20 +8418,32 @@ mod tests {
                 .any(|(k, v)| k == "PATH" && v.starts_with("/opt/watch/bin:")),
             "{env:?}"
         );
-        let remote =
-            daemon_env(Some("omit"), None, Some(Path::new("/opt/watch/bin"))).expect("env");
+        let remote = daemon_env(
+            Some("omit"),
+            None,
+            Some(socket),
+            Some(Path::new("/opt/watch/bin")),
+        )
+        .expect("env");
+        assert_eq!(
+            remote,
+            vec![(DAEMON_VAR.to_string(), "ssh://omit".to_string())]
+        );
         assert!(
             remote.iter().all(|(k, _)| k != "TEMET_WORK_BIN"),
             "{remote:?}"
         );
-        let why = daemon_env(Some("omit"), Some("daemon.sock"), None).expect_err("refused");
+        let why =
+            daemon_env(Some("omit"), Some("daemon.sock"), Some(socket), None).expect_err("refused");
         assert!(
             why.contains("TEMET_WORK_SOCKET") && why.contains("absolute"),
             "{why}"
         );
-        assert!(
-            daemon_env(None, Some("daemon.sock"), None).is_ok(),
-            "a local agent is unaffected"
+        assert_eq!(
+            daemon_env(None, Some("daemon.sock"), Some(socket), None).expect("local"),
+            env.into_iter()
+                .filter(|(k, _)| k != "PATH" && k != "TEMET_WORK_BIN")
+                .collect::<Vec<_>>()
         );
     }
 
@@ -8254,9 +8508,9 @@ mod tests {
         assert_eq!(distinct.len(), 3, "three different secrets");
         let digests: Vec<Option<Digest>> = events
             .iter()
-            .map(|e| match e {
-                Event::AgentStarted { secret_digest, .. } => secret_digest.clone(),
-                other => panic!("{other:?}"),
+            .filter_map(|e| match e {
+                Event::AgentStarted { secret_digest, .. } => Some(secret_digest.clone()),
+                _ => None,
             })
             .collect();
         assert_eq!(
@@ -8361,6 +8615,9 @@ mod tests {
     /// Polls at `now_ms`, with nothing of ankh#1 moved, and applies what the part reports, which
     /// it returns.
     fn still(part: &mut Runners, w: &mut World, now_ms: u64) -> Vec<Event> {
+        for e in w.quota_events(now_ms) {
+            w.apply_at(now_ms, &e);
+        }
         let events = due_here(part, w, now_ms).events;
         for e in &events {
             w.apply_at(now_ms, e);
@@ -8407,6 +8664,11 @@ mod tests {
             [
                 "author-1 in . stopped on an error: You've hit your 5-hour limit · resets 5:40pm; \
                  the daemon sends continue 15 min after it"
+                    .to_string(),
+                format!(
+                    "{LIMIT}; retry after {} ms; recovery agent: none",
+                    nov27(17, 5)
+                )
             ]
         );
         let text = temet_work_core::text::text(host.world(), host.problems());
@@ -8418,14 +8680,16 @@ mod tests {
         );
         assert!(text.contains(&said[0]), "{text}");
 
+        host.advance(nov27(17, 5)).expect("recovery");
+        host.advance(nov27(17, 5) + 2_000).expect("working");
         fake.lock().expect("lock").unblock(&t1);
-        host.advance(nov27(16, 51)).expect("advance");
+        host.advance(nov27(17, 6)).expect("advance");
         assert!(host.problems().is_empty(), "{:?}", host.problems());
 
         fake.lock()
             .expect("lock")
             .end_in_error(&t1, "API Error: 529 overloaded");
-        host.advance(nov27(16, 52)).expect("advance");
+        host.advance(nov27(17, 7)).expect("advance");
         assert_eq!(
             host.problems().values().cloned().collect::<Vec<_>>(),
             [
@@ -8434,7 +8698,7 @@ mod tests {
             ]
         );
         fake.lock().expect("lock").stop(&t1).expect("stop");
-        host.advance(nov27(16, 53)).expect("advance");
+        host.advance(nov27(17, 8)).expect("advance");
         assert_eq!(
             host.problems().keys().collect::<Vec<_>>(),
             [NEXT_AUTHOR],
@@ -8476,7 +8740,11 @@ mod tests {
                 doing: String::new()
             }
         );
-        assert!(host.problems().is_empty(), "{:?}", host.problems());
+        assert!(
+            host.problems().keys().all(|key| key.starts_with("quota ")),
+            "{:?}",
+            host.problems()
+        );
         for minute in [6, 7, 9, 14] {
             host.advance(nov27(17, minute)).expect("advance");
         }
@@ -8584,6 +8852,11 @@ mod tests {
             [
                 "author-1 in . stopped on an error: You've hit your weekly limit · resets Dec 14, \
                  9am; the daemon sends continue 15 min after it"
+                    .to_string(),
+                format!(
+                    "You\'ve hit your weekly limit · resets Dec 14, 9am; retry after {} ms; recovery agent: none",
+                    nov27(11, 15)
+                )
             ]
         );
         host.advance(nov27(11, 10)).expect("advance");
@@ -8802,7 +9075,14 @@ mod tests {
             let (mut part, handle) = shared();
             let events = run_as(&mut part, &mut w, Role::Arbiter, &["claude"]);
             assert!(
-                matches!(events.as_slice(), [Event::AgentStarted { .. }]),
+                matches!(
+                    events.as_slice(),
+                    [
+                        Event::AgentStarted { .. },
+                        Event::LaunchPending { .. },
+                        Event::LaunchSettled { .. }
+                    ]
+                ),
                 "{events:?}"
             );
             for at in [0, 10, 20] {
@@ -9713,12 +9993,14 @@ mod tests {
         assert!(!w.issues[&issue].told);
 
         let polled = step(&mut part, &mut w, nov27(17, 5));
-        let continued = polled
-            .iter()
-            .position(|e| matches!(e, Event::Continued { .. }));
-        let told = polled.iter().position(|e| matches!(e, Event::Told { .. }));
+        assert!(polled.iter().any(|e| matches!(e, Event::Continued { .. })));
+        assert!(!polled.iter().any(|e| matches!(e, Event::Told { .. })));
+        step(&mut part, &mut w, nov27(17, 5) + 2_000);
+        fake.lock().expect("lock").unblock(&TerminalId("t1".into()));
+        let mut polled = step(&mut part, &mut w, nov27(17, 5) + 4_000);
+        polled.extend(step(&mut part, &mut w, nov27(17, 5) + 6_000));
         assert!(
-            continued.is_some() && told.is_some() && continued < told,
+            polled.iter().any(|e| matches!(e, Event::Told { .. })),
             "{polled:?}"
         );
         let screen = screen_of(&fake);
@@ -9734,6 +10016,7 @@ mod tests {
     #[test]
     fn after_a_restart_an_agent_waiting_on_its_limit_is_still_continued() {
         let mut w = world();
+        at_stage(&mut w, temet_work_core::model::Stage::Working);
         let base = w.clone();
         let (mut part, handle) = shared();
         let started = run_events(&mut part, &mut w, &["claude"]);
@@ -9766,7 +10049,7 @@ mod tests {
             "nothing typed before 17:05"
         );
         assert_eq!(
-            due_here(&mut part, &again, nov27(17, 5)).events,
+            still(&mut part, &mut again, nov27(17, 5)),
             vec![Event::Continued {
                 agent: author,
                 due_ms: nov27(17, 5)
@@ -10064,15 +10347,22 @@ mod tests {
             .expect("lock")
             .end_in_error(&t1, OVERLOADED);
         step(&mut part, &mut w, at(16, 28));
-        for (hh, mm, n) in [(16, 37, 1), (16, 38, 2), (16, 48, 3), (16, 57, 3)] {
+        for (hh, mm) in [(16, 37), (16, 38), (16, 48), (16, 57)] {
             let polled = step(&mut part, &mut w, at(hh, mm));
             assert!(!ended(&polled, &author), "stopped at {hh}:{mm:02}");
-            assert_eq!(reminders(&handle), n, "at {hh}:{mm:02}");
-            step(&mut part, &mut w, at(hh, mm) + 2_000);
-            step(&mut part, &mut w, at(hh, mm) + 4_000);
+            assert_eq!(
+                reminders(&handle),
+                1,
+                "quota remains paused at {hh}:{mm:02}"
+            );
         }
-        let stopped = step(&mut part, &mut w, at(16, 58));
-        assert!(ended(&stopped, &author), "{stopped:?}");
+        assert_eq!(continues(&handle.fake), 1);
+        step(&mut part, &mut w, at(16, 58));
+        assert_eq!(
+            continues(&handle.fake),
+            2,
+            "one further recovery attempt after 30 minutes"
+        );
     }
 
     #[test]
@@ -11129,7 +11419,9 @@ mod tests {
         assert!(
             matches!(events.as_slice(), [
                 Event::AgentStarted { agent: a, .. },
+                Event::LaunchPending { .. },
                 Event::AgentNotStarted { agent: b, why },
+                Event::LaunchSettled { .. },
             ] if a == b && why == "cannot reach herdr-core at /run/hc.sock"),
             "{events:?}"
         );
@@ -11176,14 +11468,14 @@ mod tests {
             panic!("started");
         };
         assert!(
-            matches!(events.as_slice(), [Event::AgentStarted { agent, .. }] if agent.0 == "author-2"),
+            matches!(events.as_slice(), [Event::AgentStarted { agent, .. }, Event::LaunchPending { .. }, Event::LaunchSettled { .. }] if agent.0 == "author-2"),
             "{events:?}"
         );
         assert_eq!(starts(), 2);
     }
 
     #[test]
-    fn starts_that_fail_count_toward_no_limit_so_the_issue_still_gets_its_agent() {
+    fn failed_starts_obey_the_launch_budget_without_spending_the_work_retry_budget() {
         let fake = FakeRunner::default();
         let calls = fake.calls();
         for _ in 0..4 {
@@ -11207,17 +11499,24 @@ mod tests {
                 .filter(|c| matches!(c, fake::Call::Start(_)))
                 .count()
         };
-        for n in 0..5_u64 {
-            let at = ((1 << n) - 1) * START_AGAIN_MS;
+        for (n, minute) in [0, 1, 3, 15, 23].into_iter().enumerate() {
+            let at = minute * START_AGAIN_MS;
             h.flush(at).expect("flush");
-            assert_eq!(starts(), (n + 1) as usize, "one start at {at}");
-            let resting = h.flush(at + 30_000).expect("flush");
-            assert_eq!(starts(), (n + 1) as usize, "none while the runner rests");
-            if n < 4 {
-                let next_start = at + (1 << n) * START_AGAIN_MS;
-                assert!(resting.next_ms.is_some_and(|next| next <= next_start));
-                h.flush(next_start - 1).expect("before retry");
-                assert_eq!(starts(), (n + 1) as usize, "no early start at {next_start}");
+            assert_eq!(starts(), n + 1, "one start at {at}");
+            h.flush(at + 30_000).expect("resting");
+            assert_eq!(starts(), n + 1, "none while the runner rests");
+            if n == 2 {
+                for at in [7 * START_AGAIN_MS, 15 * START_AGAIN_MS - 1] {
+                    let waiting = h.flush(at).expect("rate limited");
+                    assert_eq!(starts(), 3);
+                    assert!(
+                        waiting
+                            .next_ms
+                            .is_some_and(|next| next <= 15 * START_AGAIN_MS)
+                    );
+                }
+                let loaded = World::from_loaded(h.world().objects(), BTreeMap::new());
+                assert_eq!(loaded.launches, h.world().launches);
             }
         }
         assert!(
@@ -11268,14 +11567,41 @@ mod tests {
         let Outcome::Done { events, .. } = part.carry_out(&stop, &w, 0) else {
             panic!("ended at once");
         };
-        assert!(ended(&events, &agent), "start: {events:?}");
-        apply(&mut w, &events);
-        assert_eq!(
-            settle_all(&mut part, &w, 0, work),
-            [],
-            "start: nothing more to say"
+        assert!(events.is_empty(), "start: {events:?}");
+        assert!(w.launch_pending(&agent));
+        assert_ne!(w.agents[&agent].state, AgentState::Ended);
+        assert!(matches!(part.carry_out(&start, &w, 1), Outcome::Failed(_)));
+        handle
+            .fake
+            .lock()
+            .unwrap()
+            .fail_next_stop(RunnerError::Unreached("the clacks is down".into()));
+        let Outcome::Later {
+            work: stop_work, ..
+        } = part.settled(work.wait(), &w, 2)
+        else {
+            panic!("cancelled launch must stop");
+        };
+        assert!(matches!(
+            part.settled(stop_work.wait(), &w, 2),
+            Outcome::Failed(_)
+        ));
+        assert!(w.launch_pending(&agent));
+        assert_eq!(stops(&handle), 1);
+        step(&mut part, &mut w, 3);
+        assert!(
+            w.launch_pending(&agent),
+            "a live report does not release a failed cancellation"
         );
-        assert_eq!(stops(&handle), 1, "start: its terminal is stopped");
+        let reloaded = World::from_loaded(w.objects(), BTreeMap::new());
+        assert!(matches!(
+            part.carry_out(&author_run(&reloaded), &reloaded, 3),
+            Outcome::Failed(_)
+        ));
+        let stopped = step(&mut part, &mut w, 2 + STOP_AGAIN_MS);
+        assert!(ended(&stopped, &agent), "{stopped:?}");
+        assert!(!w.launch_pending(&agent));
+        assert_eq!(stops(&handle), 2, "one retry stops the terminal");
         assert!(part.terminals.is_empty(), "start");
 
         let (mut part, _handle) = shared();
@@ -11430,12 +11756,19 @@ mod tests {
         assert!(
             matches!(events.as_slice(), [
                 Event::AgentStarted { .. },
+                Event::LaunchPending { .. },
                 Event::AgentNotStarted { agent, why },
             ] if *agent == author && why.contains("no answer")),
             "{events:?}"
         );
         let polled = step(&mut part, &mut w, 0);
-        assert_eq!(polled, [], "nothing to report: author-1 has ended");
+        assert_eq!(
+            polled,
+            [Event::LaunchSettled {
+                agent: author.clone()
+            }]
+        );
+        assert!(!w.launch_pending(&author));
         let stopped: Vec<fake::Call> = calls
             .lock()
             .expect("calls")
@@ -11449,26 +11782,71 @@ mod tests {
     }
 
     #[test]
-    fn a_start_that_went_unanswered_stands_when_its_terminal_has_reported_already() {
-        let runner = Unanswered::default();
-        let mut part = Runners::default();
-        part.add(Box::new(runner));
-        let mut w = world();
-        at_stage(&mut w, temet_work_core::model::Stage::Working);
-        let run = author_run(&w);
-        let Outcome::Later { events, work } = part.carry_out(&run, &w, 0) else {
-            panic!("the start is work");
-        };
-        apply(&mut w, &events);
-        let note = work.wait();
-        step(&mut part, &mut w, 0);
-        assert_eq!(part.settled(note, &w, 0), Outcome::done());
-        assert_eq!(
-            part.terminals.get("author-1").map(|(_, t)| t.0.as_str()),
-            Some("t1")
-        );
-        assert!(part.unknown.is_empty());
-        assert_eq!(w.agents[&AgentId::new("author-1")].state, AgentState::Idle);
+    fn a_start_that_went_unanswered_uses_its_reported_terminal_and_honours_cancellation() {
+        for cancel in [false, true] {
+            let runner = Unanswered::default();
+            let calls = runner.0.calls();
+            let mut part = Runners::default();
+            part.add(Box::new(runner));
+            let mut w = world();
+            at_stage(&mut w, temet_work_core::model::Stage::Working);
+            let run = author_run(&w);
+            let agent = AgentId::new("author-1");
+            let Outcome::Later { events, work } = part.carry_out(&run, &w, 0) else {
+                panic!("the start is work");
+            };
+            apply(&mut w, &events);
+            let note = work.wait();
+            step(&mut part, &mut w, 0);
+            if cancel {
+                assert_eq!(
+                    part.carry_out(
+                        &Effect::StopAgent {
+                            agent: agent.clone()
+                        },
+                        &w,
+                        0
+                    ),
+                    Outcome::done()
+                );
+                assert!(w.launch_pending(&agent));
+            }
+            let events = match part.settled(note, &w, 0) {
+                Outcome::Done { events, .. } if !cancel => events,
+                Outcome::Later { work, .. } if cancel => settle_all(&mut part, &w, 0, work),
+                other => panic!("cancel {cancel}: {other:?}"),
+            };
+            assert!(events.contains(&Event::LaunchSettled {
+                agent: agent.clone()
+            }));
+            apply(&mut w, &events);
+            assert!(!w.launch_pending(&agent));
+            assert_eq!(part.terminals.contains_key("author-1"), !cancel);
+            assert!(part.unknown.is_empty());
+            assert_eq!(
+                w.agents[&agent].state,
+                if cancel {
+                    AgentState::Ended
+                } else {
+                    AgentState::Idle
+                }
+            );
+            let calls = calls.lock().unwrap();
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|c| matches!(c, fake::Call::Start(_)))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|c| matches!(c, fake::Call::Stop(_)))
+                    .count(),
+                usize::from(cancel)
+            );
+        }
     }
 
     /// A fake runner whose next stop and next start panic, as code that fails
@@ -11546,6 +11924,7 @@ mod tests {
         assert!(
             matches!(events.as_slice(), [
                 Event::AgentStarted { .. },
+                Event::LaunchPending { .. },
                 Event::AgentNotStarted { why, .. },
             ] if why.contains("the octarine fuse blew mid-start")),
             "{events:?}"

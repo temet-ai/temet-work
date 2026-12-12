@@ -20,6 +20,9 @@ use tracker::{FakeTracker, TrackedIssue};
 
 mod short_dir;
 
+#[path = "daemon/routing.rs"]
+mod routing;
+
 #[path = "common/mod.rs"]
 mod common;
 
@@ -5582,6 +5585,7 @@ mod setup {
 fn the_daemon_starts_agents_from_what_it_synced_and_keeps_their_setup() {
     checks![
         a_synced_issue_gets_a_refiner_in_a_labelled_terminal,
+        routing::an_agent_reaches_its_daemon_from_another_folder,
         #[cfg(feature = "store-jsonl")]
         a_start_over_an_older_log_names_a_persons_project_model_as_replaced_and_runs_the_agents,
         #[cfg(feature = "harness-codex")]
@@ -5604,9 +5608,10 @@ fn the_daemon_starts_agents_from_what_it_synced_and_keeps_their_setup() {
 #[test]
 fn agents_start_on_their_runner_and_account_and_wait_out_a_usage_limit() {
     checks![
-        limits::a_limit_holds_back_no_other_start_and_status_shows_no_accounts,
+        limits::a_limit_pauses_other_starts_until_the_single_recovery_turn_succeeds,
         limits::a_limited_agent_is_continued_after_15_30_and_60_minutes_then_every_2_hours,
         limits::a_daemon_started_again_keeps_the_wait,
+        limits::a_new_recovery_session_that_finishes_before_the_first_poll_reopens_the_account,
         #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
         accounts::a_claude_agent_starts_under_the_first_listed_account,
         #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]

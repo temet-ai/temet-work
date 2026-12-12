@@ -435,7 +435,11 @@ pub(crate) fn of_a_stopped_agent(key: &str) -> bool {
 /// The problem an agent stopped at a prompt or on an error is listed as, with
 /// its key; none for an agent in any other state. `place` says where it runs, as
 /// ` in PATH`, or is empty.
-pub(crate) fn stopped(agent: &Agent, place: impl FnOnce() -> String) -> Option<(String, String)> {
+pub(crate) fn stopped(
+    world: &World,
+    agent: &Agent,
+    place: impl FnOnce() -> String,
+) -> Option<(String, String)> {
     match &agent.state {
         AgentState::Blocked { reason } => Some((
             format!("{BLOCKED}{}", agent.id),
@@ -451,7 +455,12 @@ pub(crate) fn stopped(agent: &Agent, place: impl FnOnce() -> String) -> Option<(
             } else {
                 format!(": {line}")
             };
-            let next = if agent.state.on_limit() {
+            let next = if crate::quota::Key::of(agent)
+                .and_then(|key| world.quotas.get(&key))
+                .is_some_and(|q| q.sent)
+            {
+                "waiting for the account recovery turn".to_string()
+            } else if agent.state.on_limit() {
                 format!(
                     "the daemon sends continue {} min after it",
                     crate::limit::wait_ms(agent.limits_in_row) / 60_000
@@ -1103,7 +1112,8 @@ impl Host {
         if !due.is_empty() {
             self.run(now_ms, due.into_iter().rev().map(Step::Event).collect())?;
         }
-        let probes = self.world.outage_events(now_ms);
+        let mut probes = self.world.outage_events(now_ms);
+        probes.extend(self.world.quota_events(now_ms));
         self.run(now_ms, probes.into_iter().rev().map(Step::Event).collect())
     }
 
@@ -1170,6 +1180,10 @@ impl Host {
         self.problems.extend(self.world.disk_problems(now_ms));
         self.problems.retain(|k, _| !crate::outage::of_outage(k));
         self.problems.extend(self.world.outage_problems());
+        self.problems
+            .retain(|key, _| !key.starts_with("quota ") && !key.starts_with("launch "));
+        self.problems.extend(self.world.quota_problems());
+        self.problems.extend(self.world.launch_problems());
         self.problems.retain(|k, _| !k.starts_with("analyst of "));
         self.problems.extend(self.world.analyst_problems());
         self.problems
@@ -1232,6 +1246,20 @@ impl Host {
                     );
                 }
                 Step::Effect(effect) => {
+                    if let Effect::Run {
+                        launch, runtime, ..
+                    } = &effect
+                    {
+                        let why = self.world.launch_refused(launch).or_else(|| {
+                            self.world
+                                .launch_wait(launch, runtime, now_ms)
+                                .map(|w| w.reason)
+                        });
+                        if let Some(why) = why {
+                            self.problems.insert(effect.describe(), why);
+                            continue;
+                        }
+                    }
                     let (part, mut outcome) = self.offer(&effect, now_ms);
                     let reads = self.stamp_start(&effect, &mut outcome, now_ms);
                     stack.extend(reads.into_iter().rev().map(Step::Effect));
@@ -1469,6 +1497,8 @@ impl Host {
     pub fn advance(&mut self, now_ms: u64) -> Result<usize, String> {
         self.set_clock(now_ms);
         self.put_addresses();
+        let probes = self.world.quota_events(now_ms);
+        self.run(now_ms, probes.into_iter().rev().map(Step::Event).collect())?;
         let before = self.from_due;
         let mut seen = Vec::new();
         let mut jobs = Vec::new();
@@ -1526,6 +1556,8 @@ impl Host {
             .chain(self.world.investigation_due_ms(now_ms))
             .chain(self.world.analysis_due_ms(now_ms))
             .chain(self.world.outage_due_ms(now_ms))
+            .chain(self.world.quota_due_ms(now_ms))
+            .chain(self.world.launch_due_ms(now_ms))
             .chain(self.world.step_due_ms(now_ms))
             .chain(self.world.lease_due_ms(now_ms))
             .chain(self.world.milestone_due_ms(now_ms))
@@ -1667,7 +1699,7 @@ impl Host {
                     .folder_of(agent)
                     .map_or_else(String::new, |f| format!(" in {}", f.display()))
             };
-            if let Some((key, line)) = stopped(agent, place) {
+            if let Some((key, line)) = stopped(&self.world, agent, place) {
                 self.problems.insert(key, line);
             }
         }

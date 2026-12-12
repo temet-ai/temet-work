@@ -1,8 +1,8 @@
 //! An agent whose turn ends on a usage limit, through the daemon on the fake runner:
-//! no other start waits on it, it is sent `continue` 15, 30 and 60 minutes after each
-//! limit error in a row and then every 2 hours, and a restarted daemon keeps that wait.
+//! the account pauses, one recovery is sent after an increasing wait, and a
+//! restarted daemon retains the pause and admitted recovery session.
 
-use runner::TerminalId;
+use runner::{Runner, TerminalId};
 use temet_work_core::Event;
 use temet_work_core::ids::AgentId;
 
@@ -109,8 +109,8 @@ fn continue_at(host: &mut Host, due: u64) -> u64 {
     due + MINUTE
 }
 
-pub(super) fn a_limit_holds_back_no_other_start_and_status_shows_no_accounts() {
-    let (mut host, tracker, _fake) = limited_at_16_40();
+pub(super) fn a_limit_pauses_other_starts_until_the_single_recovery_turn_succeeds() {
+    let (mut host, tracker, fake) = limited_at_16_40();
     tracker
         .fake
         .lock()
@@ -120,12 +120,23 @@ pub(super) fn a_limit_holds_back_no_other_start_and_status_shows_no_accounts() {
     host.advance(nov27(16, 45, 0)).expect("advance");
     assert_eq!(
         fake_starts(host.logged()),
-        ["refiner-1", "investigator-1", "refiner-2"],
-        "ankh#2's refiner starts at once on the same runtime and machine"
+        ["refiner-1", "investigator-1"],
+        "the same account starts nothing while limited"
     );
     let text = temet_work_core::text::text(host.world(), host.problems());
     assert!(!text.contains("Accounts"), "{text}");
-    assert!(!text.contains("held until"), "{text}");
+    assert!(text.contains("quota fake account default"), "{text}");
+    host.advance(nov27(16, 55, 0)).expect("one recovery turn");
+    assert_eq!(
+        continued(&host, &AgentId::new("refiner-1")),
+        [nov27(16, 55, 0)]
+    );
+    assert_eq!(fake_starts(host.logged()), ["refiner-1", "investigator-1"]);
+    fake.clone().unblock(&TerminalId("t1".into()));
+    host.advance(nov27(16, 55, 1)).expect("successful turn");
+    host.advance(nov27(16, 55, 2)).expect("next issue");
+    assert!(host.world().quotas.is_empty());
+    assert!(fake_starts(host.logged()).contains(&"refiner-2".to_string()));
 }
 
 pub(super) fn a_limited_agent_is_continued_after_15_30_and_60_minutes_then_every_2_hours() {
@@ -163,4 +174,35 @@ pub(super) fn a_daemon_started_again_keeps_the_wait() {
     assert!(continued(&again, &refiner).is_empty());
     again.advance(due).expect("advance");
     assert_eq!(continued(&again, &refiner), [due]);
+}
+
+pub(super) fn a_new_recovery_session_that_finishes_before_the_first_poll_reopens_the_account() {
+    for completed in [false, true] {
+        let (mut host, tracker, fake) = limited_at_16_40();
+        tracker
+            .fake
+            .lock()
+            .unwrap()
+            .issues
+            .push(tracked("city/ankh", "2", 2));
+        fake.clone().stop(&TerminalId("t1".into())).unwrap();
+        host.advance(nov27(16, 45, 0)).unwrap();
+        assert_eq!(fake_starts(host.logged()).len(), 2);
+        if !completed {
+            fake.clone().miss_launch_turns();
+        }
+        host.advance(nov27(16, 55, 0)).unwrap();
+        assert_eq!(fake_starts(host.logged()).len(), 3, "one recovery start");
+        assert_eq!(host.world().quotas.len(), 1);
+        host.advance(nov27(16, 55, 1)).unwrap();
+        assert_eq!(
+            host.world().quotas.is_empty(),
+            completed,
+            "completed: {completed}"
+        );
+        assert_eq!(
+            fake_starts(host.logged()).len(),
+            if completed { 4 } else { 3 }
+        );
+    }
 }

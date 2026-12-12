@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use temet_work_core::ids::{AgentId, IssueId};
-use temet_work_core::model::{AgentState, Stage, StepResult};
+use temet_work_core::model::{Agent, AgentState, Stage, StepResult};
+use temet_work_core::quota::{Key, Quota};
 use temet_work_core::settings::Choice;
 use temet_work_core::{Batch, Event, Object, ObjectKey, World};
 
@@ -64,6 +65,43 @@ impl Verified {
     }
 }
 
+/// Starts launch accounting with no attempts and one wait per limited account,
+/// using that account's most recently limited session.
+fn start_launch_safety(world: &mut World) {
+    let mut latest: BTreeMap<Key, &Agent> = BTreeMap::new();
+    for agent in world.agents.values().filter(|a| a.state.on_limit()) {
+        let Some(key) = Key::of(agent) else { continue };
+        if latest
+            .get(&key)
+            .is_none_or(|a| agent.limited_ms.unwrap_or(0) > a.limited_ms.unwrap_or(0))
+        {
+            latest.insert(key, agent);
+        }
+    }
+    world.launches.clear();
+    world.quotas.clear();
+    for (key, agent) in latest {
+        let AgentState::Errored { line, .. } = &agent.state else {
+            continue;
+        };
+        let failures = agent.limits_in_row.max(1);
+        world.quotas.insert(
+            key,
+            Quota {
+                failures,
+                retry_ms: agent
+                    .limited_ms
+                    .unwrap_or(0)
+                    .saturating_add(temet_work_core::limit::wait_ms(failures)),
+                line: line.clone(),
+                probe: None,
+                agent: None,
+                sent: false,
+            },
+        );
+    }
+}
+
 /// Replays every event `store` keeps onto a world that holds `catalog`, and
 /// compares the objects they replay to with every object the store holds.
 pub async fn verify(
@@ -74,6 +112,20 @@ pub async fn verify(
         catalog: catalog.clone(),
         ..World::default()
     };
+    let held = whole(store).await?;
+    let mut legacy = held
+        .after
+        .facts
+        .iter()
+        .find(|fact| fact.kind == "store" && fact.key == "launch_safety")
+        .map(|fact| {
+            fact.body
+                .as_deref()
+                .unwrap_or_default()
+                .parse::<u64>()
+                .map_err(|_| StoreError("unknown transaction boundary for launch safety".into()))
+        })
+        .transpose()?;
     let mut after = Cursor::default();
     let mut events = 0;
     let mut changed: BTreeSet<AgentId> = BTreeSet::new();
@@ -83,6 +135,21 @@ pub async fn verify(
             break;
         }
         for f in &page.events {
+            if legacy.is_some_and(|last| f.cursor.xid > last) {
+                start_launch_safety(&mut world);
+                legacy = None;
+            } else if legacy.is_some()
+                && matches!(
+                    f.event,
+                    Event::LaunchPending { .. }
+                        | Event::LaunchSettled { .. }
+                        | Event::QuotaProbe { .. }
+                )
+            {
+                return Err(StoreError(
+                    "launch safety event precedes its migration boundary".into(),
+                ));
+            }
             if let Event::AgentChanged { agent, .. } = &f.event {
                 changed.insert(agent.clone());
             }
@@ -94,7 +161,9 @@ pub async fn verify(
             break;
         }
     }
-    let held = whole(store).await?;
+    if legacy.is_some() {
+        start_launch_safety(&mut world);
+    }
     let stored = held.objects.len();
     let kept = World::from_loaded(held, catalog).objects().objects;
     let replayed = world.objects().objects;

@@ -181,9 +181,12 @@ impl Socket {
                         continue;
                     }
                 }
-                let mut rest = String::new();
-                let _ = reader.read_to_string(&mut rest);
-                let _ = tx.send(Seen { request, rest });
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let mut rest = String::new();
+                    let _ = reader.read_to_string(&mut rest);
+                    let _ = tx.send(Seen { request, rest });
+                });
             }
         });
         Self {
@@ -288,6 +291,7 @@ fn answered(cx: &mut TestAppContext, socket: &Socket) -> Seen {
 /// Runs what is ready until `done` holds. Between tries the test's thread parks, at most [`WAIT`]
 /// in all, and the app's reading thread unparks it when it wakes the executor. That parking is
 /// the thread's own, not gpui's, so the fake clock does not move.
+#[track_caller]
 fn until(cx: &mut TestAppContext, done: impl Fn(&mut TestAppContext) -> bool) {
     let end = Instant::now() + WAIT;
     loop {
@@ -304,13 +308,6 @@ fn until(cx: &mut TestAppContext, done: impl Fn(&mut TestAppContext) -> bool) {
 /// Moves the fake clock on and runs what that wakes.
 fn wait(cx: &mut TestAppContext, time: Duration) {
     cx.executor().advance_clock(time);
-    cx.run_until_parked();
-}
-
-/// Lets the app's reading thread report a closed connection and the entity set its wait, which a
-/// test that moves the clock next must not beat. Real time, a few milliseconds.
-fn settle(cx: &mut TestAppContext) {
-    std::thread::sleep(Duration::from_millis(30));
     cx.run_until_parked();
 }
 
@@ -582,7 +579,7 @@ fn what_the_window_follows_is_asked_once_each_and_again_on_a_new_connection(
     );
 
     socket.close_followers();
-    settle(cx);
+    until(cx, |cx| state(cx, &daemon).2);
     wait(cx, RECONNECT_FROM);
     until(cx, |_| socket.asks() == 2);
     until(cx, |_| socket.told() == 4);
@@ -704,23 +701,26 @@ fn reconnects_back_off_from_one_second_to_thirty_and_a_view_starts_them_over(
 ) {
     let first = view("the clacks are down");
     let second = view("the clacks are slow");
+    let why = "the clacks are being repaired";
+    let closed = Problem::Unreadable {
+        why: "the socket closed without a reply".into(),
+    };
+    let refused = Problem::Refused { why: why.into() };
     let socket = Socket::serve(vec![
         Answer::Close,
-        Answer::Close,
+        line(&Reply::Refused { why: why.into() }),
         Answer::Close,
         follow(&[&first]),
         follow(&[&second]),
     ]);
     let daemon = start(cx, socket.path.clone());
-    until(cx, |_| socket.asks() == 1);
-    settle(cx);
 
-    for (asks, secs) in (2..).zip([1u64, 2, 4]) {
+    for (asks, secs, problem) in [(1, 1, &closed), (2, 2, &refused), (3, 4, &closed)] {
+        until(cx, |cx| state(cx, &daemon).1.as_ref() == Some(problem));
         wait(cx, Duration::from_secs(secs) - TICK);
-        assert_eq!(socket.asks(), asks - 1, "not before {secs} s have passed");
+        assert_eq!(socket.asks(), asks, "not before {secs} s have passed");
         wait(cx, TICK);
-        until(cx, |_| socket.asks() == asks);
-        settle(cx);
+        until(cx, |_| socket.asks() == asks + 1);
     }
     until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&first));
     socket.close_followers();

@@ -4,6 +4,7 @@
 
 pub mod accounts;
 pub mod activity;
+pub mod admission;
 pub mod after_merge;
 mod assign;
 pub mod brief;
@@ -27,6 +28,7 @@ pub mod ids;
 pub mod investigation;
 pub mod launch;
 pub mod leases;
+pub mod lifecycle;
 pub mod limit;
 pub mod links;
 mod loop_steps;
@@ -46,6 +48,7 @@ pub mod pane;
 pub mod placement;
 pub mod public;
 pub mod question;
+pub mod quota;
 pub mod records;
 pub mod refine;
 pub mod replay;

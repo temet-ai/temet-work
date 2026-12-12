@@ -38,6 +38,25 @@ pub fn path() -> PathBuf {
     )
 }
 
+/// The absolute pathname of the daemon's listener, including a passed socket.
+pub fn daemon_path(
+    configured: &Path,
+    startup: &Path,
+    passed: Option<&UnixListener>,
+) -> Result<PathBuf, String> {
+    if let Some(listener) = passed {
+        let address = listener
+            .local_addr()
+            .map_err(|e| format!("the service manager's socket: {e}"))?;
+        return address
+            .as_pathname()
+            .filter(|path| path.is_absolute())
+            .map(Path::to_path_buf)
+            .ok_or_else(|| "the service manager's socket needs an absolute pathname".into());
+    }
+    Ok(startup.join(configured))
+}
+
 /// A request waiting for the daemon's reply.
 pub struct Pending {
     /// The request.

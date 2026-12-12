@@ -1,12 +1,310 @@
 use super::*;
 use crate::ids::{MachineId, ProjectId};
-use crate::model::{AgentAccount, AgentSpec};
+use crate::model::{AgentAccount, AgentSpec, Stage};
 use crate::objects::Snapshot;
 use crate::{Host, Object, ObjectKey, Outcome, Part};
 
 const MINUTE: u64 = 60_000;
 const AT: u64 = 1_800_000_000_000;
 const ERROR: &str = "API Error: 529 overloaded";
+
+#[test]
+fn quota_pauses_every_machine_preserves_one_probe_and_reopens_only_after_its_success() {
+    let mut w = world(&events());
+    let key = crate::quota::Key::new("hex", None);
+    let limit = changed(
+        "refiner-1",
+        AgentState::Errored {
+            line: "Usage limit reached".into(),
+            limit: true,
+        },
+    );
+    w.apply_at(AT, &limit);
+    w.apply_at(AT + 1, &limit);
+    assert_eq!(
+        w.quotas[&key].failures, 1,
+        "duplicate readings are not new attempts"
+    );
+    let mut launch = w
+        .launch(&GroupId::new("watch"), Role::Refiner, &issue("2"), None)
+        .unwrap();
+    launch.machine = MachineId::new("sto-lat");
+    assert!(
+        w.launch_wait(&launch, "hex", AT)
+            .unwrap()
+            .reason
+            .contains("quota exhausted")
+    );
+    launch.account = Some(AgentAccount {
+        name: "night".into(),
+        folder: "/home/vimes/night".into(),
+    });
+    assert!(
+        w.launch_wait(&launch, "hex", AT).is_none(),
+        "a separately named account stays available"
+    );
+    assert!(w.quota_events(AT + 15 * MINUTE - 1).is_empty());
+    let due = AT + 15 * MINUTE;
+    let mut fresh = w.clone();
+    end(&mut fresh, "refiner-1");
+    for e in fresh.quota_events(due) {
+        fresh.apply_at(due, &e);
+    }
+    let pending = fresh.quotas[&key].clone();
+    let named = |id: &str| Event::AgentAccount {
+        agent: AgentId::new(id),
+        account: launch.account.clone().unwrap(),
+    };
+    fresh.apply_at(due, &started("refiner-3", "1"));
+    assert!(fresh.quota_recovering(&AgentId::new("refiner-3")));
+    fresh.apply_at(due, &named("refiner-3"));
+    assert_eq!(fresh.quotas[&key], pending);
+    fresh.apply_at(due, &working("refiner-3"));
+    fresh.apply_at(due, &changed("refiner-3", AgentState::Idle));
+    assert_eq!(fresh.quotas[&key], pending, "a named account succeeded");
+    fresh.apply_at(due, &changed("refiner-3", AgentState::Ended));
+    fresh.apply_at(due, &started("refiner-4", "1"));
+    fresh.apply_at(due, &named("refiner-2"));
+    assert!(fresh.quota_recovering(&AgentId::new("refiner-4")));
+    let probes = w.quota_events(due);
+    assert_eq!(probes.len(), 1);
+    w.apply_at(due, &probes[0]);
+    assert_eq!(
+        w.quota_continue_ms(&w.agents[&AgentId::new("refiner-1")]),
+        Some(due)
+    );
+    assert_eq!(
+        w.quota_continue_ms(&w.agents[&AgentId::new("refiner-2")]),
+        None
+    );
+    let mut w = World::from_loaded(w.objects(), BTreeMap::new());
+    assert!(
+        w.quota_events(due).is_empty(),
+        "the selected probe survives a restart"
+    );
+    w.apply_at(
+        due,
+        &Event::Continued {
+            agent: AgentId::new("refiner-1"),
+            due_ms: due,
+        },
+    );
+    assert!(
+        w.quota_events(due + MINUTE).is_empty(),
+        "no second probe while this one runs"
+    );
+    let mut w = World::from_loaded(w.objects(), BTreeMap::new());
+    launch.account = None;
+    let wait = w.launch_wait(&launch, "hex", due + MINUTE).unwrap();
+    assert_eq!(wait.until_ms, None);
+    assert!(
+        wait.reason
+            .contains("probe outcome unknown for refiner-1 on local")
+    );
+    assert_eq!(w.quota_due_ms(due + MINUTE), None);
+    w.apply_at(due + 1, &limit);
+    assert_eq!(w.quotas[&key].failures, 2);
+    assert_eq!(w.quotas[&key].retry_ms, due + 1 + 30 * MINUTE);
+    w.apply_at(due + 2, &probes[0]);
+    assert!(
+        w.quotas[&key].probe.is_none(),
+        "a stale admission is ignored"
+    );
+    let due = w.quotas[&key].retry_ms;
+    for e in w.quota_events(due) {
+        w.apply_at(due, &e);
+    }
+    w.apply_at(
+        due,
+        &Event::Continued {
+            agent: AgentId::new("refiner-1"),
+            due_ms: due,
+        },
+    );
+    w.apply_at(due + 1, &changed("refiner-2", AgentState::Idle));
+    assert!(
+        w.quotas.contains_key(&key),
+        "another session does not open the account"
+    );
+    w.apply_at(due + 2, &changed("refiner-1", AgentState::Idle));
+    assert!(w.quotas.is_empty());
+}
+
+#[test]
+fn every_launch_counts_across_roles_cancellation_replay_and_machine_or_account_bursts() {
+    use crate::admission::{BURST, BURST_MS, Key, Phase, STARTS, WINDOW_MS};
+    for role in [
+        Role::Refiner,
+        Role::Author,
+        Role::Reviewer,
+        Role::Arbiter,
+        Role::Investigator,
+        Role::Analyst,
+    ] {
+        let mut w = world(&events());
+        w.launches.clear();
+        let mut launch = w
+            .launch(&GroupId::new("watch"), Role::Refiner, &issue("1"), None)
+            .unwrap();
+        launch.brief.role = role;
+        if matches!(role, Role::Investigator | Role::Analyst) {
+            launch.brief.issue = None;
+        }
+        let key = Key::new(&launch.group, launch.brief.issue.as_ref(), role);
+        let mut log = Vec::new();
+        for n in 0..STARTS {
+            let id = AgentId::new(format!("{}-watch-{}", role.name(), n + 10));
+            let mut e = started(&id.0, "1");
+            if let Event::AgentStarted {
+                role: r, issue: i, ..
+            } = &mut e
+            {
+                *r = role;
+                *i = launch.brief.issue.clone();
+            }
+            for e in [
+                e,
+                Event::LaunchPending { agent: id.clone() },
+                Event::AgentNotStarted {
+                    agent: id.clone(),
+                    why: "cancelled before a turn".into(),
+                },
+            ] {
+                w.apply_at(AT + n as u64, &e);
+                log.push((AT + n as u64, e));
+            }
+            assert!(
+                w.launch_pending(&id),
+                "{role:?}: ending does not release an unresolved start"
+            );
+            assert!(
+                w.launch_wait(&launch, "hex", AT + n as u64)
+                    .unwrap()
+                    .reason
+                    .contains("unresolved")
+            );
+            let settled = Event::LaunchSettled { agent: id.clone() };
+            w.apply_at(AT + n as u64, &settled);
+            log.push((AT + n as u64, settled));
+            w.apply_at(AT + n as u64, &Event::LaunchPending { agent: id });
+            assert_eq!(
+                w.launches[&key][n].phase,
+                Phase::Settled,
+                "duplicate reservation does not reopen it"
+            );
+        }
+        let resumed = World::from_loaded(w.objects(), BTreeMap::new());
+        let replayed = World::default()
+            .replay_at(log.iter().map(|(at, e)| (*at, e)))
+            .0;
+        assert_eq!(resumed.launches[&key], replayed.launches[&key]);
+        for w in [&w, &resumed, &replayed] {
+            let wait = w.launch_wait(&launch, "hex", AT + 3).unwrap();
+            assert_eq!(wait.until_ms, Some(AT + WINDOW_MS), "{role:?}");
+            assert!(w.launch_wait(&launch, "hex", AT + WINDOW_MS).is_none());
+        }
+    }
+    let mut w = world(&events());
+    w.launches.clear();
+    for n in 0..BURST {
+        w.apply_at(
+            AT,
+            &started(&format!("refiner-watch-{}", n + 20), &format!("{}", n + 20)),
+        );
+    }
+    let mut launch = w
+        .launch(&GroupId::new("watch"), Role::Refiner, &issue("1"), None)
+        .unwrap();
+    assert_eq!(
+        w.launch_wait(&launch, "other", AT).unwrap().until_ms,
+        Some(AT + BURST_MS),
+        "machine limit crosses runtimes"
+    );
+    launch.machine = MachineId::new("sto-lat");
+    assert_eq!(
+        w.launch_wait(&launch, "hex", AT).unwrap().until_ms,
+        Some(AT + BURST_MS),
+        "account limit crosses machines"
+    );
+    assert!(w.launch_wait(&launch, "hex", AT + BURST_MS).is_none());
+}
+
+#[test]
+fn the_final_launch_gate_rechecks_demand_claims_and_existing_sessions() {
+    use crate::launch::Program;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Count(Arc<AtomicUsize>);
+    impl Part for Count {
+        fn id(&self) -> &'static str {
+            "count"
+        }
+        fn carry_out(&mut self, effect: &Effect, _: &World, _: u64) -> Outcome {
+            if matches!(effect, Effect::Run { .. }) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+            Outcome::done()
+        }
+    }
+    let mut w = world(&events());
+    end(&mut w, "refiner-1");
+    let launch = w
+        .launch(&GroupId::new("watch"), Role::Refiner, &issue("1"), None)
+        .unwrap();
+    let run = Effect::Run {
+        launch: Box::new(launch),
+        runtime: "hex".into(),
+        before: None,
+        resume: None,
+        program: Program {
+            argv: vec!["cat".into()],
+            env: vec![],
+        },
+    };
+    for case in ["needed", "done", "held", "claim lost", "already live"] {
+        let mut w = w.clone();
+        match case {
+            "done" => w.issues.get_mut(&issue("1")).unwrap().stage = Stage::Done,
+            "held" => w.held = true,
+            "claim lost" => w.claims = Some(crate::Claims::default()),
+            "already live" => {
+                w.apply_at(AT, &started("refiner-3", "1"));
+            }
+            _ => {}
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut h = Host::new(w, vec![Box::new(Count(calls.clone()))]);
+        h.run_effects(AT, vec![run.clone()]).unwrap();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            usize::from(case == "needed"),
+            "{case}"
+        );
+    }
+    for stage in [
+        Stage::New,
+        Stage::Refining,
+        Stage::Ready,
+        Stage::Working,
+        Stage::InReview { round: 1 },
+        Stage::Fixing { round: 1 },
+        Stage::Arbitration { round: 1 },
+        Stage::Done,
+    ] {
+        w.issues.get_mut(&issue("1")).unwrap().stage = stage;
+        for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
+            let mut a = w.agents[&AgentId::new("refiner-1")].clone();
+            a.role = role;
+            a.state = AgentState::Idle;
+            assert!(
+                !(w.needs(&w.issues[&issue("1")], role) && w.over_for_good(&a)),
+                "{stage:?} {role:?}"
+            );
+        }
+    }
+}
 
 fn issue(n: &str) -> IssueId {
     IssueId::new("watch", n)

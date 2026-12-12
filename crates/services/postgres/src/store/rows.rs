@@ -91,6 +91,10 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ObjectKey::StoppedIssue(i) => fact("stopped_issue", i),
         ObjectKey::MachineSlots(m) => fact("machine_slots", m),
         ObjectKey::SlotHolder(i) => fact("slot_holder", i),
+        ObjectKey::Launches(key) => {
+            fact("launches", serde_json::to_string(key).unwrap_or_default())
+        }
+        ObjectKey::Quota(key) => fact("quota", serde_json::to_string(key).unwrap_or_default()),
         ObjectKey::Health(a) => fact(
             "account_health",
             serde_json::to_string(a).unwrap_or_else(|_| String::new()),
@@ -211,6 +215,8 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::MachineSlots(v) => to(v)?,
         Object::SlotHolder(v) => to(v)?,
         Object::Health(v) => to(v)?,
+        Object::Launches(v) => to(v)?,
+        Object::Quota(v) => to(v)?,
         Object::Account(v) => to(v)?,
         Object::Variant(v) => to(v)?,
         Object::Group(v) => to(v)?,
@@ -313,6 +319,14 @@ pub(crate) fn get(
         ("facts", "slot_holder") => (
             ObjectKey::SlotHolder(issue_id(key)?),
             Object::SlotHolder(from::<MachineId>(v)?),
+        ),
+        ("facts", "launches") => (
+            ObjectKey::Launches(serde_json::from_str(key).map_err(|e| format!("{e}"))?),
+            Object::Launches(from(v)?),
+        ),
+        ("facts", "quota") => (
+            ObjectKey::Quota(serde_json::from_str(key).map_err(|e| format!("{e}"))?),
+            Object::Quota(from(v)?),
         ),
         ("facts", "account_health") => {
             let account: Account = serde_json::from_str(key).map_err(|e| e.to_string())?;

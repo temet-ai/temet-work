@@ -62,6 +62,12 @@ and nothing more: it does not make the sender a person or an agent, and the traf
 encrypted. A command exists once, in
 the daemon, and every front end uses it by name.
 
+A local agent gets the absolute path of its daemon's listening socket in
+`TEMET_WORK_SOCKET` and an empty `TEMET_WORK_DAEMON`. The daemon resolves a relative
+socket path in its startup directory, before the agent changes to a worktree. For a
+socket passed by the service manager it reads the pathname from the listener.
+A remote agent uses SSH and needs an absolute path for a custom socket.
+
 ## Crates
 
 The workspace has one small core, the parts, and the services. A part is one job of the loop
@@ -250,6 +256,11 @@ start when it ends, and is stopped after answering with no message left to hear.
 A message changes no stage. Reminders pause while a teammate works on an unanswered
 message, without changing crash retry accounting.
 
+An unanswered question keeps its arbiter needed while the issue is being refined,
+ready for an author, or worked on. The arbiter stays alive through a usage-limit wait;
+an end while the question is open counts toward the usual start limit. A ruling ends
+that need, and an issue closed or moved by a person still stops its earlier agents.
+
 The daemon also asks again for a merge that was lost; the code-host part does not repeat a merge
 already done or running. An agent its
 issue waits on that sits idle is reminded after ten minutes and again after twenty, and its session
@@ -288,15 +299,33 @@ a limit, or one its issue no longer waits on, is not stopped, and the rules belo
 count is kept; the problem goes when the stop works or the count is dropped. An agent whose turn
 ends in an error, such as a usage limit, is listed under Problems with the line its turn ended on:
 the terminal's status message, or else the line on its screen that names the error, read once. When
-that line names a usage limit (it says `limit` and not the context), the daemon types `continue`
-15 minutes later, without starting a new agent, and text waiting for the agent goes after that.
-Each turn in a row that ends on a limit again waits longer: 30 minutes, then 60, then 2 hours each
-time (`crates/core/src/limit.rs`). A turn that goes through starts the count again. The reset time
-in the line is not read, since the login may change before it. The agent counts the limit errors
-in a row and keeps the time of the last (`Agent::limits_in_row`, `Agent::limited_ms`), built from
-the logged events, so a replay or a restart sends `continue` at the same time. The daemon keeps
-no usage limit of an account and reads no usage: every start goes ahead under the login current
-on its machine. An error that is not a usage limit is treated as idle: reminded, then stopped.
+that line names a usage limit (it says `limit` and not the context), the runtime and configured
+account name are paused across machines (`crates/core/src/quota.rs`). Default sign-ins share
+one identity per runtime; the same credentials must use the same account name everywhere.
+Other named accounts remain available. Starts, reminders and queued messages on the paused
+account wait. Existing sessions are kept. After 15 minutes the global stream admits one
+recovery turn, preferring an existing session still needed by its work. Only that session is
+sent `continue`; when none remains, one eligible launch is admitted. A successful recovery
+turn clears the pause, including a completed first turn reported before any working status
+was seen. A failed recovery waits 30 minutes, then 60, then 2 hours each time.
+The cooldown, selected probe and whether it was sent survive a restart. While a sent
+probe has no result, Problems shows `probe outcome unknown` with the agent and machine.
+The account stays paused even if that machine goes offline. Another runner's terminal
+list cannot establish that the turn ended. A runner can confirm the end explicitly or
+report the terminal missing after it previously saw it. A confirmed end without success
+starts the failed recovery delay before another machine can try.
+
+Other sessions' errors do not extend the wait or admit more probes. The reset time
+printed by the runtime is not parsed. The migration seeds account pauses from sessions
+already at a usage limit. The store keeps the transaction number of the last event
+before launch accounting began. Verification replays through that transaction, starts
+with no launch attempts and the latest limited session's wait for each account, then
+replays subsequent attempts and probes normally. The migration checks that the
+ledger entry and the constraint it installed share a transaction. If a restore or
+rewrite lost that evidence, verification reports the unknown boundary. The migration
+leaves existing attempts, waits and pending probes unchanged.
+An error that is not a usage limit on an available account is treated as idle: reminded,
+then stopped.
 A reminder starts a turn, which may end on the same error, or on another. When the daemon saw that turn working for at least `remind_after` (ten minutes by
 default) before the error came back, the turn counts as recovery and a new count starts at that
 error. A shorter turn counts toward the stop: the next reminder or the stop is still timed from
@@ -340,6 +369,23 @@ agent events. A failed attempt waits another `remind_after`; one that ends befor
 success also waits again. An admitted issue that no longer needs the agent is replaced by
 another eligible issue. Account health, the cooldown and the admitted attempt are kept in
 the store and rebuilt by replay. Outages do not change which account an agent chooses.
+
+Every fresh start and resume passes the same final gate in the host, after its program is
+prepared. It rechecks the daemon's claim, current role demand, existing live sessions,
+quota pause and launch history. `crates/core/src/lifecycle.rs` supplies role demand to
+launch, waiting and cleanup decisions, including an arbiter answering an open question
+while an issue is being refined.
+
+Each issue and role, or group and role for group work, may attempt three launches in a
+rolling 15 minutes. The gate also stops launches once its recorded history contains 30
+starts in a minute on a machine or account. Those aggregate counts include followed
+starts from other daemons; simultaneous starts on different issue claims may exceed that
+aggregate threshold before the events arrive. The per-issue limit is serialized by the
+issue claim. A cancelled, failed, resumed or completed launch spends an attempt regardless
+of whether it consumes the existing work-failure budget. The ledger is persisted before
+terminal I/O. One unresolved start or cancellation holds the work's launch slot through
+restarts. A confirmed start, failed unsent start, successful stop or terminal inventory
+reconciliation releases it. A late terminal for an ended agent is stopped.
 
 Failed terminal starts, folder preparation, switch-back and worktree removal also wait one minute, then double the wait after each consecutive failure, capped at thirty minutes. A successful operation clears its failure count. Problems names the operation, failure count and next attempt time; preparing a folder also names its issue. These counters are in memory and reset when the daemon restarts.
 
@@ -888,6 +934,10 @@ be reached, through `Part::problem`; the line stays listed until that is `None`.
 The daemon tells an agent's command from a person's by what the request carries, never by
 reading the process that sent it, so the same rule holds on the local socket, through the
 SSH relay and over TCP, on Linux and on macOS.
+
+A local agent receives an empty `TEMET_WORK_DAEMON` and the daemon's socket path, so an
+address inherited from the terminal service cannot send its commands to another daemon.
+An agent on another machine receives the SSH address of the daemon that started it.
 
 The runner part makes each agent a secret when it starts it, puts it in the
 agent's environment, and records only its SHA-256 digest, in `AgentStarted`. The part

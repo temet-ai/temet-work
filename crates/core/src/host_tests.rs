@@ -292,6 +292,120 @@ fn a_synced_issue_starts_a_refiner_through_the_parts_and_logs_it() {
 }
 
 #[test]
+fn a_refiners_question_keeps_one_arbiter_until_ruled_and_failed_arbiters_use_the_start_limit() {
+    for stall in [false, true] {
+        let slow = Slow::default();
+        let ran = slow.ran.clone();
+        let arbiters = || {
+            ran.lock()
+                .unwrap()
+                .iter()
+                .filter(|(agent, _)| agent.starts_with("arbiter-"))
+                .count()
+        };
+        let unstoppable = Unstoppable::default();
+        let stops = unstoppable.stops.clone();
+        let mut h = host(vec![
+            Box::new(Brains),
+            Box::new(slow),
+            Box::new(unstoppable),
+        ]);
+        h.handle(0, synced("1")).expect("sync");
+        h.handle(
+            1,
+            Event::QuestionAsked {
+                issue: ankh_one(),
+                question: crate::model::Question {
+                    n: 1,
+                    from: AgentId::new("refiner-1"),
+                    from_role: Role::Refiner,
+                    text: "Which watch owns the clock?".into(),
+                    options: Vec::new(),
+                    stall,
+                    moved: 0,
+                    ruled: None,
+                },
+            },
+        )
+        .expect("question");
+        let arbiter = AgentId::new("arbiter-1");
+        h.handle(
+            2,
+            Event::AgentChanged {
+                agent: arbiter.clone(),
+                state: AgentState::Errored {
+                    line: "Usage limit reached".into(),
+                    limit: true,
+                },
+                lost: false,
+            },
+        )
+        .expect("limit");
+        for at in [3, 60_000, 900_000] {
+            h.advance(at).expect("advance");
+        }
+        assert_eq!(arbiters(), 1, "stall={stall}: one arbiter");
+        assert!(
+            stops.lock().unwrap().is_empty(),
+            "stall={stall}: no stop while the question is open"
+        );
+        assert!(h.world().waiting_on(&h.world().agents[&arbiter]));
+        assert_eq!(h.world().agents[&arbiter].continue_ms(), Some(900_002));
+        let replayed = World::replay(&logged(&h)).0;
+        let loaded = World::from_loaded(h.world().objects(), BTreeMap::new());
+        for world in [&replayed, &loaded] {
+            assert!(
+                world.waiting_on(&world.agents[&arbiter]),
+                "stall={stall}: recovery"
+            );
+            assert!(
+                world.missing().start.is_empty(),
+                "stall={stall}: {:?}",
+                world.missing()
+            );
+        }
+        let ruling = crate::Command::Rule {
+            issue: ankh_one(),
+            approve: false,
+            reason: "The night watch owns the clock.".into(),
+            question: Some(1),
+        };
+        let mut ruled = loaded;
+        let effects: Vec<_> = ruled
+            .events(Some(&arbiter), &ruling)
+            .expect("ruling")
+            .iter()
+            .flat_map(|e| ruled.apply(e))
+            .collect();
+        assert!(effects.contains(&Effect::StopAgent {
+            agent: arbiter.clone()
+        }));
+        assert!(!ruled.waiting_on(&ruled.agents[&arbiter]));
+        for n in 1..=3 {
+            let agent = AgentId::new(format!("arbiter-{n}"));
+            h.handle(
+                900_003 + n,
+                Event::AgentChanged {
+                    agent: agent.clone(),
+                    state: AgentState::Ended,
+                    lost: false,
+                },
+            )
+            .expect("end");
+            h.advance(900_003 + n).expect("recover");
+            assert!(
+                h.world().agents[&agent].ended_waited_on,
+                "stall={stall}, {agent}"
+            );
+        }
+        assert_eq!(arbiters(), 3, "stall={stall}: three arbiters");
+        assert!(stops.lock().unwrap().is_empty(), "stall={stall}");
+        assert!(h.world().running(&ankh_one(), Role::Arbiter).is_none());
+        assert_eq!(h.world().missing().given_up.len(), 1, "stall={stall}");
+    }
+}
+
+#[test]
 fn agents_start_numbered_by_role_together_after_one_sync() {
     a_tick_starts_one_investigator_for_a_group_short_of_work_and_logs_its_start_and_end();
     agents_are_numbered_by_role_in_the_order_they_start();

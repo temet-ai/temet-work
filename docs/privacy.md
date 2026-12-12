@@ -24,7 +24,31 @@ recovery time and admitted issue and role or investigator group. The existing ag
 supply the turn results. A successful turn removes the health record. Problems includes the
 failing account and its last error line in `status` and the view sent to clients.
 
+Launch safety keeps `launches` facts by issue or group and role: agent id, timestamp,
+machine, runtime and configured account name, and whether the launch is pending or
+settled. `LaunchPending` and `LaunchSettled` events carry the agent id. A new attempt
+removes settled entries older than 15 minutes from that work's fact; pending entries and
+the events remain. The daemon uses these facts for admission and shows unresolved starts
+under Problems.
+
+Quota waits are `quota` facts keyed by runtime and configured account name across machines.
+They contain the failed recovery count, next recovery time, last error line, selected
+probe, agent id and whether its recovery turn was sent. `QuotaProbe` records the account,
+retry time and admitted session or work. A successful recovery removes the fact. Existing
+limited sessions seed these facts during migration. Problems sends the account, error,
+retry time and recovery agent to clients during a cooldown. While the outcome of a
+sent recovery turn is unknown, Problems identifies the account, agent and machine.
+
+For an existing PostgreSQL store, verification uses the last transaction number
+before launch accounting began. The migration keeps that number in the
+`launch_safety` record of `kept store`, or a null value if it cannot establish
+the boundary. The record stays in the database and contains no session text.
+
 ## Where it sends data
+
+Local agent programs receive an empty `TEMET_WORK_DAEMON` and the absolute pathname
+of the daemon's listener in `TEMET_WORK_SOCKET`. These values override any address or
+socket the terminal service inherited.
 
 The Codex launch command selects three fields for the terminal title. The terminal and
 subscribers to its title events can see the thread title, project name and run state.
@@ -542,6 +566,9 @@ The issue row keeps the question. The ruling (`temet-work rule --question`) is a
 the kind question ruling, with the ruling text as its reason, plus one `MessageSent` to the
 asker's role. Both follow the event log and issue retention, and go to whoever reads the
 issue's decisions or messages, and to the arbiter's brief.
+
+An arbiter that ends while a refinement question is unanswered records the existing
+`ended_waited_on` or `lost_waited_on` field on its agent row, for the start limit.
 
 The daemon records `LoopRulesChanged` once, at its first start with this rule, and keeps a
 flag saying it was applied with its counters. The review rounds an older log set for a

@@ -12,6 +12,10 @@ const KEY: &str = "failing account ";
 /// The one start admitted to test an account after its cooldown.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Probe {
+    /// One existing session awaiting a quota recovery turn.
+    Agent { agent: AgentId },
+    /// A group's analyst.
+    Analysis { group: GroupId },
     /// An issue's next agent of this role.
     Issue { issue: IssueId, role: Role },
     /// A group's investigator.
@@ -19,12 +23,15 @@ pub enum Probe {
 }
 
 impl Probe {
-    fn of(effect: &Effect) -> Option<Self> {
+    pub(crate) fn of(effect: &Effect) -> Option<Self> {
         match effect {
             Effect::Run { launch, .. } => match &launch.brief.issue {
                 Some(issue) => Some(Self::Issue {
                     issue: issue.clone(),
                     role: launch.brief.role,
+                }),
+                None if launch.brief.role == Role::Analyst => Some(Self::Analysis {
+                    group: launch.group.clone(),
                 }),
                 None => Some(Self::Investigation {
                     group: launch.group.clone(),
@@ -38,22 +45,40 @@ impl Probe {
                 issue: issue.clone(),
                 role: Role::Reviewer,
             }),
-            Effect::Investigate { group } | Effect::Analyse { group } => {
-                Some(Self::Investigation {
-                    group: group.clone(),
-                })
-            }
+            Effect::Analyse { group } => Some(Self::Analysis {
+                group: group.clone(),
+            }),
+            Effect::Investigate { group } => Some(Self::Investigation {
+                group: group.clone(),
+            }),
             _ => None,
         }
     }
 
-    fn matches(&self, agent: &Agent) -> bool {
+    pub(crate) fn matches_launch(&self, launch: &crate::launch::Launch) -> bool {
         match self {
+            Self::Agent { .. } => false,
+            Self::Issue { issue, role } => {
+                launch.brief.issue.as_ref() == Some(issue) && launch.brief.role == *role
+            }
+            Self::Investigation { group } => {
+                launch.group == *group && launch.brief.role == Role::Investigator
+            }
+            Self::Analysis { group } => {
+                launch.group == *group && launch.brief.role == Role::Analyst
+            }
+        }
+    }
+
+    pub(crate) fn matches(&self, agent: &Agent) -> bool {
+        match self {
+            Self::Agent { agent: id } => agent.id == *id,
+            Self::Analysis { group } => agent.group == *group && agent.role == Role::Analyst,
             Self::Issue { issue, role } => {
                 agent.issue.as_ref() == Some(issue) && agent.role == *role
             }
             Self::Investigation { group } => {
-                agent.group == *group && matches!(agent.role, Role::Investigator | Role::Analyst)
+                agent.group == *group && agent.role == Role::Investigator
             }
         }
     }
