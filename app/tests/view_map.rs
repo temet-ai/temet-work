@@ -367,6 +367,7 @@ fn the_board_has_a_lane_per_milestone_closed_when_no_group_takes_it() {
         Some((2, "round 2 · sent back from review".into()))
     );
     assert_eq!(implement.runtime.as_deref(), Some("hex"));
+    assert_eq!(implement.detail.as_deref(), Some("author-6 · anthill"));
 
     let mut history = temet_work_app::sample::stages_runs();
     let review = history
@@ -380,12 +381,45 @@ fn the_board_has_a_lane_per_milestone_closed_when_no_group_takes_it() {
     history.push(plan_review);
     let stages = temet_work_app::stages::card(
         &detail.card,
-        Some(&temet_work_app::stages::Read::Loop(history)),
+        Some(&temet_work_app::stages::Read::Loop(history.clone())),
         None,
         NOW,
     );
     assert_eq!(stages.stages[1].runs.len(), 1, "plan review");
     assert_eq!(stages.stages[3].runs.len(), 2, "code review");
+    assert_eq!(
+        stages.stages[1].row.detail.as_deref(),
+        Some("round 1 · REVISE from angua")
+    );
+    assert_eq!(
+        stages.stages[2].row.detail.as_deref(),
+        Some("run 2 · carrot · pseudopolis · 09:56–10:10")
+    );
+    assert_eq!(
+        stages.stages[3].row.detail.as_deref(),
+        Some("PASS from angua")
+    );
+
+    let implement = history
+        .iter_mut()
+        .find(|stage| matches!(stage.stage, temet_work_core::model::Stage::Fixing { .. }))
+        .unwrap();
+    let run = &mut implement.runs[0];
+    run.agent = detail.card.stages[2].agent.clone();
+    let now = temet_work_app::sample::NOW_MS;
+    run.started_ms = now - 4 * 60_000;
+    run.ended_ms = None;
+    run.end = temet_work_core::runs::RunEnd::Running;
+    let stages = temet_work_app::stages::card(
+        &detail.card,
+        Some(&temet_work_app::stages::Read::Loop(history)),
+        None,
+        now,
+    );
+    assert_eq!(
+        stages.stages[2].row.detail.as_deref(),
+        Some("author-6 · started 4 min ago")
+    );
 
     for detail_loaded in [true, false] {
         if !detail_loaded {

@@ -153,8 +153,8 @@ fn text(changes: &[Change]) -> String {
 #[test]
 fn a_summary_holds_a_line_per_project_and_a_change_names_only_what_changed() {
     let view = view(&[]);
-    let all = Snapshot::of(&view, 1);
-    let first = all.heard_by(&Following::default());
+    let mut all = Snapshot::of(&view, 1);
+    let mut first = all.heard_by(&Following::default());
     let keys: Vec<&Key> = first.items.keys().collect();
     let projects = keys.iter().filter(|k| matches!(k, Key::Project(_))).count();
     assert_eq!(projects, 2, "{keys:?}");
@@ -174,7 +174,8 @@ fn a_summary_holds_a_line_per_project_and_a_change_names_only_what_changed() {
     );
 
     let after = Snapshot::of(&view_after_vimes_is_blocked(), 2);
-    let changes = first.diff(&after.heard_by(&Following::default()));
+    let summary = after.heard_by(&Following::default());
+    let changes = first.diff(&summary);
     assert_eq!(
         changes.iter().map(Change::key).collect::<Vec<_>>(),
         [
@@ -182,6 +183,9 @@ fn a_summary_holds_a_line_per_project_and_a_change_names_only_what_changed() {
             Key::Agent(AgentId::new("vimes"))
         ],
     );
+    first.apply(&changes);
+    assert_eq!(first.items, summary.items);
+
     let all_changes = all.diff(&after);
     assert_eq!(
         all_changes.iter().map(Change::key).collect::<Vec<_>>(),
@@ -191,6 +195,8 @@ fn a_summary_holds_a_line_per_project_and_a_change_names_only_what_changed() {
             Key::Issue("watch#12".into())
         ],
     );
+    all.apply(&all_changes);
+    assert_eq!(all.items, after.items);
     assert_eq!(
         Snapshot::of(&view, 3).view(),
         view,

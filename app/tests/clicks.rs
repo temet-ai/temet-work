@@ -1633,6 +1633,44 @@ fn a_card_dragged_to_another_stage_sends_the_move() {
             stage: "flow:ready".into(),
         }]
     );
+
+    let mut previous: temet_work_core::View =
+        serde_json::from_str(include_str!("../../crates/core/tests/fixtures/view.json")).unwrap();
+    previous.projects.retain(|p| p.id.0 == "watch");
+    previous.projects[0].stages.clear();
+    previous.issues.retain(|i| i.id == "watch#4");
+    let issue = &mut previous.issues[0];
+    issue.status = Default::default();
+    issue.column = None;
+    issue.stages.clear();
+    assert_eq!(issue.moves, ["plan", "implement"]);
+    let fallback = view_map::project_view(&previous, None, sample::NOW_MS).unwrap();
+    assert!(fallback.columns.is_none());
+    vcx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    vcx.update(|_, cx| {
+        cx.set_reduce_motion(true);
+        page.update(cx, |p, cx| {
+            p.set_view(Some(fallback));
+            cx.notify();
+        });
+    });
+    draw(vcx);
+    draw(vcx);
+    sent.borrow_mut().clear();
+    for (cell, stage) in [
+        ("cell-The Clacks-new", "new"),
+        ("cell-The Clacks-ready", "ready"),
+    ] {
+        assert!(drag(vcx, "card-watch#4", cell), "drag to {stage}");
+        assert_eq!(
+            sent.borrow_mut().drain(..).collect::<Vec<_>>(),
+            [Command::Move {
+                issue: IssueId::new("watch", "4"),
+                stage: stage.into(),
+            }],
+            "drop on {stage}"
+        );
+    }
 }
 
 #[test]

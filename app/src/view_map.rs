@@ -1081,10 +1081,10 @@ fn lanes(
     counts: &Counts,
     columns: Option<&[BoardColumn]>,
 ) -> Vec<BoardLane> {
-    let issue_columns: HashMap<_, _> = view
+    let issues: HashMap<_, _> = view
         .issues
         .iter()
-        .filter_map(|issue| Some((issue.id.as_str(), issue.column.as_deref()?)))
+        .map(|issue| (issue.id.as_str(), issue))
         .collect();
     milestones
         .iter()
@@ -1097,9 +1097,21 @@ fn lanes(
                 .issues
                 .iter()
                 .filter_map(|i| {
-                    let column = match columns {
-                        Some(_) => s(*issue_columns.get(i.key.as_ref())?),
-                        None => s(i.stage.name()),
+                    let issue = issues.get(i.key.as_ref())?;
+                    let (column, moves) = if columns.is_some() {
+                        (
+                            s(issue.column.as_deref()?),
+                            issue
+                                .moves
+                                .iter()
+                                .map(|target| s(target.strip_prefix("flow:").unwrap_or(target)))
+                                .collect(),
+                        )
+                    } else {
+                        (
+                            s(i.stage.name()),
+                            issue.loop_moves().map(|word| s(word.name())).collect(),
+                        )
                     };
                     Some(BoardIssue {
                         key: i.key.clone(),
@@ -1109,19 +1121,7 @@ fn lanes(
                         agents: card_agents(view, &i.key),
                         decisions: counts.get(i.key.as_ref()).map_or(0, |c| c.1),
                         updated: (!i.updated.is_empty()).then(|| i.updated.clone()),
-                        moves: Some(
-                            details
-                                .get(&i.key)
-                                .map(|d| {
-                                    d.moves
-                                        .iter()
-                                        .map(|target| {
-                                            s(target.strip_prefix("flow:").unwrap_or(target))
-                                        })
-                                        .collect()
-                                })
-                                .unwrap_or_default(),
-                        ),
+                        moves: Some(moves),
                         assignable: Some(
                             details
                                 .get(&i.key)

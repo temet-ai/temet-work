@@ -2842,15 +2842,21 @@ fn board_build(
             .on_move(move |key, stage, _: &mut Window, cx: &mut App| {
                 moving
                     .update(cx, |p, cx| {
-                        if let Some(target) = p.view.details.get(key).and_then(|detail| {
-                            detail
-                                .moves
-                                .iter()
-                                .find(|target| {
-                                    target.strip_prefix("flow:").unwrap_or(target) == stage.as_ref()
-                                })
-                                .cloned()
-                        }) {
+                        let target = if p.view.columns.is_none() {
+                            Some(stage.clone())
+                        } else {
+                            p.view.details.get(key).and_then(|detail| {
+                                detail
+                                    .moves
+                                    .iter()
+                                    .find(|target| {
+                                        target.strip_prefix("flow:").unwrap_or(target)
+                                            == stage.as_ref()
+                                    })
+                                    .cloned()
+                            })
+                        };
+                        if let Some(target) = target {
                             p.move_issue(key, &target, cx);
                             p.changed(cx);
                         }

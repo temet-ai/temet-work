@@ -329,6 +329,38 @@ fn verdict_word(verdict: RunVerdict, arbiter: bool) -> &'static str {
     }
 }
 
+fn run_summary(run: &Run, count: usize, review: bool, now_ms: u64) -> SharedString {
+    let who = run.agent.as_ref().map(|a| a.0.clone());
+    if run.end == RunEnd::Running {
+        let parts: Vec<_> = [
+            who,
+            Some(format!("started {}", ago(now_ms, run.started_ms))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        return s(parts.join(" · "));
+    }
+    if let (true, Some(verdict)) = (review, run.verdict) {
+        let from = who.map(|w| format!(" from {w}")).unwrap_or_default();
+        let word = verdict_word(verdict, run.role == Some(Role::Arbiter));
+        return s(match run.round {
+            0 | 1 => format!("round {} · {word}{from}", run.round.max(1)),
+            _ => format!("{word}{from}"),
+        });
+    }
+    let parts: Vec<_> = [
+        (count > 1).then(|| format!("run {count}")),
+        who,
+        run.machine.as_ref().map(|m| m.0.clone()),
+        Some(span(run.started_ms, run.ended_ms)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    s(parts.join(" · "))
+}
+
 /// How far along the loop a stage is: the review's stages share a step.
 fn rank(word: StageWord) -> u8 {
     match word {
@@ -420,15 +452,15 @@ fn flow_card(issue: &CardIssue, read: &[StageRuns], now_ms: u64) -> StagesCardFa
                     }
                 }
             };
-            let who: Vec<_> = [agent.as_deref(), row.model.as_deref()]
-                .into_iter()
-                .flatten()
-                .collect();
-            let detail = if who.is_empty() {
-                last.and_then(|r| r.agent.as_ref()).map(|a| s(a.0.clone()))
-            } else {
-                Some(s(who.join(" · ")))
-            };
+            let detail = last
+                .map(|run| run_summary(run, runs.len(), review, now_ms))
+                .or_else(|| {
+                    let who: Vec<_> = [agent.as_deref(), row.model.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    (!who.is_empty()).then(|| s(who.join(" · ")))
+                });
             CardStage {
                 row: StageRowFacts {
                     key: s(row.stage.clone()),
@@ -608,36 +640,7 @@ fn loop_card(issue: &CardIssue, read: &[StageRuns], now_ms: u64) -> StagesCardFa
             };
             (round, s(why))
         });
-        let detail = last.map(|r| {
-            let who = r.agent.as_ref().map(|a| a.0.clone());
-            if r.end == RunEnd::Running {
-                let parts: Vec<String> =
-                    [who, Some(format!("started {}", ago(now_ms, r.started_ms)))]
-                        .into_iter()
-                        .flatten()
-                        .collect();
-                return s(parts.join(" \u{b7} "));
-            }
-            if let (true, Some(verdict)) = (review, r.verdict) {
-                let arbiter = r.role == Some(Role::Arbiter);
-                let from = who.map(|w| format!(" from {w}")).unwrap_or_default();
-                let word = verdict_word(verdict, arbiter);
-                return s(match r.round {
-                    0 | 1 => format!("round {} \u{b7} {word}{from}", r.round.max(1)),
-                    _ => format!("{word}{from}"),
-                });
-            }
-            let parts: Vec<String> = [
-                (runs.len() > 1).then(|| format!("run {}", runs.len())),
-                who,
-                r.machine.as_ref().map(|m| m.0.clone()),
-                Some(span(r.started_ms, r.ended_ms)),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            s(parts.join(" \u{b7} "))
-        });
+        let detail = last.map(|run| run_summary(run, runs.len(), review, now_ms));
         let checks_failed = is_current
             && matches!(word, StageWord::Merging | StageWord::InReview)
             && issue.checks_ok == Some(false);
