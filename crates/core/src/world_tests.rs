@@ -335,9 +335,12 @@ merge = "squash"
     let mut w = World::default();
     let briefs: std::collections::BTreeMap<String, String> = [
         (crate::flow::FILE.to_string(), flow.to_string()),
-        (".claude/agents/vimes.md".into(), "Vimes checks fit.".into()),
         (
-            ".claude/agents/vetinari.md".into(),
+            crate::flow::default_facts().agent_path("vimes"),
+            "Vimes checks fit.".into(),
+        ),
+        (
+            crate::flow::default_facts().agent_path("vetinari"),
             "Vetinari checks done-when.".into(),
         ),
     ]

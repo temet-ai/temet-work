@@ -328,11 +328,11 @@ fn flow_world(flow_toml: &str) -> (World, Vec<Event>) {
     let briefs: std::collections::BTreeMap<String, String> = [
         (crate::flow::FILE.to_string(), flow_toml.to_string()),
         (
-            ".claude/agents/vimes.md".to_string(),
+            crate::flow::default_facts().agent_path("vimes"),
             "You are Sam Vimes. Check fit.".to_string(),
         ),
         (
-            ".claude/agents/vetinari.md".to_string(),
+            crate::flow::default_facts().agent_path("vetinari"),
             "You are Vetinari. Check done-when.".to_string(),
         ),
     ]

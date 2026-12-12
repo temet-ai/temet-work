@@ -838,8 +838,8 @@ pub struct Runners {
     /// last try failed, each tried again after its growing delay until the stop
     /// works or its runner says the terminal is gone or unknown.
     refused: BTreeMap<String, Refused>,
-    /// The agents whose terminal is starting, by the runner starting it.
-    starting: BTreeMap<String, usize>,
+    /// The stage and seat of each pending terminal start, keyed by agent.
+    starting: BTreeMap<String, Option<String>>,
     /// Starts cancelled before their terminal returned.
     cancelled_starts: BTreeSet<String>,
     /// The agents whose start is to resume an earlier agent's session: that
@@ -868,7 +868,7 @@ pub struct Runners {
     send_again: BTreeMap<String, u64>,
     /// Actual delivery failures cannot be retried by a terminal update.
     send_failures: BTreeMap<String, SendFailure>,
-    /// The last start that failed on each runner and machine.
+    /// The last start that failed on each runner, machine and stage execution seat.
     start_failed: BTreeMap<(usize, Option<String>, Option<String>), Failure>,
     /// The last number given to a message or a read.
     serial: u64,
@@ -2206,13 +2206,15 @@ impl Runners {
         };
         let machine = (launch.machine.0 != LOCAL).then(|| launch.machine.0.clone());
         let place = machine.clone().unwrap_or_else(|| "this machine".into());
-        let seat = launch.stage.as_ref().map(|_| {
+        let seat = launch.execution.map(|execution| {
             format!(
-                " for {}",
+                " for {} execution {execution}",
                 temet_work_core::admission::Key::for_launch(launch)
             )
         });
-        if let Some(f) = self.start_failed.get(&(chosen, machine.clone(), seat))
+        if let Some(f) = self
+            .start_failed
+            .get(&(chosen, machine.clone(), seat.clone()))
             && self.due_ms < f.next(START_AGAIN_MS)
         {
             return Outcome::Failed(format!(
@@ -2426,7 +2428,7 @@ impl Runners {
             machine: machine.clone(),
         };
         let agent = launch.agent.0.clone();
-        self.starting.insert(agent.clone(), chosen);
+        self.starting.insert(agent.clone(), seat);
         self.started_here.insert(agent.clone());
         let held = Arc::clone(&self.adapters[chosen].runner);
         let lost = (agent.clone(), machine.clone());
@@ -2573,24 +2575,13 @@ impl Runners {
         world: &World,
         now_ms: u64,
     ) -> Outcome {
-        self.starting.remove(&agent);
+        let seat = self.starting.remove(&agent).flatten();
         let cancelled = self.cancelled_starts.remove(&agent);
         let id = AgentId::new(agent.clone());
         let ended = world
             .agents
             .get(&id)
             .is_some_and(|a| a.state == AgentState::Ended);
-        let seat = world.agents.get(&id).and_then(|a| {
-            Some(format!(
-                " for {}",
-                temet_work_core::admission::Key::Seat {
-                    issue: a.issue.clone()?,
-                    role: a.role,
-                    stage: a.stage.clone()?,
-                    seat: a.seat.clone(),
-                }
-            ))
-        });
         let key = (runner, machine.clone(), seat);
         let result = match result {
             Err(NotUp { sent: true, .. }) if self.terminals.contains_key(&agent) => {
