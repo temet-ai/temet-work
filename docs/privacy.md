@@ -39,6 +39,11 @@ limited sessions seed these facts during migration. Problems sends the account, 
 retry time and recovery agent to clients during a cooldown. While the outcome of a
 sent recovery turn is unknown, Problems identifies the account, agent and machine.
 
+For an existing PostgreSQL store, verification uses the last transaction number
+before launch accounting began. The migration keeps that number in the
+`launch_safety` record of `kept store`, or a null value if it cannot establish
+the boundary. The record stays in the database and contains no session text.
+
 ## Where it sends data
 
 Local agent programs receive an empty `TEMET_WORK_DAEMON` and the absolute pathname

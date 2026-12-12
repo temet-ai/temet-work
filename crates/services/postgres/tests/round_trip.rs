@@ -1227,6 +1227,13 @@ fn launch_safety_round_trips(db: &Db) {
     use store::core::model::AgentState;
     use store::core::{Host, World};
     let store = db.store("vimes");
+    assert_eq!(
+        one(
+            db,
+            "SELECT count(*)::text AS n FROM temet_work.facts WHERE kind = 'kept store' AND key = 'launch_safety'"
+        ),
+        "0"
+    );
     let mut h = Host::new(World::default(), Vec::new());
     let id = AgentId::new("refiner-1");
     for e in [
@@ -1253,18 +1260,6 @@ fn launch_safety_round_trips(db: &Db) {
     let mut w = loaded(&store).expect("reload");
     assert_eq!(w.launches[&key][0].phase, Phase::Pending);
     assert_eq!(w.quotas, h.world().quotas);
-    db.run("DELETE FROM temet_work.facts WHERE kind = 'quota';
-        ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_launch_safety_check TO facts_kind_with_milestone_run_check;
-        DELETE FROM public.temet_work_migrations WHERE version = '20261211180000'");
-    db.rt
-        .block_on(postgres::store::migrate::migrate(&db.options()))
-        .expect("upgrade existing limited sessions");
-    w = loaded(&store).expect("load migrated quota");
-    assert_eq!(
-        w.quotas,
-        h.world().quotas,
-        "the upgrade retains the existing quota wait"
-    );
     let account = store::core::quota::Key::new("hex", None);
     let due = w.quotas[&account].retry_ms;
     let mut h = Host::new(w, Vec::new());
@@ -1303,4 +1298,131 @@ fn launch_safety_round_trips(db: &Db) {
     .unwrap();
     block_on(store.commit(vec![h.take_batch()])).expect("persist recovery");
     assert!(loaded(&store).unwrap().quotas.is_empty());
+    for installed in [false, true] {
+        db.empty();
+        launch_safety_upgrade(db, installed);
+    }
+}
+
+fn launch_safety_upgrade(db: &Db, installed: bool) {
+    use postgres::store::migrate::{MIGRATIONS, migrate, migrate_with};
+    use store::core::Host;
+    use store::core::model::{AgentAccount, AgentState};
+    use store::history::verify;
+
+    let store = db.store("vimes");
+    let id = AgentId::new("refiner-1");
+    let recovered = AgentId::new("author-1");
+    let limited = |agent: &AgentId| Event::AgentChanged {
+        agent: agent.clone(),
+        state: AgentState::Errored {
+            line: "Usage limit reached".into(),
+            limit: true,
+        },
+        lost: false,
+    };
+    let (legacy, _) = made(vec![vec![
+        synced("ankh", "12"),
+        started("refiner-1", Role::Refiner),
+        limited(&id),
+        Event::Continued {
+            agent: id.clone(),
+            due_ms: 0,
+        },
+        limited(&id),
+        started("author-1", Role::Author),
+        Event::AgentAccount {
+            agent: recovered.clone(),
+            account: AgentAccount {
+                name: "watch".into(),
+                folder: "/watch".into(),
+            },
+        },
+        limited(&recovered),
+        Event::Continued {
+            agent: recovered.clone(),
+            due_ms: 0,
+        },
+        Event::AgentChanged {
+            agent: recovered,
+            state: AgentState::Idle,
+            lost: false,
+        },
+    ]]);
+    block_on(store.commit(legacy)).unwrap();
+    db.run("DELETE FROM temet_work.facts WHERE kind IN ('quota', 'launches');
+        ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_launch_safety_check TO facts_kind_with_milestone_run_check;
+        DELETE FROM public.temet_work_migrations WHERE version IN ('20261211180000','20261212120000')");
+    let boundary = MIGRATIONS
+        .iter()
+        .position(|m| m.version() == "20261212120000")
+        .unwrap();
+    let options = db.options();
+    let list = if installed {
+        &MIGRATIONS[..boundary]
+    } else {
+        MIGRATIONS
+    };
+    db.rt.block_on(migrate_with(&options, list)).unwrap();
+    let w = loaded(&store).unwrap();
+    assert!(w.launches.is_empty());
+    assert_eq!(w.quotas.len(), 1);
+    let account = store::core::quota::Key::new("hex", None);
+    let due = w.quotas[&account].retry_ms;
+    assert_eq!(w.quotas[&account].failures, 2);
+    assert_eq!(Some(due), w.agents[&id].continue_ms());
+    let check = || block_on(verify(&store, Default::default())).unwrap();
+    if !installed {
+        let result = check();
+        assert!(result.agrees(), "{result:?}");
+    }
+    let mut h = Host::new(w, Vec::new());
+    for event in [
+        Event::QuotaProbe {
+            account: account.clone(),
+            retry_ms: due,
+            probe: Some(store::core::outage::Probe::Agent { agent: id.clone() }),
+        },
+        Event::Continued {
+            agent: id.clone(),
+            due_ms: due,
+        },
+        started("reviewer-1", Role::Reviewer),
+        Event::LaunchPending {
+            agent: AgentId::new("reviewer-1"),
+        },
+    ] {
+        h.handle(due, event).unwrap();
+    }
+    block_on(store.commit(vec![h.take_batch()])).unwrap();
+    let applied = db.rt.block_on(migrate(&options)).unwrap();
+    assert_eq!(applied.len(), usize::from(installed));
+    assert!(db.rt.block_on(migrate(&options)).unwrap().is_empty());
+    let w = loaded(&store).unwrap();
+    assert!(w.quotas[&account].sent);
+    assert_eq!(w.quotas[&account].agent.as_ref(), Some(&id));
+    assert_eq!(w.launches.len(), 1);
+    let result = check();
+    assert!(result.agrees(), "installed={installed} {result:?}");
+    db.run("DELETE FROM temet_work.facts WHERE kind IN ('quota', 'launches')");
+    let result = check();
+    assert!(
+        result
+            .differs
+            .iter()
+            .any(|key| key.starts_with("Launches(")),
+        "{result:?}"
+    );
+    assert!(
+        result.differs.iter().any(|key| key.starts_with("Quota(")),
+        "{result:?}"
+    );
+    if installed {
+        db.run(
+            "UPDATE temet_work.facts SET body = to_jsonb(pg_current_xact_id()::text::numeric)
+            WHERE kind = 'kept store' AND key = 'launch_safety'",
+        );
+        let err = block_on(verify(&store, Default::default())).unwrap_err();
+        assert!(err.0.contains("precedes its migration boundary"), "{err}");
+    }
 }

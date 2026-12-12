@@ -317,7 +317,13 @@ starts the failed recovery delay before another machine can try.
 
 Other sessions' errors do not extend the wait or admit more probes. The reset time
 printed by the runtime is not parsed. The migration seeds account pauses from sessions
-already at a usage limit.
+already at a usage limit. The store keeps the transaction number of the last event
+before launch accounting began. Verification replays through that transaction, starts
+with no launch attempts and the latest limited session's wait for each account, then
+replays subsequent attempts and probes normally. The migration checks that the
+ledger entry and the constraint it installed share a transaction. If a restore or
+rewrite lost that evidence, verification reports the unknown boundary. The migration
+leaves existing attempts, waits and pending probes unchanged.
 An error that is not a usage limit on an available account is treated as idle: reminded,
 then stopped.
 A reminder starts a turn, which may end on the same error, or on another. When the daemon saw that turn working for at least `remind_after` (ten minutes by
