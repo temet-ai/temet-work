@@ -2243,7 +2243,7 @@ impl World {
             Err(format!("{issue} is {}, not {wanted}", stage(now)))
         };
         if let Some(by) = by
-            && command.changes()
+            && (command.changes() || matches!(command, Command::Hear))
             && self.person_stops.contains_key(by)
         {
             return Err(format!(
@@ -2456,9 +2456,12 @@ impl World {
                 Some(note) => Event::NoteWritten { note },
                 None => return Ok(None),
             },
-            Command::SetWorkflow { .. } => Event::WorkflowSet {
-                workflow: self.checked_workflow(command)?,
-            },
+            Command::SetWorkflow { issue, .. } => {
+                at(issue)?;
+                Event::WorkflowSet {
+                    workflow: self.checked_workflow(command)?,
+                }
+            }
             Command::Workflow { issue, project } => {
                 crate::workflow::read_refusal(issue.as_ref(), project.as_ref())?;
                 return Ok(None);

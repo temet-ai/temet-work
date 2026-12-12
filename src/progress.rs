@@ -18,7 +18,7 @@ pub(crate) struct Feed {
 #[derive(Clone)]
 struct Relay {
     send: tokio::sync::mpsc::Sender<CommandProgress>,
-    lost: Arc<std::sync::atomic::AtomicBool>,
+    lost: Arc<tokio::sync::Notify>,
 }
 
 impl Default for Feed {
@@ -50,11 +50,13 @@ impl Feed {
 
     pub(crate) fn publish(&self, progress: CommandProgress) {
         #[cfg(feature = "store")]
-        if let Some(relay) = &self.relay
-            && relay.send.try_send(progress.clone()).is_err()
-        {
-            relay.lost.store(true, std::sync::atomic::Ordering::Release);
-            self.invalidate();
+        if let Some(relay) = &self.relay {
+            self.local(progress.clone());
+            if relay.send.try_send(progress).is_err() {
+                self.invalidate();
+                relay.lost.notify_one();
+            }
+            return;
         }
         self.local(progress);
     }
@@ -77,54 +79,71 @@ impl Feed {
         store: Arc<dyn store::Store>,
         inbox: tokio::sync::mpsc::Sender<crate::daemon::Input>,
     ) {
-        use std::sync::atomic::{AtomicBool, Ordering};
         let (send, mut read) = tokio::sync::mpsc::channel(CAPACITY);
-        let lost = Arc::new(AtomicBool::new(false));
+        let lost = Arc::new(tokio::sync::Notify::new());
         self.relay = Some(Relay {
             send,
             lost: lost.clone(),
         });
         let local = self.local.clone();
         tokio::spawn(async move {
-            let mut failed = false;
-            let mut had_problem = false;
-            while let Some(first) = read.recv().await {
-                let mut notices = vec![first];
-                while notices.len() < CAPACITY {
+            let mut retry = crate::retry::Retry::default();
+            loop {
+                let first = tokio::select! {
+                    biased;
+                    _ = inbox.closed() => return,
+                    _ = lost.notified() => None,
+                    next = read.recv() => match next {
+                        Some(progress) => Some(progress),
+                        None => return,
+                    }
+                };
+                let mut notices = Vec::new();
+                if let Some(first) = first {
+                    notices.push(first);
+                }
+                while !notices.is_empty() && notices.len() < CAPACITY {
                     let Ok(next) = read.try_recv() else {
                         break;
                     };
                     notices.push(next);
                 }
-                let overflow = lost.swap(false, Ordering::AcqRel);
-                let sent = if overflow || failed {
-                    match store.notify_progress(Vec::new()).await {
-                        Ok(()) => store.notify_progress(notices).await,
-                        Err(error) => Err(error),
-                    }
-                } else {
-                    store.notify_progress(notices).await
+                let Err(mut error) = store.notify_progress(notices).await else {
+                    continue;
                 };
-                let error = sent.err();
-                if error.is_some() {
-                    let _ = local.send(None);
-                }
-                failed = error.is_some();
-                let why = error
-                    .map(|error| error.to_string())
-                    .or_else(|| overflow.then(|| "the command progress relay fell behind".into()));
-                if why.is_some() || had_problem {
-                    had_problem = why.is_some();
+                let _ = local.send(None);
+                loop {
+                    let now = crate::daemon::now_ms();
+                    let why = retry.failed(now, 100, 5_000, &error.to_string());
                     if inbox
                         .send(crate::daemon::Input::Problem {
                             key: "store-progress",
-                            why,
+                            why: Some(why),
                         })
                         .await
                         .is_err()
                     {
-                        break;
+                        return;
                     }
+                    tokio::select! {
+                        _ = inbox.closed() => return,
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(retry.next_ms - now)) => {}
+                    }
+                    match store.notify_progress(Vec::new()).await {
+                        Ok(()) => break,
+                        Err(why) => error = why,
+                    }
+                }
+                retry.succeeded(crate::daemon::now_ms(), 0);
+                if inbox
+                    .send(crate::daemon::Input::Problem {
+                        key: "store-progress",
+                        why: None,
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
                 }
             }
         });

@@ -3935,12 +3935,11 @@ impl Project {
                 }
             }
             Action::Label(name) => {
-                use temet_work_core::{
-                    Reply,
-                    version::Guard,
-                    write::{Progress, Write},
-                };
-                if self.pane_reads.write_pending || self.pane_reads.picker_pending {
+                use temet_work_core::{version::Guard, write::Write};
+                if self.pane_reads.write_pending
+                    || self.pane_reads.picker_pending
+                    || self.sender.is_none()
+                {
                     return;
                 }
                 let Some(version) = self.pane_reads.label_version.clone() else {
@@ -3958,9 +3957,7 @@ impl Project {
                 let Some(id) = self.pane_reads.id.clone() else {
                     return;
                 };
-                let (Some(repo), Ok(issue), Some(sender)) =
-                    (repo, id.key.parse(), self.sender.clone())
-                else {
+                let (Some(repo), Ok(issue)) = (repo, id.key.parse()) else {
                     return;
                 };
                 let mut labels = self.pane_reads.label_base.clone();
@@ -3985,49 +3982,51 @@ impl Project {
                     WRITE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 );
                 self.pane_reads.write_pending = true;
-                self.pane_reads.label_write = Some(write_id.clone());
-                let task = sender(
-                    Command::Write {
-                        guard: Guard {
-                            expect: Some(version),
-                            force: false,
-                        },
-                        repo,
-                        id: write_id.clone(),
-                        write: Write::Labels { issue, labels },
+                self.pane_reads.label_write = Some(Command::Write {
+                    guard: Guard {
+                        expect: Some(version),
+                        force: false,
                     },
-                    cx,
-                );
-                cx.spawn(async move |page, cx| {
-                    let answer = task.await.and_then(|text| {
-                        serde_json::from_str::<Reply>(&text).map_err(|e| e.to_string())
-                    });
-                    page.update(cx, |page, cx| {
-                        let result = match answer {
-                            Ok(Reply::Write {
-                                progress: Progress::Pending,
-                                ..
-                            }) => return,
-                            Ok(Reply::Write {
-                                progress: Progress::Done { .. },
-                                ..
-                            }) => Ok(()),
-                            Ok(Reply::Write {
-                                progress: Progress::Failed { why, .. },
-                                ..
-                            })
-                            | Err(why) => Err(why),
-                            Ok(_) => Err("The write returned no result".into()),
-                        };
-                        page.label_write_finished(&write_id, result, cx);
-                    })
-                    .ok();
-                })
-                .detach();
+                    repo,
+                    id: write_id,
+                    write: Write::Labels { issue, labels },
+                });
+                self.reconcile_label_write(cx);
             }
         }
         self.dirty = true;
         self.changed(cx);
+    }
+
+    /// Checks the outstanding label write using its original command.
+    pub fn reconcile_label_write(&mut self, cx: &mut Context<Self>) {
+        use temet_work_core::{Reply, write::Progress};
+        let (Some(command @ Command::Write { id, .. }), Some(sender)) =
+            (self.pane_reads.label_write.as_ref(), &self.sender)
+        else {
+            return;
+        };
+        let write_id = id.clone();
+        let task = sender(command.clone(), cx);
+        cx.spawn(async move |page, cx| {
+            let answer = task
+                .await
+                .and_then(|text| serde_json::from_str::<Reply>(&text).map_err(|e| e.to_string()));
+            page.update(cx, |page, cx| {
+                let result = match answer {
+                    Ok(Reply::Write { id, progress }) if id == write_id => match progress {
+                        Progress::Pending => return,
+                        Progress::Done { .. } => Ok(()),
+                        Progress::Failed { why, .. } => Err(why),
+                    },
+                    Err(why) => Err(why),
+                    Ok(_) => Err("The write returned no result".into()),
+                };
+                page.label_write_finished(&write_id, result, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Applies the terminal status of a command the pane sent.
@@ -4055,7 +4054,8 @@ impl Project {
         result: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        if self.pane_reads.label_write.as_deref() != Some(id) {
+        if !matches!(&self.pane_reads.label_write, Some(Command::Write { id: pending, .. }) if pending == id)
+        {
             return;
         }
         self.pane_reads.label_write = None;

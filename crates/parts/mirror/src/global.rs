@@ -116,6 +116,10 @@ impl Part for GlobalWrites {
         self.inner.settled(note, world, now_ms)
     }
 
+    fn reloaded(&mut self, before: &World, restored: &World) {
+        self.inner.reloaded(before, restored);
+    }
+
     fn problem(&self) -> Option<String> {
         self.inner.problem()
     }

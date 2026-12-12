@@ -161,6 +161,7 @@ struct Attempt {
     wait_until: u64,
     /// A try is running.
     running: bool,
+    recovered: Option<Written>,
 }
 
 /// What a write's work brought back.
@@ -276,7 +277,13 @@ impl Mirrors {
 
     /// The work that tries `id` once: looking first when the last try may have
     /// made it.
-    fn try_write(&self, id: &str, record: &WriteRecord, unsure: bool) -> Option<Work> {
+    fn try_write(
+        &self,
+        id: &str,
+        record: &WriteRecord,
+        unsure: bool,
+        recovered: Option<Written>,
+    ) -> Option<Work> {
         let (i, name) = self.service(&record.repo)?;
         let service = Arc::clone(&self.services[i]);
         let write = record.write.clone();
@@ -290,10 +297,14 @@ impl Mirrors {
         Some(Work::future_or(
             async move {
                 let result = async {
-                    if unsure
-                        && let Some(made) = service.find(&name, &write, since, &context).await?
-                    {
-                        return Ok(made);
+                    if unsure {
+                        let found = service.find(&name, &write, since, &context).await;
+                        if let Some(done) = recovered {
+                            return Ok(done);
+                        }
+                        if let Some(made) = found? {
+                            return Ok(made);
+                        }
                     }
                     service.write(&name, &write, &context).await
                 }
@@ -554,6 +565,24 @@ impl Part for Mirrors {
         "mirror"
     }
 
+    fn reloaded(&mut self, before: &World, restored: &World) {
+        for (id, record) in &restored.writes {
+            if record.progress == Progress::Pending
+                && let Some(previous) = before.writes.get(id)
+                && let Progress::Done { done } = &previous.progress
+            {
+                self.attempts.insert(
+                    id.clone(),
+                    Attempt {
+                        unsure: true,
+                        recovered: Some(done.clone()),
+                        ..Attempt::default()
+                    },
+                );
+            }
+        }
+    }
+
     fn due(&mut self, world: &World, now_ms: u64) -> Due {
         self.now_ms = now_ms;
         let started = *self.started_ms.get_or_insert(now_ms);
@@ -598,7 +627,7 @@ impl Part for Mirrors {
             }
             let unsure = attempt.unsure || record.asked_ms < started;
             let attempt = attempt.clone();
-            match self.try_write(id, record, unsure) {
+            match self.try_write(id, record, unsure, attempt.recovered.clone()) {
                 Some(work) => {
                     self.attempts.insert(
                         id.clone(),

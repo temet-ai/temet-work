@@ -165,6 +165,11 @@ pub trait Part: Send {
         Outcome::done()
     }
 
+    /// Reconciles in-memory work with the world restored after a failed commit.
+    fn reloaded(&mut self, before: &World, restored: &World) {
+        let _ = (before, restored);
+    }
+
     /// What is wrong for this part now, if anything, such as a tracker it
     /// cannot reach. The host lists it after every batch until it is `None`.
     fn problem(&self) -> Option<String> {

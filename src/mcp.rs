@@ -2270,6 +2270,90 @@ mod tests {
             matches!(&sent[2].command, Command::Set { key, value, .. } if key == "runtime" && value == "codex")
         );
         assert!(matches!(&sent[4].command, Command::Unset { key, .. } if key == "model"));
+
+        let run = |expect: Option<&str>, replies: Vec<Reply>| {
+            let mut args = json!({
+                "target": "watch#12", "key": "model", "value": "codex",
+                "role": "reviewer", "client_id": "carrot-12"
+            });
+            if let Some(expect) = expect {
+                args["expect"] = json!(expect);
+            }
+            let msg = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": {"name": "set", "arguments": args}});
+            let mut replies = replies.into_iter();
+            let mut sent = Vec::new();
+            let answer = handle(
+                &msg,
+                Level::Act,
+                Some("reviewer-1"),
+                Some("reviewer-secret"),
+                None,
+                &mut |request| {
+                    sent.push(serde_json::to_value(request).unwrap());
+                    Ok(replies.next().expect("an unexpected transport call"))
+                },
+            )
+            .expect("a tool answer");
+            assert!(replies.next().is_none(), "all expected calls were made");
+            for request in &sent {
+                assert_eq!(request["by"], "reviewer-1");
+                assert_eq!(request["secret"], "reviewer-secret");
+            }
+            (sent, answer["result"].clone())
+        };
+
+        let (sent, result) = run(
+            Some("setting-v4"),
+            vec![Reply::Done {
+                text: "kept".into(),
+            }],
+        );
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["client_id"], "carrot-12");
+        assert_eq!(sent[0]["command"]["command"], "set");
+        assert_eq!(sent[0]["command"]["expect"], "setting-v4");
+        assert_eq!(result["isError"], false);
+
+        let (sent, result) = run(
+            None,
+            vec![Reply::Refused {
+                why: "the version is unavailable".into(),
+                conflict: None,
+            }],
+        );
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0]["client_id"].is_null());
+        assert_eq!(sent[0]["command"]["command"], "version");
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["content"][0]["text"],
+            "refused: the version is unavailable"
+        );
+
+        let (sent, result) = run(
+            None,
+            vec![
+                Reply::Version {
+                    version: Version::Token("setting-v4".into()),
+                },
+                Reply::version_refused(temet_work_core::version::Refusal {
+                    why: "the record changed since it was read".into(),
+                    current: Some(Version::Token("setting-v5".into())),
+                }),
+            ],
+        );
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0]["client_id"].is_null());
+        assert_eq!(sent[0]["command"]["command"], "version");
+        assert_eq!(sent[1]["client_id"], "carrot-12");
+        assert_eq!(sent[1]["command"]["command"], "set");
+        assert_eq!(sent[1]["command"]["expect"], "setting-v4");
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            result["content"][0]["text"],
+            "refused: changed (current version setting-v5): the record changed since it was read"
+        );
     }
 
     fn a_plan_may_carry_task_level_settings() {

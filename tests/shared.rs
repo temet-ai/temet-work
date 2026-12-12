@@ -1072,46 +1072,81 @@ fn a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue() {
 /// A sync the project's claimant commits while the daemon holding the issue is
 /// stopped reaches that daemon when it starts again under its name.
 fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts_again() {
+    use temet_work_core::version::{Guard, Target};
+    use temet_work_core::{Command, Peer, Reply, Request};
+
     let fake = store();
     let (mut vimes, mut carrot) = two(&fake);
     assert_eq!(carrot.starts(), ["start a refiner on watch#2"]);
     carrot
         .commit()
         .expect("carrot's first commit says where its reader stands");
-    drop(carrot);
+    let target = Target::Issue { issue: issue("2") };
+    let version = |daemon: &Daemon| daemon.host.world().version(None, &target).unwrap();
+    let old = version(&carrot);
+    let original = carrot.host.world().issues[&issue("2")].title.clone();
     vimes.turn();
-    vimes
-        .host
-        .handle(
-            NOW + 2,
-            Event::IssueSynced {
-                issue: issue("2"),
-                title: "Gaspode's lamp 2, mended".into(),
-                milestone: None,
-                depends_on: vec![],
-                order: 2,
-                from_outside: false,
-                closed: false,
-            },
-        )
-        .unwrap();
-    vimes.commit().expect("vimes commits the sync");
+    for title in ["Gaspode's lamp 2, mended", &original] {
+        vimes
+            .host
+            .handle(
+                NOW + 2,
+                Event::IssueSynced {
+                    issue: issue("2"),
+                    title: title.into(),
+                    milestone: None,
+                    depends_on: vec![],
+                    order: 2,
+                    from_outside: false,
+                    closed: false,
+                },
+            )
+            .unwrap();
+        vimes.commit().expect("vimes commits the sync");
+        let before = version(&carrot);
+        carrot.follow(Cursor::default());
+        assert_eq!(carrot.host.world().issues[&issue("2")].title, title);
+        assert_ne!(version(&carrot), before, "{title}");
+    }
+    let continuous = version(&carrot);
+    drop(carrot);
     let stale = World::from_loaded(block_on(fake.load()).expect("a load"), Default::default());
-    assert_ne!(
-        stale.issues[&issue("2")].title,
-        "Gaspode's lamp 2, mended",
-        "no row of watch#2 holds it"
+    assert_eq!(
+        stale.version(None, &target).unwrap(),
+        old,
+        "the row kept its old version"
     );
 
     let mut carrot = Daemon::start(fake.daemon("carrot"), Wants::of);
     assert!(carrot.shared.claims().issues.contains(&issue("2")));
+    assert_eq!(carrot.host.world().issues[&issue("2")].title, original);
+    assert_eq!(version(&carrot), continuous);
     assert_eq!(
-        carrot.host.world().issues[&issue("2")].title,
-        "Gaspode's lamp 2, mended"
+        temet_work::socket::answer(
+            &mut carrot.host,
+            NOW + 3,
+            &Request::new(
+                None,
+                Command::Move {
+                    issue: issue("2"),
+                    stage: "new".into(),
+                    guard: Guard {
+                        expect: Some(old),
+                        force: false
+                    }
+                }
+            ),
+            &Peer::Person,
+        )
+        .unwrap(),
+        Reply::version_refused(temet_work_core::version::Refusal {
+            why: "the record changed since it was read".into(),
+            current: Some(continuous.clone()),
+        })
     );
     carrot.commit().expect("carrot writes the row");
     let after = World::from_loaded(block_on(fake.load()).expect("a load"), Default::default());
-    assert_eq!(after.issues[&issue("2")].title, "Gaspode's lamp 2, mended");
+    assert_eq!(after.version(None, &target).unwrap(), continuous);
 }
 
 /// A sync the daemon holding the issue followed is applied again when its next
@@ -1362,6 +1397,61 @@ fn progressing_on_one_daemon_reaches_its_peer_without_a_second_origin_notice() {
         ));
         assert!(local.try_recv().is_err());
         assert!(remote.try_recv().is_err());
+        assert_eq!(store.progress_calls(), 2);
+
+        store.hold();
+        let mut request = Request::new(None, Command::Resume);
+        request.client_id = Some("vimes-5".into());
+        let (pending, reply) = Pending::new(request, Peer::Person);
+        first.send(Input::Request(Box::new(pending))).await.unwrap();
+        let notice = |state| Reply::Progress {
+            progress: CommandProgress {
+                id: "vimes-5".into(),
+                state,
+            },
+        };
+        for stream in [&mut local, &mut remote] {
+            let line = tokio::time::timeout(std::time::Duration::from_secs(1), stream.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Reply>(&line).unwrap(),
+                notice(CommandState::Pending)
+            );
+        }
+        assert_eq!(store.progress_calls(), 3);
+        store.fail_progress(2);
+        store.release();
+        assert!(matches!(
+            reply.recv_timeout(std::time::Duration::from_secs(1)),
+            Ok(Reply::Done { .. })
+        ));
+        let line = tokio::time::timeout(std::time::Duration::from_secs(1), local.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Reply>(&line).unwrap(),
+            notice(CommandState::Done)
+        );
+        for stream in [&mut local, &mut remote] {
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_secs(1), stream.recv())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .is_none(),
+                "the relay invalidates both feeds without a new command"
+            );
+        }
+        assert_eq!(
+            store.progress_calls(),
+            6,
+            "pending, lost terminal, failed gap, recovered gap"
+        );
         first.send(Input::Closed).await.unwrap();
         second.send(Input::Closed).await.unwrap();
     });

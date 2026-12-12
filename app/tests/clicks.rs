@@ -39,6 +39,7 @@ use temet_work_core::ids::{AgentId, IssueId, ProjectId};
 use temet_work_core::machine::MachineChange;
 use temet_work_core::model::Check;
 use temet_work_core::model::Step;
+use temet_work_core::version::{Guard, Version};
 use temet_work_core::view::StageWord;
 
 /// The page in a test window, drawn.
@@ -766,6 +767,7 @@ fn acting() -> (Entity<Project>, &'static mut VisualTestContext) {
                 .get_mut("clacks#212")
                 .expect("clacks#212 has a pane");
             detail.id = Some(IssueId::new("clacks", "212"));
+            detail.version = 12;
             detail.moves = vec!["new".into(), "ready".into()];
             detail.assignable = vec![agent("refiner-82", "clacks#224")];
             detail.assigned = vec![agent("author-71", "clacks#212")];
@@ -836,6 +838,10 @@ fn move_to_ready_sends_the_move_and_shows_a_refusal_in_a_danger_toast() {
     assert_eq!(
         sent.borrow().as_slice(),
         [Command::Move {
+            guard: Guard {
+                expect: Some(Version::Revision(12)),
+                force: false
+            },
             issue: IssueId::new("clacks", "212"),
             stage: "ready".into(),
         }]
@@ -1567,6 +1573,7 @@ fn acting_board() -> (Entity<Project>, &'static mut VisualTestContext) {
                 .get_mut("clacks#215")
                 .expect("clacks#215 has a pane");
             detail.id = Some(IssueId::new("clacks", "215"));
+            detail.version = 15;
             detail.moves = vec!["plan".into(), "flow:ready".into()];
             view.columns = Some(
                 ["plan", "implement", "ready"]
@@ -1606,6 +1613,10 @@ fn a_cards_menu_moves_its_own_issue() {
     assert_eq!(
         *sent.borrow(),
         [Command::Move {
+            guard: Guard {
+                expect: Some(Version::Revision(15)),
+                force: false
+            },
             issue: IssueId::new("clacks", "215"),
             stage: "flow:ready".into(),
         }],
@@ -1629,6 +1640,10 @@ fn a_card_dragged_to_another_stage_sends_the_move() {
     assert_eq!(
         *sent.borrow(),
         [Command::Move {
+            guard: Guard {
+                expect: Some(Version::Revision(15)),
+                force: false
+            },
             issue: IssueId::new("clacks", "215"),
             stage: "flow:ready".into(),
         }]
@@ -1640,6 +1655,7 @@ fn a_card_dragged_to_another_stage_sends_the_move() {
     previous.projects[0].stages.clear();
     previous.issues.retain(|i| i.id == "watch#4");
     let issue = &mut previous.issues[0];
+    let version = issue.version;
     issue.status = Default::default();
     issue.column = None;
     issue.stages.clear();
@@ -1665,6 +1681,10 @@ fn a_card_dragged_to_another_stage_sends_the_move() {
         assert_eq!(
             sent.borrow_mut().drain(..).collect::<Vec<_>>(),
             [Command::Move {
+                guard: Guard {
+                    expect: Some(Version::Revision(version)),
+                    force: false
+                },
                 issue: IssueId::new("watch", "4"),
                 stage: stage.into(),
             }],
@@ -3293,12 +3313,17 @@ fn pane_reads_are_once_per_version_throttled_and_retry_and_labels_are_local() {
         p.set_view(Some(sample::pane_project_view()));
         p.select(&"ankh-morpork/watch#12".into());
         p.set_sender(move |command, _| {
-            into.borrow_mut().push(command.clone());
-            gpui::Task::ready(if matches!(command, Command::Ci { .. }) {
-                Err("The forge refused CI".into())
-            } else {
-                sample::pane_answer(&command)
-            })
+            let mut calls = into.borrow_mut();
+            let reply = match &command {
+                Command::Ci { .. } => Err("The forge refused CI".into()),
+                Command::Write { id, .. } if !calls.contains(&command) => Ok(serde_json::json!({
+                    "reply": "write", "id": id, "state": "pending"
+                })
+                .to_string()),
+                _ => sample::pane_answer(&command),
+            };
+            calls.push(command);
+            gpui::Task::ready(reply)
         });
         p.changed(cx);
     });
@@ -3389,6 +3414,28 @@ fn pane_reads_are_once_per_version_throttled_and_retry_and_labels_are_local() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0], &["area: Watch", "night shift", "inspection"]);
     drop(calls);
+    let label_sends = || {
+        sent.borrow()
+            .iter()
+            .filter(|c| matches!(c, Command::Write { .. }))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let original = label_sends().pop().unwrap();
+    page.update(vcx, |p, cx| p.reconcile_label_write(cx));
+    draw(vcx);
+    assert_eq!(label_sends(), [original.clone(), original]);
+    assert_eq!(
+        sent.borrow()
+            .iter()
+            .filter(|c| matches!(c, Command::Repo { .. }))
+            .count(),
+        repo_before + 2,
+        "the same-id terminal status refreshes the open picker"
+    );
+    page.update(vcx, |p, cx| p.reconcile_label_write(cx));
+    draw(vcx);
+    assert_eq!(label_sends().len(), 2, "nothing remains pending");
     page.update(vcx, |p, cx| {
         p.close();
         let mut view = p.view().clone();

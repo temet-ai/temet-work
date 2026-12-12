@@ -470,6 +470,117 @@ fn both_watch_forms_deliver_ordered_progress_without_waiting_for_a_view() {
     drop(inbox);
 }
 
+#[cfg(feature = "store")]
+fn both_watch_forms_omit_hear_and_report_heard() {
+    use store::Store;
+    use temet_work_core::follow::{CommandProgress, CommandState};
+    use temet_work_core::ids::{AgentId, GroupId, IssueId, MachineId};
+    use temet_work_core::model::{Message, Role};
+
+    let at = path("hear-progress");
+    let issue = IssueId::new("watch", "12");
+    let agent = AgentId::new("carrot");
+    let secret = "the watch house key";
+    let world = World::replay(&[
+        Event::IssueSynced {
+            issue: issue.clone(),
+            title: "Repair the watch house lamp".into(),
+            milestone: None,
+            depends_on: vec![],
+            order: 1,
+            from_outside: false,
+            closed: false,
+        },
+        Event::AgentStarted {
+            agent: agent.clone(),
+            issue: Some(issue.clone()),
+            role: Role::Refiner,
+            machine: MachineId::new("ankh"),
+            group: GroupId::new("watch"),
+            folder: None,
+            fresh: None,
+            secret_digest: Some(temet_work::token::digest(secret)),
+            runtime: None,
+            model: None,
+            session_id: None,
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
+        },
+        Event::MessageSent {
+            message: Message {
+                issue: issue.clone(),
+                n: 1,
+                from: AgentId::new("vimes"),
+                from_role: Role::Author,
+                to: Role::Refiner,
+                text: "Save the old wick.".into(),
+                at: 0,
+                heard_by: None,
+                not_heard: None,
+            },
+        },
+    ])
+    .0;
+    let fake = store::Fake::default();
+    start_every(
+        &at,
+        world,
+        vec![],
+        temet_work::Keep::store(Arc::new(fake.clone())),
+        10_000,
+    );
+    let mut whole = watch(&at);
+    let (mut brief, _, _) = summary(&at);
+    let ask = |command, secret: Option<&str>, client_id| {
+        let mut request = Request::new(Some(agent.clone()), command);
+        request.secret = secret.map(str::to_owned);
+        request.client_id = Some(client_id);
+        socket::send(&at, &request).unwrap()
+    };
+    assert!(matches!(ask(Command::Hear, None, "carrot-1".into()),
+        Reply::Refused { why, .. } if why.contains("carries no secret")));
+    assert!(
+        matches!(ask(Command::Hear, Some(secret), "carrot-2".into()),
+        Reply::Heard { messages, .. } if messages == [1])
+    );
+    let kept = || {
+        store::block_on(fake.events_after(Default::default(), vec!["MessageHeard".into()], 10))
+            .unwrap()
+            .events
+    };
+    assert!(kept().is_empty());
+    assert!(matches!(
+        ask(
+            Command::Heard { messages: vec![1] },
+            Some(secret),
+            "carrot-3".into()
+        ),
+        Reply::Done { .. }
+    ));
+    for follower in [&mut whole, &mut brief] {
+        for state in [CommandState::Pending, CommandState::Done] {
+            let line = raw_line(follower, AT_ONCE).expect("progress for the acknowledgement");
+            assert_eq!(
+                serde_json::from_str::<Reply>(&line).unwrap(),
+                Reply::Progress {
+                    progress: CommandProgress {
+                        id: "carrot-3".into(),
+                        state
+                    }
+                }
+            );
+        }
+        assert_eq!(raw_line(follower, QUIET), None);
+    }
+    assert!(
+        matches!(kept().as_slice(), [event] if matches!(&event.event,
+        Event::MessageHeard { issue: heard_on, message: 1, agent: who, .. }
+            if heard_on == &issue && who == &agent))
+    );
+}
+
 fn a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole_view() {
     use temet_work_core::follow::{Followed, Item, Key};
     use temet_work_core::ids::{IssueId, ProjectId};
@@ -1187,6 +1298,8 @@ fn a_follower_gets_one_view_per_change() {
         a_change_held_back_after_a_build_reaches_the_follower_with_nothing_else_sent,
         two_followers_share_the_one_view_built_for_the_change,
         both_watch_forms_deliver_ordered_progress_without_waiting_for_a_view,
+        #[cfg(feature = "store")]
+        both_watch_forms_omit_hear_and_report_heard,
         a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole_view,
         a_saved_configuration_reaches_a_follower_without_a_restart,
         a_changed_reading_sends_a_new_view_with_no_event,

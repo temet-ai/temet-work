@@ -1686,6 +1686,9 @@ impl Host {
         world.claims = now.claims.clone();
         world.drop_undecided_leases();
         world.drop_unkept_lease_terms();
+        for part in &mut self.parts {
+            part.reloaded(now, &world);
+        }
         self.raise_all = true;
         self.snapshot = Snapshot::of(&world);
         self.world = world;

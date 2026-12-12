@@ -85,6 +85,8 @@ struct Inner {
     following: Vec<Waker>,
     notice_subscribers: BTreeMap<u64, VecDeque<(String, Vec<CommandProgress>)>>,
     next_subscriber: u64,
+    progress_calls: usize,
+    progress_failures: usize,
     /// Why the next commit fails, when a test said it should.
     fail: Option<String>,
     /// Whether pings wait until [`Fake::unhang`].
@@ -174,6 +176,16 @@ impl Fake {
     /// Makes the next commit fail with `why`, keeping nothing of it.
     pub fn fail_next(&self, why: &str) {
         self.inner().fail = Some(why.to_string());
+    }
+
+    /// Fails this many progress publishes without notifying listeners.
+    pub fn fail_progress(&self, count: usize) {
+        self.inner().progress_failures = count;
+    }
+
+    /// How many progress publishes were attempted across this fake's handles.
+    pub fn progress_calls(&self) -> usize {
+        self.inner().progress_calls
     }
 
     /// How many batches each commit called so far carried, in order: a held
@@ -517,6 +529,11 @@ impl Store for Fake {
 
     fn notify_progress(&self, progress: Vec<CommandProgress>) -> Call<'_, Result<(), StoreError>> {
         let mut inner = self.inner();
+        inner.progress_calls += 1;
+        if inner.progress_failures > 0 {
+            inner.progress_failures -= 1;
+            return Box::pin(async { Err(StoreError("the clacks are down".into())) });
+        }
         for queue in inner.notice_subscribers.values_mut() {
             if queue.len() <= 1024 {
                 queue.push_back((self.daemon.clone(), progress.clone()));

@@ -1548,6 +1548,13 @@ pub fn answer_or_defer(
             Ok(request) => request,
             Err(why) => return refused(why),
         };
+        if let temet_work_core::Command::SetWorkflow { .. } = request.command
+            && let Err(refusal) = host
+                .world()
+                .check_version(request.by.as_ref(), &request.command)
+        {
+            return Ok(Answered::now(Reply::version_refused(refusal)));
+        }
         return read_issue_first(host, now_ms, request, peer, &read);
     }
     let screen = matches!(request.command, temet_work_core::Command::Screen { .. });
@@ -3945,6 +3952,7 @@ mod tests {
         use temet_work_core::Command;
         use temet_work_core::ids::{IssueId, MachineId};
         use temet_work_core::model::{ImportedStep, Stage, StepKind, StepResult};
+        use temet_work_core::version::{Refusal, Version};
 
         let mut fake = tracker::FakeTracker::default();
         fake.issues.push((
@@ -4017,21 +4025,60 @@ mod tests {
             }
         );
         let five = IssueId::new("watch", "5");
-        let workflow = Request::new(
-            None,
-            Command::SetWorkflow {
-                force: true,
-                issue: five.clone(),
-                stages: Some(vec![serde_json::json!({"key": "plan"})]),
-                planned: false,
-                runs: false,
-                until: None,
-                at_ms: 1_764_770_000_000,
-                expect: None,
-            },
-        );
+        let workflow = |expect, force| {
+            Request::new(
+                None,
+                Command::SetWorkflow {
+                    force,
+                    issue: five.clone(),
+                    stages: Some(vec![serde_json::json!({"key": "plan"})]),
+                    planned: false,
+                    runs: false,
+                    until: None,
+                    at_ms: 1_764_770_000_000,
+                    expect,
+                },
+            )
+        };
+        host.flush(1).expect("finish the previous request");
+        for (expect, force, refusal) in [
+            (
+                None,
+                false,
+                "the edit needs the version read in expect, or force".into(),
+            ),
+            (
+                Some(0),
+                true,
+                "expect and force cannot be used together".into(),
+            ),
+            (
+                Some(17),
+                false,
+                Refusal {
+                    why: "the record changed since it was read".into(),
+                    current: Some(Version::Revision(0)),
+                },
+            ),
+        ] {
+            let result = answer_or_defer(&mut host, 1, &workflow(expect, force), &Peer::Person)
+                .expect("an answer");
+            assert!(matches!(result, Answered::Now(_)), "{expect:?} {force}");
+            assert_eq!(result.wait(), Reply::version_refused(refusal));
+            assert!(host.logged().is_empty(), "{expect:?} {force}");
+            let flush = host.flush(1).expect("no import or workflow work");
+            assert!(flush.jobs.is_empty(), "{expect:?} {force}");
+            assert!(
+                !host.world().issues.contains_key(&five),
+                "{expect:?} {force}"
+            );
+            assert!(
+                !host.world().workflows.contains_key(&five),
+                "{expect:?} {force}"
+            );
+        }
         assert_eq!(
-            as_the_daemon(&mut host, &workflow),
+            as_the_daemon(&mut host, &workflow(Some(0), false)),
             Reply::Applied {
                 text: "the workflow of watch#5 is kept".into(),
                 version: temet_work_core::version::Version::Revision(1_764_770_000_000),

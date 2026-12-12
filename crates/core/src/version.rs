@@ -427,7 +427,7 @@ impl World {
                 if !self.issues.contains_key(issue) {
                     return Err(format!("there is no issue {issue}"));
                 }
-                Version::Revision(self.workflows.get(issue).map_or(0, |w| w.at_ms))
+                self.workflow_version(issue)
             }
             Target::Milestone { project, milestone } => {
                 if !self.projects.contains_key(project) && !self.areas.contains_key(project) {
@@ -483,8 +483,15 @@ impl World {
             };
             return Err(format!("{who}: {by} is an agent").into());
         }
-        let current = self.version(by, &target)?;
+        let current = match target {
+            Target::Workflow { issue } => self.workflow_version(&issue),
+            _ => self.version(by, &target)?,
+        };
         command.guard().expect("guarded command").check(current)
+    }
+
+    fn workflow_version(&self, issue: &IssueId) -> Version {
+        Version::Revision(self.workflows.get(issue).map_or(0, |w| w.at_ms))
     }
 
     fn check_mirror_guard(

@@ -93,6 +93,8 @@ pub enum DaemonEvent {
     News(Vec<IssueId>),
     /// A command moved to another progress state.
     Progress(temet_work_core::follow::CommandProgress),
+    /// A fresh summary arrived after the previous watch ended.
+    Reconnected,
 }
 
 /// The daemon's state as the app last read it: what its summary and what the window follows
@@ -274,6 +276,7 @@ impl Daemon {
     }
 
     fn take(&mut self, answer: Sent, first: bool, cx: &mut Context<Self>) {
+        let reconnected = first && self.view.is_some() && matches!(&answer, Ok(Heard::Changes(_)));
         let (changed, touched) = match answer {
             Ok(Heard::Records(records)) => {
                 if !records.is_empty() {
@@ -314,6 +317,9 @@ impl Daemon {
         }
         if changed {
             cx.notify();
+        }
+        if reconnected {
+            cx.emit(DaemonEvent::Reconnected);
         }
     }
 }

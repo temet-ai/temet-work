@@ -106,7 +106,7 @@ impl World {
             };
         }
         let Some(by) = &sender.by else {
-            if !command.changes() {
+            if !command.changes() && !matches!(command, Command::Hear) {
                 return Ok(());
             }
             let name = command.name();
@@ -274,6 +274,7 @@ impl Command {
                 | Self::Ci { .. }
                 | Self::Settings { .. }
                 | Self::Version { .. }
+                | Self::Hear
                 | Self::Notes { .. }
                 | Self::Workflow { .. }
                 | Self::Steps { .. }

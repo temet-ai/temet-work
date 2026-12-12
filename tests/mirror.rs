@@ -80,6 +80,88 @@ fn a_write_is_pending_at_once_then_done_once_and_the_state_holds_it() {
     ));
 }
 
+#[cfg(feature = "store")]
+fn a_completion_lost_on_commit_is_recovered_in_the_same_host() {
+    use store::{Fake, Store, block_on};
+    use temet_work_core::Event;
+    use temet_work_core::version::Guard;
+
+    let log = Fake::default();
+    let (host, fake) = host();
+    let mut host = host.defer();
+    fake.open(REPO, 12, "Repair the watch house lamp");
+    host.flush(1_000).unwrap();
+    let id = "carrot-labels-12";
+    let command = Command::Write {
+        guard: Guard::FORCE,
+        repo: REPO.into(),
+        id: id.into(),
+        write: Write::Labels {
+            issue: 12,
+            labels: vec!["night shift".into()],
+        },
+    };
+    assert!(matches!(
+        ask(&mut host, 2_000, command.clone()),
+        Reply::Write {
+            progress: Progress::Pending,
+            ..
+        }
+    ));
+    let mut asked = host.flush(2_000).unwrap();
+    block_on(log.commit(vec![asked.batch])).unwrap();
+    assert_eq!(asked.jobs.len(), 1);
+    host.settle(2_001, asked.jobs.pop().unwrap().run()).unwrap();
+    assert_eq!(fake.made().len(), 1);
+    assert_eq!(
+        fake.finds(),
+        0,
+        "the part started before this write was asked"
+    );
+    let done = host.flush(2_001).unwrap();
+    assert!(
+        matches!(done.batch.events.as_slice(), [(_, Event::WriteDone { id: write_id, .. })] if write_id == id)
+    );
+    assert!(done.jobs.is_empty());
+    log.fail_next("the disk is full");
+    assert_eq!(
+        block_on(log.commit(vec![done.batch])).unwrap_err().0,
+        "the disk is full"
+    );
+    let restored = World::from_loaded(block_on(log.load()).unwrap(), Default::default());
+    assert_eq!(restored.writes[id].progress, Progress::Pending);
+    assert!(host.reload(restored).is_empty());
+
+    let mut recovery = host.flush(2_002).unwrap();
+    assert_eq!(recovery.jobs.len(), 1);
+    assert!(recovery.batch.events.is_empty());
+    host.settle(2_003, recovery.jobs.pop().unwrap().run())
+        .unwrap();
+    let done = host.flush(2_003).unwrap();
+    assert!(done.jobs.is_empty());
+    block_on(log.commit(vec![done.batch])).unwrap();
+    assert_eq!(fake.finds(), 1);
+    assert_eq!(
+        fake.made().len(),
+        1,
+        "the lookup for labels cannot recover a result itself"
+    );
+    let page =
+        block_on(log.events_after(Default::default(), vec!["WriteDone".into()], 10)).unwrap();
+    assert!(
+        matches!(page.events.as_slice(), [event] if matches!(&event.event, Event::WriteDone { id: write_id, .. } if write_id == id))
+    );
+    assert!(matches!(
+        ask(&mut host, 2_004, command),
+        Reply::Write {
+            progress: Progress::Done {
+                done: Written::Labels { issue: 12, .. }
+            },
+            ..
+        }
+    ));
+}
+
 fn a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes() {
     let (mut host, fake) = host();
     fake.add_milestone(REPO, 1, "Night Watch");
@@ -420,6 +502,8 @@ fn the_mirror_part_writes_and_reads_through_its_service() {
     each::cases!(
         two_edits_of_the_same_repository_observation_and_a_retry_reach_the_service_once,
         a_write_is_pending_at_once_then_done_once_and_the_state_holds_it,
+        #[cfg(feature = "store")]
+        a_completion_lost_on_commit_is_recovered_in_the_same_host,
         a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes,
         a_bad_repository_or_id_is_refused,
         a_pull_request_page_comes_back_as_a_pull_reply_and_a_bad_commit_is_refused,

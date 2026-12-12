@@ -87,7 +87,7 @@ pub struct PaneReads {
     pub labels: Vec<Label>,
     pub(crate) label_base: Vec<String>,
     pub(crate) label_version: Option<temet_work_core::version::Version>,
-    pub(crate) label_write: Option<String>,
+    pub(crate) label_write: Option<Command>,
     pub picker_error: Option<String>,
     pub picker_pending: bool,
     pub write_pending: bool,

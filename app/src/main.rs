@@ -139,6 +139,9 @@ fn main() {
                             daemon::DaemonEvent::Progress(progress) => {
                                 news.update(cx, |page, cx| page.command_progress(progress, cx));
                             }
+                            daemon::DaemonEvent::Reconnected => {
+                                news.update(cx, |page, cx| page.reconcile_label_write(cx));
+                            }
                             daemon::DaemonEvent::Touched(_) => {}
                         },
                     )

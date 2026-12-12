@@ -621,7 +621,17 @@ fn a_closed_connection_marks_it_stale_and_the_next_view_clears_the_mark(cx: &mut
     let second = view("the clacks are slow");
     let socket = Socket::serve(vec![follow(&[&first]), follow(&[&second])]);
     let daemon = start(cx, socket.path.clone());
+    let reconnected = Rc::new(Cell::new(0));
+    let _subscription = cx.update(|cx| {
+        let reconnected = reconnected.clone();
+        cx.subscribe(&daemon, move |_, event: &DaemonEvent, _| {
+            if *event == DaemonEvent::Reconnected {
+                reconnected.set(reconnected.get() + 1);
+            }
+        })
+    });
     until(cx, |cx| state(cx, &daemon).0.is_some());
+    assert_eq!(reconnected.get(), 0);
 
     socket.close_followers();
     until(cx, |cx| state(cx, &daemon).2);
@@ -641,6 +651,7 @@ fn a_closed_connection_marks_it_stale_and_the_next_view_clears_the_mark(cx: &mut
     until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&second));
     assert_eq!(state(cx, &daemon), (Some(second), None, false));
     assert_eq!(socket.asks(), 2);
+    assert_eq!(reconnected.get(), 1);
 }
 
 #[gpui::test]
