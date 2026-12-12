@@ -455,6 +455,7 @@ impl Fold {
     fn ready(&mut self, at: u64) {
         let next = match self.stage() {
             Stage::Working => Some(1),
+            Stage::Fixing { round } if self.checks_ok == Some(false) => Some(round),
             Stage::Fixing { round } => Some(round.saturating_add(1)),
             _ => None,
         };

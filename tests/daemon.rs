@@ -1319,6 +1319,13 @@ fn the_issue_command_before_the_first_sync_says_the_text_was_not_read() {
 
 #[test]
 fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
+    for failed_check in [false, true] {
+        eprintln!("fix after a failed check: {failed_check}");
+        review_after_fix(failed_check);
+    }
+}
+
+fn review_after_fix(failed_check: bool) {
     use temet_work::socket::{Reply, answer};
     use temet_work_core::Verdict;
     use temet_work_core::model::{Check, Plan};
@@ -1379,50 +1386,72 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
             .contains_key(&AgentId::new("reviewer-1")),
         "no reviewer while CI runs"
     );
+    if failed_check {
+        host.handle(
+            1,
+            temet_work_core::Event::ChecksFinished {
+                issue: issue.clone(),
+                passed: false,
+                failing: vec!["clock".into()],
+                on_main: Vec::new(),
+            },
+        )
+        .expect("failed check");
+        assert_eq!(
+            host.world().issues[&issue].stage,
+            Stage::Fixing { round: 1 }
+        );
+        assert_eq!(
+            run(&mut host, "author-1", ready),
+            "ankh#1 is in review, round 1"
+        );
+    }
     host.advance(1).expect("CI read: the reviewer starts");
     assert!(
         host.world()
             .agents
             .contains_key(&AgentId::new("reviewer-1"))
     );
-    let block = Command::Review {
-        issue: issue.clone(),
-        verdict: Verdict::Block {
-            points: vec!["no test for a stopped clock".into()],
-        },
-        failed: vec![1],
-        open: Vec::new(),
-    };
-    assert_eq!(
-        run(&mut host, "reviewer-1", block),
-        "ankh#1 is fixing, round 1"
-    );
-    let replied = Command::Ready {
-        issue: issue.clone(),
-        pull: None,
-        pulls: Default::default(),
-        replies: vec!["added a test that stops the clock".into()],
-    };
-    assert_eq!(
-        run(&mut host, "author-1", replied),
-        "ankh#1 is in review, round 2"
-    );
-    assert!(!host.world().issues[&issue].told, "not told while CI runs");
-    host.advance(2)
-        .expect("CI read: round 2 reaches the reviewer");
-    let reviewers: Vec<&str> = host
-        .world()
-        .agents
-        .keys()
-        .map(|a| a.0.as_str())
-        .filter(|a| a.starts_with("reviewer"))
-        .collect();
-    assert_eq!(
-        reviewers,
-        ["reviewer-1"],
-        "the running reviewer takes round 2"
-    );
-    assert!(host.world().issues[&issue].told, "and it heard of round 2");
+    if !failed_check {
+        let block = Command::Review {
+            issue: issue.clone(),
+            verdict: Verdict::Block {
+                points: vec!["no test for a stopped clock".into()],
+            },
+            failed: vec![1],
+            open: Vec::new(),
+        };
+        assert_eq!(
+            run(&mut host, "reviewer-1", block),
+            "ankh#1 is fixing, round 1"
+        );
+        let replied = Command::Ready {
+            issue: issue.clone(),
+            pull: None,
+            pulls: Default::default(),
+            replies: vec!["added a test that stops the clock".into()],
+        };
+        assert_eq!(
+            run(&mut host, "author-1", replied),
+            "ankh#1 is in review, round 2"
+        );
+        assert!(!host.world().issues[&issue].told, "not told while CI runs");
+        host.advance(2)
+            .expect("CI read: round 2 reaches the reviewer");
+        let reviewers: Vec<&str> = host
+            .world()
+            .agents
+            .keys()
+            .map(|a| a.0.as_str())
+            .filter(|a| a.starts_with("reviewer"))
+            .collect();
+        assert_eq!(
+            reviewers,
+            ["reviewer-1"],
+            "the running reviewer takes round 2"
+        );
+        assert!(host.world().issues[&issue].told, "and it heard of round 2");
+    }
     assert!(host.problems().is_empty(), "{:?}", host.problems());
 
     let approve = Command::Review {
@@ -1480,7 +1509,18 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
         })
         .collect();
     from_runs.sort_by_key(|row| row.0);
-    assert_eq!(steps.len(), 6);
+    let round = if failed_check { 1 } else { 2 };
+    assert_eq!(steps.len(), if failed_check { 5 } else { 6 });
+    let approval = steps[steps.len() - 2].by_loop.as_ref().expect("review");
+    assert_eq!(approval.phase, Stage::InReview { round });
+    assert_eq!(approval.round, round);
+    assert_eq!(
+        approval.verdict,
+        Some(temet_work_core::runs::RunVerdict::Approve)
+    );
+    let merge = steps.last().expect("merge");
+    assert_eq!(merge.by_loop.as_ref().unwrap().phase, Stage::Merging);
+    assert!(merge.ended_ms.is_some());
     let from_steps: Vec<_> = steps
         .iter()
         .map(|s| {
@@ -1496,7 +1536,8 @@ fn an_issue_goes_from_plan_through_two_review_rounds_with_one_reviewer() {
         })
         .collect();
     assert_eq!(from_runs, from_steps);
-    for index in [3, 4] {
+    let continued: &[usize] = if failed_check { &[2] } else { &[3, 4] };
+    for &index in continued {
         assert_eq!(
             steps[index].by_loop.as_ref().unwrap().start,
             temet_work_core::model::StepStart::Continued
