@@ -48,6 +48,23 @@ pub fn check(tracker: &dyn Tracker, harness: &dyn Harness) -> Result<(), String>
         issues.iter().all(|i| !i.title.is_empty() && !i.closed),
         "every listed issue has a title and is open",
     )?;
+    if !tracker.changes().reads.is_empty() {
+        for issue in &issues {
+            let item = issue.observation();
+            ensure(
+                item.ticket.number == issue.key && item.ticket.milestone == issue.milestone,
+                "observing a ticket must preserve its key and milestone",
+            )?;
+            if let Some(meta) = &issue.meta {
+                ensure(
+                    item.created_ms == meta.opened_ms
+                        && item.labels
+                            == Some(meta.labels.iter().map(|l| l.name.clone()).collect()),
+                    "the read must report the issue labels and creation time",
+                )?;
+            }
+        }
+    }
     let milestones =
         block_on(tracker.milestones(&project)).map_err(|e| format!("milestones: {e}"))?;
     ensure(

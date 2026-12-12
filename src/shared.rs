@@ -307,6 +307,7 @@ impl Shared {
                 | Command::Ci { .. }
                 | Command::Change { .. }
                 | Command::Notes { .. }
+                | Command::Changes { .. }
                 | Command::Timeline { .. }
                 | Command::Runs { .. }
                 | Command::Scores { .. }
@@ -338,6 +339,7 @@ impl Shared {
             }
         }
         if let Command::BuildCases { project }
+        | Command::Emit { project, .. }
         | Command::RunMilestone { project, .. }
         | Command::PauseMilestone { project, .. }
         | Command::ResumeMilestone { project, .. }

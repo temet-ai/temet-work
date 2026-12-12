@@ -5,6 +5,8 @@
       "key": "DEMO-41",
       "fields": {
         "summary": "Rework the sign-in page",
+        "labels": ["night"],
+        "created": "2026-11-02T08:15:00.000+0000",
         "status": {"name": "To Do", "statusCategory": {"key": "new"}},
         "fixVersions": [{"id": "10001", "name": "Sign-in rework", "released": false}],
         "issuelinks": [],

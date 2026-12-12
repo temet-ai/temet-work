@@ -115,8 +115,15 @@ fn each_project_reads_its_pull_request_through_the_adapter_its_code_host_names()
     assert_eq!(part.ids(), ["github", "gitlab"]);
     let polled = temet_work_core::host::due_here(&mut part, &world(), 0);
     assert_eq!(polled.problem, None);
+    let (baseline, work): (Vec<_>, Vec<_>) = polled
+        .events
+        .into_iter()
+        .partition(|e| matches!(e, Event::RepositoryObserved { .. }));
+    assert!(
+        matches!(baseline.as_slice(), [Event::RepositoryObserved{project:g,..}, Event::RepositoryObserved{project:w,..}] if g == &ProjectId::new("guild") && w == &ProjectId::new("watch"))
+    );
     assert_eq!(
-        polled.events,
+        work,
         vec![
             Event::ChecksFinished {
                 issue: IssueId::new("guild", "1"),

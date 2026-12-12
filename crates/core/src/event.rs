@@ -61,6 +61,15 @@ impl Event {
 /// One thing that happened.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
+    /// Changes to a project's source observations and delivery aliases.
+    RepositoryObserved {
+        project: ProjectId,
+        update: Box<crate::repository_change::Update>,
+    },
+    /// One public change in a configured repository.
+    RepositoryChanged {
+        change: Box<crate::repository_change::Change>,
+    },
     /// A work folder exists for a project on a machine.
     FolderAdded {
         /// The folder.
@@ -1585,6 +1594,8 @@ macro_rules! kinds {
 }
 
 kinds!(
+    RepositoryObserved,
+    RepositoryChanged,
     FolderAdded,
     FolderClones,
     FolderPrepared,

@@ -10,6 +10,7 @@ pub use temet_work_core::work::Wake;
 /// What a channel holds for one repository, as [`Channel::take`] gives it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Heard {
+    pub changes: Vec<crate::feed::Delivery>,
     /// Whether the channel is connected now.
     pub connected: bool,
     /// How many times it has connected since the repository was followed. A
@@ -99,6 +100,16 @@ impl FakeChannel {
         self.with(|s| s.heard.entry(repo.to_string()).or_default().connected = false);
     }
 
+    pub fn deliver(&self, repo: &str, delivery: crate::feed::Delivery) {
+        self.with(|s| {
+            s.heard
+                .entry(repo.to_string())
+                .or_default()
+                .changes
+                .push(delivery)
+        });
+    }
+
     /// A delivery that names pull request `number` of `repo`, or every one
     /// when there is no number.
     pub fn changed(&self, repo: &str, number: Option<&str>) {
@@ -164,6 +175,7 @@ impl Channel for FakeChannel {
         }
         let h = state.heard.entry(repo.to_string()).or_default();
         let taken = h.clone();
+        h.changes.clear();
         h.pulls.clear();
         h.every_pull = false;
         h.base_moved = false;

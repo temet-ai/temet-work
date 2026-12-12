@@ -55,8 +55,16 @@ impl temet_work_conformance::tracker::Harness for NightWatch {
 
 #[test]
 fn the_example_tracker_passes_the_tracker_contract_through_the_bridge() {
+    let tracker = clacks(&[]);
     assert_eq!(
-        temet_work_conformance::tracker::check(&clacks(&[]), &NightWatch),
+        temet_work_conformance::check_changes(
+            ::tracker::Tracker::changes(&tracker),
+            Default::default()
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        temet_work_conformance::tracker::check(&tracker, &NightWatch),
         Ok(())
     );
 }

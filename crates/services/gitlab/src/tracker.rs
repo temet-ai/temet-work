@@ -57,7 +57,7 @@ fn parse_issue(issue: &Value) -> Option<TrackedIssue> {
         .unwrap_or_default()
         .to_string();
     Some(TrackedIssue {
-        meta: None,
+        meta: ::tracker::listing_meta(issue.get("labels"), issue.get("created_at")),
         key: iid.to_string(),
         title: issue
             .get("title")
@@ -175,6 +175,12 @@ impl GitLab {
 }
 
 impl BlockingTracker for GitLab {
+    fn changes(&self) -> ::tracker::feed::Offers {
+        ::tracker::feed::Offers {
+            reads: ::tracker::feed::ISSUES,
+            channel: &[],
+        }
+    }
     fn id(&self) -> &'static str {
         "gitlab"
     }

@@ -82,6 +82,9 @@ impl World {
         if command.person_only() && !analyst_cases {
             let name = command.name();
             if let Some(by) = sender.by.as_ref().or(carried.map(|a| &a.id)) {
+                if matches!(command, Command::Emit { .. }) {
+                    return Err(format!("only a person can emit a change: {by} is an agent"));
+                }
                 return Err(format!(
                     "{name} is a person's alone: {by} is an agent, and no agent may read or \
                      build eval cases"
@@ -216,6 +219,8 @@ impl Command {
             Self::RenewLease { .. } => "renew_lease",
             Self::GiveLease { .. } => "give_lease",
             Self::Leases { .. } => "leases",
+            Self::Changes { .. } => "changes",
+            Self::Emit { .. } => "emit",
             Self::Timeline { .. } => "timeline",
             Self::Runs { .. } => "runs",
             Self::Scores { .. } => "scores",
@@ -285,6 +290,7 @@ impl Command {
                 | Self::Records { .. }
                 | Self::Text { .. }
                 | Self::Leases { .. }
+                | Self::Changes { .. }
                 | Self::Timeline { .. }
                 | Self::Runs { .. }
                 | Self::Scores { .. }
@@ -296,10 +302,12 @@ impl Command {
         )
     }
 
-    /// Whether only a person may send the command, read or not: `cases` and
-    /// `cases build`, which show the holdout an agent must never see.
+    /// Whether this command needs a person token even for a read.
     pub fn person_only(&self) -> bool {
-        matches!(self, Self::Cases { .. } | Self::BuildCases { .. })
+        matches!(
+            self,
+            Self::Cases { .. } | Self::BuildCases { .. } | Self::Emit { .. }
+        )
     }
 
     /// Whether a part answers the command with what it reads from where code

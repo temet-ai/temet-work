@@ -473,10 +473,50 @@ fn both_watch_forms_deliver_ordered_progress_without_waiting_for_a_view() {
 }
 
 #[cfg(feature = "store")]
+fn watch_lamp(issue: &temet_work_core::ids::IssueId) -> Event {
+    Event::IssueSynced {
+        issue: issue.clone(),
+        title: "Repair the watch house lamp".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 1,
+        from_outside: false,
+        closed: false,
+    }
+}
+
+#[cfg(feature = "store")]
+fn watch_refiner(
+    agent: &temet_work_core::ids::AgentId,
+    issue: &temet_work_core::ids::IssueId,
+    secret: &str,
+) -> Event {
+    use temet_work_core::ids::{GroupId, MachineId};
+    use temet_work_core::model::Role;
+    Event::AgentStarted {
+        agent: agent.clone(),
+        issue: Some(issue.clone()),
+        role: Role::Refiner,
+        machine: MachineId::new("ankh"),
+        group: GroupId::new("watch"),
+        folder: None,
+        fresh: None,
+        secret_digest: Some(temet_work::token::digest(secret)),
+        runtime: None,
+        model: None,
+        session_id: None,
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
+    }
+}
+
+#[cfg(feature = "store")]
 fn both_watch_forms_omit_hear_and_report_heard() {
     use store::Store;
     use temet_work_core::follow::{CommandProgress, CommandState};
-    use temet_work_core::ids::{AgentId, GroupId, IssueId, MachineId};
+    use temet_work_core::ids::{AgentId, IssueId};
     use temet_work_core::model::{Message, Role};
 
     let at = path("hear-progress");
@@ -484,32 +524,8 @@ fn both_watch_forms_omit_hear_and_report_heard() {
     let agent = AgentId::new("carrot");
     let secret = "the watch house key";
     let world = World::replay(&[
-        Event::IssueSynced {
-            issue: issue.clone(),
-            title: "Repair the watch house lamp".into(),
-            milestone: None,
-            depends_on: vec![],
-            order: 1,
-            from_outside: false,
-            closed: false,
-        },
-        Event::AgentStarted {
-            agent: agent.clone(),
-            issue: Some(issue.clone()),
-            role: Role::Refiner,
-            machine: MachineId::new("ankh"),
-            group: GroupId::new("watch"),
-            folder: None,
-            fresh: None,
-            secret_digest: Some(temet_work::token::digest(secret)),
-            runtime: None,
-            model: None,
-            session_id: None,
-            effort: None,
-            brief: None,
-            base: None,
-            issue_text: None,
-        },
+        watch_lamp(&issue),
+        watch_refiner(&agent, &issue, secret),
         Event::MessageSent {
             message: Message {
                 issue: issue.clone(),
@@ -1311,6 +1327,178 @@ fn a_follower_gets_one_view_per_change() {
         a_saved_configuration_reaches_a_follower_without_a_restart,
         a_changed_reading_sends_a_new_view_with_no_event,
     );
+}
+
+#[cfg(feature = "store")]
+#[test]
+fn repository_changes_are_committed_followed_and_resumed() {
+    use temet_work_core::{
+        follow::Followed,
+        ids::{AgentId, ProjectId},
+        repository_change::{Detail, Kind, Page, Source, Ticket},
+    };
+    let watch = ProjectId::new("watch");
+    let ankh = ProjectId::new("ankh");
+    let mut world = ankh_added();
+    world.apply(&Event::ProjectAdded {
+        project: watch.clone(),
+        tracker: "fake".into(),
+        name: "city/watch".into(),
+        code_host: None,
+        repo: None,
+    });
+    let agent = AgentId::new("angua");
+    let secret = "the watch house key";
+    let lamp = temet_work_core::ids::IssueId::new("watch", "12");
+    world.apply(&watch_lamp(&lamp));
+    world.apply(&watch_refiner(&agent, &lamp, secret));
+    let at = path("changes");
+    let store = store::Fake::holding(world.objects());
+    start_every(
+        &at,
+        world,
+        vec![],
+        temet_work::Keep::store(Arc::new(store.clone())),
+        10_000,
+    );
+    let (mut reader, writer, _) = summary(&at);
+    let _ = ask_summary(
+        &mut reader,
+        &writer,
+        Command::Follow {
+            what: Followed::Project(watch.clone()),
+        },
+    );
+    let emit = |project: &ProjectId, detail| Command::Emit {
+        project: project.clone(),
+        detail,
+    };
+    let issue = Ticket {
+        number: "12".into(),
+        milestone: None,
+    };
+    let opened = emit(&watch, Detail::Opened(issue.clone()));
+    let mut by_agent = Request::new(Some(agent), opened.clone());
+    by_agent.secret = Some(secret.into());
+    assert!(matches!(
+        socket::send(&at, &by_agent),
+        Ok(Reply::Refused { why, .. }) if why.contains("only a person can emit")
+    ));
+    let mut forged = request(opened.clone());
+    forged.person = None;
+    assert!(matches!(
+        socket::send(&at, &forged),
+        Ok(Reply::Refused { .. })
+    ));
+    let read = |after, kind| {
+        let cmd = Command::Changes {
+            project: watch.clone(),
+            after,
+            kind,
+        };
+        let (out, _) = timed(&at, cmd);
+        let Reply::Done { text } = out else {
+            panic!("no history: {out:?}")
+        };
+        serde_json::from_str::<Page>(&text).expect("a changes page")
+    };
+    assert_eq!(store.change_pages(), 0);
+    assert!(read(None, None).changes.is_empty());
+    assert_eq!(store.change_pages(), 1);
+    assert!(store.events().is_empty());
+    store.fail_next("the disk is full");
+    assert!(
+        matches!(timed(&at, opened.clone()).0, Reply::Refused {why,..} if why.contains("disk is full"))
+    );
+    assert!(store.events().is_empty());
+    let other = emit(&ankh, Detail::Closed(issue.clone()));
+    assert!(matches!(timed(&at, other).0, Reply::Done { .. }));
+    let foreign = store
+        .events()
+        .into_iter()
+        .find_map(|(_, e)| match e {
+            Event::RepositoryChanged { change } => Some(change.id),
+            _ => None,
+        })
+        .expect("other project's change");
+    let mut heard = vec![];
+    for cmd in [
+        opened,
+        emit(&watch, Detail::Closed(issue.clone())),
+        emit(&watch, Detail::Reopened(issue.clone())),
+        emit(&watch, Detail::Closed(issue)),
+    ] {
+        let result = timed(&at, cmd).0;
+        assert!(matches!(result, Reply::Done { .. }), "{result:?}");
+    }
+    for _ in 0..4 {
+        let change = loop {
+            let line =
+                line_within(&mut reader, Duration::from_secs(2)).expect("a committed change");
+            match serde_json::from_str(&line).expect("a reply") {
+                Reply::RepositoryChange { change } => break change,
+                Reply::Changed { .. } => continue,
+                _ => panic!("{line}"),
+            }
+        };
+        assert_eq!(change.project, watch);
+        assert_eq!(change.source, Source::Person);
+        assert!(change.at_ms > 0);
+        heard.push(*change);
+    }
+    assert_eq!(heard[0].detail.kind(), Kind::Opened);
+    assert_ne!(heard[1].id, heard[3].id);
+    assert_eq!(read(None, None).changes, heard);
+    let filtered = read(Some(heard[0].id.clone()), Some(Kind::Closed));
+    assert_eq!(filtered.changes, [heard[1].clone(), heard[3].clone()]);
+    assert_eq!(
+        read(Some(heard[1].id.clone()), Some(Kind::Closed)).changes,
+        heard[3..]
+    );
+    for id in [foreign, "unknown".into()] {
+        assert!(matches!(
+            timed(
+                &at,
+                Command::Changes {
+                    project: watch.clone(),
+                    after: Some(id),
+                    kind: None
+                }
+            )
+            .0,
+            Reply::Refused { .. }
+        ));
+    }
+    assert_eq!(store.change_pages(), 6);
+    assert_eq!(
+        store
+            .events()
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::RepositoryChanged { .. }))
+            .count(),
+        5
+    );
+    let _ = ask_summary(
+        &mut reader,
+        &writer,
+        Command::Unfollow {
+            what: Followed::Project(watch.clone()),
+        },
+    );
+    assert!(matches!(
+        timed(
+            &at,
+            emit(
+                &watch,
+                Detail::Merged {
+                    number: "57".into()
+                }
+            )
+        )
+        .0,
+        Reply::Done { .. }
+    ));
+    assert_eq!(line_within(&mut reader, QUIET), None);
 }
 
 #[test]

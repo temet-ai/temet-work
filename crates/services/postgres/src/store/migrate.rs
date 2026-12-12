@@ -115,6 +115,18 @@ pub const MIGRATIONS: &[Migration] = &[
         file: "20261212150000_record_revision_facts.sql",
         sql: include_str!("../../migrations/20261212150000_record_revision_facts.sql"),
     },
+    Migration {
+        file: "20261212170000_repository_feed.sql",
+        sql: include_str!("../../migrations/20261212170000_repository_feed.sql"),
+    },
+    Migration {
+        file: "20261212170001_repository_change_ids.sql",
+        sql: include_str!("../../migrations/20261212170001_repository_change_ids.sql"),
+    },
+    Migration {
+        file: "20261212170002_repository_change_history.sql",
+        sql: include_str!("../../migrations/20261212170002_repository_change_history.sql"),
+    },
 ];
 
 /// The digest of every migration together: a database made from them is the

@@ -1,6 +1,6 @@
 //! A repository's webhook deliveries, streamed as server-sent events ([`smee`]) and checked
-//! against the repository's secret. Only a delivery's event, repository, pull request numbers
-//! and whether it concerns the default branch are kept ([`Channels`]).
+//! against the repository's secret. [`Channels`] keeps the delivery ID, normalized change
+//! and the data used to wake reads.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -34,6 +34,8 @@ pub type Who = &'static str;
 /// What a delivery says, as far as a service needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Delivery {
+    pub id: String,
+    pub change: Option<Value>,
     /// The event, as `X-GitHub-Event` names it (`issues`, `check_run`).
     pub event: String,
     /// The pull requests it names, by number.
@@ -532,6 +534,8 @@ fn read(envelope: &smee::Envelope) -> Option<(String, Delivery)> {
     Some((
         repo,
         Delivery {
+            id: envelope.id.clone(),
+            change: change(&envelope.event, &body),
             event: envelope.event.clone(),
             pulls,
             to_default_branch,
@@ -724,6 +728,76 @@ pub mod smee {
             }
         }
     }
+}
+
+fn change(event: &str, body: &Value) -> Option<Value> {
+    use serde_json::json;
+    let action = body["action"].as_str().unwrap_or_default();
+    match event {
+        "issues" => {
+            let item = &body["issue"];
+            let number = item["number"].as_u64()?.to_string();
+            let milestone = item["milestone"]["title"].as_str();
+            let kind = match action {
+                "opened" | "reopened" | "closed" => action,
+                "labeled" => "labelled",
+                "unlabeled" => "unlabelled",
+                _ => return None,
+            };
+            let mut change = json!({"kind":kind,"number":number,"milestone":milestone});
+            if matches!(kind, "labelled" | "unlabelled") {
+                change["label"] = json!(body["label"]["name"].as_str()?);
+            }
+            Some(change)
+        }
+        "pull_request" => {
+            let item = &body["pull_request"];
+            let kind = match action {
+                "opened" | "reopened" => "pull_opened",
+                "closed" if item["merged"] == true => "merged",
+                "closed" => "pull_closed",
+                _ => return None,
+            };
+            let number = item["number"]
+                .as_u64()
+                .or_else(|| body["number"].as_u64())?;
+            Some(json!({"kind":kind,"number":number.to_string()}))
+        }
+        "check_run" if body["check_run"]["status"] == "completed" => {
+            check_change(&body["check_run"], None)
+        }
+        "push" if body["deleted"] != true => {
+            let branch = body["ref"].as_str()?.strip_prefix("refs/heads/")?;
+            let before = body["before"].as_str()?;
+            let after = body["after"].as_str()?;
+            let commits: Vec<_> = body["commits"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(100)
+                .filter_map(|c| c["id"].as_str())
+                .collect();
+            let complete = body["size"].as_u64() == Some(commits.len() as u64);
+            Some(
+                json!({"kind":"push","branch":branch,"before":before,"after":after,"commits":commits,"complete":complete}),
+            )
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn check_change(run: &Value, branch: Option<&str>) -> Option<Value> {
+    use serde_json::json;
+    let kind = match run["conclusion"].as_str()? {
+        "success" => "check_passed",
+        "failure" | "timed_out" | "action_required" | "startup_failure" => "check_failed",
+        _ => return None,
+    };
+    let branch = run["check_suite"]["head_branch"].as_str().or(branch)?;
+    Some(
+        json!({"kind":kind,"run":run["id"].as_u64()?.to_string(),"name":run["name"].as_str()?,
+        "head":run["head_sha"].as_str()?,"branch":branch}),
+    )
 }
 
 #[cfg(test)]
@@ -967,7 +1041,7 @@ mod tests {
     #[test]
     fn both_services_share_one_connection_one_reports_it_and_it_ends_with_its_last_follower() {
         let (url, taken, ended) = channel_server();
-        let channels = Channels::new(None);
+        let channels = Arc::new(Channels::new(None));
         let (woke, wakes) = std::sync::mpsc::channel();
         for who in ["tracker", "codehost"] {
             let woke = woke.clone();
@@ -990,6 +1064,51 @@ mod tests {
             "it followed first"
         );
         assert!(!channels.reports("codehost", "ankh-morpork/watch"));
+        #[cfg(all(feature = "tracker", feature = "codehost"))]
+        {
+            use ::codehost::CodeHost;
+            use ::tracker::{Tracker, feed};
+            let repo = "ankh-morpork/watch";
+            let issue=smee::Envelope {
+                event:"issues".into(),id:"0c3aa485-03de-4f16-9fcd-7bb57a739480".into(),signature:None,
+                body:serde_json::json!({"action":"labeled","repository":{"full_name":repo},
+                "issue":{"number":12,"title":"private text","milestone":{"title":"Spring"}},"label":{"name":"watch"}}).to_string(),
+            };
+            let (_, delivery) = read(&issue).expect("accepted");
+            assert!(
+                !delivery
+                    .change
+                    .as_ref()
+                    .expect("normalized")
+                    .to_string()
+                    .contains("private text")
+            );
+            for who in ["tracker", "codehost"] {
+                let follower = lock(&channels.follows)
+                    .get(&(who, repo.into()))
+                    .cloned()
+                    .expect("following");
+                follower.take_in(&issue, &delivery, None);
+            }
+            let tracker = crate::fixture::Issues::new()
+                .github()
+                .channels(channels.clone())
+                .channel()
+                .expect("tracker");
+            let code = crate::fixture::Pulls::new()
+                .github()
+                .channels(channels.clone())
+                .channel()
+                .expect("code");
+            let h = tracker.take(repo);
+            assert!(h.changed);
+            assert!(
+                matches!(&h.changes[..],[feed::IssueNotice::Change(d)] if d.id==issue.id &&
+                matches!(&d.detail,feed::Detail::Labelled{number,label,milestone} if number=="12" && label=="watch" && milestone.as_deref()==Some("Spring")))
+            );
+            assert!(code.take(repo).changes.is_empty());
+            assert!(tracker.take(repo).changes.is_empty());
+        }
         channels.follow("tracker", "ankh-morpork/watch", "");
         assert!(channels.reports("codehost", "ankh-morpork/watch"));
         channels.follow("codehost", "ankh-morpork/watch", "");

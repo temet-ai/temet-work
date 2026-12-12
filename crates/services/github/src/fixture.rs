@@ -526,6 +526,17 @@ mod pulls {
         serde_json::from_str(text).expect("recorded")
     }
 
+    /// Restore the commit from the URL of the recorded check-runs request.
+    fn recorded_checks(text: &str, head: &str) -> Value {
+        let mut reply = recorded(text);
+        for run in reply["check_runs"].as_array_mut().expect("check runs") {
+            if run["head_sha"].is_null() {
+                run["head_sha"] = Value::String(head.into());
+            }
+        }
+        reply
+    }
+
     impl Default for Pulls {
         fn default() -> Self {
             Self::new()
@@ -545,7 +556,10 @@ mod pulls {
             );
             put(
                 format!("/repos/temet-ai/radar/commits/{RADAR_HEAD}/check-runs?per_page=100"),
-                recorded(include_str!("../tests/fixtures/radar-46-check-runs.json")),
+                recorded_checks(
+                    include_str!("../tests/fixtures/radar-46-check-runs.json"),
+                    RADAR_HEAD,
+                ),
             );
             put(
                 format!("/repos/temet-ai/radar/commits/{RADAR_HEAD}/status?per_page=100"),
@@ -565,7 +579,10 @@ mod pulls {
             );
             put(
                 format!("/repos/temet-ai/ask-kit/commits/{ASK_KIT_HEAD}/check-runs?per_page=100"),
-                recorded(include_str!("../tests/fixtures/ask-kit-20-check-runs.json")),
+                recorded_checks(
+                    include_str!("../tests/fixtures/ask-kit-20-check-runs.json"),
+                    ASK_KIT_HEAD,
+                ),
             );
             put(
                 format!("/repos/temet-ai/ask-kit/commits/{ASK_KIT_HEAD}/status?per_page=100"),

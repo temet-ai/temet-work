@@ -167,6 +167,12 @@ fn merged_by(listed: &[Value], commit: &str) -> Option<PullOfCommit> {
 }
 
 impl BlockingCodeHost for GitLab {
+    fn changes(&self) -> ::codehost::feed::Offers {
+        ::codehost::feed::Offers {
+            reads: ::codehost::feed::PULLS,
+            channel: &[],
+        }
+    }
     fn id(&self) -> &'static str {
         "gitlab"
     }

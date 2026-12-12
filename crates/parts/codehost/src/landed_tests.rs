@@ -115,9 +115,11 @@ fn found(
     landed: Option<Result<Range, String>>,
 ) -> FileRead {
     FileRead {
+        observation: None,
         project: watch(),
         since,
         read: Ok(ProjectFileAt {
+            push: None,
             commit: head.into(),
             file: Some(ProjectFile {
                 text: text.map(String::from),
@@ -272,9 +274,11 @@ fn a_failed_lookup_reports_nothing_and_the_next_read_lists_the_range_again() {
     let w = world(Some(R), Some(P));
     assert_eq!(started(&mut part, &w, 0), Since::After(P.into()));
     let at_head = FileRead {
+        observation: None,
         project: watch(),
         since: Since::After(P.into()),
         read: Ok(ProjectFileAt {
+            push: None,
             commit: R.into(),
             file: None,
             landed: Some(Ok(reverted())),

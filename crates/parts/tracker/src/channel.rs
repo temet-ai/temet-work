@@ -10,6 +10,7 @@ pub use temet_work_core::work::Wake;
 /// What a channel holds for one project, as [`Channel::take`] gives it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Heard {
+    pub changes: Vec<crate::feed::IssueNotice>,
     /// Whether the channel is connected now.
     pub connected: bool,
     /// How many times it has connected since the project was followed. A rise
@@ -88,6 +89,15 @@ impl FakeChannel {
         self.with(|s| s.heard.entry(project.to_string()).or_default().connected = false);
     }
 
+    pub fn change(&self, project: &str, notice: crate::feed::IssueNotice) {
+        self.with(|s| {
+            let h = s.heard.entry(project.into()).or_default();
+            h.changes.push(notice);
+            h.changed = true;
+            h.refused = None;
+        });
+    }
+
     /// A delivery that says `project` changed.
     pub fn changed(&self, project: &str) {
         self.with(|s| {
@@ -127,6 +137,7 @@ impl Channel for FakeChannel {
         }
         let h = state.heard.entry(project.to_string()).or_default();
         let taken = h.clone();
+        h.changes.clear();
         h.changed = false;
         taken
     }

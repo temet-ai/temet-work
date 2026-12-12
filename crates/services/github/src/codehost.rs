@@ -6,8 +6,8 @@ use crate::actions::{actions_job, failed_steps};
 use crate::rest::{GITHUB, Kind, web_host};
 use crate::{Api, Channels};
 use ::codehost::{
-    Call, Channel, CheckRun, Checks, Closer, CodeHost, CodeHostError, Heard, MergedPull, Pull,
-    PullComment, PullOfCommit, PullState, RunState, Wake,
+    Call, Channel, CheckRun, Checks, Closer, CodeHost, CodeHostError, Heard, MergedPull, Observed,
+    ObservedRun, Pull, PullComment, PullOfCommit, PullState, RangeRead, RunState, Wake, feed,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -596,6 +596,14 @@ impl Channel for Deliveries {
             ..Heard::default()
         };
         for d in news.deliveries {
+            if d.event != "issues"
+                && let Some(item) = d.change
+                && let Ok(detail) = serde_json::from_value(item)
+            {
+                heard
+                    .changes
+                    .push(::codehost::feed::Delivery { id: d.id, detail });
+            }
             if d.to_default_branch || d.default_branch_ci {
                 heard.main_ci = true;
             }
@@ -696,7 +704,77 @@ impl GitHub {
     }
 }
 
+fn observed_runs(runs: &[Value], branch: Option<&str>) -> Vec<ObservedRun> {
+    runs.iter()
+        .filter_map(|run| {
+            let branch = run["check_suite"]["head_branch"].as_str().or(branch)?;
+            let check = feed::Check {
+                branch: branch.into(),
+                head: run["head_sha"].as_str()?.into(),
+                name: run["name"].as_str()?.into(),
+                run: run["id"].as_u64()?.to_string(),
+            };
+            let passed = if run["status"] == "completed" {
+                Some(crate::channel::check_change(run, Some(branch))?["kind"] == "check_passed")
+            } else {
+                None
+            };
+            Some(ObservedRun { check, passed })
+        })
+        .collect()
+}
+
 impl CodeHost for GitHub {
+    fn changes(&self) -> feed::Offers {
+        feed::Offers {
+            reads: feed::CODE,
+            channel: feed::CODE,
+        }
+    }
+
+    fn compare_push<'a>(
+        &'a self,
+        repo: &'a str,
+        before: &'a str,
+        after: &'a str,
+    ) -> Call<'a, RangeRead> {
+        Box::pin(async move {
+            if !feed::commit(before)
+                || !feed::commit(after)
+                || before == after
+                || [before, after]
+                    .iter()
+                    .any(|id| id.bytes().all(|b| b == b'0'))
+            {
+                return Err(CodeHostError::Other(
+                    "two distinct commit ids are required for a push".into(),
+                ));
+            }
+            let data = self
+                .api()?
+                .get(&format!(
+                    "/repos/{repo}/compare/{before}...{after}?per_page={}",
+                    feed::COMMITS
+                ))
+                .await?;
+            let values = data["commits"]
+                .as_array()
+                .ok_or_else(|| CodeHostError::Other("missing push commits".into()))?;
+            let commits: Vec<_> = values
+                .iter()
+                .take(feed::COMMITS)
+                .filter_map(|c| {
+                    c["sha"]
+                        .as_str()
+                        .filter(|id| feed::commit(id))
+                        .map(str::to_owned)
+                })
+                .collect();
+            let complete = data["total_commits"].as_u64() == Some(commits.len() as u64)
+                && commits.len() == values.len();
+            Ok(RangeRead { commits, complete })
+        })
+    }
     fn id(&self) -> &'static str {
         "github"
     }
@@ -706,16 +784,28 @@ impl CodeHost for GitHub {
     }
 
     fn pull<'a>(&'a self, repo: &'a str, number: &'a str, ci: bool) -> Call<'a, Pull> {
+        Box::pin(async move { self.pull_observed(repo, number, ci).await.map(|r| r.value) })
+    }
+
+    fn pull_observed<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        ci: bool,
+    ) -> Call<'a, Observed<Pull>> {
         Box::pin(async move {
             let api = self.api()?;
             let p = api.get(&format!("/repos/{repo}/pulls/{number}")).await?;
             if !ci {
-                return pull_of(&p, None);
+                return pull_of(&p, None).map(Observed::from);
             }
             let (runs, statuses) = api.checks_at(repo, head_of(&p)?).await?;
             let mut pull = pull_of(&p, Some(checks_of(&rollup(&runs, &statuses))))?;
             pull.runs = Some(check_runs(&runs, &statuses));
-            Ok(pull)
+            Ok(Observed {
+                checks: observed_runs(&runs, Some(&pull.branch)),
+                value: pull,
+            })
         })
     }
 
@@ -780,10 +870,17 @@ impl CodeHost for GitHub {
     }
 
     fn main_ci<'a>(&'a self, repo: &'a str) -> Call<'a, Vec<CheckRun>> {
+        Box::pin(async move { self.main_observed(repo).await.map(|r| r.value) })
+    }
+
+    fn main_observed<'a>(&'a self, repo: &'a str) -> Call<'a, Observed<Vec<CheckRun>>> {
         Box::pin(async move {
             let api = self.api()?;
             let (runs, statuses) = api.checks_at(repo, "HEAD").await?;
-            Ok(check_runs(&runs, &statuses))
+            Ok(Observed {
+                value: check_runs(&runs, &statuses),
+                checks: observed_runs(&runs, None),
+            })
         })
     }
 
@@ -953,6 +1050,38 @@ mod tests {
 
     /// The failing job whose log is not recorded.
     const UNLOGGED: u64 = 137_710_258_908;
+
+    #[test]
+    fn compares_one_page_of_a_push_and_keeps_only_commit_ids() {
+        let fake = Fake::new();
+        let gh = fake.github();
+        let repo = "ankh-morpork/watch";
+        let before = "a".repeat(40);
+        let after = "d".repeat(40);
+        let path = format!("/repos/{repo}/compare/{before}...{after}?per_page=100");
+        fake.reply(&path,Reply::Json(200,json!({"total_commits":3,"commits":[{"sha":"b".repeat(40),"message":"private"},{"sha":"c".repeat(40)}]})));
+        let range = wait(gh.compare_push(repo, &before, &after)).expect("compared");
+        assert_eq!(range.commits, ["b".repeat(40), "c".repeat(40)]);
+        assert!(!range.complete);
+        assert!(wait(gh.compare_push(repo, "main", &after)).is_err());
+        assert!(wait(gh.compare_push(repo, &"0".repeat(40), &after)).is_err());
+        assert!(matches!(&fake.seen()[..],[get] if get.method=="GET" && get.path==path));
+        let case = |id: u64, status: &str, conclusion: &str| json!({"id":id,"name":"test","head_sha":after,"status":status,"conclusion":conclusion});
+        let checks = observed_runs(
+            &[
+                case(1, "completed", "success"),
+                case(2, "completed", "failure"),
+                case(3, "in_progress", ""),
+                case(4, "completed", "skipped"),
+            ],
+            Some("main"),
+        );
+        assert_eq!(
+            checks.iter().map(|c| c.passed).collect::<Vec<_>>(),
+            [Some(true), Some(false), None]
+        );
+        assert!(observed_runs(&[case(1, "completed", "success")], None).is_empty());
+    }
 
     #[test]
     fn a_pull_request_is_on_github_by_its_number() {

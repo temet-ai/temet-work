@@ -2332,6 +2332,7 @@ dependencies = [
 name = "tracker"
 version = "0.0.1"
 dependencies = [
+ "jiff",
  "schemars",
  "serde",
  "serde_json",

@@ -13,6 +13,31 @@ use temet_work_core::{Batch, Event, Object, ObjectKey, World};
 use crate::contract::{Cursor, whole};
 use crate::{Store, StoreError};
 
+/// One page in commit order, starting after an ID even if the filter excludes its kind.
+pub fn repository_changes<'a>(
+    events: impl Iterator<Item = &'a Event>,
+    project: &temet_work_core::ids::ProjectId,
+    after: Option<&str>,
+    kind: Option<temet_work_core::repository_change::Kind>,
+) -> Result<temet_work_core::repository_change::Page, StoreError> {
+    use temet_work_core::repository_change::{PAGE, Page};
+    let mut rows = events.filter_map(|event| match event {
+        Event::RepositoryChanged { change } if &change.project == project => Some(change.as_ref()),
+        _ => None,
+    });
+    if let Some(id) = after
+        && !rows.any(|c| c.id == id)
+    {
+        return Err(StoreError(format!("unknown change {id} for {project}")));
+    }
+    Ok(Page::from_changes(
+        rows.filter(|c| kind.is_none_or(|k| c.detail.kind() == k))
+            .take(PAGE + 1)
+            .cloned()
+            .collect(),
+    ))
+}
+
 /// How many events go in one batch of an import.
 pub const IMPORT_BATCH: usize = 1_000;
 

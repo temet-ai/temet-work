@@ -1,6 +1,7 @@
 //! The tracker contract against every tracker in this repository: the fake,
 //! GitHub on its fake REST API, and Jira and GitLab on their recorded output.
 
+use ::tracker::feed;
 use ::tracker::{FakeTracker, TrackedIssue, TrackedMilestone};
 use github::fixture::Issues;
 use gitlab::tracker::GitLab;
@@ -81,6 +82,16 @@ fn fake() -> FakeTracker {
 #[test]
 fn the_fake_passes_the_tracker_contract_with_a_retitle() {
     let mut tracker = fake();
+    assert_eq!(
+        temet_work_conformance::check_changes(
+            ::tracker::BlockingTracker::changes(&tracker),
+            feed::Offers {
+                reads: feed::ISSUES,
+                channel: feed::ISSUES
+            }
+        ),
+        Ok(())
+    );
     let writable = On {
         writable: Some("2"),
         ..read_only("ankh/morpork")
@@ -109,6 +120,16 @@ fn github_passes_the_tracker_contract_on_recorded_answers() {
         },
     ] {
         let gh: github::tracker::GitHub = Issues::new().github();
+        assert_eq!(
+            temet_work_conformance::check_changes(
+                ::tracker::Tracker::changes(&gh),
+                feed::Offers {
+                    reads: feed::ISSUES,
+                    channel: feed::ISSUES
+                }
+            ),
+            Ok(())
+        );
         assert_eq!(check(&gh, &harness), Ok(()), "{harness:?}");
     }
 }
@@ -140,8 +161,48 @@ fn github_writes_carry_no_etag_and_the_retitle_is_a_patch_of_the_title() {
     );
 }
 
+fn labelled_sync(tracker: &mut dyn ::tracker::BlockingTracker, project: &str, key: &str) {
+    use temet_work_core::{Event, World, ids::ProjectId};
+    let mut world = World::default();
+    let id = ProjectId::new("watch");
+    world.apply(&Event::ProjectAdded {
+        project: id.clone(),
+        tracker: tracker.id().into(),
+        name: project.into(),
+        code_host: None,
+        repo: None,
+    });
+    let listed = tracker
+        .issues(project)
+        .expect("issues")
+        .into_iter()
+        .find(|i| i.key == key)
+        .expect("ticket")
+        .observation();
+    assert!(listed.created_ms.is_some(), "{project}");
+    let mut before = listed.clone();
+    before.labels = Some(Default::default());
+    let mut sample = world.sample(&id, feed::Part::Issues, None).unwrap();
+    sample.listed(0, [before]);
+    for event in sample.finish() {
+        world.apply(&event);
+    }
+    let mut sample = world.sample(&id, feed::Part::Issues, None).unwrap();
+    sample.listed(1, [listed]);
+    assert!(
+        matches!(&sample.finish()[..], [Event::RepositoryChanged {change}, Event::RepositoryObserved {..}]
+        if matches!(&change.detail, feed::Detail::Labelled{number, label, ..} if number == key && label == "night")),
+        "{project}"
+    );
+}
+
 #[test]
 fn jira_passes_the_tracker_contract_on_recorded_output() {
+    labelled_sync(
+        &mut Jira::with(Box::new(Recorded::default())).site(SITE),
+        "DEMO",
+        "DEMO-41",
+    );
     for harness in [
         read_only("DEMO"),
         On {
@@ -150,6 +211,16 @@ fn jira_passes_the_tracker_contract_on_recorded_output() {
         },
     ] {
         let mut jira = Jira::with(Box::new(Recorded::default())).site(SITE);
+        assert_eq!(
+            temet_work_conformance::check_changes(
+                ::tracker::BlockingTracker::changes(&jira),
+                feed::Offers {
+                    reads: feed::ISSUES,
+                    channel: &[]
+                }
+            ),
+            Ok(())
+        );
         assert_eq!(check_blocking(&mut jira, &harness), Ok(()), "{harness:?}");
     }
     let mut jira = Jira::with(Box::new(Writing::default())).site(SITE);
@@ -164,6 +235,11 @@ fn jira_passes_the_tracker_contract_on_recorded_output() {
 fn gitlab_passes_the_tracker_contract_on_recorded_output() {
     use gitlab::fixture::{BASE, PROJECT};
     let project = PROJECT;
+    labelled_sync(
+        &mut GitLab::with(Box::new(gitlab::fixture::Issues::new())),
+        project,
+        "3",
+    );
     for harness in [
         read_only(project),
         On {
@@ -176,6 +252,16 @@ fn gitlab_passes_the_tracker_contract_on_recorded_output() {
         },
     ] {
         let mut glab = GitLab::with(Box::new(gitlab::fixture::Issues::new()));
+        assert_eq!(
+            temet_work_conformance::check_changes(
+                ::tracker::BlockingTracker::changes(&glab),
+                feed::Offers {
+                    reads: feed::ISSUES,
+                    channel: &[]
+                }
+            ),
+            Ok(())
+        );
         assert_eq!(check_blocking(&mut glab, &harness), Ok(()), "{harness:?}");
     }
     let recorded = gitlab::fixture::Issues::new();
@@ -237,6 +323,16 @@ fn local_passes_the_tracker_contract_and_counts_each_write_it_refuses() {
     let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("local-tracker");
     let folder = local::fixture::made(&root);
     let mut tracker = local::tracker::Local::new(folder.clone());
+    assert_eq!(
+        temet_work_conformance::check_changes(
+            ::tracker::BlockingTracker::changes(&tracker),
+            feed::Offers {
+                reads: &[],
+                channel: &[]
+            }
+        ),
+        Ok(())
+    );
     assert_eq!(
         check_blocking(&mut tracker, &read_only(local::fixture::PROJECT)),
         Ok(())

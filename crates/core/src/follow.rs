@@ -663,6 +663,10 @@ pub struct Following {
 }
 
 impl Following {
+    pub fn follows_project(&self, project: &ProjectId) -> bool {
+        self.projects.contains(project)
+    }
+
     /// Starts hearing `what`.
     pub fn follow(&mut self, what: &Followed) {
         match what {

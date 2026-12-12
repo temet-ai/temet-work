@@ -321,6 +321,24 @@ impl Store for LogStore {
         blocking(move || inner.load().map_err(StoreError::from))
     }
 
+    fn repository_changes(
+        &self,
+        project: ::store::core::ids::ProjectId,
+        after: Option<String>,
+        kind: Option<::store::core::repository_change::Kind>,
+    ) -> Call<'_, Result<::store::core::repository_change::Page, StoreError>> {
+        let path = self.0.path.clone();
+        blocking(move || {
+            let entries = Log::read(&path)?;
+            ::store::history::repository_changes(
+                entries.iter().map(|entry| &entry.event),
+                &project,
+                after.as_deref(),
+                kind,
+            )
+        })
+    }
+
     fn ping(&self) -> Call<'_, Result<(), StoreError>> {
         let inner = Arc::clone(&self.0);
         blocking(move || {

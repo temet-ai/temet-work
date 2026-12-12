@@ -281,6 +281,7 @@ impl World {
             }
             ObjectKey::Project(p)
             | ObjectKey::ProjectFile(p)
+            | ObjectKey::RepositoryFeed(p)
             | ObjectKey::Milestones(p)
             | ObjectKey::Channel(p)
             | ObjectKey::MilestoneRun(p, _)

@@ -169,6 +169,8 @@ pub struct World {
     pub log: Option<String>,
     /// Projects by id.
     pub projects: BTreeMap<ProjectId, Project>,
+    /// Project observations that reconcile channel and read changes.
+    pub repository_feeds: BTreeMap<ProjectId, crate::repository_change::Feed>,
     /// Merge commands indexed from the projects' stage files.
     pub merge_commands: BTreeMap<ProjectId, crate::flow::Run>,
     /// Areas by id.
@@ -883,6 +885,18 @@ impl World {
                 if let Some(f) = self.folders.get_mut(folder) {
                     f.leaving = true;
                 }
+            }
+            Event::RepositoryObserved { project, update } => {
+                self.repository_feeds
+                    .entry(project.clone())
+                    .or_default()
+                    .apply(update);
+            }
+            Event::RepositoryChanged { change } => {
+                self.repository_feeds
+                    .entry(change.project.clone())
+                    .or_default()
+                    .record(change);
             }
             Event::ProjectRemoved { project } => {
                 if let Some(p) = self.projects.get_mut(project) {

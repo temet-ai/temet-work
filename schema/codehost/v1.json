@@ -791,6 +791,10 @@
   "in_process": [
     "id",
     "channel",
+    "changes",
+    "compare_push",
+    "main_observed",
+    "pull_observed",
     "blocks",
     "clone_address_now",
     "merged_closers",
@@ -806,5 +810,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work codehost contract",
-  "version": "1.5"
+  "version": "1.6"
 }

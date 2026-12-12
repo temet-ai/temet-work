@@ -1273,7 +1273,10 @@ impl Host {
                             .map(Step::Effect),
                     );
                 }
-                Step::Event(e) => {
+                Step::Event(mut e) => {
+                    if let Event::RepositoryChanged { change } = &mut e {
+                        change.at_ms = now_ms;
+                    }
                     if let Some(used) = crate::used::at_end(&self.world, &e) {
                         stack.push(Step::Event(e));
                         stack.push(Step::Event(used));

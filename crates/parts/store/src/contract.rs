@@ -410,6 +410,20 @@ pub trait Store: Send + Sync {
         Box::pin(read_runs(self, issue))
     }
 
+    /// One page after a public id on a project's stream, filtered after resolving the cursor.
+    fn repository_changes(
+        &self,
+        _project: ProjectId,
+        _after: Option<String>,
+        _kind: Option<temet_work_core::repository_change::Kind>,
+    ) -> Call<'_, Result<temet_work_core::repository_change::Page, StoreError>> {
+        Box::pin(async {
+            Err(StoreError(
+                "this store does not offer repository changes".into(),
+            ))
+        })
+    }
+
     /// What happened to `issue`, oldest first, after the position `after`: a
     /// page of its stream's events.
     fn timeline(

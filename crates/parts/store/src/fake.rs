@@ -59,6 +59,7 @@ struct Lease {
 #[derive(Default)]
 struct Inner {
     events: Vec<Followed>,
+    change_pages: usize,
     /// Events a newer build wrote, which this one cannot read.
     unread: Vec<Unread>,
     /// The last position given out.
@@ -207,6 +208,11 @@ impl Fake {
             .get(&self.daemon)
             .copied()
             .unwrap_or_default()
+    }
+
+    /// The number of explicit repository history reads.
+    pub fn change_pages(&self) -> usize {
+        self.inner().change_pages
     }
 
     /// Every event committed, with its time, in order.
@@ -501,6 +507,24 @@ impl Store for Fake {
                 w.wake();
             }
             Ok(())
+        })
+    }
+
+    fn repository_changes(
+        &self,
+        project: ProjectId,
+        after: Option<String>,
+        kind: Option<temet_work_core::repository_change::Kind>,
+    ) -> Call<'_, Result<temet_work_core::repository_change::Page, StoreError>> {
+        Box::pin(async move {
+            let mut inner = self.inner();
+            inner.change_pages += 1;
+            crate::history::repository_changes(
+                inner.events.iter().map(|record| &record.event),
+                &project,
+                after.as_deref(),
+                kind,
+            )
         })
     }
 

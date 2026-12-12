@@ -77,6 +77,7 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ObjectKey::Gone(p) => fact("gone", p),
         ObjectKey::Area(p) => fact("area", p),
         ObjectKey::ProjectFile(p) => fact("project_file", p),
+        ObjectKey::RepositoryFeed(p) => fact("repository_feed", p),
         ObjectKey::Milestones(p) => fact("milestones", p),
         ObjectKey::Channel(p) => fact("channel", p),
         ObjectKey::MilestoneRun(p, m) => fact("milestone_run", format!("{p} {m}")),
@@ -213,6 +214,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Project(v) | Object::Gone(v) => to(v)?,
         Object::Area(v) => to(v)?,
         Object::ProjectFile(v) => to(v)?,
+        Object::RepositoryFeed(v) => to(v)?,
         Object::Milestones(v) => to(v)?,
         Object::Channel(v) => to(v)?,
         Object::MilestoneRun(v) => to(v)?,
@@ -301,6 +303,10 @@ pub(crate) fn get(
         ("facts", "area") => (
             ObjectKey::Area(ProjectId::new(key)),
             Object::Area(from::<Area>(v)?),
+        ),
+        ("facts", "repository_feed") => (
+            ObjectKey::RepositoryFeed(ProjectId::new(key)),
+            Object::RepositoryFeed(from(v)?),
         ),
         ("facts", "project_file") => (
             ObjectKey::ProjectFile(ProjectId::new(key)),

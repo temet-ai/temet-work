@@ -151,7 +151,7 @@ const BLOCKING: usize = 32;
 pub struct Views {
     views: Arc<watch::Sender<Option<Arc<str>>>>,
     snapshots: Arc<watch::Sender<Option<Arc<Snapshot>>>>,
-    news: broadcast::Sender<Arc<str>>,
+    news: News,
     progress: crate::progress::Feed,
 }
 
@@ -178,21 +178,43 @@ impl Views {
 
     /// A follower of the news from now on: each line kept after this.
     pub fn news(&self) -> broadcast::Receiver<Arc<str>> {
-        self.news.subscribe()
+        self.news.lines.subscribe()
+    }
+
+    pub(crate) fn repository_changes(&self) -> broadcast::Receiver<ProjectLine> {
+        self.news.projects.subscribe()
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct News {
+    lines: broadcast::Sender<Arc<str>>,
+    projects: broadcast::Sender<ProjectLine>,
+}
+
+pub(crate) type ProjectLine = (temet_work_core::ids::ProjectId, Arc<str>);
+
 /// Sends the news `events` make to every follower that hears it.
-pub(crate) fn tell<'a>(
-    news: &broadcast::Sender<Arc<str>>,
-    events: impl IntoIterator<Item = &'a temet_work_core::Event>,
-) {
-    if news.receiver_count() == 0 {
+pub(crate) fn tell<'a>(news: &News, events: impl IntoIterator<Item = &'a temet_work_core::Event>) {
+    let lines = news.lines.receiver_count() != 0;
+    let projects = news.projects.receiver_count() != 0;
+    if !lines && !projects {
         return;
     }
-    for reply in events.into_iter().filter_map(temet_work_core::reply::news) {
+    for event in events {
+        let project = matches!(event, temet_work_core::Event::RepositoryChanged { .. });
+        if (project && !projects) || (!project && !lines) {
+            continue;
+        }
+        let Some(reply) = temet_work_core::reply::news(event) else {
+            continue;
+        };
         if let Ok(line) = serde_json::to_string(&reply) {
-            let _ = news.send(Arc::from(line));
+            if let Reply::RepositoryChange { change } = reply {
+                let _ = news.projects.send((change.project, Arc::from(line)));
+            } else {
+                let _ = news.lines.send(Arc::from(line));
+            }
         }
     }
 }
@@ -229,7 +251,7 @@ pub struct Daemon {
     /// What the last snapshot was built from.
     snapshot_viewed: Option<Viewed>,
     /// The news every follower hears ([`Views::news`]).
-    news: broadcast::Sender<Arc<str>>,
+    news: News,
     progress: crate::progress::Feed,
     /// What the last view was built from: the events applied and the problems.
     viewed: Option<Viewed>,
@@ -419,7 +441,10 @@ impl Daemon {
             snapshots: Arc::new(watch::Sender::new(None)),
             snapshot_out: None,
             snapshot_viewed: None,
-            news: broadcast::Sender::new(NEWS),
+            news: News {
+                lines: broadcast::Sender::new(NEWS),
+                projects: broadcast::Sender::new(NEWS),
+            },
             progress: crate::progress::Feed::default(),
             viewed: None,
             public: watch::Sender::new(None),
@@ -1531,6 +1556,7 @@ impl Daemon {
                 self.history_answer(command, text, hidden)
             }
             Command::Notes { issue: None, .. }
+            | Command::Changes { .. }
             | Command::Timeline { .. }
             | Command::Decisions { .. }
             | Command::Cases { .. } => self.history_answer(command, text, hidden),
@@ -1620,10 +1646,15 @@ impl Daemon {
         text: String,
         hidden: crate::writer::Hidden,
     ) -> Answered {
+        let changes = matches!(command, temet_work_core::Command::Changes { .. });
         let read = self.keep.history(command.clone(), hidden);
         Answered::Future(Box::pin(async move {
             match read.await {
                 Ok(Some(text)) => Reply::Done { text },
+                Ok(None) if changes => Reply::Refused {
+                    conflict: None,
+                    why: "a store is needed to read repository changes".into(),
+                },
                 Ok(None) => Reply::Done { text },
                 Err(why) => Reply::Refused {
                     conflict: None,

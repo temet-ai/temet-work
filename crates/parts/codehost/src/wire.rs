@@ -13,14 +13,18 @@ pub const MAJOR: u32 = 1;
 
 /// The contract's minor version, raised for any change that is not major, such as an added
 /// method or optional field or a changed description.
-pub const MINOR: u32 = 5;
+pub const MINOR: u32 = 6;
 
-/// The trait methods no request names: the id, the channel, whether calls block, the
+/// The trait methods no request names: the id, the channel, change observations, whether calls block, the
 /// clone address for the loop, and the eval-case, default-branch and handover reads, which
 /// a bridge answers [`crate::NOT_OFFERED`].
 pub const IN_PROCESS: &[&str] = &[
     "id",
     "channel",
+    "changes",
+    "compare_push",
+    "main_observed",
+    "pull_observed",
     "blocks",
     "clone_address_now",
     "merged_closers",

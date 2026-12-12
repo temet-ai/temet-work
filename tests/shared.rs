@@ -1021,6 +1021,78 @@ fn a_piece_is_recorded_by_its_parents_holder_and_finishes_the_parent_after_resta
     assert_eq!(loaded.issues[&issue("2")].stage, Stage::Done);
 }
 
+#[test]
+fn repository_changes_are_committed_followed_and_resumed_by_a_new_holder() {
+    use temet_work_core::repository_change::{Delivery, Detail, Part, Ticket};
+    let fake = store();
+    let (mut vimes, mut carrot) = two(&fake);
+    let project = watch();
+    let d = Delivery {
+        id: "watch-12-open".into(),
+        detail: Detail::Opened(Ticket {
+            number: "12".into(),
+            milestone: None,
+        }),
+    };
+    let mut sample = vimes
+        .host
+        .world()
+        .sample(&project, Part::Issues, None)
+        .expect("owns the project");
+    assert!(
+        carrot
+            .host
+            .world()
+            .sample(&project, Part::Issues, None)
+            .is_none()
+    );
+    let request = temet_work_core::Request::new(
+        None,
+        temet_work_core::Command::Emit {
+            project: project.clone(),
+            detail: d.detail.clone(),
+        },
+    );
+    let person = temet_work::socket::sender_of(&request, &temet_work_core::Peer::Person);
+    assert!(
+        carrot
+            .shared
+            .refusal(carrot.host.world(), &person, &request.command)
+            .is_some_and(|why| why.contains("vimes"))
+    );
+    sample.delivery(&d);
+    for event in sample.finish() {
+        vimes.host.handle(NOW + 1, event).expect("accepts change");
+    }
+    vimes.commit().expect("the change is kept");
+    carrot.follow(Cursor::default());
+    assert!(carrot.host.world().delivered(&project, &d.id));
+    fake.advance(store::LEASE_MS + 1);
+    carrot.turn();
+    CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
+    carrot.turn();
+    let repeat = |host: &Host| {
+        let mut s = host
+            .world()
+            .sample(&project, Part::Issues, None)
+            .expect("now owns project");
+        s.delivery(&d);
+        assert!(s.finish().is_empty());
+    };
+    repeat(&carrot.host);
+    drop(vimes);
+    drop(carrot);
+    let again = Daemon::start(fake.daemon("carrot"), Wants::of);
+    repeat(&again.host);
+    let page =
+        block_on(again.store.repository_changes(project.clone(), None, None)).expect("history");
+    assert_eq!(page.changes.len(), 1);
+    assert_eq!(page.changes[0].id, d.id);
+    let resumed =
+        block_on(again.store.repository_changes(project, Some(d.id), None)).expect("resume");
+    assert!(resumed.changes.is_empty());
+}
+
 fn a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue() {
     let fake = store();
     let (mut vimes, mut carrot) = two(&fake);

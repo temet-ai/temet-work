@@ -1169,6 +1169,45 @@ impl Store for PgStore {
         })
     }
 
+    fn repository_changes(
+        &self,
+        project: ProjectId,
+        after: Option<String>,
+        kind: Option<::store::core::repository_change::Kind>,
+    ) -> Call<'_, Result<::store::core::repository_change::Page, StoreError>> {
+        use ::store::core::repository_change::{PAGE, Page as Changes};
+        let me = self.clone();
+        self.spawn(async move {
+            me.sent();
+            let what = "reading repository changes";
+            let rows = sqlx::query(sql::REPOSITORY_CHANGES)
+                .bind(stream_text(&Stream::Project(project.clone())))
+                .bind(after.as_deref())
+                .bind(kind.map(|k| k.name()))
+                .bind(i64::try_from(PAGE + 1).expect("page bound"))
+                .fetch_all(&me.0.pools.read)
+                .await
+                .map_err(db(what))?;
+            let mut changes = Vec::new();
+            for row in rows {
+                let valid: bool = row.try_get("known").map_err(db(what))?;
+                if !valid {
+                    return Err(StoreError(format!(
+                        "unknown change {} for {project}",
+                        after.as_deref().unwrap_or_default()
+                    )));
+                }
+                if let Some(body) = row.try_get::<Option<String>, _>("item").map_err(db(what))? {
+                    changes.push(
+                        serde_json::from_str(&body)
+                            .map_err(|e| StoreError(format!("{what}: {e}")))?,
+                    );
+                }
+            }
+            Ok(Changes::from_changes(changes))
+        })
+    }
+
     fn timeline(
         &self,
         issue: IssueId,
