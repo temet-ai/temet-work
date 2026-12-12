@@ -599,6 +599,13 @@ impl World {
         out
     }
 
+    pub(crate) fn dependency_hold(&self, group: &Group, id: &IssueId) -> Option<Hold> {
+        match self.step(group, id) {
+            Step::Holds(hold) => Some(hold),
+            Step::Open(_) | Step::Done => None,
+        }
+    }
+
     /// What dependency `id` of a ready issue in `group` is to the walk. One the
     /// world never synced holds it, unless the name is one nothing matches, which
     /// no group can cover.

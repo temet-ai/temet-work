@@ -347,9 +347,15 @@ fn the_status_names_the_next_pull_request_a_person_is_to_merge_and_only_a_person
     );
     let view = crate::view::View::new(&w, &BTreeMap::new());
     let issue = &view.issues[0];
+    let merge = |words: &str| {
+        vec![crate::view::Wait {
+            kind: crate::view::WaitKind::PersonMerge,
+            words: words.into(),
+        }]
+    };
     assert_eq!(
-        issue.waits.as_deref(),
-        Some("a person to merge https://example.com/ankh-morpork/watch/pull/57")
+        issue.waits,
+        merge("a person to merge https://example.com/ankh-morpork/watch/pull/57")
     );
     assert_eq!(
         issue.pulls[0].url.as_deref(),
@@ -380,7 +386,7 @@ fn the_status_names_the_next_pull_request_a_person_is_to_merge_and_only_a_person
     assert_eq!(
         waits(&w),
         (
-            Some("a person to merge https://example.com/guild/ui/pull/12".into()),
+            merge("a person to merge https://example.com/guild/ui/pull/12"),
             vec![Some("https://example.com/guild/ui/pull/12".into()), None]
         )
     );
@@ -392,7 +398,7 @@ fn the_status_names_the_next_pull_request_a_person_is_to_merge_and_only_a_person
     assert_eq!(
         waits(&w),
         (
-            Some("a person to merge https://example.com/guild/api/pull/34".into()),
+            merge("a person to merge https://example.com/guild/api/pull/34"),
             vec![None, Some("https://example.com/guild/api/pull/34".into())]
         )
     );
@@ -404,7 +410,7 @@ fn the_status_names_the_next_pull_request_a_person_is_to_merge_and_only_a_person
     let w = merging_two();
     assert_eq!(status_lines(&w), Vec::<String>::new());
     let view = crate::view::View::new(&w, &BTreeMap::new());
-    assert_eq!(view.issues[0].waits, None);
+    assert!(view.issues[0].waits.is_empty());
     assert!(view.issues[0].pulls.iter().all(|p| p.url.is_none()));
     let json = serde_json::to_value(&view.issues[0]).expect("json");
     assert!(json["pulls"][0].get("url").is_none(), "{json}");

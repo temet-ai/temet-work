@@ -7,6 +7,9 @@ use crate::milestone_run::{Action, RunState};
 use crate::records::Record;
 use crate::view::StageWord;
 
+#[path = "world_waits_tests.rs"]
+mod waits;
+
 const WATCH: &str = "ankh-morpork/watch";
 
 fn pid() -> ProjectId {

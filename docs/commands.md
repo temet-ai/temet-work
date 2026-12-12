@@ -380,7 +380,26 @@ the disk of its work folders and its limit, and, for a machine the machine file 
 slots, how many are in use: `local  41.2 GB free, no limit; 2 of 3 build slots in use`. Under
 Waiting, an issue whose author or reviewer waits for a build slot has a line naming the machine
 and the step: `rota#44 waiting for a build slot on mac (review round 2)`, `(fix)` or `(author)`
-(`docs/configuration.md`, "Build slots"). The JSON form carries neither.
+(`docs/configuration.md`, "Build slots"). The JSON view reports these limits on the issues
+they hold up.
+
+Each issue in the view has a `waits` list. Each entry has a `kind` and the `words` to show.
+An empty list means the daemon has no reason to report. A client can read older replies
+with a single string or `null`. Several reasons can apply at once.
+
+| Kind | What keeps the issue waiting |
+| --- | --- |
+| `held`, `stopped`, `milestone` | The daemon is held, a person stopped the issue or the milestone run limits its progress. |
+| `out_of_scope`, `no_group` | The group no longer covers the issue or no group does its next stage. |
+| `person_intake`, `person_merge` | A person must take in an outside issue or merge a pull request. |
+| `blocker` | An open dependency holds up an author. The words name the path to it. |
+| `slot`, `disk` | A machine has no free build slot or too little disk space. The words name the machine and the slot holders or the free space and limit. |
+| `bug_test`, `main_red` | The review needs a bug test result or a check on the default branch failed. |
+
+`open_blockers` lists the direct blockers by id. `dependency_chain` lists the open issues they
+lead to as well, nearest first, each once. Every entry has an `id` and the current `stage` in
+that project's flow. Until the first sync of a dependency, its stage is `null`. A completed
+issue ends a path. An empty chain may be omitted.
 
 `temet-work status --json` sends the `view` command (`{"command":"view"}` on the socket)
 and prints the reply as indented JSON: projects with the web addresses of their issues and
@@ -448,8 +467,8 @@ key: `"daemon"` (whether the daemon is held, since when, the time of its last ti
 how many issues are done, the outcome counts), `"problems"`, `{"project":ID}` (the project, how
 many open issues are at each stage, its milestones, its issues with an agent on them or stopped,
 and the decisions waiting on a person), `{"group":ID}`, `{"agent":ID}`, `{"issue":"project#key"}`
-(the issue's line, including its status, board column and decision counts) and
-`{"detail":"project#key"}` (the issue's stage rows, choices, runtime offers, notes, steps,
+(the issue's line, including its status, board column, `waits`, `open_blockers` and decision counts) and
+`{"detail":"project#key"}` (the issue's stage rows, dependency chain, choices, runtime offers, notes, steps,
 messages, reviews, checks, use and decisions). The project item includes its ordered flow
 columns. Its at-work lines include their status and board column. The first answer holds
 every key but `issue` and `detail`. The daemon builds the view at most once a second and

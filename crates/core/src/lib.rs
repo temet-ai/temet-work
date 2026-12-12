@@ -77,6 +77,7 @@ pub mod version;
 #[cfg(test)]
 mod version_tests;
 pub mod view;
+mod waits;
 pub mod wire;
 pub mod work;
 pub mod workflow;

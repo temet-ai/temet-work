@@ -349,7 +349,21 @@
       "stopped": null,
       "stopped_since": null,
       "assignable": [],
-      "waits": null,
+      "waits": [
+        {
+          "kind": "blocker",
+          "words": "waiting on watch#3, not done (implement)"
+        }
+      ],
+      "open_blockers": [
+        "watch#3"
+      ],
+      "dependency_chain": [
+        {
+          "id": "watch#3",
+          "stage": "implement"
+        }
+      ],
       "notes": [],
       "used": [],
       "messages": []
@@ -534,7 +548,8 @@
       "stopped": null,
       "stopped_since": null,
       "assignable": [],
-      "waits": null,
+      "waits": [],
+      "open_blockers": [],
       "notes": [],
       "used": [],
       "messages": []
@@ -741,7 +756,8 @@
       "stopped": null,
       "stopped_since": null,
       "assignable": [],
-      "waits": null,
+      "waits": [],
+      "open_blockers": [],
       "notes": [],
       "steps": [
         {
@@ -965,7 +981,13 @@
       "stopped": "refiner-1",
       "stopped_since": 1795001860000,
       "assignable": [],
-      "waits": null,
+      "waits": [
+        {
+          "kind": "stopped",
+          "words": "stopped by a person (refiner-1)"
+        }
+      ],
+      "open_blockers": [],
       "notes": [],
       "steps": [
         {
@@ -1197,7 +1219,8 @@
       "stopped": null,
       "stopped_since": null,
       "assignable": [],
-      "waits": null,
+      "waits": [],
+      "open_blockers": [],
       "notes": [],
       "steps": [
         {
@@ -1463,7 +1486,8 @@
       "stopped": null,
       "stopped_since": null,
       "assignable": [],
-      "waits": null,
+      "waits": [],
+      "open_blockers": [],
       "notes": [],
       "steps": [
         {
@@ -1719,7 +1743,17 @@
       "stopped": null,
       "stopped_since": null,
       "assignable": [],
-      "waits": "no group authors watch's issues with no milestone",
+      "waits": [
+        {
+          "kind": "no_group",
+          "words": "no group authors watch's issues with no milestone"
+        },
+        {
+          "kind": "out_of_scope",
+          "words": "out of scope (it has no milestone)"
+        }
+      ],
+      "open_blockers": [],
       "notes": [],
       "steps": [
         {

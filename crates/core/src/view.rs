@@ -229,6 +229,59 @@ pub struct Group {
     pub does: Vec<String>,
 }
 
+/// A condition that keeps an issue from advancing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitKind {
+    OutOfScope,
+    Blocker,
+    Milestone,
+    Held,
+    Stopped,
+    Slot,
+    Disk,
+    BugTest,
+    MainRed,
+    PersonMerge,
+    PersonIntake,
+    NoGroup,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One reason an issue waits and the words a client can show.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wait {
+    pub kind: WaitKind,
+    pub words: String,
+}
+
+fn deserialize_waits<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Wait>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Sent {
+        One(String),
+        Many(Vec<Wait>),
+    }
+    Ok(match Option::<Sent>::deserialize(deserializer)? {
+        None => Vec::new(),
+        Some(Sent::One(words)) => vec![Wait {
+            kind: WaitKind::Unknown,
+            words,
+        }],
+        Some(Sent::Many(waits)) => waits,
+    })
+}
+
+/// An open dependency and the name of its current flow stage, absent until synced.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dependency {
+    pub id: String,
+    pub stage: Option<String>,
+}
+
 /// The view of one issue.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
@@ -314,11 +367,15 @@ pub struct Issue {
     /// ([`World::assignment`]); empty from a daemon that does not send it.
     #[serde(default)]
     pub assignable: Vec<AgentId>,
-    /// Why it never moves on while no group does its next stage, as
-    /// [`World::waits`] says it: "no group authors rota's Next issues". Null
-    /// while a group does, and in a view from a daemon that does not send it.
+    /// Each reason this issue waits for its next stage.
+    #[serde(default, deserialize_with = "deserialize_waits")]
+    pub waits: Vec<Wait>,
+    /// Direct open blockers, as `project#key`.
     #[serde(default)]
-    pub waits: Option<String>,
+    pub open_blockers: Vec<String>,
+    /// All open dependencies, nearest first, in a full view or a followed issue's detail.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependency_chain: Vec<Dependency>,
     /// The notes on it, oldest first, each text cut at 1,000 characters
     /// (`temet-work notes ISSUE` prints them whole); none from a daemon that
     /// has no notes.
@@ -937,6 +994,12 @@ impl View {
             .keys()
             .map(|id| (id, world.project_flow(id)))
             .collect();
+        let open = world.issues.values().filter(|i| i.stage != Stage::Done);
+        for i in open.clone() {
+            flows
+                .entry(&i.id.project)
+                .or_insert_with(|| world.project_flow(&i.id.project));
+        }
         Self {
             projects: world
                 .projects
@@ -945,17 +1008,7 @@ impl View {
                 .collect(),
             milestones: milestones(world),
             groups: world.groups.values().map(group).collect(),
-            issues: world
-                .issues
-                .values()
-                .filter(|i| i.stage != Stage::Done)
-                .map(|i| {
-                    let flow = flows
-                        .entry(&i.id.project)
-                        .or_insert_with(|| world.project_flow(&i.id.project));
-                    issue(world, i, flow)
-                })
-                .collect(),
+            issues: open.map(|i| issue(world, i, &flows)).collect(),
             done: world
                 .issues
                 .values()
@@ -1131,10 +1184,12 @@ fn group(g: &model::Group) -> Group {
 
 /// The view of one issue, including closed issues.
 pub fn issue_view(world: &World, i: &model::Issue) -> Issue {
-    issue(world, i, &world.project_flow(&i.id.project))
+    let flows = BTreeMap::from([(&i.id.project, world.project_flow(&i.id.project))]);
+    issue(world, i, &flows)
 }
 
-fn issue(world: &World, i: &model::Issue, flow: &Flow) -> Issue {
+fn issue(world: &World, i: &model::Issue, flows: &BTreeMap<&ProjectId, Flow>) -> Issue {
+    let flow = &flows[&i.id.project];
     let (stage, stage_text) = text::stage_line(world, i, flow);
     let place = flow.place(i);
     let column = match i.stage {
@@ -1160,6 +1215,8 @@ fn issue(world: &World, i: &model::Issue, flow: &Flow) -> Issue {
         })
         .collect();
     let (status, close_kind) = status_of(world, i, &live);
+    let mut waits = world.wait_reasons(i, flow);
+    let (open_blockers, dependency_chain) = world.dependencies(i, flows, &mut waits);
     Issue {
         version: world.updated.revision(&i.id),
         choices: world.role_choices(&i.id),
@@ -1242,7 +1299,9 @@ fn issue(world: &World, i: &model::Issue, flow: &Flow) -> Issue {
             .stopped_by(&i.id)
             .and_then(|a| world.person_stopped(a))
             .flatten(),
-        waits: world.waits(i),
+        waits,
+        open_blockers,
+        dependency_chain,
         steps: world.recent_steps(&i.id, None, false),
         notes: world
             .notes_on(&i.id)
@@ -1558,7 +1617,7 @@ mod tests {
             view.issues
                 .iter()
                 .find(|i| i.id == key)
-                .and_then(|i| i.waits.clone())
+                .and_then(|i| i.waits.first().map(|wait| wait.words.clone()))
         };
         assert_eq!(
             waits("rota#12").as_deref(),
@@ -1571,6 +1630,12 @@ mod tests {
         assert_eq!(waits("rota#30"), None, "planning refines it");
         let why = "a person to take in this outside issue with temet-work refine rota#31 --send";
         assert_eq!(waits("rota#31").as_deref(), Some(why));
+        let outside = view
+            .issues
+            .iter()
+            .find(|i| i.id == "rota#31")
+            .expect("outside issue");
+        assert_eq!(outside.waits[0].kind, WaitKind::PersonIntake);
         let status = crate::text::text(&w, &BTreeMap::new());
         assert!(
             status.contains(&format!("rota#31 waits: {why}")),
@@ -1588,7 +1653,7 @@ mod tests {
         }
         let older: View = serde_json::from_value(json).expect("parses");
         assert!(older.groups.iter().all(|g| g.does.is_empty()));
-        assert!(older.issues.iter().all(|i| i.waits.is_none()));
+        assert!(older.issues.iter().all(|i| i.waits.is_empty()));
     }
     /// When another agent's last turn ended on a usage limit.
     const LIMITED_MS: u64 = 1_795_700_000_456;
@@ -2077,6 +2142,15 @@ mod tests {
             let view = View::new(&world(), &problems());
             let json = serde_json::to_string_pretty(&view).expect("json") + "\n";
             assert_eq!(json, SNAPSHOT);
+            let yard = view
+                .issues
+                .iter()
+                .find(|i| i.id == "watch#5")
+                .expect("yard");
+            assert_eq!(
+                yard.waits.iter().map(|w| w.kind).collect::<Vec<_>>(),
+                [WaitKind::NoGroup, WaitKind::OutOfScope]
+            );
             assert_eq!(
                 serde_json::from_str::<View>(&json).expect("a view"),
                 view,
@@ -2761,6 +2835,31 @@ checkout = "worktree"
                     .issues
                     .iter()
                     .all(|i| i.close_kind.is_none())
+            );
+            let view = without(SNAPSHOT, "open_blockers");
+            assert!(view.issues.iter().all(|i| i.open_blockers.is_empty()));
+            let view = without(SNAPSHOT, "dependency_chain");
+            assert!(view.issues.iter().all(|i| i.dependency_chain.is_empty()));
+            let mut old = serde_json::to_value(&view).expect("old forms");
+            old["issues"][0]["waits"] = serde_json::json!("a bell");
+            old["issues"][1]["waits"] = serde_json::Value::Null;
+            old["issues"][2]["waits"] =
+                serde_json::json!([{"kind": "curfew", "words": "nightfall"}]);
+            let mixed = parsed(old);
+            assert_eq!(
+                mixed.issues[0].waits,
+                [Wait {
+                    kind: WaitKind::Unknown,
+                    words: "a bell".into()
+                }]
+            );
+            assert!(mixed.issues[1].waits.is_empty());
+            assert_eq!(
+                mixed.issues[2].waits,
+                [Wait {
+                    kind: WaitKind::Unknown,
+                    words: "nightfall".into()
+                }]
             );
             let view = without(SNAPSHOT, "checks");
             assert!(view.issues.iter().all(|i| i.checks.is_empty()));

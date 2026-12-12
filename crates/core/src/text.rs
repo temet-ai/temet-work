@@ -921,35 +921,51 @@ fn role_line(world: &World, i: &Issue, step: Step) -> String {
     }
 }
 
+pub(crate) fn unlisted_reason(group: &GroupId, unlisted: &Unlisted) -> String {
+    match unlisted {
+        Unlisted::Project(p) => format!("{p} is not a project of {group}"),
+        Unlisted::Area(a) => format!("{a} is not an area of {group}"),
+        Unlisted::Milestone(m) => format!("{m} is not a milestone of {group}"),
+        Unlisted::NoMilestone => "it has no milestone".to_string(),
+    }
+}
+
+fn through_issues(through: &[IssueId]) -> String {
+    let through: Vec<String> = through.iter().map(ToString::to_string).collect();
+    match through.split_last() {
+        None => String::new(),
+        Some((only, [])) => format!(" through {only}"),
+        Some((last, rest)) => format!(" through {} and {last}", rest.join(", ")),
+    }
+}
+
 /// Why a ready issue waits, after its key: `waiting on klatch#5, never synced`.
 fn start_wait(w: &StartWait) -> String {
     let group = &w.group;
     let (on, through, hold) = match &w.why {
         Why::OutOfScope(unlisted) => {
-            let what = match unlisted {
-                Unlisted::Project(p) => format!("{p} is not a project of {group}"),
-                Unlisted::Area(a) => format!("{a} is not an area of {group}"),
-                Unlisted::Milestone(m) => format!("{m} is not a milestone of {group}"),
-                Unlisted::NoMilestone => "it has no milestone".to_string(),
-            };
+            let what = unlisted_reason(group, unlisted);
             return format!("waiting, out of scope ({what})");
         }
         Why::On { on, through, hold } => (on, through, hold),
     };
-    let through: Vec<String> = through.iter().map(ToString::to_string).collect();
-    let through = match through.split_last() {
-        None => String::new(),
-        Some((only, [])) => format!(" through {only}"),
-        Some((last, rest)) => format!(" through {} and {last}", rest.join(", ")),
-    };
-    let why = match hold {
+    let why = hold_reason(group, hold);
+    blocker_wait(on, through, &why)
+}
+
+pub(crate) fn hold_reason(group: &GroupId, hold: &Hold) -> String {
+    match hold {
         Hold::NeverSynced => "never synced".to_string(),
         Hold::OutOfScope(None) => "out of scope (no group covers it)".to_string(),
         Hold::OutOfScope(Some(m)) => {
             format!("out of scope ({m} is not a milestone of {group})")
         }
         Hold::NotDone(at) => format!("not done ({})", stage(*at)),
-    };
+    }
+}
+
+pub(crate) fn blocker_wait(on: &IssueId, through: &[IssueId], why: &str) -> String {
+    let through = through_issues(through);
     let on = on
         .unmatched()
         .map_or_else(|| on.to_string(), str::to_string);

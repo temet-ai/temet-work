@@ -6,6 +6,7 @@ use crate::effect::Effect;
 use crate::ids::{GroupId, IssueId, ProjectId};
 use crate::model::{AgentSpec, Group, Issue, Role, Stage, Step};
 use crate::settings::{Scope, Value};
+use crate::view::{Wait, WaitKind};
 use crate::world::World;
 
 /// What an agent is started as: its runtime, model and effort, and the group
@@ -83,6 +84,12 @@ impl World {
 
     /// Why `issue` waits for a person, a passing check or a group to do its next step.
     pub fn waits(&self, issue: &Issue) -> Option<String> {
+        self.stage_waits(issue).into_iter().next().map(|w| w.words)
+    }
+
+    pub(crate) fn stage_waits(&self, issue: &Issue) -> Vec<Wait> {
+        let mut waits = Vec::new();
+        let mut add = |kind, words| waits.push(Wait { kind, words });
         if !issue.main_red.is_empty()
             && matches!(
                 issue.stage,
@@ -96,29 +103,39 @@ impl World {
                     filed.push(f.to_string());
                 }
             }
-            return Some(if filed.is_empty() {
-                format!("main is red: {}", checks.join(", "))
-            } else {
-                format!("main is red: {} ({})", checks.join(", "), filed.join(", "))
-            });
+            add(
+                WaitKind::MainRed,
+                if filed.is_empty() {
+                    format!("main is red: {}", checks.join(", "))
+                } else {
+                    format!("main is red: {} ({})", checks.join(", "), filed.join(", "))
+                },
+            );
         }
         if let Some((repo, number, url)) = self.person_to_merge(issue) {
-            return Some(match url {
-                Some(url) => format!("a person to merge {url}"),
-                None => format!("a person to merge pull request {number} of {repo}"),
-            });
+            add(
+                WaitKind::PersonMerge,
+                match url {
+                    Some(url) => format!("a person to merge {url}"),
+                    None => format!("a person to merge pull request {number} of {repo}"),
+                },
+            );
         }
         if issue.stage == Stage::New && issue.group.is_none() && issue.from_outside {
-            return Some(format!(
-                "a person to take in this outside issue with temet-work refine {} --send",
-                issue.id
-            ));
+            add(
+                WaitKind::PersonIntake,
+                format!(
+                    "a person to take in this outside issue with temet-work refine {} --send",
+                    issue.id
+                ),
+            );
         }
-        let step = self.next_step(issue)?;
-        if self.stage_group(issue, step).is_some() {
-            return None;
+        if let Some(step) = self.next_step(issue)
+            && self.stage_group(issue, step).is_none()
+        {
+            add(WaitKind::NoGroup, Self::none_does(issue, step));
         }
-        Some(Self::none_does(issue, step))
+        waits
     }
 
     /// That no group does `step` for issues like `issue`: "no group authors
