@@ -1981,6 +1981,36 @@ fn a_steps_outcome_counts_runs_of_its_stage_whatever_the_seats() {
     assert_eq!(run(9), (3, false));
     assert_eq!(run(7), (3, false));
     assert_eq!(run(0), (1, true));
+    w.apply(&Event::SettingSet {
+        scope: crate::settings::Scope::Project(seven.project.clone()),
+        role: None,
+        key: crate::flow::FLOW_SETTING.into(),
+        value: crate::settings::Value::Text(crate::flow::tests::PARALLEL.into()),
+        by: "person".into(),
+    });
+    let mut parallel = Vec::new();
+    for stage in [
+        "implement",
+        "security",
+        "review",
+        "security",
+        "review",
+        "implement",
+        "security",
+        "review",
+    ] {
+        w.clock.now_ms += 60_000;
+        let step = started(&mut w, &start(&seven, stage, "morpork", true));
+        ended(&mut w, &seven, step.step, StepResult::Done(()));
+        parallel.push(step);
+    }
+    assert_eq!(
+        parallel
+            .iter()
+            .map(|s| w.step_outcome(s).stage_round)
+            .collect::<Vec<_>>(),
+        [1, 1, 1, 1, 1, 2, 2, 2]
+    );
 }
 
 /// A start of a session step of `stage` on `on`, in the session `session`.

@@ -9,22 +9,39 @@
       "done": 0,
       "stages": [
         {
+          "column": 0,
           "name": "plan",
           "kind": "session"
         },
         {
+          "column": 1,
+          "after": [
+            "plan"
+          ],
           "name": "plan-review",
           "kind": "review"
         },
         {
+          "column": 2,
+          "after": [
+            "plan-review"
+          ],
           "name": "implement",
           "kind": "session"
         },
         {
+          "column": 3,
+          "after": [
+            "implement"
+          ],
           "name": "review",
           "kind": "review"
         },
         {
+          "column": 4,
+          "after": [
+            "review"
+          ],
           "name": "merge",
           "kind": "merge"
         }
@@ -43,22 +60,39 @@
       "done": 2,
       "stages": [
         {
+          "column": 0,
           "name": "plan",
           "kind": "session"
         },
         {
+          "column": 1,
+          "after": [
+            "plan"
+          ],
           "name": "plan-review",
           "kind": "review"
         },
         {
+          "column": 2,
+          "after": [
+            "plan-review"
+          ],
           "name": "implement",
           "kind": "session"
         },
         {
+          "column": 3,
+          "after": [
+            "implement"
+          ],
           "name": "review",
           "kind": "review"
         },
         {
+          "column": 4,
+          "after": [
+            "review"
+          ],
           "name": "merge",
           "kind": "merge"
         }
@@ -238,6 +272,7 @@
       "status": "blocked",
       "stages": [
         {
+          "column": 0,
           "stage": "plan",
           "state": "done",
           "look": "done",
@@ -245,12 +280,20 @@
           "round": 0
         },
         {
+          "column": 1,
+          "after": [
+            "plan"
+          ],
           "stage": "plan-review",
           "state": "done",
           "look": "done",
           "round": 0
         },
         {
+          "column": 2,
+          "after": [
+            "plan-review"
+          ],
           "stage": "implement",
           "state": "next",
           "look": "next",
@@ -258,6 +301,10 @@
           "round": 1
         },
         {
+          "column": 3,
+          "after": [
+            "implement"
+          ],
           "stage": "review",
           "state": "waiting",
           "look": "waiting",
@@ -265,6 +312,10 @@
           "round": 0
         },
         {
+          "column": 4,
+          "after": [
+            "review"
+          ],
           "stage": "merge",
           "state": "waiting",
           "look": "waiting",
@@ -409,6 +460,7 @@
       "status": "new",
       "stages": [
         {
+          "column": 0,
           "stage": "plan",
           "state": "next",
           "look": "next",
@@ -416,12 +468,20 @@
           "round": 0
         },
         {
+          "column": 1,
+          "after": [
+            "plan"
+          ],
           "stage": "plan-review",
           "state": "waiting",
           "look": "waiting",
           "round": 0
         },
         {
+          "column": 2,
+          "after": [
+            "plan-review"
+          ],
           "stage": "implement",
           "state": "waiting",
           "look": "waiting",
@@ -429,6 +489,10 @@
           "round": 0
         },
         {
+          "column": 3,
+          "after": [
+            "implement"
+          ],
           "stage": "review",
           "state": "waiting",
           "look": "waiting",
@@ -436,6 +500,10 @@
           "round": 0
         },
         {
+          "column": 4,
+          "after": [
+            "review"
+          ],
           "stage": "merge",
           "state": "waiting",
           "look": "waiting",
@@ -576,6 +644,7 @@
       "status": "busy",
       "stages": [
         {
+          "column": 0,
           "stage": "plan",
           "state": "done",
           "look": "done",
@@ -583,12 +652,20 @@
           "round": 1
         },
         {
+          "column": 1,
+          "after": [
+            "plan"
+          ],
           "stage": "plan-review",
           "state": "done",
           "look": "done",
           "round": 0
         },
         {
+          "column": 2,
+          "after": [
+            "plan-review"
+          ],
           "stage": "implement",
           "state": "working",
           "look": "working",
@@ -600,6 +677,10 @@
           "sent_back_from": "review"
         },
         {
+          "column": 3,
+          "after": [
+            "implement"
+          ],
           "stage": "review",
           "state": "waiting",
           "look": "waiting",
@@ -607,6 +688,10 @@
           "round": 1
         },
         {
+          "column": 4,
+          "after": [
+            "review"
+          ],
           "stage": "merge",
           "state": "waiting",
           "look": "waiting",
@@ -800,6 +885,7 @@
       "status": "blocked",
       "stages": [
         {
+          "column": 0,
           "stage": "plan",
           "state": "stopped",
           "look": "needs_person",
@@ -807,12 +893,20 @@
           "round": 1
         },
         {
+          "column": 1,
+          "after": [
+            "plan"
+          ],
           "stage": "plan-review",
           "state": "waiting",
           "look": "waiting",
           "round": 0
         },
         {
+          "column": 2,
+          "after": [
+            "plan-review"
+          ],
           "stage": "implement",
           "state": "waiting",
           "look": "waiting",
@@ -820,6 +914,10 @@
           "round": 0
         },
         {
+          "column": 3,
+          "after": [
+            "implement"
+          ],
           "stage": "review",
           "state": "waiting",
           "look": "waiting",
@@ -827,6 +925,10 @@
           "round": 0
         },
         {
+          "column": 4,
+          "after": [
+            "review"
+          ],
           "stage": "merge",
           "state": "waiting",
           "look": "waiting",
@@ -1001,6 +1103,7 @@
       "status": "busy",
       "stages": [
         {
+          "column": 0,
           "stage": "plan",
           "state": "done",
           "look": "done",
@@ -1008,12 +1111,20 @@
           "round": 0
         },
         {
+          "column": 1,
+          "after": [
+            "plan"
+          ],
           "stage": "plan-review",
           "state": "done",
           "look": "done",
           "round": 0
         },
         {
+          "column": 2,
+          "after": [
+            "plan-review"
+          ],
           "stage": "implement",
           "state": "working",
           "look": "working",
@@ -1024,6 +1135,10 @@
           "model": "anthill"
         },
         {
+          "column": 3,
+          "after": [
+            "implement"
+          ],
           "stage": "review",
           "state": "waiting",
           "look": "waiting",
@@ -1031,6 +1146,10 @@
           "round": 0
         },
         {
+          "column": 4,
+          "after": [
+            "review"
+          ],
           "stage": "merge",
           "state": "waiting",
           "look": "waiting",
@@ -1216,6 +1335,7 @@
       "status": "blocked",
       "stages": [
         {
+          "column": 0,
           "stage": "plan",
           "state": "done",
           "look": "done",
@@ -1223,12 +1343,20 @@
           "round": 1
         },
         {
+          "column": 1,
+          "after": [
+            "plan"
+          ],
           "stage": "plan-review",
           "state": "done",
           "look": "done",
           "round": 0
         },
         {
+          "column": 2,
+          "after": [
+            "plan-review"
+          ],
           "stage": "implement",
           "state": "done",
           "look": "done",
@@ -1236,6 +1364,10 @@
           "round": 3
         },
         {
+          "column": 3,
+          "after": [
+            "implement"
+          ],
           "stage": "review",
           "state": "blocked",
           "look": "needs_person",
@@ -1246,6 +1378,10 @@
           "model": "anthill"
         },
         {
+          "column": 4,
+          "after": [
+            "review"
+          ],
           "stage": "merge",
           "state": "waiting",
           "look": "waiting",
@@ -1468,6 +1604,7 @@
       "status": "blocked",
       "stages": [
         {
+          "column": 0,
           "stage": "plan",
           "state": "done",
           "look": "done",
@@ -1475,12 +1612,20 @@
           "round": 1
         },
         {
+          "column": 1,
+          "after": [
+            "plan"
+          ],
           "stage": "plan-review",
           "state": "done",
           "look": "done",
           "round": 0
         },
         {
+          "column": 2,
+          "after": [
+            "plan-review"
+          ],
           "stage": "implement",
           "state": "errored",
           "look": "needs_person",
@@ -1492,6 +1637,10 @@
           "sent_back_from": "review"
         },
         {
+          "column": 3,
+          "after": [
+            "implement"
+          ],
           "stage": "review",
           "state": "waiting",
           "look": "waiting",
@@ -1499,6 +1648,10 @@
           "round": 1
         },
         {
+          "column": 4,
+          "after": [
+            "review"
+          ],
           "stage": "merge",
           "state": "waiting",
           "look": "waiting",

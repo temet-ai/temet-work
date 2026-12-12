@@ -311,6 +311,12 @@ pub struct FlowState {
     /// Active review stage state when in review or arbitration for a named review stage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<ReviewState>,
+    /// Other active reviews in dependency order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub siblings: Vec<ReviewState>,
+    /// Stages completed since their most recent ancestor visit.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub completed: std::collections::BTreeSet<String>,
     /// Review stages waived by a final FIX ruling until their target completes once.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub waived_reviews: std::collections::BTreeSet<String>,
@@ -395,12 +401,45 @@ pub struct SeatVerdict {
 }
 
 impl FlowState {
+    pub fn reviews(&self) -> impl Iterator<Item = &ReviewState> {
+        self.review.iter().chain(&self.siblings)
+    }
+
+    pub(crate) fn reviews_mut(&mut self) -> impl Iterator<Item = &mut ReviewState> {
+        self.review.iter_mut().chain(&mut self.siblings)
+    }
+
+    pub fn review_for(&self, stage: &str) -> Option<&ReviewState> {
+        self.reviews().find(|r| r.stage == stage)
+    }
+
+    pub(crate) fn review_mut(&mut self, stage: &str) -> Option<&mut ReviewState> {
+        self.reviews_mut().find(|r| r.stage == stage)
+    }
+
+    pub(crate) fn execution(&self, stage: &str) -> Option<u32> {
+        self.review_for(stage)
+            .map(|r| r.generation)
+            .or_else(|| (self.stage == stage).then_some(self.generation))
+    }
+
+    pub(crate) fn retain_reviews(&mut self, keep: impl Fn(&ReviewState) -> bool) {
+        self.siblings.retain(&keep);
+        if self.review.as_ref().is_some_and(|r| !keep(r)) {
+            self.review = (!self.siblings.is_empty()).then(|| self.siblings.remove(0));
+        }
+        if let Some(r) = &self.review {
+            self.stage.clone_from(&r.stage);
+        }
+    }
+
     pub(crate) fn enter(&mut self, name: &str) {
         self.stage = name.to_owned();
         self.generation = self.generation.saturating_add(1);
         let round = self.stage_rounds.entry(self.stage.clone()).or_default();
         *round = round.saturating_add(1);
         self.review = None;
+        self.siblings.clear();
     }
 
     pub(crate) fn enter_review(
@@ -410,8 +449,10 @@ impl FlowState {
         source_note: Option<String>,
         round: u8,
     ) {
-        self.enter(&stage.name);
-        self.review = Some(ReviewState {
+        self.generation = self.generation.saturating_add(1);
+        let visits = self.stage_rounds.entry(stage.name.clone()).or_default();
+        *visits = visits.saturating_add(1);
+        let review = ReviewState {
             stage: stage.name.clone(),
             generation: self.generation,
             round,
@@ -419,7 +460,17 @@ impl FlowState {
             source_note,
             seats: stage.reviewers.clone(),
             ..Default::default()
-        });
+        };
+        self.push_review(review);
+    }
+
+    pub(crate) fn push_review(&mut self, review: ReviewState) {
+        if self.review.is_none() {
+            self.stage.clone_from(&review.stage);
+            self.review = Some(review);
+        } else {
+            self.siblings.push(review);
+        }
     }
 
     /// The current stage's round number, defaulting to 1.
@@ -743,6 +794,53 @@ impl Issue {
         self.flow.as_ref()?.review.as_ref()
     }
 
+    pub fn active_reviews(&self) -> impl Iterator<Item = &ReviewState> {
+        self.flow.iter().flat_map(FlowState::reviews)
+    }
+
+    pub fn review_for(&self, stage: Option<&str>) -> Option<&ReviewState> {
+        match stage {
+            Some(name) => self.flow.as_ref()?.review_for(name),
+            None => self.active_review(),
+        }
+    }
+
+    /// The issue as seen by one review seat or arbiter.
+    pub fn for_review(&self, stage: Option<&str>) -> std::borrow::Cow<'_, Self> {
+        let Some(review) = self.review_for(stage) else {
+            return std::borrow::Cow::Borrowed(self);
+        };
+        if self.flow.as_ref().is_none_or(|f| f.siblings.is_empty()) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut issue = self.clone();
+        issue
+            .flow
+            .as_mut()
+            .unwrap()
+            .retain_reviews(|r| r.stage == review.stage);
+        issue.sync_review();
+        std::borrow::Cow::Owned(issue)
+    }
+
+    pub(crate) fn sync_review(&mut self) {
+        let Some(flow) = &self.flow else { return };
+        let Some(review) = flow.review.as_ref() else {
+            return;
+        };
+        let round = review.round;
+        self.round = round;
+        self.stage = if let Some(r) = flow.reviews().find(|r| r.arbitrating) {
+            Stage::Arbitration { round: r.round }
+        } else {
+            Stage::InReview { round }
+        };
+        self.told = flow
+            .reviews()
+            .all(|r| r.seats.iter().all(|s| r.seat_done(s) || r.seat_told(s)));
+        self.review_ok = false;
+    }
+
     /// The role whose agent its stage needs to hear what to do: the author
     /// while it is being fixed or fixes in review ([`Self::fixing_in_review`]),
     /// the refiner while revising a plan, otherwise in review the reviewer.
@@ -762,11 +860,15 @@ impl Issue {
     }
 
     pub(crate) fn previous_review_index(&self, round: u8) -> Option<usize> {
+        self.previous_review_for(None, round)
+    }
+
+    pub(crate) fn previous_review_for(&self, stage: Option<&str>, round: u8) -> Option<usize> {
         if round <= 1 {
             return None;
         }
         match &self.flow {
-            Some(flow) => flow.last_review.get(&flow.stage).copied(),
+            Some(flow) => flow.last_review.get(stage.unwrap_or(&flow.stage)).copied(),
             None => self.reviews.len().checked_sub(1),
         }
     }

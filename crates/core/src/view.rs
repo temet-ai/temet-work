@@ -138,6 +138,10 @@ pub struct Project {
 /// A stage declared in the project's flow.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectStage {
+    #[serde(default)]
+    pub column: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
     pub name: String,
     pub kind: StageKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -390,6 +394,10 @@ pub enum StageRowState {
 /// A flow stage as it applies to one issue.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StageRow {
+    #[serde(default)]
+    pub column: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
     pub stage: String,
     pub state: StageRowState,
     pub look: StageLook,
@@ -1096,6 +1104,8 @@ fn project(world: &World, p: &model::Project, flow: &Flow) -> Project {
             .stages
             .iter()
             .map(|stage| ProjectStage {
+                column: stage.column,
+                after: stage.after.clone(),
                 name: stage.name.clone(),
                 kind: stage.kind.into(),
                 color: stage.color.clone(),
@@ -1303,16 +1313,6 @@ fn stage_rows(
         Stage::Arbitration { .. } => Some(Role::Arbiter),
         _ => None,
     };
-    let agent = live
-        .iter()
-        .copied()
-        .filter(|a| Some(a.role) == role)
-        .max_by_key(|a| {
-            (
-                matches!(a.state, AgentState::Working { .. }),
-                a.assigned_at.unwrap_or(a.started),
-            )
-        });
     let sent_back = i
         .flow
         .as_ref()
@@ -1329,19 +1329,51 @@ fn stage_rows(
         .iter()
         .enumerate()
         .map(|(n, stage)| {
-            let active = at == Some(n);
-            let done = i.stage == Stage::Done || at.is_some_and(|at| n < at);
-            let agent = if active { agent } else { None };
+            let review_state = i.review_for(Some(&stage.name));
+            let active = at == Some(n)
+                || (review_state.is_some()
+                    && matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. }));
+            let done = i.stage == Stage::Done
+                || i.flow.as_ref().map_or_else(
+                    || at.is_some_and(|at| n < at),
+                    |f| {
+                        f.completed.contains(&stage.name)
+                            || (i.stage == Stage::Merging && at.is_some_and(|at| n < at))
+                    },
+                );
+            let role = review_state
+                .map(|r| {
+                    if r.arbitrating {
+                        Role::Arbiter
+                    } else {
+                        Role::Reviewer
+                    }
+                })
+                .or(role);
+            let agent = live
+                .iter()
+                .copied()
+                .filter(|a| {
+                    active
+                        && Some(a.role) == role
+                        && (review_state.is_none() || a.stage.as_ref() == Some(&stage.name))
+                })
+                .max_by_key(|a| {
+                    (
+                        matches!(a.state, AgentState::Working { .. }),
+                        a.assigned_at.unwrap_or(a.started),
+                    )
+                });
             let (state, look) = if active {
                 stage_state(world, i, agent)
             } else if done {
                 (StageRowState::Done, StageLook::Done)
-            } else if n == 0 && i.stage == Stage::New {
+            } else if stage.after.is_empty() && i.stage == Stage::New {
                 (StageRowState::Next, StageLook::Next)
             } else {
                 (StageRowState::Waiting, StageLook::Waiting)
             };
-            let round = if let Some(p) = place.filter(|_| active) {
+            let round = if let Some(p) = place.filter(|p| p.stage == stage.name) {
                 p.round
             } else if Some(stage) == merge && i.has_merged {
                 1
@@ -1363,6 +1395,8 @@ fn stage_rows(
                 0
             };
             StageRow {
+                column: stage.column,
+                after: stage.after.clone(),
                 stage: stage.name.clone(),
                 state,
                 look,
@@ -1378,7 +1412,7 @@ fn stage_rows(
                 agent: agent.map(|a| a.id.clone()),
                 runtime: agent.and_then(|a| a.runtime.clone()),
                 model: agent.and_then(|a| a.model.clone()),
-                sent_back_from: sent_back.filter(|_| active).map(str::to_owned),
+                sent_back_from: sent_back.filter(|_| at == Some(n)).map(str::to_owned),
                 color: stage.color.clone(),
             }
         })
@@ -2140,6 +2174,7 @@ mod tests {
                 ("merge", StageLook::Waiting, 0),
             ]
         );
+        assert!(issue.stages.iter().enumerate().all(|(n, s)| s.column == n));
         let row = &issue.stages[2];
         assert_eq!(row.sent_back_from.as_deref(), Some("review"));
         assert_eq!(row.agent.as_ref(), Some(&author));
@@ -2243,6 +2278,43 @@ checkout = "worktree"
         let issue = issue_of(&view, "watch#12");
         assert_eq!(issue.column.as_deref(), Some("survey"));
         assert_eq!(issue.stages[0].color, stages[0].color);
+        w.apply(&Event::SettingSet {
+            scope: Scope::Project(project.clone()),
+            role: None,
+            key: crate::flow::FLOW_SETTING.into(),
+            value: Value::Text(crate::flow::tests::PARALLEL.into()),
+            by: "person".into(),
+        });
+        let view = View::new(&w, &BTreeMap::new());
+        let columns = &view
+            .projects
+            .iter()
+            .find(|p| p.id == project)
+            .unwrap()
+            .stages;
+        let rows = &issue_of(&view, "watch#12").stages;
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.stage.as_str(), r.column))
+                .collect::<Vec<_>>(),
+            [
+                ("plan", 0),
+                ("implement", 1),
+                ("security", 2),
+                ("review", 2),
+                ("merge", 3)
+            ]
+        );
+        assert_eq!(rows[2].after, ["implement"]);
+        assert_eq!(rows[2].after, rows[3].after);
+        assert_eq!(rows[4].after, ["security", "review"]);
+        assert_eq!(columns.len(), rows.len());
+        assert!(
+            columns
+                .iter()
+                .zip(rows)
+                .all(|(p, r)| p.column == r.column && p.after == r.after)
+        );
     }
 
     /// A host over the snapshot world after one batch, whose problems include a

@@ -91,6 +91,7 @@ fn planned(key: &str) -> Event {
 /// review with none running.
 struct Run {
     w: World,
+    events: Vec<Event>,
     /// Each agent started, as the group that started it and its role.
     started: Vec<(GroupId, Role)>,
     /// Every effect asked for, in order, with those the reports led to.
@@ -101,6 +102,7 @@ impl Run {
     fn new(events: &[Event]) -> Self {
         let mut run = Self {
             w: World::default(),
+            events: Vec::new(),
             started: Vec::new(),
             log: Vec::new(),
         };
@@ -114,10 +116,12 @@ impl Run {
     /// the effects `event` itself led to.
     fn apply(&mut self, event: Event) -> Vec<Effect> {
         let first = self.w.apply(&event);
+        self.events.push(event);
         let mut reported = VecDeque::new();
         self.carry_out(&first, &mut reported);
         while let Some(e) = reported.pop_front() {
             let effects = self.w.apply(&e);
+            self.events.push(e);
             self.carry_out(&effects, &mut reported);
         }
         first
@@ -585,6 +589,7 @@ fn an_author_starts_in_a_worktree_or_main_folder_only_once_it_is_prepared_for_it
         );
         let mut run = Run {
             w,
+            events: vec![],
             started: vec![],
             log: vec![],
         };
@@ -746,5 +751,303 @@ fn a_close_in_the_tracker_switches_a_main_folder_back_as_the_loops_own_merge_doe
             (f.holder.clone(), f.prepared.clone(), f.switch_back.clone()),
             (None, None, None)
         );
+    }
+}
+
+#[test]
+fn parallel_stages_follow_after_and_rewind_descendants() {
+    use crate::Command;
+    let id = rota("12");
+    let ready = Event::PullRequestReady {
+        issue: id.clone(),
+        pull: Some("7".into()),
+        pulls: Default::default(),
+        replies: vec![],
+        tests: None,
+    };
+    let pass_ci = Event::ChecksFinished {
+        issue: id.clone(),
+        passed: true,
+        failing: vec![],
+        on_main: vec![],
+    };
+    let approve = Command::Review {
+        issue: id.clone(),
+        verdict: Verdict::Approve,
+        failed: vec![],
+        open: vec![],
+    };
+    let revise = Command::Review {
+        issue: id.clone(),
+        verdict: Verdict::Block {
+            points: vec!["The lock sticks.".into()],
+        },
+        failed: vec![1],
+        open: vec![],
+    };
+    let launch_count = |effects: &[Effect]| {
+        effects
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Effect::StartAgent {
+                        role: Role::Reviewer,
+                        ..
+                    } | Effect::StartReview { .. }
+                )
+            })
+            .count()
+    };
+    let merge_count = |effects: &[Effect]| {
+        effects
+            .iter()
+            .filter(|e| matches!(e, Effect::Merge { .. }))
+            .count()
+    };
+    let reviewer = |run: &Run, stage: &str| {
+        run.w
+            .running_for(&id, Role::Reviewer, Some(stage), None)
+            .unwrap()
+            .id
+            .clone()
+    };
+    let submit = |run: &mut Run, agent: &AgentId, command: &Command| {
+        let events = run.w.events(Some(agent), command).unwrap();
+        events
+            .into_iter()
+            .flat_map(|e| run.apply(e))
+            .collect::<Vec<_>>()
+    };
+    let replay = |run: &Run| {
+        let (restored, _) = World::replay(&run.events);
+        assert_eq!(restored.issues[&id].flow, run.w.issues[&id].flow);
+        assert_eq!(restored.active_stages(&id), run.w.active_stages(&id));
+    };
+    for case in [
+        "pass",
+        "passed sibling",
+        "new head",
+        "running sibling",
+        "final fix",
+        "interleaved",
+    ] {
+        let mut file = crate::flow::tests::PARALLEL.to_owned();
+        if case == "final fix" {
+            file = file.replace("rounds = 2", "rounds = 1");
+        }
+        if case == "interleaved" {
+            file = file
+                .replace("[\"vimes\"]", "[\"vimes\", \"angua\"]")
+                .replace("[\"carrot\"]", "[\"carrot\", \"angua\"]");
+        }
+        let mut run = Run::new(&[
+            Event::LoopRulesChanged,
+            project(),
+            group("watch", FOUR),
+            folder("f1", FolderKind::Clone),
+            Event::ProjectFileRead {
+                project: id.project.clone(),
+                commit: "abc123".into(),
+                text: None,
+                briefs: BTreeMap::from([
+                    (crate::flow::FILE.into(), file),
+                    (
+                        crate::flow::Facts::default().agent_path("vimes"),
+                        "Inspect the key.".into(),
+                    ),
+                    (
+                        crate::flow::Facts::default().agent_path("carrot"),
+                        "Inspect the wick.".into(),
+                    ),
+                ]),
+            },
+            sync("12"),
+            Event::StageEntered {
+                issue: id.clone(),
+                stage: "plan".into(),
+                source_note: None,
+            },
+            Event::PlanWritten {
+                issue: id.clone(),
+                plan: Plan {
+                    checks: vec![crate::model::Check::new("Lock turns", "Turn the key")],
+                    ..Default::default()
+                },
+            },
+        ]);
+        assert_eq!(launch_count(&run.apply(ready.clone())), 0, "{case}");
+        assert_eq!(launch_count(&run.w.missing().start), 0, "{case}");
+        for (stage, seat, model, effort, brief, role) in [
+            (
+                "security",
+                "vimes",
+                "brass",
+                "high",
+                "Check the lock.",
+                "Inspect the key.",
+            ),
+            (
+                "review",
+                "carrot",
+                "copper",
+                "low",
+                "Check the lamp.",
+                "Inspect the wick.",
+            ),
+        ] {
+            let launch = run
+                .w
+                .launch_for(
+                    &GroupId::new("watch"),
+                    Role::Reviewer,
+                    &id,
+                    None,
+                    Some(stage),
+                    Some(seat),
+                    0,
+                )
+                .unwrap();
+            assert_eq!(launch.brief.model.as_deref(), Some(model), "{case}");
+            assert_eq!(launch.brief.effort.as_deref(), Some(effort), "{case}");
+            assert!(
+                launch.brief.task.contains(brief) && launch.brief.task.contains(role),
+                "{case}: {}",
+                launch.brief.task
+            );
+        }
+        let mut follower = run.w.clone();
+        follower.claims = Some(crate::Claims::default());
+        assert!(follower.apply(&pass_ci).is_empty());
+        assert!(follower.missing().start.is_empty(), "{case}");
+        let effects = run.apply(pass_ci.clone());
+        assert_eq!(
+            launch_count(&effects),
+            if case == "interleaved" { 4 } else { 2 },
+            "{case}"
+        );
+        assert_eq!(merge_count(&effects), 0);
+        for _ in 0..2 {
+            assert_eq!(launch_count(&run.w.missing().start), 0, "{case}");
+        }
+        assert_eq!(run.w.active_stages(&id).len(), 2);
+        let security = reviewer(&run, "security");
+        let review = reviewer(&run, "review");
+        if case == "interleaved" {
+            run.apply(Event::AgentChanged {
+                agent: security,
+                state: AgentState::Ended,
+                lost: true,
+            });
+            let missing = run.w.missing().start;
+            assert_eq!(launch_count(&missing), 1);
+            let mut reported = VecDeque::new();
+            run.carry_out(&missing, &mut reported);
+            for event in reported {
+                run.apply(event);
+            }
+            let first = run
+                .w
+                .running_for(&id, Role::Reviewer, Some("review"), Some("carrot"))
+                .unwrap()
+                .id
+                .clone();
+            submit(&mut run, &first, &revise);
+            submit(&mut run, &review, &approve);
+            let arbiter = run.w.running(&id, Role::Arbiter).unwrap().id.clone();
+            assert_eq!(run.w.agents[&arbiter].stage.as_deref(), Some("review"));
+            assert!(run.w.active_stages(&id).iter().all(|p| p.round == 1));
+            let security = reviewer(&run, "security");
+            assert!(run.w.waiting_on(&run.w.agents[&security]));
+            submit(&mut run, &security, &approve);
+            assert!(run.w.events(Some(&security), &approve).is_err());
+            replay(&run);
+            continue;
+        }
+        if case != "running sibling" {
+            let effects = submit(&mut run, &review, &approve);
+            assert_eq!(
+                (merge_count(&effects), launch_count(&effects)),
+                (0, 0),
+                "{case}"
+            );
+            assert_eq!(reviewer(&run, "security"), security);
+        }
+        if case == "new head" {
+            for head in ["abc123", "def456"] {
+                run.apply(Event::PullHead {
+                    issue: id.clone(),
+                    repo: id.project.clone(),
+                    number: "7".into(),
+                    head: head.into(),
+                });
+            }
+            assert!(run.w.events(Some(&security), &approve).is_err());
+            assert_eq!(launch_count(&run.apply(pass_ci.clone())), 2);
+            replay(&run);
+            continue;
+        }
+        if case == "pass" {
+            assert_eq!(merge_count(&submit(&mut run, &security, &approve)), 1);
+            replay(&run);
+            continue;
+        }
+        let mut effects = submit(&mut run, &security, &revise);
+        if case == "final fix" {
+            let arbiter = run.w.running(&id, Role::Arbiter).unwrap().id.clone();
+            effects = submit(
+                &mut run,
+                &arbiter,
+                &Command::Rule {
+                    issue: id.clone(),
+                    approve: false,
+                    question: None,
+                    reason: "1 upheld: Oil the lock.".into(),
+                },
+            );
+        }
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|e| matches!(e, Effect::StopAgent { agent } if agent == &review))
+                .count(),
+            usize::from(case == "running sibling"),
+            "{case}"
+        );
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|e| matches!(e, Effect::RequestFix { .. }))
+                .count(),
+            1,
+            "{case}"
+        );
+        let place = run.w.place(&run.w.issues[&id]).unwrap();
+        assert_eq!(
+            (place.stage.as_str(), place.round),
+            ("implement", 2),
+            "{case}"
+        );
+        assert!(run.w.events(Some(&review), &approve).is_err());
+        assert_eq!(launch_count(&run.apply(ready.clone())), 0);
+        let starts = run.apply(pass_ci.clone());
+        assert_eq!(
+            launch_count(&starts),
+            if case == "final fix" { 1 } else { 2 },
+            "{case}"
+        );
+        assert_eq!(merge_count(&starts), 0);
+        assert!(run.w.active_stages(&id).iter().all(|p| p.round == 2));
+        assert!(run.w.events(Some(&review), &approve).is_err());
+        replay(&run);
+        if case != "final fix" {
+            let security = reviewer(&run, "security");
+            assert_eq!(merge_count(&submit(&mut run, &security, &approve)), 0);
+        }
+        let second = reviewer(&run, "review");
+        assert_ne!(second, review);
+        assert_eq!(merge_count(&submit(&mut run, &second, &approve)), 1);
+        assert_eq!(run.w.issues[&id].stage, Stage::Merging);
+        replay(&run);
     }
 }

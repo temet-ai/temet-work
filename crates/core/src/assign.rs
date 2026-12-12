@@ -234,20 +234,28 @@ impl World {
             return;
         }
         let flow = self.issues[issue].flow.as_ref();
-        let stage = flow.map(|f| f.stage.clone());
-        let generation = flow.map(|f| f.generation);
-        let seat = flow
-            .and_then(|f| f.review.as_ref())
-            .filter(|_| role == Role::Reviewer)
-            .and_then(|r| {
-                self.next_unstarted_seat(issue, &[])
-                    .map(|(_, _, s)| s)
-                    .or_else(|| r.seats.iter().find(|s| !r.seat_done(s)).cloned())
-            });
+        let target = (role == Role::Reviewer)
+            .then(|| self.next_unstarted_seat(issue, &[]))
+            .flatten();
+        let stage = target
+            .as_ref()
+            .map(|(s, _, _)| s.clone())
+            .or_else(|| flow.map(|f| f.stage.clone()));
+        let generation = flow.and_then(|f| f.execution(stage.as_deref()?));
+        let seat = target.map(|(_, _, seat)| seat).or_else(|| {
+            let review = flow?.review.as_ref().filter(|_| role == Role::Reviewer)?;
+            review.seats.iter().find(|s| !review.seat_done(s)).cloned()
+        });
         let had: Vec<AgentId> = self
             .agents
             .values()
-            .filter(|a| a.id != *agent && a.role == role && a.works_on(issue) && a.seat == seat)
+            .filter(|a| {
+                a.id != *agent
+                    && a.role == role
+                    && a.works_on(issue)
+                    && a.stage == stage
+                    && a.seat == seat
+            })
             .map(|a| a.id.clone())
             .collect();
         for id in &had {
@@ -255,7 +263,7 @@ impl World {
         }
         if let Some(a) = self.agents.get_mut(agent) {
             a.issue = Some(issue.clone());
-            a.stage = stage;
+            a.stage.clone_from(&stage);
             a.execution = generation;
             a.seat.clone_from(&seat);
             a.moved_from = Some(from.clone());
@@ -265,7 +273,10 @@ impl World {
         if role == Role::Reviewer
             && let Some(i) = self.issues.get_mut(issue)
         {
-            if let Some(rev) = i.flow.as_mut().and_then(|f| f.review.as_mut())
+            if let Some(rev) = i
+                .flow
+                .as_mut()
+                .and_then(|f| f.review_mut(stage.as_deref()?))
                 && let Some(seat) = seat
             {
                 rev.seat_state.entry(seat).or_default().told = false;
@@ -329,14 +340,14 @@ impl World {
             && let Some(i) = self.issues.get_mut(issue)
             && matches!(i.stage, Stage::InReview { .. })
         {
-            if let Some(rev) = i.flow.as_mut().and_then(|f| f.review.as_mut())
+            if let Some(rev) = i
+                .flow
+                .as_mut()
+                .and_then(|f| f.review_mut(a.stage.as_deref()?))
                 && let Some(seat) = a.seat.clone()
             {
                 rev.seat_state.entry(seat).or_default().told = true;
-                i.told = rev
-                    .seats
-                    .iter()
-                    .all(|s| rev.seat_done(s) || rev.seat_told(s));
+                i.sync_review();
             } else {
                 i.told = true;
             }

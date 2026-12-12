@@ -258,9 +258,13 @@ impl World {
             if self.stopped_issues.contains_key(issue) || (!by_person && self.paused(i)) {
                 return Some(format!("{issue} is stopped or paused"));
             }
-            if launch.execution != i.flow.as_ref().map(|f| f.generation)
-                || launch.stage.as_ref() != i.flow.as_ref().map(|f| &f.stage)
-            {
+            if !match (&i.flow, &launch.stage) {
+                (Some(flow), Some(stage)) => flow
+                    .execution(stage)
+                    .is_some_and(|g| Some(g) == launch.execution),
+                (None, None) => launch.execution.is_none(),
+                _ => false,
+            } {
                 return Some(format!("{issue} moved past that stage execution"));
             }
             if let Some(a) = self.running_for(
@@ -276,7 +280,7 @@ impl World {
                 ));
             }
             if launch.brief.role == Role::Reviewer
-                && let Some(review) = i.active_review()
+                && let Some(review) = i.review_for(launch.stage.as_deref())
                 && let Some(seat) = launch.seat.as_ref()
                 && (!review.seats.contains(seat) || review.seat_done(seat))
             {

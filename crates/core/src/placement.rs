@@ -354,7 +354,11 @@ impl World {
                 .as_ref()
                 .and_then(|f| self.folders.get(f))
                 .map(|f| f.machine.clone()),
-            Stage::InReview { .. } if !issue.review_ok => {
+            Stage::InReview { .. } | Stage::Arbitration { .. }
+                if !issue.review_ok
+                    && (matches!(issue.stage, Stage::InReview { .. })
+                        || issue.active_reviews().any(|r| !r.arbitrating)) =>
+            {
                 Some(self.reader_place(issue, Role::Reviewer).0)
             }
             _ => None,

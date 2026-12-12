@@ -214,7 +214,7 @@ mod tests {
         });
         if run {
             w.apply(&Event::ProjectFileRead { project: id.clone(), commit: "c0".into(), text: None,
-                briefs: BTreeMap::from([(crate::flow::FILE.into(), "[[stage]]\nname = 'merge'\nmerge = true\n[[stage]]\nname = 'deploy'\nrun = 'make deploy'\non = 'morpork'\n".into())]) });
+                briefs: BTreeMap::from([(crate::flow::FILE.into(), "[[stage]]\nname = 'merge'\nmerge = true\n[[stage]]\nname = 'deploy'\nafter = 'build'\nrun = 'make deploy'\non = 'morpork'\n[[stage]]\nname = 'build'\nafter = 'merge'\nrun = 'make build'\non = 'morpork'\n".into())]) });
         }
         id
     }
@@ -261,6 +261,15 @@ mod tests {
             assert!(merge(&mut w, &p, "2").is_empty());
             assert!(merge(&mut w, &p, "3").is_empty());
             let q = &w.projects[&p].after_merge;
+            for run in [&q.running, &q.waiting].into_iter().flatten() {
+                assert_eq!(
+                    run.commands
+                        .iter()
+                        .map(|c| c.command.as_str())
+                        .collect::<Vec<_>>(),
+                    ["make build", "make deploy"]
+                );
+            }
             assert_eq!(q.waiting.as_ref().expect("waiting").commit, "c3");
             assert_eq!(
                 q.waiting.as_ref().expect("waiting").issues,

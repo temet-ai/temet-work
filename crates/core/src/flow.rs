@@ -2,7 +2,7 @@
 //! stages a project runs, what each session is told, and the project's facts.
 //! A project with none runs on the default set in `stages/default/`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::ids::{IssueId, ProjectId};
@@ -77,6 +77,10 @@ pub struct Place {
 pub struct Stage {
     /// Its name, as the project gives it.
     pub name: String,
+    /// Direct predecessors, including the implicit predecessor in file order.
+    pub after: Vec<String>,
+    /// Longest distance from a root.
+    pub column: usize,
     /// What it does.
     pub kind: Kind,
     /// The stage's display color.
@@ -241,7 +245,7 @@ impl Facts {
 /// A stage file read: its stages in order and its facts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Flow {
-    /// The stages, in the file's order.
+    /// The stages in dependency order, with file order breaking ties.
     pub stages: Vec<Stage>,
     /// The project's facts.
     pub facts: Facts,
@@ -302,7 +306,8 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         },
         Some(_) => return Err("[project] must be a table".into()),
     };
-    let mut stages = Vec::new();
+    let mut stages: Vec<Stage> = Vec::new();
+    let mut indices = BTreeMap::new();
     let mut unread = Vec::new();
     let listed = match table.get("stage") {
         None => &Vec::new(),
@@ -314,6 +319,25 @@ pub fn parse(text: &str) -> Result<Flow, String> {
             .as_table()
             .ok_or_else(|| format!("stage {} is not a table", n + 1))?;
         let name = word(s, "name")?.ok_or_else(|| format!("stage {} has no name", n + 1))?;
+        if name.trim().is_empty() || indices.insert(name.clone(), n).is_some() {
+            return Err(format!(
+                "stage {}: empty or duplicate stage name {name:?}",
+                n + 1
+            ));
+        }
+        let bad_after = || format!("{name}: after must be a name or list of nonempty names");
+        let after = match s.get("after") {
+            None => stages.last().map(|s| s.name.clone()).into_iter().collect(),
+            Some(toml::Value::String(s)) => vec![s.clone()],
+            Some(toml::Value::Array(a)) => a
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned).ok_or_else(bad_after))
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => return Err(bad_after()),
+        };
+        if after.iter().any(|s| s.trim().is_empty()) {
+            return Err(bad_after());
+        }
         for key in s.keys().filter(|k| !STAGE_KEYS.contains(&k.as_str())) {
             unread.push((name.clone(), key.clone()));
         }
@@ -387,6 +411,8 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         stages.push(Stage {
             name: name.clone(),
             kind,
+            after,
+            column: 0,
             color: word(s, "color").map_err(|why| format!("{name}: {why}"))?,
             run: (kind == Kind::Run)
                 .then(|| command("run", None))
@@ -404,38 +430,55 @@ pub fn parse(text: &str) -> Result<Flow, String> {
             effort: word(s, "effort").map_err(|why| format!("{name}: {why}"))?,
         });
     }
-    for (idx, stage) in stages.iter().enumerate() {
-        let Some(target) = stage.on_revise.as_deref() else {
-            continue;
-        };
-        let earlier = stages[..idx].iter().filter(|s| s.name == target).count();
-        match earlier {
-            1 => {}
-            0 if stages[idx..].iter().any(|s| s.name == target) => {
+    let mut children = vec![Vec::new(); stages.len()];
+    let mut remaining = Vec::new();
+    let mut ready = BTreeSet::new();
+    for (n, stage) in stages.iter().enumerate() {
+        remaining.push(stage.after.len());
+        if stage.after.is_empty() {
+            ready.insert(n);
+        }
+        for parent in &stage.after {
+            let Some(&index) = indices.get(parent) else {
                 return Err(format!(
-                    "{}: on_revise {target:?} must name an earlier stage",
+                    "{}: after names unknown stage {parent:?}",
                     stage.name
                 ));
-            }
-            0 => {
-                return Err(format!(
-                    "{}: on_revise {target:?} names no earlier stage",
-                    stage.name
-                ));
-            }
-            n => {
-                return Err(format!(
-                    "{}: on_revise {target:?} is ambiguous: {n} earlier stages share that name",
-                    stage.name
-                ));
-            }
+            };
+            children[index].push(n);
         }
     }
-    Ok(Flow {
-        stages,
+    let mut ordered = Vec::new();
+    while let Some(n) = ready.pop_first() {
+        let column = stages[n].column + 1;
+        for &child in &children[n] {
+            stages[child].column = stages[child].column.max(column);
+            remaining[child] -= 1;
+            if remaining[child] == 0 {
+                ready.insert(child);
+            }
+        }
+        ordered.push(stages[n].clone());
+    }
+    if let Some(n) = remaining.iter().position(|&count| count > 0) {
+        return Err(format!("{}: cycle in after dependencies", stages[n].name));
+    }
+    let flow = Flow {
+        stages: ordered,
         facts,
         unread,
-    })
+    };
+    for stage in &flow.stages {
+        if let Some(target) = &stage.on_revise
+            && !flow.ancestors(&stage.name).contains(target.as_str())
+        {
+            return Err(format!(
+                "{}: on_revise {target:?} must name an ancestor",
+                stage.name
+            ));
+        }
+    }
+    Ok(flow)
 }
 
 /// A role file's text after its `---` header, trimmed.
@@ -552,16 +595,106 @@ impl Flow {
             .collect()
     }
 
-    /// The earlier stage that a REVISE from `stage_name` returns to.
-    pub fn revise_target(&self, stage_name: &str) -> Option<&Stage> {
-        let idx = self.stage_index(stage_name)?;
-        let stage = &self.stages[idx];
-        match stage.on_revise.as_deref() {
-            Some(target) => self.stages[..idx].iter().find(|s| s.name == target),
-            None => self.stages[..idx]
+    /// Transitive predecessors of a stage.
+    pub fn ancestors(&self, name: &str) -> BTreeSet<&str> {
+        let mut found = BTreeSet::new();
+        for stage in self.stages.iter().rev() {
+            if stage.name == name || found.contains(stage.name.as_str()) {
+                found.extend(stage.after.iter().map(String::as_str));
+            }
+        }
+        found
+    }
+
+    /// Transitive successors of a stage.
+    pub fn descendants(&self, name: &str) -> BTreeSet<&str> {
+        let mut found = BTreeSet::new();
+        for stage in &self.stages {
+            if stage
+                .after
                 .iter()
-                .rev()
-                .find(|s| s.kind == Kind::Session),
+                .any(|p| p == name || found.contains(p.as_str()))
+            {
+                found.insert(stage.name.as_str());
+            }
+        }
+        found
+    }
+
+    /// The ancestor that a REVISE returns to.
+    pub fn revise_target(&self, stage_name: &str) -> Option<&Stage> {
+        if let Some(target) = &self.stage_by_name(stage_name)?.on_revise {
+            return self.stage_by_name(target);
+        }
+        let ancestors = self.ancestors(stage_name);
+        self.stages
+            .iter()
+            .rev()
+            .find(|s| s.kind == Kind::Session && ancestors.contains(s.name.as_str()))
+    }
+
+    pub(crate) fn source_note(
+        &self,
+        state: &crate::model::FlowState,
+        name: &str,
+    ) -> Option<String> {
+        let ancestors = self.ancestors(name);
+        self.stages
+            .iter()
+            .rev()
+            .filter(|s| ancestors.contains(s.name.as_str()))
+            .find_map(|s| state.stage_results.get(&s.name))
+            .map(|r| r.note_id.clone())
+    }
+
+    pub(crate) fn has_parallel_stages(&self) -> bool {
+        self.stages.iter().enumerate().any(|(n, s)| n != s.column)
+    }
+
+    pub(crate) fn restart_reviews(&self, state: &mut crate::model::FlowState) {
+        let Some(author) = self.stage_of(Step::Author) else {
+            return;
+        };
+        let downstream = self.descendants(&author.name);
+        state
+            .completed
+            .retain(|name| !downstream.contains(name.as_str()));
+        state.retain_reviews(|_| false);
+        state.waived_reviews.clear();
+        self.activate_reviews(state, false);
+    }
+
+    pub(crate) fn activate_reviews(&self, state: &mut crate::model::FlowState, pre: bool) {
+        let author = self.author_index().unwrap_or(self.stages.len());
+        let mut active: BTreeMap<_, _> = state
+            .review
+            .take()
+            .into_iter()
+            .chain(state.siblings.drain(..))
+            .map(|r| (r.stage.clone(), r))
+            .collect();
+        for (index, stage) in self.stages.iter().enumerate() {
+            if let Some(review) = active.remove(&stage.name) {
+                state.push_review(review);
+                continue;
+            }
+            if (index < author) != pre
+                || state.completed.contains(&stage.name)
+                || !stage.after.iter().all(|p| state.completed.contains(p))
+            {
+                continue;
+            }
+            if stage.kind == Kind::Run || state.waived_reviews.contains(&stage.name) {
+                state.completed.insert(stage.name.clone());
+            } else if stage.kind == Kind::Review {
+                let round = state
+                    .review_budgets
+                    .get(&stage.name)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                state.enter_review(stage, pre, self.source_note(state, &stage.name), round);
+            }
         }
     }
 
@@ -570,12 +703,15 @@ impl Flow {
         self.merge_stage()?.check.clone()
     }
 
-    /// The command stages following the merge, in file order.
+    /// The command stages downstream of the merge, in dependency order.
     pub fn after_merge(&self) -> Vec<Run> {
+        let Some(merge) = self.merge_stage() else {
+            return Vec::new();
+        };
+        let after = self.descendants(&merge.name);
         self.stages
             .iter()
-            .skip_while(|s| s.kind != Kind::Merge)
-            .skip(1)
+            .filter(|s| after.contains(s.name.as_str()))
             .filter_map(|s| s.run.clone())
             .collect()
     }
@@ -662,7 +798,7 @@ impl Flow {
                 kind: stage.kind,
                 round,
                 waiting: issue.stage == LoopStage::Ready,
-                with_arbiter: matches!(issue.stage, LoopStage::Arbitration { .. }),
+                with_arbiter: flow_state.review.as_ref().is_some_and(|r| r.arbitrating),
             });
         }
         let round = match issue.stage {
@@ -681,7 +817,7 @@ impl Flow {
         })
     }
 
-    /// The stages temet-workd runs, in the file's order, each with its step;
+    /// The stages temet-workd runs, in dependency order, each with its step;
     /// a merge stage has none.
     pub fn runs(&self) -> Vec<(&str, Option<Step>)> {
         let author = self.author_index();
@@ -853,6 +989,32 @@ impl World {
         self.project_flow(&issue.id.project).place(issue)
     }
 
+    /// All current places in dependency order.
+    pub fn active_stages(&self, id: &IssueId) -> Vec<Place> {
+        let Some(i) = self.issues.get(id) else {
+            return Vec::new();
+        };
+        if let Some(flow) = &i.flow
+            && flow.review.is_some()
+            && matches!(
+                i.stage,
+                LoopStage::InReview { .. } | LoopStage::Arbitration { .. }
+            )
+        {
+            return flow
+                .reviews()
+                .map(|rev| Place {
+                    stage: rev.stage.clone(),
+                    kind: Kind::Review,
+                    round: flow.stage_rounds.get(&rev.stage).copied().unwrap_or(1),
+                    waiting: false,
+                    with_arbiter: rev.arbitrating,
+                })
+                .collect();
+        }
+        self.place(i).into_iter().collect()
+    }
+
     fn own_flow(&self, project: &ProjectId) -> Option<Flow> {
         use crate::settings::{Scope, Value};
         let key = (
@@ -970,4 +1132,4 @@ impl World {
 
 #[cfg(test)]
 #[path = "flow_tests.rs"]
-mod tests;
+pub(crate) mod tests;

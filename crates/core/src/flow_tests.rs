@@ -763,7 +763,55 @@ merge = "squash"
     let parsed = parse(valid_earlier_review).expect("valid explicit review target");
     assert!(parsed.unread.is_empty());
 
+    let dag = parse(
+        r#"
+[[stage]]
+name = "join"
+after = ["a", "b"]
+[[stage]]
+name = "root"
+after = []
+[[stage]]
+name = "a"
+[[stage]]
+name = "b"
+after = "root"
+on_revise = "root"
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        dag.stages
+            .iter()
+            .map(|s| (s.name.as_str(), s.column))
+            .collect::<Vec<_>>(),
+        [("root", 0), ("a", 1), ("b", 1), ("join", 2)]
+    );
+    assert_eq!(dag.stages[1].after, ["root"]);
     let invalid_cases = [
+        ("unknown", "[[stage]]\nname='a'\nafter='b'"),
+        ("duplicate", "[[stage]]\nname='a'\n[[stage]]\nname='a'"),
+        ("empty", "[[stage]]\nname='a'\nafter=''"),
+        ("blank", "[[stage]]\nname='a'\nafter=[' ']"),
+        ("number", "[[stage]]\nname='a'\nafter=1"),
+        ("mixed", "[[stage]]\nname='a'\nafter=['b', false]"),
+        ("self", "[[stage]]\nname='a'\nafter='a'"),
+        (
+            "mutual",
+            "[[stage]]\nname='a'\nafter='b'\n[[stage]]\nname='b'\nafter='a'",
+        ),
+        (
+            "implicit",
+            "[[stage]]\nname='a'\nafter='b'\n[[stage]]\nname='b'",
+        ),
+        (
+            "cycle",
+            "[[stage]]\nname='a'\nafter='c'\n[[stage]]\nname='b'\nafter='a'\n[[stage]]\nname='c'\nafter='b'",
+        ),
+        (
+            "sibling",
+            "[[stage]]\nname='a'\n[[stage]]\nname='b'\nafter=[]\non_revise='a'",
+        ),
         (
             "zero rounds",
             "[[stage]]\nname = 'plan'\n[[stage]]\nname = 'r'\nreviewers = ['vimes']\nrounds = 0\n",
@@ -808,6 +856,7 @@ merge = "squash"
             !w.project_file_problems().is_empty(),
             "{case}: expected flow diagnostic"
         );
+        assert!(w.flow_of(&six().project).2, "{case}");
     }
 }
 
@@ -1117,3 +1166,31 @@ machine = "morpork"
         );
     }
 }
+
+pub(crate) const PARALLEL: &str = r#"
+[[stage]]
+name = "plan"
+[[stage]]
+name = "implement"
+checkout = "worktree"
+[[stage]]
+name = "security"
+after = "implement"
+reviewers = ["vimes"]
+brief = "Check the lock."
+model = "brass"
+effort = "high"
+rounds = 2
+on_revise = "implement"
+[[stage]]
+name = "review"
+after = "implement"
+reviewers = ["carrot"]
+brief = "Check the lamp."
+model = "copper"
+effort = "low"
+[[stage]]
+name = "merge"
+after = ["security", "review"]
+merge = "squash"
+"#;

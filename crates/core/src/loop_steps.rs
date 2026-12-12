@@ -151,7 +151,10 @@ impl World {
         let i = self.issues.get(issue);
         let fixing =
             i.is_some_and(|i| matches!(i.stage, Stage::Fixing { .. }) || i.fixing_in_review());
-        let round = i.map_or(1, |i| i.round.max(1));
+        let round = i.map_or(1, |i| {
+            i.review_for(self.agents[agent].stage.as_deref())
+                .map_or(i.round.max(1), |r| r.round)
+        });
         let Some(phase) = runs::stage_of(role, fixing, round) else {
             return;
         };
@@ -162,6 +165,10 @@ impl World {
                 .range_mut((issue.clone(), 0)..=(issue.clone(), u32::MAX))
             {
                 if step.is_open()
+                    && self.agents[agent]
+                        .stage
+                        .as_ref()
+                        .is_none_or(|s| *s == step.stage)
                     && (agent_seat.is_none() || step.seat == agent_seat)
                     && step
                         .by_loop

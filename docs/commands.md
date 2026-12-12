@@ -394,10 +394,17 @@ or `new`. Its `stage_text` gives the line shown by status, including the flow ro
 The `loop_word` field distinguishes states such as `ready`, `working` and `fixing` within
 one stage. The `round` field counts the latest review round, zero before the first review.
 
-A project's `stages` are its board columns in flow order. Each has a `name`, `kind`
+A project's `stages` list its stages in dependency order. Each has a `name`, `kind`
 (`session`, `review`, `merge` or `run`) and the flow's `color` if set. An issue's
 `column` names the stage that holds it on the board. A new issue starts in the first
 column. The field is absent if the issue has no column in the project flow.
+
+Each project stage and issue stage row has a numeric `column`. Roots use 0.
+Each other stage sits one column beyond its deepest predecessor. Two reviews
+that both follow `implement` share a column. Their rows list `["implement"]`
+in `after`, which gives the direct predecessors even when the flow file
+omits the key. Root rows omit `after`. While stages run together, `stage_text`
+lists them all and the issue's `column` names the first active stage.
 
 An issue's `status` is `new`, `busy`, `waiting`, `blocked` or `done`. A closed issue
 record can carry `close_kind` (`merged`, `closed_with_finding` or `closed_by_person`).

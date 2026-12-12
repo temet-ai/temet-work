@@ -156,10 +156,10 @@ has less free space than its `disk_free_min` (`crates/core/src/disk.rs`); the is
 taken or placed, since the limits and the readings are not in the log and a replay must
 place it alike, and `World::missing` asks for the start again once the machine has room.
 
-An issue's place is the name and kind of its stage in the project's flow and the round
-it is in. `World::place` reads it from the loop state and the project's current flow.
+`World::active_stages` lists the stages an issue is running, each with its name, kind
+and round. `World::place` returns the first of these in dependency order.
 A new or done issue has no place in the flow. Each stage starts in round 1.
-On revision the target and the stages after it get new executions. Earlier results
+On revision the target and its descendants get new executions. Other results
 survive. A review stage counts its own rounds towards arbitration separately from
 the execution number that distinguishes a new visit from an old one.
 The producer's stage is recorded before its completion can trigger placement.
@@ -607,7 +607,7 @@ its `search` and `change` (`docs/commands.md`, "The analyst and its offerings").
 A project's stages and what each session is told belong to the project. Its stage file,
 `.temet/flow.toml` in its repository, and the role files that file names
 (`.claude/agents/NAME.md`) are the only source of them. temet-workd and TemeT read the same
-file and run its stages in its order. Neither system adds a stage, a reviewer or a role
+file and run its stages in dependency order. Neither system adds a stage, a reviewer or a role
 instruction of its own: a session's prompt is the project's instruction text followed by
 facts (the issue, the approved plan, the earlier points, the head, the checkout it works in)
 and the commands that record a result and reach the issue's other sessions. What stays in

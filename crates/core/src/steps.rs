@@ -862,13 +862,23 @@ impl World {
         let mut runs = 0u32;
         let mut this_run = 0u32;
         let mut later_run = false;
-        let mut previous: Option<&str> = None;
+        let flow = self.project_flow(&step.issue.project);
+        let ancestors = flow.ancestors(&step.stage);
+        let descendants = flow.descendants(&step.stage);
+        let mut new_visit = true;
         for s in &all {
-            if s.stage == step.stage && previous != Some(s.stage.as_str()) {
-                runs += 1;
-                later_run |= this_run != 0;
+            if s.stage == step.stage {
+                if new_visit {
+                    runs += 1;
+                    later_run |= this_run != 0;
+                }
+                new_visit = false;
+            } else if ancestors.contains(s.stage.as_str())
+                || descendants.contains(s.stage.as_str())
+                || flow.stage_by_name(&step.stage).is_none()
+            {
+                new_visit = true;
             }
-            previous = Some(s.stage.as_str());
             if s.step == step.step {
                 this_run = runs;
             }

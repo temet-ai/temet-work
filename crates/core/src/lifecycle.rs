@@ -20,6 +20,9 @@ pub fn demand(issue: &Issue, role: Role) -> Demand {
                 (Stage::Refining, Role::Refiner)
                 | (Stage::Working | Stage::Fixing { .. }, Role::Author) => true,
                 (Stage::InReview { .. }, Role::Author) => issue.fixing_in_review(),
+                (Stage::Arbitration { .. }, Role::Reviewer) => {
+                    issue.active_reviews().any(|r| !r.arbitrating)
+                }
                 (Stage::InReview { .. }, Role::Reviewer)
                 | (Stage::Arbitration { .. }, Role::Arbiter) => !issue.review_ok,
                 _ => false,
