@@ -10,8 +10,8 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use ::mirror::{
-    After, Call, DEFAULT_IMAGE_BRANCH, Failure, LabelAction, MAX_IMAGE_BYTES, Mirror, RecentWrite,
-    Write, WriteContext, Written, escape_markdown_alt, image_path, normalize_color,
+    After, Call, DEFAULT_IMAGE_BRANCH, Failure, ImageContent, LabelAction, MAX_IMAGE_BYTES, Mirror,
+    RecentWrite, Write, WriteContext, Written, escape_markdown_alt, image_path, normalize_color,
 };
 use serde_json::{Value, json};
 
@@ -64,8 +64,10 @@ struct Held {
     /// What each write made, with when, laid over the state until GitHub's
     /// lists show it ([`lay_over`]).
     made: Vec<(u64, Made)>,
-    /// Durable write ids already imported into this slot, with when observed.
+    /// Write ids already seen by this slot, with when observed.
     imported: BTreeMap<String, u64>,
+    /// Local edits awaiting their recorded position in the completion history.
+    local_made: VecDeque<(String, u64, Made)>,
 }
 
 /// How long what a write made is laid over the state while GitHub's lists
@@ -79,7 +81,7 @@ pub const MADE_MS: u64 = 600_000;
 enum Made {
     /// A new issue, shaped as the state's issues are.
     Issue(Value),
-    /// An issue's labels, each `{name, color}`.
+    /// An issue's labels, each `{id, name, color}`.
     Labels { issue: u64, labels: Vec<Value> },
     /// An issue's milestone.
     Milestone { issue: u64, milestone: Option<u64> },
@@ -89,12 +91,11 @@ enum Made {
     LabelPut {
         id: u64,
         name: String,
-        previous_names: Vec<String>,
         color: String,
         description: Option<String>,
     },
     /// A repository label deleted.
-    LabelDelete { id: u64, names: Vec<String> },
+    LabelDelete { id: u64 },
     /// An edited milestone's confirmed fields.
     MilestoneEdit {
         milestone: u64,
@@ -111,9 +112,73 @@ enum Made {
     },
 }
 
-fn push_unique_name(list: &mut Vec<String>, name: String) {
-    if !list.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
-        list.push(name);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum MadeTarget {
+    Label(u64),
+    Milestone(u64),
+    Issue(u64),
+    IssueMilestone(u64),
+    Pull(u64),
+}
+
+impl Made {
+    fn durable_target(&self) -> Option<MadeTarget> {
+        match self {
+            Self::LabelPut { id, .. } | Self::LabelDelete { id } => Some(MadeTarget::Label(*id)),
+            Self::MilestoneEdit { milestone, .. } => Some(MadeTarget::Milestone(*milestone)),
+            Self::IssueEdit { issue, .. } => Some(MadeTarget::Issue(*issue)),
+            Self::Milestone { issue, .. } => Some(MadeTarget::IssueMilestone(*issue)),
+            Self::Merged { pull, .. } => Some(MadeTarget::Pull(*pull)),
+            Self::Issue(_) | Self::Labels { .. } => None,
+        }
+    }
+}
+
+impl Held {
+    fn import(&mut self, recent: &[RecentWrite], now: u64) {
+        let mut current_ids = BTreeSet::new();
+        let mut replay = BTreeSet::new();
+        for rw in recent {
+            current_ids.insert(rw.id.as_str());
+            let unseen = !self.imported.contains_key(&rw.id);
+            if unseen {
+                self.imported.insert(rw.id.clone(), now);
+                self.stale = true;
+            }
+            let local = self
+                .local_made
+                .iter()
+                .position(|(id, _, _)| id == &rw.id)
+                .and_then(|pos| self.local_made.remove(pos))
+                .map(|(_, _, made)| made);
+            let needs_replay = unseen || local.is_some();
+            if !needs_replay && replay.is_empty() {
+                continue;
+            }
+            if let Some(made) = local.or_else(|| made_from_written(&rw.done, now))
+                && let Some(target) = made.durable_target()
+            {
+                if needs_replay {
+                    replay.insert(target);
+                }
+                if replay.contains(&target) {
+                    record_made(&mut self.made, now, made);
+                }
+            }
+        }
+        self.local_made
+            .retain(|(_, at, _)| now.saturating_sub(*at) < MADE_MS);
+        for (_, _, made) in &self.local_made {
+            if made
+                .durable_target()
+                .is_some_and(|target| replay.contains(&target))
+            {
+                record_made(&mut self.made, now, made.clone());
+            }
+        }
+        self.imported.retain(|id, observed| {
+            current_ids.contains(id.as_str()) || now.saturating_sub(*observed) < MADE_MS * 2
+        });
     }
 }
 
@@ -125,51 +190,26 @@ fn record_made(made: &mut Vec<(u64, Made)>, now: u64, item: Made) {
         Made::LabelPut {
             id,
             name,
-            mut previous_names,
             color,
             mut description,
         } => {
             made.retain(|(_, m)| match m {
                 Made::LabelPut {
                     id: old_id,
-                    name: old_name,
-                    previous_names: old_prev,
                     description: old_desc,
                     ..
                 } if *old_id == id => {
-                    for p in old_prev {
-                        if !p.eq_ignore_ascii_case(&name) {
-                            push_unique_name(&mut previous_names, p.clone());
-                        }
-                    }
-                    if !old_name.eq_ignore_ascii_case(&name) {
-                        push_unique_name(&mut previous_names, old_name.clone());
-                    }
                     if description.is_none() {
                         description = old_desc.clone();
                     }
                     false
                 }
-                Made::LabelDelete { id: old_id, .. } if *old_id == id => false,
+                Made::LabelDelete { id: old_id } if *old_id == id => false,
                 _ => true,
             });
             for (_, m) in made.iter_mut() {
-                match m {
-                    Made::Issue(issue) => {
-                        patch_issue_label_put(&mut issue["labels"], &name, &previous_names, &color);
-                    }
-                    Made::Labels { labels, .. } => {
-                        for l in labels.iter_mut() {
-                            if l["name"].as_str().is_some_and(|cur| {
-                                cur.eq_ignore_ascii_case(&name)
-                                    || previous_names.iter().any(|p| cur.eq_ignore_ascii_case(p))
-                            }) {
-                                l["name"] = json!(name);
-                                l["color"] = json!(color);
-                            }
-                        }
-                    }
-                    _ => {}
+                if let Some(labels) = held_issue_labels(m) {
+                    patch_issue_label_put(labels, id, &name, &color);
                 }
             }
             made.push((
@@ -177,59 +217,21 @@ fn record_made(made: &mut Vec<(u64, Made)>, now: u64, item: Made) {
                 Made::LabelPut {
                     id,
                     name,
-                    previous_names,
                     color,
                     description,
                 },
             ));
         }
-        Made::LabelDelete { id, mut names } => {
-            made.retain(|(_, m)| match m {
-                Made::LabelPut {
-                    id: old_id,
-                    name: old_name,
-                    previous_names: old_prev,
-                    ..
-                } if *old_id == id => {
-                    push_unique_name(&mut names, old_name.clone());
-                    for p in old_prev {
-                        push_unique_name(&mut names, p.clone());
-                    }
-                    false
-                }
-                Made::LabelDelete {
-                    id: old_id,
-                    names: old_names,
-                } if *old_id == id => {
-                    for n in old_names {
-                        push_unique_name(&mut names, n.clone());
-                    }
-                    false
-                }
-                _ => true,
+        Made::LabelDelete { id } => {
+            made.retain(|(_, m)| {
+                !matches!(m, Made::LabelPut { id: old_id, .. } | Made::LabelDelete { id: old_id } if *old_id == id)
             });
             for (_, m) in made.iter_mut() {
-                match m {
-                    Made::Issue(issue) => {
-                        if let Some(arr) = issue["labels"].as_array_mut() {
-                            arr.retain(|l| {
-                                l["name"].as_str().is_none_or(|cur| {
-                                    !names.iter().any(|n| cur.eq_ignore_ascii_case(n))
-                                })
-                            });
-                        }
-                    }
-                    Made::Labels { labels, .. } => {
-                        labels.retain(|l| {
-                            l["name"].as_str().is_none_or(|cur| {
-                                !names.iter().any(|n| cur.eq_ignore_ascii_case(n))
-                            })
-                        });
-                    }
-                    _ => {}
+                if let Some(labels) = held_issue_labels(m) {
+                    labels.retain(|l| l["id"].as_u64() != Some(id));
                 }
             }
-            made.push((now, Made::LabelDelete { id, names }));
+            made.push((now, Made::LabelDelete { id }));
         }
         Made::MilestoneEdit {
             milestone,
@@ -341,24 +343,19 @@ fn made_from_written(done: &Written, now: u64) -> Option<Made> {
             action: LabelAction::Make | LabelAction::Rename | LabelAction::Recolour,
             label_id,
             name,
-            previous_name,
             color,
+            ..
         } => Some(Made::LabelPut {
             id: *label_id,
             name: name.clone(),
-            previous_names: previous_name.iter().cloned().collect(),
             color: color.clone().unwrap_or_else(|| "#888888".into()),
             description: None,
         }),
         Written::Label {
             action: LabelAction::Delete,
             label_id,
-            name,
             ..
-        } => Some(Made::LabelDelete {
-            id: *label_id,
-            names: vec![name.clone()],
-        }),
+        } => Some(Made::LabelDelete { id: *label_id }),
         Written::MilestoneEdit {
             milestone,
             title,
@@ -393,18 +390,18 @@ fn made_from_written(done: &Written, now: u64) -> Option<Made> {
     }
 }
 
-fn patch_issue_label_put(labels: &mut Value, name: &str, previous_names: &[String], color: &str) {
-    let Some(arr) = labels.as_array_mut() else {
-        return;
-    };
-    for l in arr.iter_mut() {
-        if l["name"].as_str().is_some_and(|cur| {
-            cur.eq_ignore_ascii_case(name)
-                || previous_names.iter().any(|p| cur.eq_ignore_ascii_case(p))
-        }) {
-            l["name"] = json!(name);
-            l["color"] = json!(color);
-        }
+fn held_issue_labels(made: &mut Made) -> Option<&mut Vec<Value>> {
+    match made {
+        Made::Issue(issue) => issue["labels"].as_array_mut(),
+        Made::Labels { labels, .. } => Some(labels),
+        _ => None,
+    }
+}
+
+fn patch_issue_label_put(labels: &mut [Value], id: u64, name: &str, color: &str) {
+    for label in labels.iter_mut().filter(|l| l["id"].as_u64() == Some(id)) {
+        label["name"] = json!(name);
+        label["color"] = json!(color);
     }
 }
 
@@ -423,15 +420,18 @@ fn find_issue_pos(state: &Value, n: u64) -> Option<(&'static str, usize)> {
 /// Lays what writes made over `state`, and drops each that GitHub's lists
 /// already show, or that is older than [`MADE_MS`] at `now`.
 fn lay_over(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
-    let names = |labels: &Value| -> Vec<String> {
-        let mut n: Vec<String> = labels
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|l| l["name"].as_str().map(str::to_string))
+    let label_keys = |labels: &[Value]| {
+        let mut keys: Vec<_> = labels
+            .iter()
+            .map(|l| {
+                (
+                    l["id"].as_u64(),
+                    l["name"].as_str().unwrap_or("").to_string(),
+                )
+            })
             .collect();
-        n.sort();
-        n
+        keys.sort();
+        keys
     };
     let issue_at = |state: &Value, n: u64| {
         state["issues"]
@@ -461,7 +461,8 @@ fn lay_over(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
                 issue_at(state, n).is_none() && !closed
             }
             Made::Labels { issue, labels } => issue_at(state, *issue)
-                .is_some_and(|i| names(&state["issues"][i]["labels"]) != names(&json!(labels))),
+                .and_then(|i| state["issues"][i]["labels"].as_array())
+                .is_some_and(|listed| label_keys(listed) != label_keys(labels)),
             Made::Milestone { issue, milestone } => issue_at(state, *issue)
                 .is_some_and(|i| state["issues"][i]["milestone"] != json!(milestone)),
             Made::Merged { pull, .. } => state["pulls"].as_array().is_some_and(|l| {
@@ -469,56 +470,26 @@ fn lay_over(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
                     .any(|p| p["number"] == *pull && p["state"] != "merged")
             }),
             Made::LabelPut {
-                id,
-                name,
-                previous_names,
-                color,
-                ..
+                id, name, color, ..
             } => {
-                let list_matches = state["labels"].as_array().is_some_and(|ls| {
-                    ls.iter().any(|l| {
-                        l["id"].as_u64() == Some(*id)
-                            && l["name"].as_str() == Some(name.as_str())
-                            && l["color"]
-                                .as_str()
-                                .is_some_and(|c| c.eq_ignore_ascii_case(color))
-                    })
-                });
-                let stale_on_issue = any_issue_label(state, &|l| {
-                    let Some(cur) = l["name"].as_str() else {
-                        return false;
-                    };
-                    if previous_names.iter().any(|p| cur.eq_ignore_ascii_case(p)) {
-                        return true;
-                    }
-                    cur.eq_ignore_ascii_case(name)
-                        && (cur != name
-                            || !l["color"]
-                                .as_str()
-                                .is_some_and(|c| c.eq_ignore_ascii_case(color)))
-                });
-                !list_matches || stale_on_issue
-            }
-            Made::LabelDelete { id, names } => {
-                let still_in_list = state["labels"]
-                    .as_array()
-                    .is_some_and(|ls| ls.iter().any(|l| l["id"].as_u64() == Some(*id)));
-                let reused = |n: &str| {
-                    state["labels"].as_array().into_iter().flatten().any(|l| {
-                        l["id"].as_u64() != Some(*id)
-                            && l["name"]
-                                .as_str()
-                                .is_some_and(|ln| ln.eq_ignore_ascii_case(n))
-                    })
+                let matches = |label: &Value| {
+                    label["name"].as_str() == Some(name)
+                        && label["color"]
+                            .as_str()
+                            .is_some_and(|c| c.eq_ignore_ascii_case(color))
                 };
-                let stale_on_issue = any_issue_label(state, &|l| {
-                    l["name"].as_str().is_some_and(|cur| {
-                        names
-                            .iter()
-                            .any(|n| cur.eq_ignore_ascii_case(n) && !reused(n))
-                    })
-                });
-                still_in_list || stale_on_issue
+                let same_id = |label: &Value| label["id"].as_u64() == Some(*id);
+                let list_matches = state["labels"]
+                    .as_array()
+                    .is_some_and(|ls| ls.iter().any(|l| same_id(l) && matches(l)));
+                !list_matches || any_issue_label(state, &|l| same_id(l) && !matches(l))
+            }
+            Made::LabelDelete { id } => {
+                let same_id = |label: &Value| label["id"].as_u64() == Some(*id);
+                state["labels"]
+                    .as_array()
+                    .is_some_and(|ls| ls.iter().any(same_id))
+                    || any_issue_label(state, &same_id)
             }
             Made::MilestoneEdit {
                 milestone,
@@ -582,7 +553,6 @@ fn lay_over(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
             Made::LabelPut {
                 id,
                 name,
-                previous_names,
                 color,
                 description,
             } => {
@@ -607,44 +577,22 @@ fn lay_over(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
                 for key in ["issues", "closed"] {
                     if let Some(issues) = state[key].as_array_mut() {
                         for issue in issues.iter_mut() {
-                            patch_issue_label_put(
-                                &mut issue["labels"],
-                                name,
-                                previous_names,
-                                color,
-                            );
+                            if let Some(labels) = issue["labels"].as_array_mut() {
+                                patch_issue_label_put(labels, *id, name, color);
+                            }
                         }
                     }
                 }
             }
-            Made::LabelDelete { id, names } => {
-                let removable: Vec<String> = {
-                    let labels = state["labels"].as_array();
-                    names
-                        .iter()
-                        .filter(|n| {
-                            !labels.into_iter().flatten().any(|l| {
-                                l["id"].as_u64() != Some(*id)
-                                    && l["name"]
-                                        .as_str()
-                                        .is_some_and(|ln| ln.eq_ignore_ascii_case(n))
-                            })
-                        })
-                        .cloned()
-                        .collect()
-                };
+            Made::LabelDelete { id } => {
                 if let Some(list) = state["labels"].as_array_mut() {
                     list.retain(|l| l["id"].as_u64() != Some(*id));
                 }
                 for key in ["issues", "closed"] {
                     if let Some(issues) = state[key].as_array_mut() {
                         for issue in issues.iter_mut() {
-                            if let Some(arr) = issue["labels"].as_array_mut() {
-                                arr.retain(|l| {
-                                    l["name"].as_str().is_none_or(|cur| {
-                                        !removable.iter().any(|n| cur.eq_ignore_ascii_case(n))
-                                    })
-                                });
+                            if let Some(labels) = issue["labels"].as_array_mut() {
+                                labels.retain(|l| l["id"].as_u64() != Some(*id));
                             }
                         }
                     }
@@ -693,6 +641,15 @@ fn lay_over(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
             }
         }
     }
+    for key in ["issues", "closed"] {
+        for issue in state[key].as_array_mut().into_iter().flatten() {
+            for label in issue["labels"].as_array_mut().into_iter().flatten() {
+                if let Some(label) = label.as_object_mut() {
+                    label.remove("id");
+                }
+            }
+        }
+    }
 }
 
 /// An issue from GitHub's answer, shaped as the state's issues are, with no
@@ -737,13 +694,6 @@ fn remaining_timeout(deadline: Instant) -> Result<Duration, Failure> {
         ));
     }
     Ok(left)
-}
-
-fn put_image_failure(e: Error) -> Failure {
-    if e.status == Some(409) {
-        return Failure::new(After::Unknown, e.message, e.status);
-    }
-    failure(e)
 }
 
 /// The most pull request pages kept, and the most bytes they may hold
@@ -892,6 +842,17 @@ impl GitHub {
         held.stale = true;
         if let Some(id) = id.filter(|s| !s.is_empty()) {
             held.imported.insert(id.to_string(), now);
+            if let Some(made) = &made
+                && made.durable_target().is_some()
+            {
+                held.local_made
+                    .retain(|(key, at, _)| key != id && now.saturating_sub(*at) < MADE_MS);
+                if held.local_made.len() == MOST_MADE {
+                    held.local_made.pop_front();
+                }
+                held.local_made
+                    .push_back((id.to_string(), now, made.clone()));
+            }
         }
         if let Some(m) = made {
             record_made(&mut held.made, now, m);
@@ -1359,49 +1320,109 @@ struct ImageUpload<'a> {
     repo: &'a str,
     branch: &'a str,
     path: String,
-    encoded: &'a str,
+    content: &'a ImageContent,
     alt: Option<&'a str>,
     deadline: Instant,
+}
+
+impl ImageUpload<'_> {
+    fn contents_route(&self) -> String {
+        format!(
+            "/repos/{}/contents/{}",
+            self.repo,
+            encode_segments(&self.path)
+        )
+    }
+
+    async fn found(&self, api: &Api) -> Result<bool, Failure> {
+        let route = format!(
+            "{}?ref={}",
+            self.contents_route(),
+            shape::path_part(self.branch)
+        );
+        match api
+            .get_raw_once(&route, MAX_IMAGE_BYTES, remaining_timeout(self.deadline)?)
+            .await
+        {
+            Ok(bytes) => {
+                let expected = self
+                    .content
+                    .decode()
+                    .map_err(|why| Failure::new(After::Refused, why, Some(422)))?;
+                if bytes != expected {
+                    return Err(Failure::new(
+                        After::Refused,
+                        format!(
+                            "another file already occupies {} on {}",
+                            self.path, self.branch
+                        ),
+                        Some(409),
+                    ));
+                }
+                Ok(true)
+            }
+            Err(e) if e.kind == Kind::NotFound => Ok(false),
+            Err(e) => Err(failure(e)),
+        }
+    }
+
+    fn written(self, host: &str) -> Written {
+        image_written(host, self.repo, self.branch, self.path, self.alt)
+    }
+
+    async fn put(&self, api: &Api) -> Result<(), Failure> {
+        let body = json!({
+            "message": "Image for an issue",
+            "content": self.content.as_str(),
+            "branch": self.branch,
+        });
+        match api
+            .put_with_timeout(
+                &self.contents_route(),
+                &body,
+                remaining_timeout(self.deadline)?,
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(e) if e.status == Some(409) => {
+                Err(Failure::new(After::Unknown, e.message, e.status))
+            }
+            Err(e) if e.status == Some(422) && e.message.contains(r#""sha" wasn't supplied"#) => {
+                if self.found(api).await? {
+                    Ok(())
+                } else {
+                    Err(failure(e))
+                }
+            }
+            Err(e) => Err(failure(e)),
+        }
+    }
 }
 
 async fn upload_image(api: &Api, host: &str, upload: ImageUpload<'_>) -> Result<Written, Failure> {
     let ImageUpload {
         repo,
         branch,
-        path,
-        encoded,
-        alt,
+        ref path,
+        content,
         deadline,
+        ..
     } = upload;
     let r = format!("/repos/{repo}");
     let encoded_branch = encode_segments(branch);
-    let encoded_path = encode_segments(&path);
     let ref_route = format!("{r}/git/ref/heads/{encoded_branch}");
-    let contents_route = format!("{r}/contents/{encoded_path}");
-    let contents_body = json!({
-        "message": "Image for an issue",
-        "content": encoded,
-        "branch": branch,
-    });
 
     match api
         .get_once_with_timeout(&ref_route, remaining_timeout(deadline)?)
         .await
     {
-        Ok(_) => {
-            api.put_with_timeout(
-                &contents_route,
-                &contents_body,
-                remaining_timeout(deadline)?,
-            )
-            .await
-            .map_err(put_image_failure)?;
-        }
+        Ok(_) => upload.put(api).await?,
         Err(e) if e.kind == Kind::NotFound => {
             let blob = api
                 .post_with_timeout(
                     &format!("{r}/git/blobs"),
-                    &json!({"content": encoded, "encoding": "base64"}),
+                    &json!({"content": content.as_str(), "encoding": "base64"}),
                     remaining_timeout(deadline)?,
                 )
                 .await
@@ -1444,13 +1465,7 @@ async fn upload_image(api: &Api, host: &str, upload: ImageUpload<'_>) -> Result<
                     api.get_once_with_timeout(&ref_route, remaining_timeout(deadline)?)
                         .await
                         .map_err(failure)?;
-                    api.put_with_timeout(
-                        &contents_route,
-                        &contents_body,
-                        remaining_timeout(deadline)?,
-                    )
-                    .await
-                    .map_err(put_image_failure)?;
+                    upload.put(api).await?;
                 }
                 Err(e) => return Err(failure(e)),
             }
@@ -1458,7 +1473,7 @@ async fn upload_image(api: &Api, host: &str, upload: ImageUpload<'_>) -> Result<
         Err(e) => return Err(failure(e)),
     }
 
-    Ok(image_written(host, repo, branch, path, alt))
+    Ok(upload.written(host))
 }
 
 impl Mirror for GitHub {
@@ -1538,22 +1553,7 @@ impl Mirror for GitHub {
             let slot = self.slot(repo);
             let mut held = slot.lock().await;
             let now = now_ms();
-            if !recent.is_empty() {
-                let mut current_ids = BTreeSet::new();
-                for rw in recent {
-                    current_ids.insert(rw.id.as_str());
-                    if !held.imported.contains_key(&rw.id) {
-                        held.imported.insert(rw.id.clone(), now);
-                        held.stale = true;
-                        if let Some(m) = made_from_written(&rw.done, now) {
-                            record_made(&mut held.made, now, m);
-                        }
-                    }
-                }
-                held.imported.retain(|id, observed| {
-                    current_ids.contains(id.as_str()) || now.saturating_sub(*observed) < MADE_MS * 2
-                });
-            }
+            held.import(recent, now);
             let news = self
                 .channels
                 .as_ref()
@@ -1653,7 +1653,7 @@ impl Mirror for GitHub {
                         };
                         let made = Made::Labels {
                             issue: *issue,
-                            labels: shape::labels(&v),
+                            labels: shape::issue_labels(&v),
                         };
                         (written, Some(made))
                     }),
@@ -1729,7 +1729,6 @@ impl Mirror for GitHub {
                                 let made = Made::LabelPut {
                                     id,
                                     name: confirmed_name,
-                                    previous_names: Vec::new(),
                                     color: confirmed_color,
                                     description: Some(description),
                                 };
@@ -1774,7 +1773,6 @@ impl Mirror for GitHub {
                                 let made = Made::LabelPut {
                                     id,
                                     name: confirmed_name,
-                                    previous_names: vec![old_name],
                                     color: confirmed_color,
                                     description,
                                 };
@@ -1816,7 +1814,6 @@ impl Mirror for GitHub {
                                 let made = Made::LabelPut {
                                     id,
                                     name: confirmed_name,
-                                    previous_names: Vec::new(),
                                     color: confirmed_color,
                                     description,
                                 };
@@ -1838,10 +1835,7 @@ impl Mirror for GitHub {
                                 previous_name: None,
                                 color: None,
                             };
-                            let made = Made::LabelDelete {
-                                id: wanted_id,
-                                names: vec![confirmed_name],
-                            };
+                            let made = Made::LabelDelete { id: wanted_id };
                             (written, Some(made))
                         })
                     }
@@ -1955,7 +1949,7 @@ impl Mirror for GitHub {
                             repo,
                             branch,
                             path,
-                            encoded: content.as_str(),
+                            content,
                             alt: alt.as_deref(),
                             deadline,
                         },
@@ -2082,7 +2076,6 @@ impl Mirror for GitHub {
                                     Some(Made::LabelPut {
                                         id,
                                         name: confirmed_name.clone(),
-                                        previous_names: Vec::new(),
                                         color: confirmed_color.clone(),
                                         description: Some(description),
                                     }),
@@ -2131,7 +2124,6 @@ impl Mirror for GitHub {
                                     Some(Made::LabelPut {
                                         id: wanted_id,
                                         name: confirmed_name.to_string(),
-                                        previous_names: vec![name.clone()],
                                         color: confirmed_color.clone(),
                                         description,
                                     }),
@@ -2179,7 +2171,6 @@ impl Mirror for GitHub {
                                     Some(Made::LabelPut {
                                         id: wanted_id,
                                         name: confirmed_name.clone(),
-                                        previous_names: Vec::new(),
                                         color: confirmed_color.clone(),
                                         description,
                                     }),
@@ -2225,10 +2216,7 @@ impl Mirror for GitHub {
                         self.stale(
                             repo,
                             Some(&context.id),
-                            Some(Made::LabelDelete {
-                                id: wanted_id,
-                                names: vec![name.clone()],
-                            }),
+                            Some(Made::LabelDelete { id: wanted_id }),
                         )
                         .await;
                         Ok(Some(Written::Label {
@@ -2348,39 +2336,19 @@ impl Mirror for GitHub {
                         .image_branch
                         .as_deref()
                         .unwrap_or(DEFAULT_IMAGE_BRANCH);
-                    let path = image_path(&context.id, extension);
-                    let route = format!(
-                        "{r}/contents/{}?ref={}",
-                        encode_segments(&path),
-                        shape::path_part(branch)
-                    );
-                    match api
-                        .get_raw_once(&route, MAX_IMAGE_BYTES, self.image_deadline)
-                        .await
-                    {
-                        Ok(remote_bytes) => {
-                            let expected = content
-                                .decode()
-                                .map_err(|why| Failure::new(After::Refused, why, Some(422)))?;
-                            if remote_bytes != expected {
-                                return Err(Failure::new(
-                                    After::Refused,
-                                    format!("another file already occupies {path} on {branch}"),
-                                    Some(409),
-                                ));
-                            }
-                            self.stale(repo, Some(&context.id), None).await;
-                            Ok(Some(image_written(
-                                &self.host,
-                                repo,
-                                branch,
-                                path,
-                                alt.as_deref(),
-                            )))
-                        }
-                        Err(e) if e.kind == Kind::NotFound => Ok(None),
-                        Err(e) => Err(failure(e)),
+                    let upload = ImageUpload {
+                        repo,
+                        branch,
+                        path: image_path(&context.id, extension),
+                        content,
+                        alt: alt.as_deref(),
+                        deadline: Instant::now() + self.image_deadline,
+                    };
+                    if !upload.found(&api).await? {
+                        return Ok(None);
                     }
+                    self.stale(repo, Some(&context.id), None).await;
+                    Ok(Some(upload.written(&self.host)))
                 }
             }
         })

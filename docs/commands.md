@@ -687,9 +687,11 @@ repository to be a project: the daemon holds any repository a client asks for.
   uncached raw Contents read (an unexpected occupant fails the write). If the image branch is
   absent, the daemon creates an orphan branch whose first tree holds the image; if a
   competing request creates the ref first, it confirms the ref and falls back to the
-  create-only Contents PUT without forcing any ref or overwriting an existing path. A label
-  set or a milestone move is the same change when made twice. A rate limit waits a minute.
-  Other 4xx answers fail the write.
+  create-only Contents PUT. If a create-only PUT returns a missing-SHA 422 because the path is
+  occupied, the daemon reads the same path on the accepted branch again. Matching bytes
+  return the image Markdown. Different bytes fail the write and leave the existing file in
+  place. A label set or a milestone move is the same change when made twice. A rate limit
+  waits a minute. Other validation errors fail the write with GitHub's response.
 - A write ends as a `WriteDone` event with what it made or `WriteFailed` with `why` and
   `status`:
 

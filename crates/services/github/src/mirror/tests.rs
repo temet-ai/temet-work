@@ -48,6 +48,7 @@ struct State {
     lose: bool,
     race_ref_once: bool,
     conflict_put_once: bool,
+    contents_miss_once: bool,
     delay_upload_ms: u64,
     lagging: Option<Lagging>,
     ccc_failed: bool,
@@ -131,7 +132,7 @@ fn issue(number: u64, title: &str, state: &str, closed_days_ago: Option<u64>) ->
         "html_url": format!("https://example.com/{REPO}/issues/{number}"),
         "state": state,
         "milestone": {"number": 1},
-        "labels": [{"name": "area: boots", "color": "d94fb0"}],
+        "labels": [{"id": 7, "name": "area: boots", "color": "d94fb0"}],
         "assignees": [{"login": "vimes"}],
         "user": {"login": "vimes"},
         "comments": 2,
@@ -220,6 +221,7 @@ impl Stand {
             lose: false,
             race_ref_once: false,
             conflict_put_once: false,
+            contents_miss_once: false,
             delay_upload_ms: 0,
             lagging: None,
             ccc_failed: false,
@@ -427,6 +429,20 @@ fn route(
                 .is_some_and(|n| n.eq_ignore_ascii_case(name))
         })
     };
+    let requested_labels = |repo_labels: &[Value]| {
+        body["labels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|name| {
+                label_at(repo_labels, name).map_or_else(
+                    || json!({"name": name, "color": "888888"}),
+                    |i| repo_labels[i].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
     let query_param = |key: &str| {
         query
             .split('&')
@@ -505,7 +521,6 @@ fn route(
             let Some(i) = label_at(&state.labels, &name) else {
                 return missing;
             };
-            let old_name = state.labels[i]["name"].as_str().unwrap_or("").to_string();
             let id = state.labels[i]["id"].as_u64().unwrap_or(0);
             if let Some(next) = body.get("new_name").and_then(Value::as_str) {
                 if state.labels.iter().any(|l| {
@@ -532,10 +547,7 @@ fn route(
             for issue in &mut state.issues {
                 if let Some(arr) = issue["labels"].as_array_mut() {
                     for l in arr.iter_mut() {
-                        if l["name"]
-                            .as_str()
-                            .is_some_and(|n| n.eq_ignore_ascii_case(&old_name))
-                        {
+                        if l["id"] == id {
                             l["name"] = json!(updated_name);
                             l["color"] = json!(updated_color);
                         }
@@ -550,14 +562,9 @@ fn route(
                 return missing;
             };
             let removed = state.labels.remove(i);
-            let removed_name = removed["name"].as_str().unwrap_or("").to_string();
             for issue in &mut state.issues {
                 if let Some(arr) = issue["labels"].as_array_mut() {
-                    arr.retain(|l| {
-                        l["name"]
-                            .as_str()
-                            .is_none_or(|n| !n.eq_ignore_ascii_case(&removed_name))
-                    });
+                    arr.retain(|l| l["id"] != removed["id"]);
                 }
             }
             (204, ReplyBody::Empty)
@@ -727,14 +734,7 @@ fn route(
             let mut made = issue(n, body["title"].as_str().unwrap_or(""), "open", None);
             made["body"] = body["body"].clone();
             made["created_at"] = json!(iso(now_ms()));
-            made["labels"] = json!(
-                body["labels"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|l| json!({"name": l, "color": "888888"}))
-                    .collect::<Vec<_>>()
-            );
+            made["labels"] = json!(requested_labels(&state.labels));
             made["milestone"] = body["milestone"]
                 .as_u64()
                 .map_or(Value::Null, |m| json!({"number": m}));
@@ -743,12 +743,7 @@ fn route(
         }
         ("PUT", ["issues", n, "labels"]) => match number(n).and_then(|n| at(&state.issues, n)) {
             Some(i) => {
-                let labels: Vec<Value> = body["labels"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|l| json!({"name": l, "color": "888888"}))
-                    .collect();
+                let labels = requested_labels(&state.labels);
                 state.issues[i]["labels"] = json!(labels);
                 (200, ReplyBody::Json(json!(labels)))
             }
@@ -913,7 +908,13 @@ fn route(
             }
             let key = (branch.to_string(), file_path.clone());
             if state.files.contains_key(&key) {
-                return (409, ReplyBody::Json(json!({"message": "Conflict"})));
+                assert!(body.get("sha").is_none(), "image PUT is create-only");
+                return (
+                    422,
+                    ReplyBody::Json(json!({
+                        "message": "Invalid request.\n\n\"sha\" wasn't supplied."
+                    })),
+                );
             }
             let Some(encoded) = body["content"].as_str() else {
                 return (422, ReplyBody::Json(json!({"message": "missing content"})));
@@ -937,6 +938,9 @@ fn route(
                 .collect::<Vec<_>>()
                 .join("/");
             let branch = query_param("ref").unwrap_or_else(|| "main".into());
+            if std::mem::take(&mut state.contents_miss_once) {
+                return missing;
+            }
             let Some(bytes) = state.files.get(&(branch, file_path)).cloned() else {
                 return missing;
             };
@@ -1571,6 +1575,18 @@ fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
         panic!("{lbl_made:?}")
     };
     record("lag-lbl-make", lbl_made);
+    {
+        let mut state = stand.state.lock().expect("state");
+        let label = json!({"id": new_id, "name": escaped_name, "color": "112233"});
+        state.issues[0]["labels"]
+            .as_array_mut()
+            .unwrap()
+            .push(label.clone());
+        state.lagging.as_mut().unwrap().issues[0]["labels"]
+            .as_array_mut()
+            .unwrap()
+            .push(label);
+    }
 
     let lbl_renamed = wait(github.write(
         REPO,
@@ -1647,6 +1663,22 @@ fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
     };
     assert_ne!(reused_id, 7);
     record("lag-lbl-reuse", reused_boots);
+    {
+        let mut state = stand.state.lock().expect("state");
+        state.next_label_id += 1;
+        let replacement =
+            json!({"id": state.next_label_id, "name": escaped_name, "color": "123456"});
+        state.labels.push(replacement.clone());
+        let labels = json!([
+            replacement,
+            {"id": reused_id, "name": "area: boots", "color": "abcdef"}
+        ]);
+        let attach = |issues: &mut [Value]| {
+            issues.iter_mut().find(|i| i["number"] == 3).unwrap()["labels"] = labels.clone();
+        };
+        attach(&mut state.issues);
+        attach(&mut state.lagging.as_mut().unwrap().issues);
+    }
 
     let ms_edit = wait(github.write(
         REPO,
@@ -1710,7 +1742,7 @@ fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
     .expect("closed issue edited");
     record("lag-issue-3", closed_edit);
 
-    let check_edits = |state: &Value| {
+    let check_edits = |state: &Value, title: &str| {
         let labels = state["labels"].as_array().expect("labels");
         assert!(
             !labels.iter().any(|l| l["id"] == 7),
@@ -1728,14 +1760,10 @@ fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
             .expect("coalesced label present");
         assert_eq!(coalesced["name"], "area: dry/soles");
         assert_eq!(coalesced["color"], "#445566");
-        assert!(
-            !labels.iter().any(|l| l["name"] == escaped_name),
-            "earlier name never resurrected"
-        );
 
         let milestones = state["milestones"].as_array().expect("milestones");
         assert_eq!(milestones[0]["number"], 1, "due 2026-12-10 sorts first");
-        assert_eq!(milestones[0]["title"], "Night Watch Updated");
+        assert_eq!(milestones[0]["title"], title);
         assert_eq!(milestones[0]["description"], "");
         assert_eq!(milestones[0]["due_on"], "2026-12-10T00:00:00Z");
         assert_eq!(milestones[1]["number"], 2);
@@ -1759,6 +1787,10 @@ fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
         assert_eq!(one["body"], "");
         assert_eq!(one["related"], json!([]));
         assert_eq!(one["milestone"], Value::Null);
+        assert_eq!(
+            one["labels"],
+            json!([{"name": "area: dry/soles", "color": "#445566"}])
+        );
 
         let three = state["closed"]
             .as_array()
@@ -1772,16 +1804,24 @@ fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
         );
         assert_eq!(three["body"], "Roof fixed\nRelated: #1");
         assert_eq!(three["related"], json!([1]));
+        assert_eq!(
+            three["labels"],
+            json!([
+                {"name": escaped_name, "color": "#123456"},
+                {"name": "area: boots", "color": "#abcdef"}
+            ]),
+            "the issue keeps both replacements"
+        );
     };
 
     let lagging = wait(github.state(REPO)).expect("writer lagging");
-    check_edits(&lagging);
+    check_edits(&lagging, "Night Watch Updated");
     assert!(
         lagging["issues"]
             .as_array()
             .expect("issues")
             .iter()
-            .any(|i| i["number"] == n)
+            .any(|i| i["number"] == n && i["labels"] == json!([]))
     );
     assert!(
         lagging["pulls"]
@@ -1791,13 +1831,30 @@ fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
             .any(|p| p["number"] == 12 && p["state"] == "merged")
     );
 
+    let latest_title = "Night Watch Roster";
+    let claimant_edit = wait(follower.write(
+        REPO,
+        &Write::MilestoneEdit {
+            milestone: 1,
+            title: Some(latest_title.into()),
+            description: None,
+            due_on: None,
+        },
+        &WriteContext {
+            id: "lag-ms-1-after-takeover".into(),
+            image_branch: None,
+        },
+    ))
+    .expect("new claimant edits the same milestone before reading");
+    record("lag-ms-1-after-takeover", claimant_edit);
+
     let before_follower = stand.seen().len();
     let follower_lagging = wait(follower.state_with(REPO, &recent)).expect("follower lagging");
-    check_edits(&follower_lagging);
+    check_edits(&follower_lagging, latest_title);
     let after_follower = stand.seen().len();
     assert!(after_follower > before_follower, "follower refreshed once");
     let follower_warm = wait(follower.state_with(REPO, &recent)).expect("follower warm");
-    check_edits(&follower_warm);
+    check_edits(&follower_warm, latest_title);
     assert_eq!(
         stand.seen().len(),
         after_follower,
@@ -1807,8 +1864,8 @@ fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
     stand.catch_up();
     let slot = github.slot(REPO);
     wait(slot.lock()).stale = true;
-    let caught = wait(github.state(REPO)).expect("caught up");
-    check_edits(&caught);
+    let caught = wait(github.state_with(REPO, &recent)).expect("caught up");
+    check_edits(&caught, latest_title);
     let count = caught["issues"]
         .as_array()
         .expect("issues")
@@ -1950,6 +2007,57 @@ fn an_image_write_uses_the_selected_branch_once() {
             if branch == "assets/images" && path == &path_lost && markdown.contains("/blob/assets/images/"))
     );
 
+    let ctx_late = WriteContext {
+        id: "img-late-visibility".into(),
+        image_branch: Some("assets/images".into()),
+    };
+    let path_late = image_path(&ctx_late.id, "png");
+    stand.put_file("main", &path_late, b"different-branch".to_vec());
+    let from = stand.seen().len();
+    {
+        let mut state = stand.state.lock().expect("state");
+        state.lose = true;
+        state.contents_miss_once = true;
+    }
+    let lost = wait(github.write(REPO, &write_a, &ctx_late)).expect_err("lost reply");
+    assert_eq!(lost.after, After::Unknown);
+    assert_eq!(
+        wait(github.find(REPO, &write_a, 0, &ctx_late)).expect("first recovery lookup"),
+        None
+    );
+    let recovered = wait(github.write(REPO, &write_a, &ctx_late)).expect("occupied PUT recovered");
+    let url = format!("https://git.example.com/{REPO}/blob/assets/images/{path_late}?raw=true");
+    assert_eq!(
+        recovered,
+        Written::Image {
+            branch: "assets/images".into(),
+            path: path_late.clone(),
+            markdown: format!("![boot \\[sole\\]]({url})"),
+            url,
+        }
+    );
+    let contents = format!("/repos/{REPO}/contents/{path_late}");
+    let raw = format!("{contents}?ref=assets%2Fimages");
+    let requests = stand.since(from);
+    let contents_calls: Vec<_> = requests
+        .iter()
+        .filter(|s| s.path.starts_with(&contents))
+        .map(|s| (s.method.as_str(), s.path.as_str(), s.status))
+        .collect();
+    assert_eq!(
+        contents_calls,
+        [
+            ("PUT", contents.as_str(), 0),
+            ("GET", raw.as_str(), 404),
+            ("PUT", contents.as_str(), 422),
+            ("GET", raw.as_str(), 200),
+        ]
+    );
+    assert_eq!(
+        stand.stored_file("assets/images", &path_late),
+        Some(raw_bytes)
+    );
+
     let ctx_conflict = WriteContext {
         id: "img-put-conflict".into(),
         image_branch: Some("assets/images".into()),
@@ -1963,14 +2071,38 @@ fn an_image_write_uses_the_selected_branch_once() {
         id: "img-occupant".into(),
         image_branch: Some("assets/images".into()),
     };
-    stand.put_file(
-        "assets/images",
-        &image_path(&ctx_occupant.id, "png"),
-        b"different-bytes".to_vec(),
-    );
+    let path_occupant = image_path(&ctx_occupant.id, "png");
+    stand.put_file("assets/images", &path_occupant, b"different-bytes".to_vec());
     let occupant = wait(github.find(REPO, &write_a, 0, &ctx_occupant)).expect_err("occupant");
     assert_eq!(occupant.after, After::Refused);
     assert_eq!(occupant.status, Some(409));
+    assert_eq!(
+        wait(github.write(REPO, &write_a, &ctx_occupant)).expect_err("occupied PUT"),
+        occupant
+    );
+    assert_eq!(
+        stand.stored_file("assets/images", &path_occupant),
+        Some(b"different-bytes".to_vec())
+    );
+
+    let from = stand.seen().len();
+    let invalid = wait(github.write(
+        REPO,
+        &Write::Image {
+            content: ImageContent::new("!"),
+            extension: "png".into(),
+            alt: None,
+        },
+        &WriteContext {
+            id: "img-invalid-content".into(),
+            image_branch: Some("assets/images".into()),
+        },
+    ))
+    .expect_err("ordinary validation failure");
+    assert_eq!(invalid.after, After::Refused);
+    assert_eq!(invalid.status, Some(422));
+    assert_eq!(invalid.why, "invalid base64");
+    assert_eq!(stand.since(from).len(), 2, "ref GET and refused PUT");
 
     let short = stand.github().image_deadline(Duration::from_millis(50));
     stand.state.lock().expect("state").delay_upload_ms = 120;

@@ -365,7 +365,15 @@ pub fn normalize_color(raw: &str) -> Option<String> {
 /// Whether `date` is a valid calendar ISO date `YYYY-MM-DD`.
 pub fn is_iso_date(date: &str) -> bool {
     let b = date.as_bytes();
-    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+    if b.len() != 10
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !b[..4]
+            .iter()
+            .chain(&b[5..7])
+            .chain(&b[8..])
+            .all(u8::is_ascii_digit)
+    {
         return false;
     }
     let (Ok(y), Ok(m), Ok(d)) = (
@@ -886,7 +894,7 @@ mod tests {
             .expect("exact ceiling accepted");
         assert_eq!(events.len(), 1);
 
-        let refused_cases: [(&str, Write); 21] = [
+        let refused_cases = [
             (
                 "blank issue title",
                 Write::Issue {
@@ -1010,6 +1018,15 @@ mod tests {
                     title: None,
                     description: None,
                     due_on: Some("2026-02-29".into()),
+                },
+            ),
+            (
+                "milestone edit signed month",
+                Write::MilestoneEdit {
+                    milestone: 1,
+                    title: None,
+                    description: None,
+                    due_on: Some("2026-+1-01".into()),
                 },
             ),
             (

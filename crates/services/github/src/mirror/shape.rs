@@ -81,13 +81,23 @@ pub fn repo_labels(items: &[Value]) -> Vec<Value> {
 
 /// Each label's name and colour (`#rrggbb`).
 pub fn labels(list: &Value) -> Vec<Value> {
+    list.as_array().into_iter().flatten().map(label).collect()
+}
+
+fn label(l: &Value) -> Value {
+    json!({"name": l["name"], "color": format!("#{}", l["color"].as_str().unwrap_or("888888"))})
+}
+
+pub(super) fn issue_labels(list: &Value) -> Vec<Value> {
     list.as_array()
-        .map(|a| {
-            a.iter()
-                .map(|l| json!({"name": l["name"], "color": format!("#{}", l["color"].as_str().unwrap_or("888888"))}))
-                .collect()
+        .into_iter()
+        .flatten()
+        .map(|l| {
+            let mut shaped = label(l);
+            shaped["id"] = l["id"].clone();
+            shaped
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 /// The open issues, without pull requests (GitHub's issue list holds both), by
@@ -114,7 +124,7 @@ pub fn issues(items: &[Value], blocked: &BTreeMap<u64, Vec<u64>>) -> Vec<Value> 
                 "related": related_to(i["body"].as_str().unwrap_or("")),
                 "url": i["html_url"],
                 "milestone": i["milestone"]["number"],
-                "labels": labels(&i["labels"]),
+                "labels": issue_labels(&i["labels"]),
                 "assignees": names(&i["assignees"], "login"),
                 "author": i["user"]["login"],
                 "comments": i["comments"],
@@ -856,7 +866,7 @@ mod tests {
     #[test]
     fn pull_requests_are_left_out_and_issues_sorted() {
         let items = vec![
-            json!({"number": 9, "title": "b", "body": null, "milestone": {"number": 2}, "labels": [{"name": "bug", "color": "d73a4a"}], "assignees": [], "user": {"login": "d"}}),
+            json!({"number": 9, "title": "b", "body": null, "milestone": {"number": 2}, "labels": [{"id": 7, "name": "bug", "color": "d73a4a"}], "assignees": [], "user": {"login": "d"}}),
             json!({"number": 3, "title": "pr", "pull_request": {}}),
             json!({"number": 4, "title": "a", "body": "x", "milestone": null, "labels": [], "assignees": [{"login": "d"}], "user": {"login": "d"}}),
         ];
@@ -867,7 +877,7 @@ mod tests {
         assert_eq!(out[1]["milestone"], 2);
         assert_eq!(
             out[1]["labels"],
-            json!([{"name": "bug", "color": "#d73a4a"}])
+            json!([{"id": 7, "name": "bug", "color": "#d73a4a"}])
         );
         assert_eq!(out[1]["body"], "");
     }
