@@ -24,6 +24,7 @@ use crate::components::overlays::popover::Popover;
 use crate::components::surfaces::card::Card;
 use crate::composites::issues::dragged_card::DraggedCard;
 use crate::composites::navigation::group_list::AgentDrag;
+use crate::theme::values::Rgba;
 use crate::theme::{size, space, text};
 
 /// An agent on the card.
@@ -39,6 +40,7 @@ pub struct IssueCardAgent {
     pub since_at: Option<SharedString>,
     /// The stage of the issue it is on, whose colour its mark takes while it works.
     pub stage: Option<Stage>,
+    pub flow_stage: Option<(SharedString, Option<Rgba>)>,
     /// A person stopped it: its tag says so in place of its state, as the left column does.
     pub stopped: bool,
 }
@@ -68,6 +70,7 @@ pub fn agent_tag(agent: &IssueCardAgent, cx: &App) -> AnyElement {
         .child(
             StateMark::of(format!("mark-{}", agent.id), agent.status)
                 .stage(agent.stage)
+                .flow_stage(agent.flow_stage.clone())
                 .since(agent.since_at.clone()),
         )
         .child(agent.label.clone())
@@ -80,18 +83,18 @@ pub fn agent_tag(agent: &IssueCardAgent, cx: &App) -> AnyElement {
 pub struct IssueDrag {
     pub key: SharedString,
     pub lane: Option<SharedString>,
-    pub stage: Option<Stage>,
+    pub column: Option<SharedString>,
     /// The stages the issue may move to, as the daemon says; `None` takes any.
-    pub moves: Option<Vec<Stage>>,
+    pub moves: Option<Vec<SharedString>>,
 }
 
 impl IssueDrag {
     /// Whether a cell of `lane` at `stage` takes the card: another stage of its own lane, and
     /// one it may move to.
-    pub fn takes(&self, lane: &SharedString, stage: Stage) -> bool {
+    pub fn takes(&self, lane: &SharedString, stage: &SharedString) -> bool {
         self.lane.as_ref() == Some(lane)
-            && self.stage != Some(stage)
-            && self.moves.as_ref().is_none_or(|m| m.contains(&stage))
+            && self.column.as_ref() != Some(stage)
+            && self.moves.as_ref().is_none_or(|m| m.contains(stage))
     }
 }
 
@@ -133,8 +136,8 @@ pub struct IssueCard {
     menu: Option<Menu>,
     menu_open: bool,
     movable: bool,
-    from: Option<(SharedString, Stage)>,
-    moves: Option<Vec<Stage>>,
+    from: Option<(SharedString, SharedString)>,
+    moves: Option<Vec<SharedString>>,
     on_agent_drop: Option<OnAgent>,
     takes_agent: Option<TakesAgent>,
     places: Option<Places>,
@@ -219,13 +222,13 @@ impl IssueCard {
     }
 
     /// The lane and stage the card sits in on a StageBoard, which its drag carries.
-    pub(crate) fn drag_from(mut self, lane: SharedString, stage: Stage) -> Self {
+    pub(crate) fn drag_from(mut self, lane: SharedString, stage: SharedString) -> Self {
         self.from = Some((lane, stage));
         self
     }
 
     /// The stages the issue may move to, which the board's cells take it on; any when `None`.
-    pub(crate) fn moves(mut self, moves: Option<Vec<Stage>>) -> Self {
+    pub(crate) fn moves(mut self, moves: Option<Vec<SharedString>>) -> Self {
         self.moves = moves;
         self
     }
@@ -444,7 +447,7 @@ impl RenderOnce for IssueCard {
             let value = IssueDrag {
                 key: self.key.clone(),
                 lane: self.from.as_ref().map(|(lane, _)| lane.clone()),
-                stage: self.from.as_ref().map(|(_, stage)| *stage),
+                column: self.from.as_ref().map(|(_, stage)| stage.clone()),
                 moves: self.moves.clone(),
             };
             let (key, title) = (self.key.clone(), self.title.clone());

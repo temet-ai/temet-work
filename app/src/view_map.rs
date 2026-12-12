@@ -11,16 +11,19 @@ use temet_work_core::ids::ProjectId;
 use temet_work_core::milestone_run::MilestoneRun;
 use temet_work_core::model::{CheckState, Cost, Point};
 use temet_work_core::view::{
-    Agent, Decision, Group, Issue, Milestone as ViewMilestone, StageWord, StateWord,
+    Agent, Decision, Group, Issue, Milestone as ViewMilestone, ProjectStage, StageLook,
+    StageRowState, StageWord, StateWord, StatusWord,
 };
 
 use crate::components::Intent;
 use crate::components::labels::icon::IconName;
-use crate::components::labels::stage_tag::Stage;
+use crate::components::labels::stage_square::SquareLook;
+use crate::components::labels::stage_tag::{Stage, stage_icon};
 use crate::components::labels::status_tag::Status;
+use crate::components::lists::issue_line::LineSquare;
 use crate::components::lists::work_line::WorkFacts;
 use crate::components::nav::agent_row::{ContextFill, Minute, SharedFolder, Used};
-use crate::composites::board::stage_board::{BoardIssue, BoardLane};
+use crate::composites::board::stage_board::{BoardColumn, BoardIssue, BoardLane};
 use crate::composites::daemon::problem_list::Problem;
 use crate::composites::decisions::decision_row::{
     Decision as RowDecision, DecisionOption, UndoCost,
@@ -41,6 +44,7 @@ use crate::list_state::{IssueStatus, StatusFacts, status_of};
 use crate::pages::project::{
     DaemonView, FactValue, IssueDetail, IssueFact, Milestone, Notice, Project, ProjectView,
 };
+use crate::theme::values::Rgba;
 
 fn s(text: impl Into<String>) -> SharedString {
     SharedString::from(text.into())
@@ -471,6 +475,22 @@ fn running_on<'a>(view: &'a View, issue: &'a str) -> impl Iterator<Item = &'a Ag
 /// The live agents on `issue` as its card names them, so the board shows which issues are
 /// being worked on.
 pub fn card_agents(view: &View, issue: &str) -> Vec<IssueCardAgent> {
+    let flow_stage = view
+        .issues
+        .iter()
+        .find(|i| i.id == issue)
+        .and_then(|i| i.column.as_deref())
+        .and_then(|column| {
+            project_stages(view, issue)
+                .iter()
+                .find(|s| s.name == column)
+        })
+        .map(|stage| {
+            (
+                s(stage.name.clone()),
+                stage.color.as_deref().and_then(Rgba::parse_hex),
+            )
+        });
     running_on(view, issue)
         .map(|a| IssueCardAgent {
             id: s(a.id.0.clone()),
@@ -478,6 +498,7 @@ pub fn card_agents(view: &View, issue: &str) -> Vec<IssueCardAgent> {
             status: agent_status(a.state).unwrap_or(Status::Idle),
             since_at: a.state_since_ms.map(clock),
             stage: agent_stage(view, a),
+            flow_stage: flow_stage.clone(),
             stopped: a.stopped_by_person,
         })
         .collect()
@@ -575,10 +596,12 @@ fn stage_counts(view: &View, issues: &[&Issue]) -> Vec<(Stage, usize)> {
 }
 
 fn summary(view: &View, issue: &Issue, now_ms: u64, counts: &Counts) -> IssueSummary {
+    let status = issue_status(view, issue);
     IssueSummary {
         key: s(issue.id.clone()),
         title: s(issue.title.clone()),
         stage: stage(issue.loop_word()),
+        squares: issue_squares(view, issue, status),
         group: issue.group.as_ref().map(|group| {
             view.groups
                 .iter()
@@ -589,16 +612,100 @@ fn summary(view: &View, issue: &Issue, now_ms: u64, counts: &Counts) -> IssueSum
         agents: card_agents(view, &issue.id),
         updated: issue.updated_ms.map_or_else(|| s(""), |t| ago(now_ms, t)),
         decisions: counts.get(&issue.id).map_or(0, |c| c.0),
-        status: issue_status(view, issue),
+        status,
     }
+}
+
+fn project_stages<'a>(view: &'a View, issue: &str) -> &'a [ProjectStage] {
+    view.projects
+        .iter()
+        .find(|p| p.id.0 == project_of(issue))
+        .map_or(&[], |p| &p.stages)
+}
+
+pub(crate) fn flow_look(look: StageLook, state: StageRowState, index: usize) -> SquareLook {
+    let number = index as u32 + 1;
+    match look {
+        StageLook::Done => SquareLook::Done,
+        StageLook::Next => SquareLook::Next(number),
+        StageLook::Working => SquareLook::AtWork {
+            idle: state == StageRowState::Idle,
+        },
+        StageLook::NeedsPerson => SquareLook::Needs { sent_back: false },
+        StageLook::Waiting | StageLook::Unknown => SquareLook::Waiting(number),
+    }
+}
+
+fn issue_squares(view: &View, issue: &Issue, status: IssueStatus) -> Vec<LineSquare> {
+    if !issue.stages.is_empty() {
+        return issue
+            .stages
+            .iter()
+            .enumerate()
+            .map(|(n, row)| LineSquare {
+                name: s(row.stage.clone()),
+                look: flow_look(row.look, row.state, n),
+                color: row.color.as_deref().and_then(Rgba::parse_hex),
+            })
+            .collect();
+    }
+    let stages = project_stages(view, &issue.id);
+    let at = stages
+        .iter()
+        .position(|stage| issue.column.as_deref() == Some(&stage.name));
+    let idle = !running_on(view, &issue.id).any(|a| a.state == StateWord::Working)
+        && running_on(view, &issue.id).any(|a| a.state == StateWord::Idle);
+    stages
+        .iter()
+        .enumerate()
+        .map(|(n, stage)| {
+            let number = n as u32 + 1;
+            let look = if status == IssueStatus::Done || at.is_some_and(|at| n < at) {
+                SquareLook::Done
+            } else if at == Some(n) {
+                match status {
+                    IssueStatus::NeedsYou => SquareLook::Needs { sent_back: false },
+                    IssueStatus::Busy => SquareLook::AtWork { idle },
+                    _ => SquareLook::Next(number),
+                }
+            } else {
+                SquareLook::Waiting(number)
+            };
+            LineSquare {
+                name: s(stage.name.clone()),
+                look,
+                color: stage.color.as_deref().and_then(Rgba::parse_hex),
+            }
+        })
+        .collect()
 }
 
 /// The status the milestone list files `issue` under.
 pub fn issue_status(view: &View, issue: &Issue) -> IssueStatus {
+    let decision = waiting(view).iter().any(|d| d.issue == issue.id);
+    match issue.status {
+        StatusWord::Done => return IssueStatus::Done,
+        _ if decision => return IssueStatus::NeedsYou,
+        StatusWord::New => return IssueStatus::NotStarted,
+        StatusWord::Busy => return IssueStatus::Busy,
+        StatusWord::Waiting => return IssueStatus::Between,
+        StatusWord::Blocked => {
+            let needs_you = issue.stopped.is_some()
+                || issue.pulls.iter().any(|p| p.url.is_some())
+                || running_on(view, &issue.id)
+                    .any(|a| matches!(a.state, StateWord::Blocked | StateWord::Errored));
+            return if !needs_you && !issue.depends_on.is_empty() {
+                IssueStatus::Waits
+            } else {
+                IssueStatus::NeedsYou
+            };
+        }
+        StatusWord::Unknown => {}
+    }
     let blocked = running_on(view, &issue.id)
         .any(|a| matches!(a.state, StateWord::Blocked | StateWord::Errored));
     status_of(StatusFacts {
-        needs_you: blocked || waiting(view).iter().any(|d| d.issue == issue.id),
+        needs_you: blocked,
         agent: running_on(view, &issue.id).next().is_some(),
         waits: issue.waits.is_some()
             || issue
@@ -832,7 +939,7 @@ fn detail(view: &View, issue: &Issue, counts: &Counts) -> IssueDetail {
         choices: issue.choices.clone(),
         offers: issue.offers.clone(),
         id: temet_work_core::ids::IssueId::parse(&issue.id),
-        moves: issue.loop_moves().map(stage).collect(),
+        moves: issue.moves.iter().cloned().map(s).collect(),
         assignable: assignable(view, issue),
         assigned: assigned(view, issue),
         stopped: issue.stopped.as_ref().map(|a| s(a.0.clone())),
@@ -972,7 +1079,13 @@ fn lanes(
     milestones: &[Milestone],
     details: &HashMap<SharedString, IssueDetail>,
     counts: &Counts,
+    columns: Option<&[BoardColumn]>,
 ) -> Vec<BoardLane> {
+    let issues: HashMap<_, _> = view
+        .issues
+        .iter()
+        .map(|issue| (issue.id.as_str(), issue))
+        .collect();
     milestones
         .iter()
         .map(|m| BoardLane {
@@ -983,25 +1096,39 @@ fn lanes(
             issues: m
                 .issues
                 .iter()
-                .map(|i| BoardIssue {
-                    key: i.key.clone(),
-                    title: i.title.clone(),
-                    stage: i.stage,
-                    agents: card_agents(view, &i.key),
-                    decisions: counts.get(i.key.as_ref()).map_or(0, |c| c.1),
-                    updated: (!i.updated.is_empty()).then(|| i.updated.clone()),
-                    moves: Some(
-                        details
-                            .get(&i.key)
-                            .map(|d| d.moves.clone())
-                            .unwrap_or_default(),
-                    ),
-                    assignable: Some(
-                        details
-                            .get(&i.key)
-                            .map(|d| d.assignable.iter().map(|a| a.id.clone()).collect())
-                            .unwrap_or_default(),
-                    ),
+                .filter_map(|i| {
+                    let issue = issues.get(i.key.as_ref())?;
+                    let (column, moves) = if columns.is_some() {
+                        (
+                            s(issue.column.as_deref()?),
+                            issue
+                                .moves
+                                .iter()
+                                .map(|target| s(target.strip_prefix("flow:").unwrap_or(target)))
+                                .collect(),
+                        )
+                    } else {
+                        (
+                            s(i.stage.name()),
+                            issue.loop_moves().map(|word| s(word.name())).collect(),
+                        )
+                    };
+                    Some(BoardIssue {
+                        key: i.key.clone(),
+                        title: i.title.clone(),
+                        stage: i.stage,
+                        column,
+                        agents: card_agents(view, &i.key),
+                        decisions: counts.get(i.key.as_ref()).map_or(0, |c| c.1),
+                        updated: (!i.updated.is_empty()).then(|| i.updated.clone()),
+                        moves: Some(moves),
+                        assignable: Some(
+                            details
+                                .get(&i.key)
+                                .map(|d| d.assignable.iter().map(|a| a.id.clone()).collect())
+                                .unwrap_or_default(),
+                        ),
+                    })
                 })
                 .collect(),
         })
@@ -1061,6 +1188,20 @@ pub fn project_view_with(
         .iter()
         .filter(|i| project_of(&i.id) == id.0)
         .collect();
+    let columns = (own.is_empty()
+        || !shown.stages.is_empty()
+        || own.iter().any(|i| i.status != StatusWord::Unknown))
+    .then(|| {
+        shown
+            .stages
+            .iter()
+            .map(|stage| BoardColumn {
+                name: s(stage.name.clone()),
+                icon: stage_icon(&stage.name, stage.kind),
+                color: stage.color.as_deref().and_then(Rgba::parse_hex),
+            })
+            .collect()
+    });
     let details = own
         .iter()
         .map(|i| (s(i.id.clone()), detail(view, i, counts)))
@@ -1083,7 +1224,8 @@ pub fn project_view_with(
                 text: s(text.clone()),
             })
             .collect(),
-        lanes: lanes(view, &milestones, &details, counts),
+        lanes: lanes(view, &milestones, &details, counts, columns.as_deref()),
+        columns,
         groups: agent_groups(view, id, now_ms),
         milestones,
         details,

@@ -56,10 +56,10 @@ impl Project {
     /// The card of the issue `key` at `now_ms`, once it has read something or failed to.
     pub(super) fn pane_card(&self, key: &SharedString, now_ms: u64) -> Option<PaneCard> {
         let state = self.cards.get(key)?;
-        if state.read.is_none() && state.problem.is_none() {
+        let detail = self.view.details.get(key)?;
+        if detail.card.stages.is_empty() && state.read.is_none() && state.problem.is_none() {
             return None;
         }
-        let detail = self.view.details.get(key)?;
         let facts = stages::card(
             &detail.card,
             state.read.as_ref(),

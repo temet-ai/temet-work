@@ -13,6 +13,7 @@ use crate::components::labels::stage_square::{SquareLook, SquareSize, StageSquar
 use crate::components::labels::state_mark::{AgentState, StateMark};
 use crate::components::look::code;
 use crate::components::overlays::tooltip::Tooltip;
+use crate::theme::values::Rgba;
 use crate::theme::{Intent, colour, text};
 
 /// How tall a stage row is, in pixels.
@@ -50,6 +51,7 @@ pub struct StageRowFacts {
     /// The stage name its colour and icon are taken by: a daemon stage or a workflow stage.
     pub stage: SharedString,
     pub look: SquareLook,
+    pub color: Option<Rgba>,
     /// Whether it waits and cannot start yet: its name is muted.
     pub waiting: bool,
     /// Its round, from 2, and the round's reason for the tooltip.
@@ -157,7 +159,8 @@ impl RenderOnce for StageRow {
             f.stage.clone(),
             SquareSize::Stage,
             f.look,
-        );
+        )
+        .colour(f.color);
         let name = div()
             .flex_none()
             .text_size(text::body(cx))
@@ -234,6 +237,7 @@ impl RenderOnce for StageRow {
             RowEnd::Nothing => None,
             RowEnd::Working { state, since } => Some(
                 StateMark::new(format!("stage-mark-{key}"), state)
+                    .flow_stage(Some((f.stage.clone(), f.color)))
                     .since(since)
                     .into_any_element(),
             ),
@@ -248,6 +252,7 @@ impl RenderOnce for StageRow {
                         SquareLook::Needs { sent_back: true }
                     },
                 )
+                .colour(f.color)
                 .into_any_element(),
             ),
             RowEnd::Problem(word) => Some(

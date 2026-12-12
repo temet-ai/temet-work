@@ -6,7 +6,29 @@
       "issues_url": null,
       "code_url": null,
       "area": null,
-      "done": 0
+      "done": 0,
+      "stages": [
+        {
+          "name": "plan",
+          "kind": "session"
+        },
+        {
+          "name": "plan-review",
+          "kind": "review"
+        },
+        {
+          "name": "implement",
+          "kind": "session"
+        },
+        {
+          "name": "review",
+          "kind": "review"
+        },
+        {
+          "name": "merge",
+          "kind": "merge"
+        }
+      ]
     },
     {
       "id": "watch",
@@ -18,7 +40,29 @@
         "name": "Ankh-Morpork",
         "issues_url": "https://tracker.example.com/browse/AM"
       },
-      "done": 2
+      "done": 2,
+      "stages": [
+        {
+          "name": "plan",
+          "kind": "session"
+        },
+        {
+          "name": "plan-review",
+          "kind": "review"
+        },
+        {
+          "name": "implement",
+          "kind": "session"
+        },
+        {
+          "name": "review",
+          "kind": "review"
+        },
+        {
+          "name": "merge",
+          "kind": "merge"
+        }
+      ]
     }
   ],
   "milestones": [
@@ -52,7 +96,7 @@
       "project": "watch",
       "id": "The Clacks",
       "done": 2,
-      "total": 6,
+      "total": 7,
       "due": "2026-12-12",
       "run": {
         "state": "with_group",
@@ -190,6 +234,44 @@
       "id": "unseen#1",
       "title": "Catalogue the library",
       "stage": "implement",
+      "column": "implement",
+      "status": "blocked",
+      "stages": [
+        {
+          "stage": "plan",
+          "state": "done",
+          "look": "done",
+          "history": "refining",
+          "round": 0
+        },
+        {
+          "stage": "plan-review",
+          "state": "done",
+          "look": "done",
+          "round": 0
+        },
+        {
+          "stage": "implement",
+          "state": "next",
+          "look": "next",
+          "history": "working",
+          "round": 1
+        },
+        {
+          "stage": "review",
+          "state": "waiting",
+          "look": "waiting",
+          "history": "in_review",
+          "round": 0
+        },
+        {
+          "stage": "merge",
+          "state": "waiting",
+          "look": "waiting",
+          "history": "merging",
+          "round": 0
+        }
+      ],
       "loop_word": "ready",
       "stage_text": "implement, round 1, waiting to start",
       "milestone": "The Clacks",
@@ -323,6 +405,44 @@
       "id": "watch#1",
       "title": "Count the spoons",
       "stage": "new",
+      "column": "plan",
+      "status": "new",
+      "stages": [
+        {
+          "stage": "plan",
+          "state": "next",
+          "look": "next",
+          "history": "refining",
+          "round": 0
+        },
+        {
+          "stage": "plan-review",
+          "state": "waiting",
+          "look": "waiting",
+          "round": 0
+        },
+        {
+          "stage": "implement",
+          "state": "waiting",
+          "look": "waiting",
+          "history": "working",
+          "round": 0
+        },
+        {
+          "stage": "review",
+          "state": "waiting",
+          "look": "waiting",
+          "history": "in_review",
+          "round": 0
+        },
+        {
+          "stage": "merge",
+          "state": "waiting",
+          "look": "waiting",
+          "history": "merging",
+          "round": 0
+        }
+      ],
       "loop_word": "new",
       "stage_text": "new",
       "milestone": "The Clacks",
@@ -449,9 +569,271 @@
           }
         }
       ],
+      "id": "watch#12",
+      "title": "Check the signal shutters",
+      "stage": "implement",
+      "column": "implement",
+      "status": "busy",
+      "stages": [
+        {
+          "stage": "plan",
+          "state": "done",
+          "look": "done",
+          "history": "refining",
+          "round": 1
+        },
+        {
+          "stage": "plan-review",
+          "state": "done",
+          "look": "done",
+          "round": 0
+        },
+        {
+          "stage": "implement",
+          "state": "working",
+          "look": "working",
+          "history": "working",
+          "round": 2,
+          "agent": "author-6",
+          "runtime": "hex",
+          "model": "anthill",
+          "sent_back_from": "review"
+        },
+        {
+          "stage": "review",
+          "state": "waiting",
+          "look": "waiting",
+          "history": "in_review",
+          "round": 1
+        },
+        {
+          "stage": "merge",
+          "state": "waiting",
+          "look": "waiting",
+          "history": "merging",
+          "round": 0
+        }
+      ],
+      "loop_word": "fixing",
+      "stage_text": "implement, round 2",
+      "milestone": "The Clacks",
+      "group": "night-watch",
+      "depends_on": [],
+      "round": 1,
+      "pulls": [],
+      "review_ok": false,
+      "checks_ok": null,
+      "agents": [
+        "author-6"
+      ],
+      "updated_ms": 1795002040000,
+      "checks": [],
+      "person_checks": [],
+      "reviews": [
+        {
+          "round": 1,
+          "reviewer": null,
+          "verdict": "block",
+          "points": [
+            {
+              "text": "Check the shutters at dusk",
+              "reply": null,
+              "state": null
+            }
+          ]
+        }
+      ],
+      "moves": [
+        "plan",
+        "implement"
+      ],
+      "stopped": null,
+      "stopped_since": null,
+      "assignable": [],
+      "waits": null,
+      "notes": [],
+      "steps": [
+        {
+          "issue": {
+            "project": "watch",
+            "key": "12"
+          },
+          "step": 1,
+          "by_loop": {
+            "agent": "author-6",
+            "role": "Author",
+            "phase": {
+              "Fixing": {
+                "round": 1
+              }
+            },
+            "round": 1,
+            "verdict": null,
+            "start": "unknown",
+            "note": null
+          },
+          "stage": "implement",
+          "kind": "session",
+          "machine": "pseudopolis",
+          "started_ms": 1795002040000,
+          "ended_ms": null,
+          "until_ms": null,
+          "result": null,
+          "version": 1,
+          "again": false,
+          "was": null,
+          "body": {},
+          "runtime": "hex",
+          "model": "anthill"
+        }
+      ],
+      "used": [],
+      "messages": []
+    },
+    {
+      "choices": [
+        {
+          "role": "Refiner",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Author",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Reviewer",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        },
+        {
+          "role": "Arbiter",
+          "runtime": null,
+          "model": null,
+          "effort": null,
+          "brief": null,
+          "set": {
+            "brief": {
+              "source": "default",
+              "expect": ""
+            },
+            "effort": {
+              "source": "default",
+              "expect": ""
+            },
+            "model": {
+              "source": "default",
+              "expect": ""
+            },
+            "runtime": {
+              "source": "default",
+              "expect": ""
+            }
+          }
+        }
+      ],
       "id": "watch#2",
       "title": "Light the lamps",
       "stage": "plan",
+      "column": "plan",
+      "status": "blocked",
+      "stages": [
+        {
+          "stage": "plan",
+          "state": "stopped",
+          "look": "needs_person",
+          "history": "refining",
+          "round": 1
+        },
+        {
+          "stage": "plan-review",
+          "state": "waiting",
+          "look": "waiting",
+          "round": 0
+        },
+        {
+          "stage": "implement",
+          "state": "waiting",
+          "look": "waiting",
+          "history": "working",
+          "round": 0
+        },
+        {
+          "stage": "review",
+          "state": "waiting",
+          "look": "waiting",
+          "history": "in_review",
+          "round": 0
+        },
+        {
+          "stage": "merge",
+          "state": "waiting",
+          "look": "waiting",
+          "history": "merging",
+          "round": 0
+        }
+      ],
       "loop_word": "refining",
       "stage_text": "plan, round 1",
       "milestone": "The Clacks",
@@ -615,6 +997,47 @@
       "id": "watch#3",
       "title": "Wind the clock",
       "stage": "implement",
+      "column": "implement",
+      "status": "busy",
+      "stages": [
+        {
+          "stage": "plan",
+          "state": "done",
+          "look": "done",
+          "history": "refining",
+          "round": 0
+        },
+        {
+          "stage": "plan-review",
+          "state": "done",
+          "look": "done",
+          "round": 0
+        },
+        {
+          "stage": "implement",
+          "state": "working",
+          "look": "working",
+          "history": "working",
+          "round": 1,
+          "agent": "author-2",
+          "runtime": "hex",
+          "model": "anthill"
+        },
+        {
+          "stage": "review",
+          "state": "waiting",
+          "look": "waiting",
+          "history": "in_review",
+          "round": 0
+        },
+        {
+          "stage": "merge",
+          "state": "waiting",
+          "look": "waiting",
+          "history": "merging",
+          "round": 0
+        }
+      ],
       "loop_word": "working",
       "stage_text": "implement, round 1",
       "milestone": "The Clacks",
@@ -789,6 +1212,47 @@
       "id": "watch#4",
       "title": "Ring the bells",
       "stage": "review",
+      "column": "review",
+      "status": "blocked",
+      "stages": [
+        {
+          "stage": "plan",
+          "state": "done",
+          "look": "done",
+          "history": "refining",
+          "round": 1
+        },
+        {
+          "stage": "plan-review",
+          "state": "done",
+          "look": "done",
+          "round": 0
+        },
+        {
+          "stage": "implement",
+          "state": "done",
+          "look": "done",
+          "history": "working",
+          "round": 3
+        },
+        {
+          "stage": "review",
+          "state": "blocked",
+          "look": "needs_person",
+          "history": "in_review",
+          "round": 3,
+          "agent": "reviewer-3",
+          "runtime": "hex",
+          "model": "anthill"
+        },
+        {
+          "stage": "merge",
+          "state": "waiting",
+          "look": "waiting",
+          "history": "merging",
+          "round": 0
+        }
+      ],
       "loop_word": "in_review",
       "stage_text": "review, round 3",
       "milestone": "The Clacks",
@@ -1000,6 +1464,48 @@
       "id": "watch#5",
       "title": "Sweep the yard",
       "stage": "implement",
+      "column": "implement",
+      "status": "blocked",
+      "stages": [
+        {
+          "stage": "plan",
+          "state": "done",
+          "look": "done",
+          "history": "refining",
+          "round": 1
+        },
+        {
+          "stage": "plan-review",
+          "state": "done",
+          "look": "done",
+          "round": 0
+        },
+        {
+          "stage": "implement",
+          "state": "errored",
+          "look": "needs_person",
+          "history": "working",
+          "round": 2,
+          "agent": "author-4",
+          "runtime": "hex",
+          "model": "anthill",
+          "sent_back_from": "review"
+        },
+        {
+          "stage": "review",
+          "state": "waiting",
+          "look": "waiting",
+          "history": "in_review",
+          "round": 1
+        },
+        {
+          "stage": "merge",
+          "state": "waiting",
+          "look": "waiting",
+          "history": "merging",
+          "round": 0
+        }
+      ],
       "loop_word": "fixing",
       "stage_text": "implement, round 2, out of scope",
       "milestone": null,
@@ -1209,6 +1715,61 @@
         "tokens": 2900000,
         "cost_cents": 1234
       }
+    },
+    {
+      "id": "author-6",
+      "group": "night-watch",
+      "role": "author",
+      "issue": "watch#12",
+      "machine": "pseudopolis",
+      "folder": null,
+      "state": "working",
+      "state_text": "working: checking the shutters",
+      "started": 39,
+      "started_ms": 1795002040000,
+      "effort": null,
+      "runtime": "hex",
+      "model": "anthill",
+      "stopped_by_person": false,
+      "stopped_at": null,
+      "assigned": false,
+      "unassigned": false,
+      "activity": "checking the shutters",
+      "state_since_ms": 1795002040000,
+      "recent": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "working"
+      ],
+      "context": null,
+      "usage": null
     },
     {
       "id": "refiner-1",

@@ -153,8 +153,8 @@ fn text(changes: &[Change]) -> String {
 #[test]
 fn a_summary_holds_a_line_per_project_and_a_change_names_only_what_changed() {
     let view = view(&[]);
-    let all = Snapshot::of(&view, 1);
-    let first = all.heard_by(&Following::default());
+    let mut all = Snapshot::of(&view, 1);
+    let mut first = all.heard_by(&Following::default());
     let keys: Vec<&Key> = first.items.keys().collect();
     let projects = keys.iter().filter(|k| matches!(k, Key::Project(_))).count();
     assert_eq!(projects, 2, "{keys:?}");
@@ -174,16 +174,29 @@ fn a_summary_holds_a_line_per_project_and_a_change_names_only_what_changed() {
     );
 
     let after = Snapshot::of(&view_after_vimes_is_blocked(), 2);
-    let changes = first.diff(&after.heard_by(&Following::default()));
-    let Some(Item::Agent(vimes)) = after.items.get(&Key::Agent(AgentId::new("vimes"))) else {
-        panic!("vimes is held");
-    };
-    assert_eq!(changes, vec![Change::Put(Item::Agent(vimes.clone()))]);
+    let summary = after.heard_by(&Following::default());
+    let changes = first.diff(&summary);
     assert_eq!(
-        all.diff(&after),
-        changes,
-        "the whole state changed the same"
+        changes.iter().map(Change::key).collect::<Vec<_>>(),
+        [
+            Key::Project(ProjectId::new("watch")),
+            Key::Agent(AgentId::new("vimes"))
+        ],
     );
+    first.apply(&changes);
+    assert_eq!(first.items, summary.items);
+
+    let all_changes = all.diff(&after);
+    assert_eq!(
+        all_changes.iter().map(Change::key).collect::<Vec<_>>(),
+        [
+            Key::Project(ProjectId::new("watch")),
+            Key::Agent(AgentId::new("vimes")),
+            Key::Issue("watch#12".into())
+        ],
+    );
+    all.apply(&all_changes);
+    assert_eq!(all.items, after.items);
     assert_eq!(
         Snapshot::of(&view, 3).view(),
         view,
@@ -201,6 +214,22 @@ fn notes_messages_and_reviews_are_heard_only_while_their_issue_is_followed() {
     let mut following = Following::default();
     let mut sent = all.heard_by(&following);
     let detail = Key::Detail("watch#12".into());
+    let Some(Item::Project(project)) = sent.items.get(&Key::Project(ProjectId::new("watch")))
+    else {
+        panic!("watch is in the summary");
+    };
+    assert_eq!(
+        project
+            .project
+            .stages
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>(),
+        ["plan", "plan-review", "implement", "review", "merge"]
+    );
+    assert_eq!(project.at_work[0].column.as_deref(), Some("plan"));
+    assert_eq!(project.at_work[0].status, StatusWord::Busy);
+    assert!(!sent.items.contains_key(&detail));
 
     following.follow(&Followed::Issue(watch_12()));
     assert!(following.hears(&detail));
@@ -234,6 +263,17 @@ fn notes_messages_and_reviews_are_heard_only_while_their_issue_is_followed() {
         .find(|i| i.id == "watch#12")
         .expect("held");
     assert_eq!(issue.notes.len(), 1);
+    assert_eq!(issue.stages.len(), 5);
+    let Some(Item::Issue(line)) = sent.items.get(&Key::Issue("watch#12".into())) else {
+        panic!("watch#12 has a line");
+    };
+    assert_eq!(line.issue.column.as_deref(), Some("plan"));
+    assert_eq!(line.issue.status, StatusWord::Busy);
+    assert!(
+        serde_json::to_value(line).expect("line")["issue"]
+            .get("stages")
+            .is_none()
+    );
     assert!(
         !view.issues.iter().any(|i| i.id == "guild#3"),
         "an unfollowed project lists only its issues at work"
@@ -245,6 +285,12 @@ fn notes_messages_and_reviews_are_heard_only_while_their_issue_is_followed() {
     assert_eq!(changes, vec![Change::Gone(detail)]);
     sent.apply(&changes);
     assert_eq!(sent, all.heard_by(&following));
+    assert!(
+        sent.view()
+            .issues
+            .iter()
+            .all(|issue| issue.stages.is_empty())
+    );
     assert!(
         !text(&sent.puts()).contains(NOTE),
         "nothing about the issue's notes stays after it stops being followed"

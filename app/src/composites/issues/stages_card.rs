@@ -365,8 +365,10 @@ impl RenderOnce for StagesCard {
             StagesView::Stages => {
                 for (i, stage) in facts.stages.iter().enumerate() {
                     let key = stage.row.key.clone();
-                    let mut row =
-                        StageRow::new(stage.row.clone()).open(shown.open.as_ref() == Some(&key));
+                    let has_body = !stage.runs.is_empty()
+                        || editor.as_ref().is_some_and(|(stage, _)| stage == &key);
+                    let mut row = StageRow::new(stage.row.clone())
+                        .open(has_body && shown.open.as_ref() == Some(&key));
                     if let Some(handler) = self.on_row.clone() {
                         let key = key.clone();
                         row = row.on_click(move |window, cx| handler(&key, window, cx));

@@ -409,6 +409,7 @@ pub fn stages_runs() -> Vec<StageRuns> {
     };
     vec![
         StageRuns {
+            name: None,
             stage: CoreStage::Refining,
             runs: vec![run(
                 "vimes",
@@ -420,6 +421,7 @@ pub fn stages_runs() -> Vec<StageRuns> {
             )],
         },
         StageRuns {
+            name: None,
             stage: CoreStage::Working,
             runs: vec![run(
                 "carrot",
@@ -431,6 +433,7 @@ pub fn stages_runs() -> Vec<StageRuns> {
             )],
         },
         StageRuns {
+            name: None,
             stage: CoreStage::Fixing { round: 1 },
             runs: vec![run(
                 "carrot",
@@ -442,6 +445,7 @@ pub fn stages_runs() -> Vec<StageRuns> {
             )],
         },
         StageRuns {
+            name: None,
             stage: CoreStage::InReview { round: 2 },
             runs: vec![
                 reviewed(1, (at(9, 42), at(9, 55)), RunVerdict::Revise),
@@ -449,6 +453,7 @@ pub fn stages_runs() -> Vec<StageRuns> {
             ],
         },
         StageRuns {
+            name: None,
             stage: CoreStage::Merging,
             runs: vec![merged],
         },

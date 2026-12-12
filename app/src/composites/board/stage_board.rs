@@ -33,14 +33,23 @@ use crate::composites::issues::issue_card::{
 };
 use crate::theme::{size, space};
 
+/// One column in the project's flow board.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoardColumn {
+    pub name: SharedString,
+    pub icon: IconName,
+    pub color: Option<crate::theme::values::Rgba>,
+}
+
 /// One issue on the board.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoardIssue {
     /// The issue's key.
     pub key: SharedString,
     pub title: SharedString,
-    /// Its stage: the column it sits in.
     pub stage: Stage,
+    /// The flow column it sits in.
+    pub column: SharedString,
     /// The agents on it now.
     pub agents: Vec<IssueCardAgent>,
     /// How many of its decisions are still open to overturn, said in the card's foot.
@@ -49,7 +58,7 @@ pub struct BoardIssue {
     pub updated: Option<SharedString>,
     /// The stages the issue may move to, as the daemon says; a drag is taken only on these.
     /// `None` takes any other stage of its lane.
-    pub moves: Option<Vec<Stage>>,
+    pub moves: Option<Vec<SharedString>>,
     /// The agents that may be assigned to it, by id, as the daemon says; a dropped agent is
     /// taken only from these. `None` takes any.
     pub assignable: Option<Vec<SharedString>>,
@@ -134,7 +143,7 @@ enum Slot {
 #[derive(Clone, Debug)]
 struct Leaving {
     lane: SharedString,
-    stage: Stage,
+    stage: SharedString,
     slot: Slot,
     since: Instant,
 }
@@ -147,18 +156,18 @@ struct BoardState {
     /// their choice.
     chosen: HashMap<SharedString, bool>,
     /// The cells showing all their cards: lane id and stage.
-    more: HashSet<(SharedString, Stage)>,
+    more: HashSet<(SharedString, SharedString)>,
     /// Cards moved into a cell, which stay in view past `limit` until that cell is shown in full
     /// or fewer, or its lane closes.
     kept: HashSet<SharedString>,
     /// Each card's lane and stage in the last frame, to tell which moved.
-    cells: Option<HashMap<SharedString, (SharedString, Stage)>>,
+    cells: Option<HashMap<SharedString, (SharedString, SharedString)>>,
     /// What each cell showed in the last frame, by key, in order.
-    shown: Vec<(SharedString, SharedString, Stage, Slot)>,
+    shown: Vec<(SharedString, SharedString, SharedString, Slot)>,
     /// What is closing before it goes.
     leaving: HashMap<SharedString, Leaving>,
     /// Each column's width as it eases, by stage.
-    columns: HashMap<Stage, Tween>,
+    columns: HashMap<SharedString, Tween>,
     /// Where the cards were drawn, so a card that changes place travels.
     places: Places,
     /// The board's width, measured after layout.
@@ -170,7 +179,7 @@ struct BoardState {
     /// The card being dragged, once it has moved.
     dragging: Option<IssueDrag>,
     /// The cell under the dragged card.
-    over: Option<(SharedString, Stage)>,
+    over: Option<(SharedString, SharedString)>,
     /// Where the pointer took hold of the dragged card, from the card's top left.
     grab: Rc<Cell<Point<Pixels>>>,
     /// The card last let go on another stage, and where its top left was then.
@@ -182,7 +191,7 @@ struct BoardState {
 }
 
 type OnOpen = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
-type OnMove = Rc<dyn Fn(&SharedString, Stage, &mut Window, &mut App)>;
+type OnMove = Rc<dyn Fn(&SharedString, &SharedString, &mut Window, &mut App)>;
 type OnAssign = Rc<dyn Fn(&SharedString, &SharedString, &mut Window, &mut App)>;
 type MenuFor = Rc<dyn Fn(&BoardIssue, Dismiss, &mut Window, &mut App) -> Option<AnyElement>>;
 type CardView = Rc<
@@ -199,7 +208,7 @@ type CardView = Rc<
 pub struct StageBoard {
     id: ElementId,
     lanes: Vec<BoardLane>,
-    stages: Option<Vec<Stage>>,
+    columns: Option<Vec<BoardColumn>>,
     selected: Option<SharedString>,
     on_open: Option<OnOpen>,
     on_move: Option<OnMove>,
@@ -217,7 +226,7 @@ impl StageBoard {
         Self {
             id: id.into(),
             lanes,
-            stages: None,
+            columns: None,
             selected: None,
             on_open: None,
             on_move: None,
@@ -230,8 +239,8 @@ impl StageBoard {
     }
 
     /// The columns, in order: every stage but done when left out.
-    pub fn stages(mut self, stages: Vec<Stage>) -> Self {
-        self.stages = Some(stages);
+    pub fn columns(mut self, columns: Option<Vec<BoardColumn>>) -> Self {
+        self.columns = columns;
         self
     }
 
@@ -254,7 +263,7 @@ impl StageBoard {
     /// own lane. Without it cards cannot be dragged.
     pub fn on_move(
         mut self,
-        handler: impl Fn(&SharedString, Stage, &mut Window, &mut App) + 'static,
+        handler: impl Fn(&SharedString, &SharedString, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_move = Some(Rc::new(handler));
         self
@@ -331,21 +340,22 @@ pub fn board_card(
         .updated(issue.updated.clone())
         .selected(selected)
         .movable(movable)
-        .drag_from(lane.clone(), issue.stage)
+        .drag_from(lane.clone(), issue.column.clone())
         .moves(issue.moves.clone())
         .grab(grab.clone())
         .places(places.clone())
 }
 
 /// A stage as an id part, such as `in-review`.
-fn slug(stage: Stage) -> String {
-    stage.name().replace(' ', "-")
+fn slug(stage: &str) -> String {
+    stage.replace(' ', "-")
 }
 
 /// The head row: each stage's StageTag and how many issues it holds, or an empty stage's icon
 /// with its tooltip.
 fn head_row(
-    stages: &[Stage],
+    stages: &[BoardColumn],
+    named: bool,
     held: &[usize],
     widths: &[Pixels],
     copy: bool,
@@ -353,20 +363,23 @@ fn head_row(
 ) -> gpui::Div {
     let used: Vec<bool> = held.iter().map(|n| *n > 0).collect();
     let heads = stages.iter().enumerate().map(|(i, stage)| {
-        let selector = format!("head-{}", slug(*stage));
+        let selector = format!("head-{}", slug(&stage.name));
         let id = if copy {
             format!("{selector}-copy")
         } else {
             selector.clone()
         };
+        let head = ColumnHead::named(stage.name.clone(), stage.icon);
         let head = if used[i] {
-            ColumnHead::new(*stage).count(Tick::new(
+            head.count(Tick::new(
                 SharedString::from(format!("{id}-count")),
                 held[i].to_string(),
             ))
+        } else if named {
+            head
         } else {
-            let label = format!("{}: no issues", stage.name());
-            ColumnHead::new(*stage).empty(format!("{id}-tip"), label)
+            let label = format!("{}: no issues", stage.name);
+            head.empty(format!("{id}-tip"), label)
         };
         let cell = div()
             .id(SharedString::from(id))
@@ -417,26 +430,32 @@ impl RenderOnce for StageBoard {
             window.use_keyed_state(self.id.clone(), cx, |_, _| BoardState::default());
         let at = motion::now(cx);
 
-        let stages = self.stages.clone().unwrap_or_else(|| {
+        let named = self.columns.is_some();
+        let stages = self.columns.clone().unwrap_or_else(|| {
             Stage::ALL
                 .into_iter()
                 .filter(|s| *s != Stage::Done)
+                .map(|s| BoardColumn {
+                    name: s.name().into(),
+                    icon: s.icon(),
+                    color: None,
+                })
                 .collect()
         });
         let all = self.lanes.iter().flat_map(|l| l.issues.iter());
         let held: Vec<usize> = stages
             .iter()
-            .map(|s| all.clone().filter(|i| i.stage == *s).count())
+            .map(|s| all.clone().filter(|i| i.column == s.name).count())
             .collect();
         let used: Vec<bool> = held.iter().map(|n| *n > 0).collect();
 
-        let cells: HashMap<SharedString, (SharedString, Stage)> = self
+        let cells: HashMap<SharedString, (SharedString, SharedString)> = self
             .lanes
             .iter()
             .flat_map(|l| {
                 l.issues
                     .iter()
-                    .map(|i| (i.key.clone(), (l.id.clone(), i.stage)))
+                    .map(|i| (i.key.clone(), (l.id.clone(), i.column.clone())))
             })
             .collect();
         let moved: HashSet<SharedString> = state.update(cx, |s, _| {
@@ -455,7 +474,7 @@ impl RenderOnce for StageBoard {
         });
 
         let limit = self.limit;
-        let mut slots: Vec<(SharedString, SharedString, Stage, Slot)> = Vec::new();
+        let mut slots: Vec<(SharedString, SharedString, SharedString, Slot)> = Vec::new();
         {
             let now = state.read(cx);
             for lane in &self.lanes {
@@ -467,10 +486,11 @@ impl RenderOnce for StageBoard {
                 if !open {
                     continue;
                 }
-                for stage in &stages {
+                for column in &stages {
+                    let stage = &column.name;
                     let here: Vec<&BoardIssue> =
-                        lane.issues.iter().filter(|i| i.stage == *stage).collect();
-                    let all_shown = now.more.contains(&(lane.id.clone(), *stage));
+                        lane.issues.iter().filter(|i| i.column == *stage).collect();
+                    let all_shown = now.more.contains(&(lane.id.clone(), stage.clone()));
                     let shown: Vec<&&BoardIssue> = here
                         .iter()
                         .enumerate()
@@ -481,16 +501,16 @@ impl RenderOnce for StageBoard {
                         slots.push((
                             issue.key.clone(),
                             lane.id.clone(),
-                            *stage,
+                            stage.clone(),
                             Slot::Card((**issue).clone()),
                         ));
                     }
                     let hidden = here.len() - shown.len();
                     if (all_shown && here.len() > limit) || hidden > 0 {
                         slots.push((
-                            SharedString::from(format!("more-{}-{}", lane.id, slug(*stage))),
+                            SharedString::from(format!("more-{}-{}", lane.id, slug(stage))),
                             lane.id.clone(),
-                            *stage,
+                            stage.clone(),
                             Slot::More {
                                 hidden,
                                 all: all_shown,
@@ -506,7 +526,7 @@ impl RenderOnce for StageBoard {
             for (key, lane, stage, slot) in s.shown.drain(..) {
                 let moved_on = matches!(slot, Slot::Card(_))
                     && cells.contains_key(&key)
-                    && cells.get(&key) != Some(&(lane.clone(), stage))
+                    && cells.get(&key) != Some(&(lane.clone(), stage.clone()))
                     && keys.contains(&key);
                 if !keys.contains(&key) && !moved_on {
                     s.leaving.entry(key).or_insert(Leaving {
@@ -551,7 +571,7 @@ impl RenderOnce for StageBoard {
 
         let mut hasher = DefaultHasher::new();
         for (key, lane, stage, slot) in &slots {
-            (key, lane, slug(*stage)).hash(&mut hasher);
+            (key, lane, stage).hash(&mut hasher);
             match slot {
                 Slot::Card(i) => {
                     i.title.hash(&mut hasher);
@@ -584,7 +604,7 @@ impl RenderOnce for StageBoard {
             Pixels::ZERO
         };
         let target = column_widths(
-            &used,
+            &used.iter().map(|used| named || *used).collect::<Vec<_>>(),
             measured_width.unwrap_or(Pixels::ZERO),
             min,
             size::board_col_empty(cx),
@@ -595,7 +615,7 @@ impl RenderOnce for StageBoard {
             .iter()
             .zip(&target)
             .map(|(stage, to)| {
-                let tween = columns.entry(*stage).or_default();
+                let tween = columns.entry(stage.name.clone()).or_default();
                 if measured_width.is_none() {
                     *tween = Tween::default();
                     *to
@@ -618,7 +638,7 @@ impl RenderOnce for StageBoard {
         let scrolled = -scroll.offset().x;
 
         let measured = state.clone();
-        let head = head_row(&stages, &held, &widths, false, cx)
+        let head = head_row(&stages, named, &held, &widths, false, cx)
             .relative()
             .child(
                 canvas(
@@ -675,8 +695,8 @@ impl RenderOnce for StageBoard {
             );
 
             let cells = stages.iter().enumerate().map(|(col, stage)| {
-                let stage = *stage;
-                let cell_key = (lane.id.clone(), stage);
+                let stage = &stage.name;
+                let cell_key = (lane.id.clone(), stage.clone());
                 let takes = dragging.as_ref().is_some_and(|d| d.takes(&lane.id, stage));
                 let mut cell = BoardCell::new()
                     .empty_column(!used[col])
@@ -684,9 +704,9 @@ impl RenderOnce for StageBoard {
                     .over(takes && over.as_ref() == Some(&cell_key));
                 let gone_here: Vec<&(SharedString, Leaving)> = leaving
                     .iter()
-                    .filter(|(_, l)| l.lane == lane.id && l.stage == stage)
+                    .filter(|(_, l)| l.lane == lane.id && l.stage == *stage)
                     .collect();
-                let n = lane.issues.iter().filter(|i| i.stage == stage).count();
+                let n = lane.issues.iter().filter(|i| i.column == *stage).count();
                 if !open && n > 0 && gone_here.is_empty() {
                     cell = cell.child(Travel::new(
                         SharedString::from(format!("count-{}-{}", lane.id, slug(stage))),
@@ -696,9 +716,9 @@ impl RenderOnce for StageBoard {
                         cx,
                     ));
                 }
-                let here: Vec<&(SharedString, SharedString, Stage, Slot)> = slots
+                let here: Vec<&(SharedString, SharedString, SharedString, Slot)> = slots
                     .iter()
-                    .filter(|(_, l, s, _)| *l == lane.id && *s == stage)
+                    .filter(|(_, l, s, _)| *l == lane.id && s == stage)
                     .collect();
                 let mut items: Vec<AnyElement> = Vec::new();
                 let mut button: Option<AnyElement> = None;
@@ -731,7 +751,7 @@ impl RenderOnce for StageBoard {
                             let forget: Vec<SharedString> = lane
                                 .issues
                                 .iter()
-                                .filter(|i| i.stage == stage)
+                                .filter(|i| i.column == *stage)
                                 .map(|i| i.key.clone())
                                 .collect();
                             let text = if *all {
@@ -805,7 +825,8 @@ impl RenderOnce for StageBoard {
                     let moved = state.clone();
                     let dropped = state.clone();
                     let grab = grab.clone();
-                    let (lane_id, here_key) = (lane.id.clone(), cell_key.clone());
+                    let (lane_id, here_key, target) =
+                        (lane.id.clone(), cell_key.clone(), stage.clone());
                     cell = cell
                         .on_drag_move::<IssueDrag>(move |event, _, cx| {
                             let drag = event.drag(cx).clone();
@@ -826,7 +847,7 @@ impl RenderOnce for StageBoard {
                             });
                         })
                         .on_drop::<IssueDrag>(move |drag, window, cx| {
-                            let takes = drag.takes(&lane_id, stage);
+                            let takes = drag.takes(&lane_id, &target);
                             let at = window.mouse_position() - grab.get();
                             dropped.update(cx, |s, cx| {
                                 s.dragging = None;
@@ -837,7 +858,7 @@ impl RenderOnce for StageBoard {
                                 cx.notify();
                             });
                             if takes {
-                                on_move(&drag.key, stage, window, cx);
+                                on_move(&drag.key, &target, window, cx);
                             }
                         });
                 }
@@ -885,7 +906,7 @@ impl RenderOnce for StageBoard {
             let now = state.read(cx);
             let column = self.selected.as_ref().and_then(|key| {
                 let (_, stage) = cells.get(key)?;
-                stages.iter().position(|s| s == stage)
+                stages.iter().position(|s| &s.name == stage)
             });
             if let (Some(key), Some(column), Some((board, clip))) =
                 (self.selected.clone(), column, now.board)
@@ -912,7 +933,7 @@ impl RenderOnce for StageBoard {
             (Some(head), Some((board, clip)))
                 if head.top() < clip.top() && board.bottom() > clip.top() + head.size.height =>
             {
-                let copy = head_row(&stages, &held, &widths, true, cx);
+                let copy = head_row(&stages, named, &held, &widths, true, cx);
                 let left = board.left().max(clip.left());
                 let right = board.right().min(clip.right());
                 Some(deferred(

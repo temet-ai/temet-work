@@ -7,8 +7,9 @@ use std::rc::Rc;
 use gpui::{App, IntoElement, RenderOnce, SharedString, Window};
 
 use crate::components::labels::icon::IconName;
-use crate::components::labels::stage_tag::Stage;
+use crate::components::labels::stage_tag::{Stage, stage_icon};
 use crate::components::overlays::{Menu, MenuItem};
+use temet_work_core::view::StageKind;
 
 /// An agent in the Assign or Unassign list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,14 +22,14 @@ pub struct IssueActionsAgent {
     pub detail: Option<SharedString>,
 }
 
-type OnMove = Rc<dyn Fn(Stage, &mut Window, &mut App)>;
+type OnMove = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type OnRefine = Rc<dyn Fn(&mut Window, &mut App)>;
 type OnAgent = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct IssueActions {
     stage: Stage,
-    move_to: Option<Vec<Stage>>,
+    move_to: Option<Vec<SharedString>>,
     on_move: Option<OnMove>,
     on_refine: Option<OnRefine>,
     assignable: Vec<IssueActionsAgent>,
@@ -57,13 +58,13 @@ impl IssueActions {
     }
 
     /// The stages Move to offers; every stage but the issue's own and done when not given.
-    pub fn move_to(mut self, stages: Vec<Stage>) -> Self {
+    pub fn move_to(mut self, stages: Vec<SharedString>) -> Self {
         self.move_to = Some(stages);
         self
     }
 
     /// Moves the issue to another stage. Without it there is no Move to.
-    pub fn on_move(mut self, handler: impl Fn(Stage, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_move(mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
         self.on_move = Some(Rc::new(handler));
         self
     }
@@ -125,19 +126,20 @@ impl IssueActions {
     }
 
     /// The stages Move to offers, in order.
-    pub fn stages(&self) -> Vec<Stage> {
+    pub fn stages(&self) -> Vec<SharedString> {
         self.move_to.clone().unwrap_or_else(|| {
             Stage::ALL
                 .into_iter()
                 .filter(|s| *s != self.stage && *s != Stage::Done)
+                .map(|stage| stage.name().into())
                 .collect()
         })
     }
 }
 
 /// The id of the Move to item for `stage`, such as `move-to-in-review`.
-pub fn move_to_id(stage: Stage) -> SharedString {
-    format!("move-to-{}", stage.name().replace(' ', "-")).into()
+pub fn move_to_id(stage: &str) -> SharedString {
+    format!("move-to-{}", stage.replace(' ', "-")).into()
 }
 
 /// The submenu item for `agent`, which calls `handler` with its id.
@@ -181,9 +183,10 @@ impl RenderOnce for IssueActions {
         if let Some(on_move) = self.on_move {
             let items = stages.into_iter().map(|stage| {
                 let handler = on_move.clone();
-                MenuItem::new(move_to_id(stage), stage.name())
-                    .icon(stage.icon())
-                    .on_click(move |_, window, cx| handler(stage, window, cx))
+                let name = stage.strip_prefix("flow:").unwrap_or(&stage);
+                MenuItem::new(move_to_id(name), name.to_string())
+                    .icon(stage_icon(name, StageKind::Unknown))
+                    .on_click(move |_, window, cx| handler(&stage, window, cx))
             });
             menu = menu.child(
                 MenuItem::new("move-to", "Move to")

@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
 };
 
-use crate::components::labels::icon::Icon;
+use crate::components::labels::icon::{Icon, IconName};
 use crate::components::labels::stage_tag::{Stage, StageTag};
 use crate::components::look::{box_of, type_of};
 use crate::components::overlays::tooltip::{Placement, Tooltip};
@@ -14,15 +14,21 @@ use crate::theme::space;
 
 #[derive(IntoElement)]
 pub struct ColumnHead {
-    stage: Stage,
+    name: SharedString,
+    icon: IconName,
     count: Option<AnyElement>,
     empty: Option<(SharedString, SharedString)>,
 }
 
 impl ColumnHead {
     pub fn new(stage: Stage) -> Self {
+        Self::named(stage.name(), stage.icon())
+    }
+
+    pub fn named(name: impl Into<SharedString>, icon: IconName) -> Self {
         Self {
-            stage,
+            name: name.into(),
+            icon,
             count: None,
             empty: None,
         }
@@ -66,13 +72,13 @@ impl RenderOnce for ColumnHead {
                             div()
                                 .flex()
                                 .text_color(icon.text)
-                                .child(Icon::new(self.stage.icon())),
+                                .child(Icon::new(self.icon)),
                         ),
                 )
             }
             None => {
                 let count = look::get(cx, "StageBoard", "tm-board-head tm-issue-count", rest);
-                head.child(StageTag::new(self.stage)).children(
+                head.child(StageTag::named(self.name, self.icon)).children(
                     self.count
                         .map(|n| type_of(div(), &count).line_height(count.height).child(n)),
                 )

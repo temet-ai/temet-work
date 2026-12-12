@@ -10,7 +10,9 @@ use temet_work_core::ids::IssueId;
 use temet_work_core::model::{IssueStep, IssueWorkflow, Role, StepResult};
 use temet_work_core::runs::{Run, RunEnd, RunVerdict, StageRuns};
 use temet_work_core::scores::{ruling_of, verdict_of};
-use temet_work_core::view::{Issue, NoteLine, Review, StageWord, StateWord, View};
+use temet_work_core::view::{
+    Issue, NoteLine, Review, StageLook, StageRow, StageRowState, StageWord, StateWord, View,
+};
 
 use crate::components::controls::workflow_switch::SwitchLook;
 use crate::components::labels::stage_square::SquareLook;
@@ -18,7 +20,8 @@ use crate::components::labels::state_mark::AgentState;
 use crate::components::lists::run_row::{RunLead, RunLine, RunRowFacts};
 use crate::components::lists::stage_row::{RowEnd, RowPull, StageRowFacts};
 use crate::composites::issues::stages_card::{CardStage, StagesCardFacts, SwitchFacts};
-use crate::view_map::{ago, clock, held_for};
+use crate::theme::values::Rgba;
+use crate::view_map::{ago, clock, flow_look, held_for};
 
 fn s(text: impl Into<String>) -> SharedString {
     SharedString::from(text.into())
@@ -44,6 +47,7 @@ pub struct CardPull {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CardIssue {
     pub stage: StageWord,
+    pub stages: Vec<StageRow>,
     pub round: u8,
     pub updated_ms: Option<u64>,
     pub waits: Option<String>,
@@ -61,6 +65,7 @@ impl Default for CardIssue {
     fn default() -> Self {
         Self {
             stage: StageWord::New,
+            stages: Vec::new(),
             round: 0,
             updated_ms: None,
             waits: None,
@@ -79,6 +84,7 @@ impl CardIssue {
     pub fn of(view: &View, issue: &Issue) -> Self {
         Self {
             stage: issue.loop_word(),
+            stages: issue.stages.clone(),
             round: issue.round,
             updated_ms: issue.updated_ms,
             waits: issue.waits.clone(),
@@ -146,7 +152,9 @@ pub fn card(
 ) -> StagesCardFacts {
     let mut facts = match read {
         Some(Read::Workflow { workflow, steps }) => workflow_card(issue, workflow, steps, now_ms),
-        Some(Read::Loop(stages)) => loop_card(issue, stages, now_ms),
+        Some(Read::Loop(stages)) if issue.stages.is_empty() => loop_card(issue, stages, now_ms),
+        Some(Read::Loop(stages)) => flow_card(issue, stages, now_ms),
+        None if !issue.stages.is_empty() => flow_card(issue, &[], now_ms),
         None => StagesCardFacts::default(),
     };
     facts.waits = issue.waits.clone().map(SharedString::from);
@@ -321,6 +329,38 @@ fn verdict_word(verdict: RunVerdict, arbiter: bool) -> &'static str {
     }
 }
 
+fn run_summary(run: &Run, count: usize, review: bool, now_ms: u64) -> SharedString {
+    let who = run.agent.as_ref().map(|a| a.0.clone());
+    if run.end == RunEnd::Running {
+        let parts: Vec<_> = [
+            who,
+            Some(format!("started {}", ago(now_ms, run.started_ms))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        return s(parts.join(" · "));
+    }
+    if let (true, Some(verdict)) = (review, run.verdict) {
+        let from = who.map(|w| format!(" from {w}")).unwrap_or_default();
+        let word = verdict_word(verdict, run.role == Some(Role::Arbiter));
+        return s(match run.round {
+            0 | 1 => format!("round {} · {word}{from}", run.round.max(1)),
+            _ => format!("{word}{from}"),
+        });
+    }
+    let parts: Vec<_> = [
+        (count > 1).then(|| format!("run {count}")),
+        who,
+        run.machine.as_ref().map(|m| m.0.clone()),
+        Some(span(run.started_ms, run.ended_ms)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    s(parts.join(" · "))
+}
+
 /// How far along the loop a stage is: the review's stages share a step.
 fn rank(word: StageWord) -> u8 {
     match word {
@@ -350,6 +390,199 @@ fn next_of(now: StageWord) -> Option<StageWord> {
         StageWord::InReview | StageWord::Arbitration => Some(StageWord::Merging),
         StageWord::Merging | StageWord::Done | StageWord::Unknown => None,
     }
+}
+
+fn flow_card(issue: &CardIssue, read: &[StageRuns], now_ms: u64) -> StagesCardFacts {
+    let stages = issue
+        .stages
+        .iter()
+        .enumerate()
+        .map(|(n, row)| {
+            let mut runs: Vec<&Run> = read
+                .iter()
+                .filter(|sr| {
+                    if let Some(name) = &sr.name {
+                        return name == &row.stage;
+                    }
+                    let history = match StageWord::from(sr.stage) {
+                        StageWord::Fixing => StageWord::Working,
+                        StageWord::Arbitration => StageWord::InReview,
+                        word => word,
+                    };
+                    row.history == Some(history)
+                })
+                .flat_map(|sr| &sr.runs)
+                .collect();
+            runs.sort_by_key(|r| (r.started_ms, r.step));
+            let last = runs.last().copied();
+            let agent = row.agent.as_ref().map(|a| s(a.0.clone()));
+            let review = row.history == Some(StageWord::InReview)
+                || runs
+                    .iter()
+                    .any(|run| matches!(run.role, Some(Role::Reviewer | Role::Arbiter)));
+            let at_merge = row.history == Some(StageWord::Merging);
+            let since = row
+                .agent
+                .as_ref()
+                .and_then(|id| issue.agents.iter().find(|a| a.id == id.0))
+                .and_then(|a| a.since_ms)
+                .map(clock);
+            let state = match row.state {
+                StageRowState::Working => Some(AgentState::Working),
+                StageRowState::Idle => Some(AgentState::Idle),
+                StageRowState::Blocked => Some(AgentState::Blocked),
+                StageRowState::Errored => Some(AgentState::Failed),
+                _ => None,
+            };
+            let end = match (state, row.state) {
+                (Some(state), _) if agent.is_some() => RowEnd::Working { state, since },
+                (_, StageRowState::Stopped) => RowEnd::Problem(s("stopped by you")),
+                (_, StageRowState::NeedsPerson) if issue.checks_ok == Some(false) => {
+                    RowEnd::Problem(s("checks failed"))
+                }
+                _ => {
+                    if let Some(verdict) = last.filter(|_| review).and_then(|r| r.verdict) {
+                        RowEnd::Verdict {
+                            passed: verdict == RunVerdict::Approve,
+                        }
+                    } else if let Some(word) = last.and_then(|r| end_word(&r.end)) {
+                        RowEnd::Problem(word)
+                    } else {
+                        RowEnd::Nothing
+                    }
+                }
+            };
+            let detail = last
+                .map(|run| run_summary(run, runs.len(), review, now_ms))
+                .or_else(|| {
+                    let who: Vec<_> = [agent.as_deref(), row.model.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    (!who.is_empty()).then(|| s(who.join(" · ")))
+                });
+            CardStage {
+                row: StageRowFacts {
+                    key: s(row.stage.clone()),
+                    name: s(row.stage.clone()),
+                    stage: s(row.stage.clone()),
+                    look: flow_look(row.look, row.state, n),
+                    color: row.color.as_deref().and_then(Rgba::parse_hex),
+                    waiting: row.look == StageLook::Waiting,
+                    round: (row.round >= 2).then(|| {
+                        let from = row.sent_back_from.as_deref().map_or_else(
+                            || format!("round {}", row.round),
+                            |from| format!("round {} · sent back from {from}", row.round),
+                        );
+                        (row.round, s(from))
+                    }),
+                    runtime: row
+                        .runtime
+                        .clone()
+                        .or_else(|| last.and_then(|r| r.runtime.clone()))
+                        .map(s),
+                    detail,
+                    end,
+                    stop: agent,
+                    pull: issue
+                        .pull
+                        .as_ref()
+                        .filter(|_| at_merge)
+                        .map(|pull| RowPull {
+                            number: s(pull.number.clone()),
+                            url: pull.url.clone().map(s),
+                        }),
+                },
+                runs: loop_run_facts(issue, &runs, &row.stage, &row.stage, review, now_ms),
+            }
+        })
+        .collect();
+    StagesCardFacts {
+        stages,
+        ..StagesCardFacts::default()
+    }
+}
+
+fn loop_run_facts(
+    issue: &CardIssue,
+    runs: &[&Run],
+    name: &str,
+    key: &str,
+    review: bool,
+    now_ms: u64,
+) -> Vec<RunRowFacts> {
+    let stage_model = runs.last().map(|r| (r.model.as_ref(), r.effort.as_ref()));
+    let mut previous_round = None;
+    runs.iter()
+        .enumerate()
+        .map(|(n, r)| {
+            let running = r.end == RunEnd::Running;
+            let lead = match (&r.end, r.verdict) {
+                (RunEnd::Running, _) => RunLead::Number(n as u32 + 1),
+                (_, Some(RunVerdict::Approve)) => RunLead::Square(SquareLook::Done),
+                (_, Some(_)) => RunLead::Square(SquareLook::Needs { sent_back: true }),
+                (RunEnd::Finished, None) => RunLead::Square(SquareLook::Done),
+                _ => RunLead::Square(SquareLook::Needs { sent_back: false }),
+            };
+            let agent = r.agent.as_ref().map(|a| a.0.clone());
+            let who = match (r.role, agent) {
+                (Some(Role::Arbiter), Some(a)) => Some(s(format!("arbiter \u{b7} {a}"))),
+                (_, a) => a.map(SharedString::from),
+            };
+            let (time, took) = when(r.started_ms, r.ended_ms, running, now_ms);
+            let rule_above = review && previous_round.is_some_and(|p| p != r.round);
+            previous_round = Some(r.round);
+            let mut lines = if r.role == Some(Role::Reviewer) {
+                points(&issue.reviews, r.round)
+            } else {
+                Vec::new()
+            };
+            lines.extend(
+                issue
+                    .notes
+                    .iter()
+                    .filter(|n| {
+                        n.by.is_some()
+                            && n.by == r.agent
+                            && inside(n.at_ms, r.started_ms, r.ended_ms)
+                    })
+                    .filter_map(|n| note_line(n, &lines))
+                    .collect::<Vec<_>>(),
+            );
+            RunRowFacts {
+                agent: r
+                    .agent
+                    .as_ref()
+                    .filter(|id| {
+                        running
+                            && issue
+                                .agents
+                                .iter()
+                                .any(|a| a.id == id.0 && a.state != StateWord::Ended)
+                    })
+                    .map(|id| s(id.0.clone())),
+                id: s(format!("{key}-{n}")),
+                stage: s(name),
+                stage_name: s(name),
+                lead,
+                runtime: r.runtime.clone().map(SharedString::from),
+                who,
+                differs: stage_model.and_then(|m| differs(r.model.as_ref(), r.effort.as_ref(), m)),
+                details: run_details(
+                    r.machine.as_ref().map(|m| m.0.as_str()),
+                    r.model.as_deref(),
+                    r.effort.as_deref(),
+                    r.started_ms,
+                    r.ended_ms,
+                ),
+                time,
+                took,
+                started_ms: r.started_ms,
+                rule_above,
+                lines,
+            }
+        })
+        .collect()
 }
 
 fn loop_card(issue: &CardIssue, read: &[StageRuns], now_ms: u64) -> StagesCardFacts {
@@ -407,37 +640,7 @@ fn loop_card(issue: &CardIssue, read: &[StageRuns], now_ms: u64) -> StagesCardFa
             };
             (round, s(why))
         });
-        let stage_model = last.map(|r| (r.model.as_ref(), r.effort.as_ref()));
-        let detail = last.map(|r| {
-            let who = r.agent.as_ref().map(|a| a.0.clone());
-            if r.end == RunEnd::Running {
-                let parts: Vec<String> =
-                    [who, Some(format!("started {}", ago(now_ms, r.started_ms)))]
-                        .into_iter()
-                        .flatten()
-                        .collect();
-                return s(parts.join(" \u{b7} "));
-            }
-            if let (true, Some(verdict)) = (review, r.verdict) {
-                let arbiter = r.role == Some(Role::Arbiter);
-                let from = who.map(|w| format!(" from {w}")).unwrap_or_default();
-                let word = verdict_word(verdict, arbiter);
-                return s(match r.round {
-                    0 | 1 => format!("round {} \u{b7} {word}{from}", r.round.max(1)),
-                    _ => format!("{word}{from}"),
-                });
-            }
-            let parts: Vec<String> = [
-                (runs.len() > 1).then(|| format!("run {}", runs.len())),
-                who,
-                r.machine.as_ref().map(|m| m.0.clone()),
-                Some(span(r.started_ms, r.ended_ms)),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            s(parts.join(" \u{b7} "))
-        });
+        let detail = last.map(|run| run_summary(run, runs.len(), review, now_ms));
         let checks_failed = is_current
             && matches!(word, StageWord::Merging | StageWord::InReview)
             && issue.checks_ok == Some(false);
@@ -457,85 +660,14 @@ fn loop_card(issue: &CardIssue, read: &[StageRuns], now_ms: u64) -> StagesCardFa
         } else {
             RowEnd::Nothing
         };
-        let mut previous_round = None;
-        let run_facts = runs
-            .iter()
-            .enumerate()
-            .map(|(n, r)| {
-                let running = r.end == RunEnd::Running;
-                let lead = match (&r.end, r.verdict) {
-                    (RunEnd::Running, _) => RunLead::Number(n as u32 + 1),
-                    (_, Some(RunVerdict::Approve)) => RunLead::Square(SquareLook::Done),
-                    (_, Some(_)) => RunLead::Square(SquareLook::Needs { sent_back: true }),
-                    (RunEnd::Finished, None) => RunLead::Square(SquareLook::Done),
-                    _ => RunLead::Square(SquareLook::Needs { sent_back: false }),
-                };
-                let agent = r.agent.as_ref().map(|a| a.0.clone());
-                let who = match (r.role, agent) {
-                    (Some(Role::Arbiter), Some(a)) => Some(s(format!("arbiter \u{b7} {a}"))),
-                    (_, a) => a.map(SharedString::from),
-                };
-                let (time, took) = when(r.started_ms, r.ended_ms, running, now_ms);
-                let rule_above = review && previous_round.is_some_and(|p| p != r.round);
-                previous_round = Some(r.round);
-                let mut lines = if r.role == Some(Role::Reviewer) {
-                    points(&issue.reviews, r.round)
-                } else {
-                    Vec::new()
-                };
-                lines.extend(
-                    issue
-                        .notes
-                        .iter()
-                        .filter(|n| {
-                            n.by.is_some()
-                                && n.by == r.agent
-                                && inside(n.at_ms, r.started_ms, r.ended_ms)
-                        })
-                        .filter_map(|n| note_line(n, &lines))
-                        .collect::<Vec<_>>(),
-                );
-                RunRowFacts {
-                    agent: r
-                        .agent
-                        .as_ref()
-                        .filter(|id| {
-                            running
-                                && issue
-                                    .agents
-                                    .iter()
-                                    .any(|a| a.id == id.0 && a.state != StateWord::Ended)
-                        })
-                        .map(|id| s(id.0.clone())),
-                    id: s(format!("{}-{n}", word.name())),
-                    stage: s(name),
-                    stage_name: s(name),
-                    lead,
-                    runtime: r.runtime.clone().map(SharedString::from),
-                    who,
-                    differs: stage_model
-                        .and_then(|m| differs(r.model.as_ref(), r.effort.as_ref(), m)),
-                    details: run_details(
-                        r.machine.as_ref().map(|m| m.0.as_str()),
-                        r.model.as_deref(),
-                        r.effort.as_deref(),
-                        r.started_ms,
-                        r.ended_ms,
-                    ),
-                    time,
-                    took,
-                    started_ms: r.started_ms,
-                    rule_above,
-                    lines,
-                }
-            })
-            .collect();
+        let run_facts = loop_run_facts(issue, &runs, name, word.name(), review, now_ms);
         stages.push(CardStage {
             row: StageRowFacts {
                 key,
                 name: s(name),
                 stage: s(name),
                 look,
+                color: None,
                 waiting: matches!(look, SquareLook::Waiting(_)),
                 round,
                 runtime: last.and_then(|r| r.runtime.clone()).map(SharedString::from),
@@ -881,6 +1013,7 @@ fn workflow_card(
                 name: s(name.clone()),
                 stage: s(key.clone()),
                 look,
+                color: None,
                 waiting: matches!(look, SquareLook::Waiting(_)),
                 round,
                 runtime: last

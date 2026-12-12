@@ -332,6 +332,7 @@ impl RenderOnce for MilestonePage {
                 issue.stage,
                 issue.status,
             )
+            .squares(issue.squares.clone())
             .done(done);
             if let Some(handler) = open.clone() {
                 let key = issue.key.clone();

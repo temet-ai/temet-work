@@ -79,6 +79,8 @@ pub struct Stage {
     pub name: String,
     /// What it does.
     pub kind: Kind,
+    /// The stage's display color.
+    pub color: Option<String>,
     /// What each of its sessions is told.
     pub brief: Option<String>,
     /// Its reviewers' role files, by name.
@@ -385,6 +387,7 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         stages.push(Stage {
             name: name.clone(),
             kind,
+            color: word(s, "color").map_err(|why| format!("{name}: {why}"))?,
             run: (kind == Kind::Run)
                 .then(|| command("run", None))
                 .transpose()?,
