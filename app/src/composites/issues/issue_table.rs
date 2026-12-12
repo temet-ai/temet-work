@@ -12,6 +12,7 @@ use gpui::{
 use crate::components::labels::stage_tag::{Stage, StageTag};
 use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::html_table::HTMLTable;
+use crate::components::lists::issue_line::LineSquare;
 use crate::components::lists::table_row::{CellKind, Layout, TableRow, Td, Th, key_width};
 use crate::composites::issues::issue_card::{IssueCardAgent, agent_tag};
 use crate::list_state::IssueStatus;
@@ -26,6 +27,7 @@ pub struct IssueSummary {
     /// The title; it takes up to two lines, then ends in an ellipsis.
     pub title: SharedString,
     pub stage: Stage,
+    pub squares: Vec<LineSquare>,
     /// The agent group working on it, for grouping by group.
     pub group: Option<SharedString>,
     /// Its milestone, shown in the Milestone column when `show_milestone` is set.

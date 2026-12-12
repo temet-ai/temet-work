@@ -393,6 +393,22 @@ decisions and problems (`crates/core/src/view.rs`; what it carries is listed in
 or `new`. Its `stage_text` gives the line shown by status, including the flow round.
 The `loop_word` field distinguishes states such as `ready`, `working` and `fixing` within
 one stage. The `round` field counts the latest review round, zero before the first review.
+
+A project's `stages` are its board columns in flow order. Each has a `name`, `kind`
+(`session`, `review`, `merge` or `run`) and the flow's `color` if set. An issue's
+`column` names the stage that holds it on the board. A new issue starts in the first
+column. The field is absent if the issue has no column in the project flow.
+
+An issue's `status` is `new`, `busy`, `waiting`, `blocked` or `done`. A closed issue
+record can carry `close_kind` (`merged`, `closed_with_finding` or `closed_by_person`).
+The open issues in the view omit it. An issue's `stages` gives one row per flow stage
+with its `stage` name, `state`, `look` and `round`. The look is `done`, `next`,
+`working`, `waiting` or `needs_person`. The state distinguishes `idle`, `blocked`,
+`errored` and `stopped` as well. Round zero means the stage has yet to run or has no
+round counter. A row can also include `agent`, `runtime`, `model`, `sent_back_from`
+and the flow's `color`. Run groups carry the flow stage name from their recorded
+steps. A row's optional `history` gives the loop phase used to match older replies.
+
 Each entry in `moves` can be passed directly to `temet-work move`. The list is
 empty when no move is allowed. Agent states have a fixed word and the text form's
 words. Check states are `passed`, `running`, `waiting` or `failed`. Review points are
@@ -428,11 +444,12 @@ key: `"daemon"` (whether the daemon is held, since when, the time of its last ti
 how many issues are done, the outcome counts), `"problems"`, `{"project":ID}` (the project, how
 many open issues are at each stage, its milestones, its issues with an agent on them or stopped,
 and the decisions waiting on a person), `{"group":ID}`, `{"agent":ID}`, `{"issue":"project#key"}`
-(the issue as the view carries it, without notes, messages, reviews, plan checks, a person's
-checks and use, and with how many of its decisions are open) and `{"detail":"project#key"}`
-(those fields and the issue's decisions). The first answer holds every key but `issue` and
-`detail`; a view is built at most once a second however many connections follow, and each
-connection is sent only the difference between that build and what it holds.
+(the issue's line, including its status, board column and decision counts) and
+`{"detail":"project#key"}` (the issue's stage rows, choices, runtime offers, notes, steps,
+messages, reviews, checks, use and decisions). The project item includes its ordered flow
+columns. Its at-work lines include their status and board column. The first answer holds
+every key but `issue` and `detail`. The daemon builds the view at most once a second and
+sends each connection the changes to the items it holds.
 
 On the same connection, `{"command":"follow","what":{"project":"watch"}}` also sends the
 `issue` items of that project, and `{"command":"follow","what":{"issue":{"project":"watch","key":"12"}}}`
@@ -1497,7 +1514,7 @@ merging, oldest first within each phase. The window's Stages card reads this rep
 can request it on the socket or through the MCP server's `runs` tool.
 
 ```
-{"reply":"runs","issue":{"project":"watch","key":"12"},"stages":[{"stage":"Refining","runs":[{"step":1,"start":{"fresh":"first_of_role"},"agent":"vimes","role":"Refiner","machine":"ankh","runtime":"golem","model":"opus","effort":"high","started_ms":1000,"ended_ms":2100,"round":0,"end":"finished","verdict":null}]}]}
+{"reply":"runs","issue":{"project":"watch","key":"12"},"stages":[{"stage":"Refining","name":"plan","runs":[{"step":1,"start":{"fresh":"first_of_role"},"agent":"vimes","role":"Refiner","machine":"ankh","runtime":"golem","model":"opus","effort":"high","started_ms":1000,"ended_ms":2100,"round":0,"end":"finished","verdict":null}]}]}
 ```
 
 Use `step` to find the same record in `temet-work steps ISSUE`. Both commands read the

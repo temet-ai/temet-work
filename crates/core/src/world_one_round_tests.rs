@@ -522,6 +522,16 @@ merge = "squash"
     assert!(l1.brief.task.contains("You are Sam Vimes") && l1.brief.task.contains(note1));
     assert!(l2.brief.task.contains("You are Vetinari") && l2.brief.task.contains(note1));
 
+    let id = watch_12();
+    let view = crate::view::issue_view(&w, &w.issues[&id]);
+    assert_eq!(view.column.as_deref(), Some("plan-review"));
+    assert_eq!(view.stages[1].round, 1);
+    assert!(
+        w.runs_of(&id)
+            .iter()
+            .any(|group| { group.name.as_deref() == Some("plan-review") && group.runs.len() == 2 })
+    );
+
     let approve = Command::Review {
         issue: watch_12(),
         verdict: Verdict::Approve,
@@ -553,6 +563,29 @@ merge = "squash"
         w.events(Some(&rev1), &approve).is_err(),
         "stale seat rejected after REVISE"
     );
+
+    let view = crate::view::issue_view(&w, &w.issues[&id]);
+    let rows: Vec<_> = view
+        .stages
+        .iter()
+        .map(|row| (row.stage.as_str(), row.round))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("plan", 2),
+            ("plan-review", 1),
+            ("implement", 0),
+            ("review", 0),
+            ("merge", 0)
+        ]
+    );
+    assert_eq!(view.column.as_deref(), Some("plan"));
+    assert_eq!(
+        view.stages[0].sent_back_from.as_deref(),
+        Some("plan-review")
+    );
+    assert_eq!(view.stages[1].look, crate::view::StageLook::Waiting);
 
     let (refiner2, ref2_launch) = start_role(&mut w, &mut log, Role::Refiner, None);
     assert!(

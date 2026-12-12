@@ -7,6 +7,28 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgba(pub u32);
 
+impl Rgba {
+    /// Reads a flow color in RGB, RRGGBB or RRGGBBAA hex.
+    pub fn parse_hex(text: &str) -> Option<Self> {
+        let hex = text.strip_prefix('#')?;
+        if !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let value = u32::from_str_radix(hex, 16).ok()?;
+        Some(Self(match hex.len() {
+            3 => {
+                (((value >> 8) * 17) << 24)
+                    | ((((value >> 4) & 15) * 17) << 16)
+                    | (((value & 15) * 17) << 8)
+                    | 255
+            }
+            6 => (value << 8) | 255,
+            8 => value,
+            _ => return None,
+        }))
+    }
+}
+
 /// A length in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Px(pub f32);

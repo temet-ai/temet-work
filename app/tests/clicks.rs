@@ -13,6 +13,7 @@ use gpui::{
 use gpui_component::Root;
 use temet_work_app::components::Intent;
 use temet_work_app::components::controls::input_group::InputGroup;
+use temet_work_app::components::labels::icon::IconName;
 use temet_work_app::components::labels::stage_tag::Stage;
 use temet_work_app::components::labels::state_mark::{AgentState, StateMark};
 use temet_work_app::components::labels::status_tag::Status;
@@ -765,7 +766,7 @@ fn acting() -> (Entity<Project>, &'static mut VisualTestContext) {
                 .get_mut("clacks#212")
                 .expect("clacks#212 has a pane");
             detail.id = Some(IssueId::new("clacks", "212"));
-            detail.moves = vec![Stage::New, Stage::Ready];
+            detail.moves = vec!["new".into(), "ready".into()];
             detail.assignable = vec![agent("refiner-82", "clacks#224")];
             detail.assigned = vec![agent("author-71", "clacks#212")];
             detail.person_checks = vec![
@@ -1186,6 +1187,7 @@ fn board_issue(key: &str, stage: Stage) -> BoardIssue {
         key: key.to_string().into(),
         title: format!("{key}: the clacks tower drops a message").into(),
         stage,
+        column: stage.name().into(),
         agents: Vec::new(),
         decisions: 0,
         updated: Some("6 min ago".into()),
@@ -1257,13 +1259,11 @@ impl gpui::Render for Board {
             let lanes = self.lanes.clone();
             board = board
                 .on_move(move |key, stage, _, _| {
-                    moves
-                        .borrow_mut()
-                        .push(format!("move {key} {}", stage.name()));
+                    moves.borrow_mut().push(format!("move {key} {stage}"));
                     for lane in lanes.borrow_mut().iter_mut() {
                         for issue in &mut lane.issues {
                             if &issue.key == key {
-                                issue.stage = stage;
+                                issue.column = stage.clone();
                             }
                         }
                     }
@@ -1567,10 +1567,22 @@ fn acting_board() -> (Entity<Project>, &'static mut VisualTestContext) {
                 .get_mut("clacks#215")
                 .expect("clacks#215 has a pane");
             detail.id = Some(IssueId::new("clacks", "215"));
-            detail.moves = vec![Stage::New, Stage::Ready];
-            for lane in &mut view.lanes {
-                for issue in lane.issues.iter_mut().filter(|i| i.key == "clacks#215") {
-                    issue.moves = Some(vec![Stage::New, Stage::Ready]);
+            detail.moves = vec!["plan".into(), "flow:ready".into()];
+            view.columns = Some(
+                ["plan", "implement", "ready"]
+                    .map(
+                        |name| temet_work_app::composites::board::stage_board::BoardColumn {
+                            name: name.into(),
+                            icon: IconName::Code,
+                            color: None,
+                        },
+                    )
+                    .to_vec(),
+            );
+            for issue in view.lanes.iter_mut().flat_map(|lane| &mut lane.issues) {
+                issue.column = "implement".into();
+                if issue.key == "clacks#215" {
+                    issue.moves = Some(vec!["plan".into(), "ready".into()]);
                 }
             }
             p.set_view(Some(view));
@@ -1595,7 +1607,7 @@ fn a_cards_menu_moves_its_own_issue() {
         *sent.borrow(),
         [Command::Move {
             issue: IssueId::new("clacks", "215"),
-            stage: "ready".into(),
+            stage: "flow:ready".into(),
         }],
         "the card's issue, not the one in the pane"
     );
@@ -1618,7 +1630,7 @@ fn a_card_dragged_to_another_stage_sends_the_move() {
         *sent.borrow(),
         [Command::Move {
             issue: IssueId::new("clacks", "215"),
-            stage: "ready".into(),
+            stage: "flow:ready".into(),
         }]
     );
 }
@@ -2042,6 +2054,7 @@ mod milestone_list {
 
     fn issue(number: u64, title: &str, milestone: &str, status: IssueStatus) -> IssueSummary {
         IssueSummary {
+            squares: Vec::new(),
             key: format!("{REPO}#{number}").into(),
             title: title.to_string().into(),
             stage: Stage::Working,

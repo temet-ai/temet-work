@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use temet_work_app::components::Intent;
+use temet_work_app::components::labels::stage_square::SquareLook;
 use temet_work_app::components::labels::stage_tag::Stage;
 use temet_work_app::components::labels::status_tag::Status;
 use temet_work_app::components::nav::agent_row::{ContextFill, Minute, Used};
@@ -12,7 +13,9 @@ use temet_work_app::composites::decisions::decision_row::UndoCost;
 use temet_work_app::composites::issues::issue_actions::IssueActionsAgent;
 use temet_work_app::composites::navigation::group_list::GroupListAgent;
 use temet_work_app::daemon::Problem;
+use temet_work_app::list_state::IssueStatus;
 use temet_work_app::pages::project::{FactValue, Grouping, Project, ProjectView};
+use temet_work_app::theme::values::Rgba;
 use temet_work_app::view_map::{self, ago, due, notice, project_view, show};
 use temet_work_core::View;
 use temet_work_core::ids::{IssueId, ProjectId};
@@ -158,6 +161,12 @@ fn a_projects_groups_list_their_running_agents_by_id_and_issue() {
                 Status::Failed
             ),
             (
+                "author-6".into(),
+                Some("watch#12".into()),
+                Some("working: checking the shutters \u{b7} pseudopolis \u{b7} anthill".into()),
+                Status::Running
+            ),
+            (
                 "refiner-1".into(),
                 Some("watch#2".into()),
                 Some("idle \u{b7} pseudopolis".into()),
@@ -197,7 +206,7 @@ fn the_stage_counts_have_every_stage_with_done_from_the_view() {
             ("ready", 0),
             ("working", 1),
             ("in review", 1),
-            ("fixing", 1),
+            ("fixing", 2),
             ("with arbiter", 0),
             ("merging", 0),
             ("done", 2),
@@ -229,9 +238,9 @@ fn milestones_with_open_issues_carry_their_counts_due_dates_and_issues() {
             (
                 "The Clacks".to_string(),
                 2,
-                6,
+                7,
                 Some("12 Dec".to_string()),
-                4,
+                5,
                 true
             ),
             ("No milestone".to_string(), 0, 1, None, 1, true),
@@ -250,7 +259,11 @@ fn milestones_with_open_issues_carry_their_counts_due_dates_and_issues() {
     assert_eq!(first.milestone.as_deref(), Some("The Clacks"));
     assert!(first.agents.is_empty());
     assert_eq!(first.updated.as_ref(), "12 min ago");
-    let ringing = &clacks.issues[3];
+    let ringing = clacks
+        .issues
+        .iter()
+        .find(|i| i.key.as_ref() == "watch#4")
+        .unwrap();
     assert_eq!(ringing.key.as_ref(), "watch#4");
     assert_eq!(ringing.stage, Stage::InReview);
     assert_eq!(ringing.group.as_deref(), Some("Night Watch"));
@@ -311,7 +324,90 @@ fn a_milestone_no_group_takes_says_so_and_how_many_a_group_holds_out_of_scope() 
 
 #[test]
 fn the_board_has_a_lane_per_milestone_closed_when_no_group_takes_it() {
-    let page = watch(&with_snuff());
+    let mut view = with_snuff();
+    let project = view
+        .projects
+        .iter_mut()
+        .find(|p| p.id.0 == "watch")
+        .unwrap();
+    project.stages[2].color = Some("#286".into());
+    let issue = view.issues.iter_mut().find(|i| i.id == "watch#12").unwrap();
+    issue.stages[2].color = Some("#228866".into());
+    let page = watch(&view);
+    let columns = page.columns.as_ref().expect("flow columns");
+    assert_eq!(
+        columns.iter().map(|c| c.name.as_ref()).collect::<Vec<_>>(),
+        ["plan", "plan-review", "implement", "review", "merge"]
+    );
+    let color = Some(Rgba(0x228866ff));
+    assert_eq!(columns[2].color, color);
+    let card = page
+        .lanes
+        .iter()
+        .flat_map(|lane| &lane.issues)
+        .find(|i| i.key.as_ref() == "watch#12")
+        .unwrap();
+    assert_eq!(card.column.as_ref(), "implement");
+    assert_eq!(card.agents[0].flow_stage, Some(("implement".into(), color)));
+    let new = page
+        .lanes
+        .iter()
+        .flat_map(|lane| &lane.issues)
+        .find(|i| i.key.as_ref() == "watch#1")
+        .unwrap();
+    assert_eq!(new.column.as_ref(), "plan");
+    let detail = &page.details["watch#12"];
+    let stages = temet_work_app::stages::card(&detail.card, None, None, NOW);
+    let implement = &stages.stages[2].row;
+    assert_eq!(implement.name.as_ref(), "implement");
+    assert_eq!(implement.look, SquareLook::AtWork { idle: false });
+    assert_eq!(implement.color, color);
+    assert_eq!(
+        implement.round,
+        Some((2, "round 2 · sent back from review".into()))
+    );
+    assert_eq!(implement.runtime.as_deref(), Some("hex"));
+
+    let mut history = temet_work_app::sample::stages_runs();
+    let review = history
+        .iter_mut()
+        .find(|stage| matches!(stage.stage, temet_work_core::model::Stage::InReview { .. }))
+        .unwrap();
+    review.name = Some("review".into());
+    let mut plan_review = review.clone();
+    plan_review.name = Some("plan-review".into());
+    plan_review.runs.truncate(1);
+    history.push(plan_review);
+    let stages = temet_work_app::stages::card(
+        &detail.card,
+        Some(&temet_work_app::stages::Read::Loop(history)),
+        None,
+        NOW,
+    );
+    assert_eq!(stages.stages[1].runs.len(), 1, "plan review");
+    assert_eq!(stages.stages[3].runs.len(), 2, "code review");
+
+    for detail_loaded in [true, false] {
+        if !detail_loaded {
+            view.issues
+                .iter_mut()
+                .find(|i| i.id == "watch#12")
+                .unwrap()
+                .stages
+                .clear();
+        }
+        let page = watch(&view);
+        let issue = page
+            .milestones
+            .iter()
+            .flat_map(|m| &m.issues)
+            .find(|i| i.key.as_ref() == "watch#12")
+            .unwrap();
+        assert_eq!(issue.status, IssueStatus::Busy);
+        assert_eq!(issue.squares[2].name.as_ref(), "implement");
+        assert_eq!(issue.squares[2].color, color);
+        assert_eq!(issue.squares[2].look, SquareLook::AtWork { idle: false });
+    }
     let lanes: Vec<_> = page
         .lanes
         .iter()
@@ -340,7 +436,11 @@ fn the_board_has_a_lane_per_milestone_closed_when_no_group_takes_it() {
                 "The Clacks".to_string(),
                 true,
                 None,
-                vec!["watch#2".to_string(), "watch#3".to_string()]
+                vec![
+                    "watch#12".to_string(),
+                    "watch#2".to_string(),
+                    "watch#3".to_string()
+                ]
             ),
             (
                 "No milestone".to_string(),
@@ -381,6 +481,13 @@ fn each_card_has_its_open_decisions_and_its_live_agents() {
                 0,
                 vec![],
                 Some("12 min ago".to_string())
+            ),
+            (
+                "watch#12".to_string(),
+                Stage::Fixing,
+                0,
+                vec![("author-6".to_string(), Status::Running, false)],
+                Some("just now".to_string())
             ),
             (
                 "watch#2".to_string(),
@@ -698,7 +805,7 @@ fn a_project_with_no_milestones_maps_with_its_issues_under_none() {
     let page = watch(&view);
     assert_eq!(page.milestones.len(), 1);
     assert_eq!(page.milestones[0].name.as_ref(), "No milestone");
-    assert_eq!(page.milestones[0].issues.len(), 5);
+    assert_eq!(page.milestones[0].issues.len(), 6);
     assert_eq!(page.lanes.len(), 1);
 
     view.issues.clear();
@@ -762,18 +869,18 @@ fn each_issue_of_the_fixtures_shows_its_own_stage() {
             .into_iter()
             .map(|(id, stage, word)| (id, stage.name(), word))
             .collect();
-        assert_eq!(
-            shown,
-            [
-                ("unseen#1".to_string(), "ready", "ready".to_string()),
-                ("watch#1".to_string(), "new", "new".to_string()),
-                ("watch#2".to_string(), "refining", "refining".to_string()),
-                ("watch#3".to_string(), "working", "working".to_string()),
-                ("watch#4".to_string(), "in review", "in_review".to_string()),
-                ("watch#5".to_string(), "fixing", "fixing".to_string()),
-            ],
-            "{name}"
-        );
+        let mut expected = vec![
+            ("unseen#1".to_string(), "ready", "ready".to_string()),
+            ("watch#1".to_string(), "new", "new".to_string()),
+            ("watch#2".to_string(), "refining", "refining".to_string()),
+            ("watch#3".to_string(), "working", "working".to_string()),
+            ("watch#4".to_string(), "in review", "in_review".to_string()),
+            ("watch#5".to_string(), "fixing", "fixing".to_string()),
+        ];
+        if name == "current" {
+            expected.insert(2, ("watch#12".into(), "fixing", "fixing".into()));
+        }
+        assert_eq!(shown, expected, "{name}");
     }
 }
 
@@ -1129,7 +1236,13 @@ fn the_agents_view_has_a_row_per_live_agent_of_the_project_with_what_it_read() {
     let ids: Vec<&str> = rows.iter().map(|a| a.id.as_ref()).collect();
     assert_eq!(
         ids,
-        ["author-2", "author-4", "refiner-1", "reviewer-3"],
+        [
+            "author-2",
+            "author-4",
+            "author-6",
+            "refiner-1",
+            "reviewer-3"
+        ],
         "author-5 has ended"
     );
     let author = row(&rows, "author-2");

@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::flow::{Flow, Kind, Place};
 use crate::host;
 use crate::ids::{AgentId, FolderId, GroupId, MachineId, MilestoneId, ProjectId};
-use crate::model::{self, AgentState, CheckState, Cost, Point, PointState, Stage};
+use crate::model::{self, AgentState, CheckState, Cost, Point, PointState, Role, Stage, Step};
 use crate::text;
 use crate::world::World;
 
@@ -129,6 +130,41 @@ pub struct Project {
     /// view from a daemon that does not send it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<model::Channel>,
+    /// The project's board columns, in flow order.
+    #[serde(default)]
+    pub stages: Vec<ProjectStage>,
+}
+
+/// A stage declared in the project's flow.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectStage {
+    pub name: String,
+    pub kind: StageKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// The work a flow stage does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StageKind {
+    Session,
+    Review,
+    Merge,
+    Run,
+    #[serde(other)]
+    Unknown,
+}
+
+impl From<Kind> for StageKind {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::Session => Self::Session,
+            Kind::Review => Self::Review,
+            Kind::Merge => Self::Merge,
+            Kind::Run => Self::Run,
+        }
+    }
 }
 
 /// The area a project is in.
@@ -189,7 +225,7 @@ pub struct Group {
     pub does: Vec<String>,
 }
 
-/// An issue that is not done.
+/// The view of one issue.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
     /// The effective settings for its stage roles.
@@ -204,6 +240,18 @@ pub struct Issue {
     pub title: String,
     /// The project's stage name, or new or done outside the flow.
     pub stage: String,
+    /// Its column in the project's flow board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<String>,
+    /// Its current status.
+    #[serde(default)]
+    pub status: StatusWord,
+    /// How it closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_kind: Option<CloseKind>,
+    /// Its stage rows in flow order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<StageRow>,
     /// The loop state within the stage.
     #[serde(default)]
     pub loop_word: StageWord,
@@ -282,6 +330,84 @@ pub struct Issue {
     /// prints them whole); none from a daemon that has no messages.
     #[serde(default)]
     pub messages: Vec<MessageLine>,
+}
+
+/// An issue's status for the issue line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusWord {
+    New,
+    Busy,
+    Waiting,
+    Blocked,
+    Done,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+/// How an issue closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseKind {
+    Merged,
+    ClosedWithFinding,
+    ClosedByPerson,
+    #[serde(other)]
+    Unknown,
+}
+
+/// How a stage row is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StageLook {
+    Done,
+    Next,
+    Working,
+    Waiting,
+    NeedsPerson,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The state of one flow stage for an issue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StageRowState {
+    Done,
+    Next,
+    Working,
+    Idle,
+    Waiting,
+    Blocked,
+    Errored,
+    Stopped,
+    NeedsPerson,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A flow stage as it applies to one issue.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageRow {
+    pub stage: String,
+    pub state: StageRowState,
+    pub look: StageLook,
+    /// The loop stage whose runs belong to this row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<StageWord>,
+    #[serde(default)]
+    pub round: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_back_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// A message between two agents of an issue, as the view carries it.
@@ -795,9 +921,17 @@ pub fn shows(event: &crate::event::Event) -> bool {
 impl View {
     /// The view of `world`, with what is wrong now.
     pub fn new(world: &World, problems: &BTreeMap<String, String>) -> Self {
-        let mut flows = BTreeMap::new();
+        let mut flows: BTreeMap<_, _> = world
+            .projects
+            .keys()
+            .map(|id| (id, world.project_flow(id)))
+            .collect();
         Self {
-            projects: world.projects.values().map(|p| project(world, p)).collect(),
+            projects: world
+                .projects
+                .values()
+                .map(|p| project(world, p, &flows[&p.id]))
+                .collect(),
             milestones: milestones(world),
             groups: world.groups.values().map(group).collect(),
             issues: world
@@ -935,7 +1069,7 @@ pub(crate) fn without_paths(world: &World, line: &str) -> String {
     line
 }
 
-fn project(world: &World, p: &model::Project) -> Project {
+fn project(world: &World, p: &model::Project, flow: &Flow) -> Project {
     let address = |id: &ProjectId| world.addresses.get(id).cloned().unwrap_or_default();
     let own = address(&p.id);
     Project {
@@ -958,6 +1092,15 @@ fn project(world: &World, p: &model::Project) -> Project {
             .filter(|i| i.id.project == p.id && i.stage == Stage::Done)
             .count(),
         channel: world.channels.get(&p.id).copied(),
+        stages: flow
+            .stages
+            .iter()
+            .map(|stage| ProjectStage {
+                name: stage.name.clone(),
+                kind: stage.kind.into(),
+                color: stage.color.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -973,14 +1116,47 @@ fn group(g: &model::Group) -> Group {
     }
 }
 
-fn issue(world: &World, i: &model::Issue, flow: &crate::flow::Flow) -> Issue {
+/// The view of one issue, including closed issues.
+pub fn issue_view(world: &World, i: &model::Issue) -> Issue {
+    issue(world, i, &world.project_flow(&i.id.project))
+}
+
+fn issue(world: &World, i: &model::Issue, flow: &Flow) -> Issue {
     let (stage, stage_text) = text::stage_line(world, i, flow);
+    let place = flow.place(i);
+    let column = match i.stage {
+        Stage::New => flow.stages.first(),
+        _ => place
+            .as_ref()
+            .and_then(|p| flow.stages.iter().find(|s| s.name == p.stage)),
+    }
+    .map(|s| s.name.clone());
+    let agents: Vec<_> = world
+        .agents
+        .values()
+        .filter(|a| a.issue.as_ref() == Some(&i.id))
+        .collect();
+    let live: Vec<_> = agents
+        .iter()
+        .copied()
+        .filter(|a| {
+            a.works_on(&i.id)
+                && !world.before_move(a)
+                && world.person_stopped(&a.id).is_none()
+                && world.agent_is_active_for_stage(a, i)
+        })
+        .collect();
+    let (status, close_kind) = status_of(world, i, &live);
     Issue {
         choices: world.role_choices(&i.id),
         offers: world.runtime_offers(),
         id: i.id.to_string(),
         title: i.title.clone(),
         stage,
+        column,
+        status,
+        close_kind,
+        stages: stage_rows(world, i, flow, place.as_ref(), &agents, &live),
         loop_word: i.stage.into(),
         stage_text,
         milestone: i.milestone.clone(),
@@ -1002,12 +1178,7 @@ fn issue(world: &World, i: &model::Issue, flow: &crate::flow::Flow) -> Issue {
             .collect(),
         review_ok: i.review_ok,
         checks_ok: i.checks_ok,
-        agents: world
-            .agents
-            .values()
-            .filter(|a| a.issue.as_ref() == Some(&i.id))
-            .map(|a| a.id.clone())
-            .collect(),
+        agents: agents.iter().map(|a| a.id.clone()).collect(),
         updated_ms: world.updated.at(&i.id),
         moves: world.move_names(i, flow),
         assignable: world.assignable(&i.id),
@@ -1066,6 +1237,174 @@ fn issue(world: &World, i: &model::Issue, flow: &crate::flow::Flow) -> Issue {
             .collect(),
         used: crate::used::by_role(world, &i.id),
         messages: i.messages.iter().map(MessageLine::of).collect(),
+    }
+}
+
+fn status_of(
+    world: &World,
+    i: &model::Issue,
+    live: &[&model::Agent],
+) -> (StatusWord, Option<CloseKind>) {
+    use StatusWord::*;
+    if i.stage == Stage::Done {
+        let kind = if i.has_merged || i.closed_by_loop {
+            CloseKind::Merged
+        } else {
+            CloseKind::ClosedByPerson
+        };
+        return (Done, Some(kind));
+    }
+    let blocked = world.stopped_by(&i.id).is_some()
+        || !i.main_red.is_empty()
+        || world.person_to_merge(i).is_some();
+    let status = if live
+        .iter()
+        .any(|a| matches!(a.state, AgentState::Working { .. }))
+        || (i.stage == Stage::Merging && !blocked)
+    {
+        Busy
+    } else if blocked
+        || live.iter().any(|a| {
+            matches!(
+                a.state,
+                AgentState::Blocked { .. } | AgentState::Errored { .. }
+            )
+        })
+        || i.depends_on.iter().any(|id| !world.done(Some(id)))
+    {
+        Blocked
+    } else if live.iter().any(|a| a.state == AgentState::Idle) {
+        Busy
+    } else if i.stage == Stage::New {
+        New
+    } else {
+        Waiting
+    };
+    (status, None)
+}
+
+fn stage_rows(
+    world: &World,
+    i: &model::Issue,
+    flow: &Flow,
+    place: Option<&Place>,
+    agents: &[&model::Agent],
+    live: &[&model::Agent],
+) -> Vec<StageRow> {
+    let at = place.and_then(|p| flow.stages.iter().position(|s| s.name == p.stage));
+    let refine = flow.stage_of(Step::Refine);
+    let author = flow.stage_of(Step::Author);
+    let review = flow.stage_of(Step::Review);
+    let merge = flow.merge_stage();
+    let role = match i.stage {
+        Stage::Refining => Some(Role::Refiner),
+        Stage::Ready | Stage::Working | Stage::Fixing { .. } => Some(Role::Author),
+        Stage::InReview { .. } => Some(Role::Reviewer),
+        Stage::Arbitration { .. } => Some(Role::Arbiter),
+        _ => None,
+    };
+    let agent = live
+        .iter()
+        .copied()
+        .filter(|a| Some(a.role) == role)
+        .max_by_key(|a| {
+            (
+                matches!(a.state, AgentState::Working { .. }),
+                a.assigned_at.unwrap_or(a.started),
+            )
+        });
+    let sent_back = i
+        .flow
+        .as_ref()
+        .and_then(|state| state.revised_by.as_deref())
+        .or_else(|| {
+            match i.stage {
+                Stage::Fixing { .. } if i.review_ok => merge,
+                Stage::Fixing { .. } => review,
+                _ => None,
+            }
+            .map(|stage| stage.name.as_str())
+        });
+    flow.stages
+        .iter()
+        .enumerate()
+        .map(|(n, stage)| {
+            let active = at == Some(n);
+            let done = i.stage == Stage::Done || at.is_some_and(|at| n < at);
+            let agent = if active { agent } else { None };
+            let (state, look) = if active {
+                stage_state(world, i, agent)
+            } else if done {
+                (StageRowState::Done, StageLook::Done)
+            } else if n == 0 && i.stage == Stage::New {
+                (StageRowState::Next, StageLook::Next)
+            } else {
+                (StageRowState::Waiting, StageLook::Waiting)
+            };
+            let round = if let Some(p) = place.filter(|_| active) {
+                p.round
+            } else if Some(stage) == merge && i.has_merged {
+                1
+            } else if let Some(state) = &i.flow {
+                state
+                    .stage_rounds
+                    .get(&stage.name)
+                    .copied()
+                    .unwrap_or_default()
+            } else if Some(stage) == review {
+                i.round
+            } else if Some(stage) == refine {
+                u8::from(i.plan.is_some() || agents.iter().any(|a| a.role == Role::Refiner))
+            } else if Some(stage) == author && done {
+                i.round.max(u8::from(
+                    i.has_merged || agents.iter().any(|a| a.role == Role::Author),
+                ))
+            } else {
+                0
+            };
+            StageRow {
+                stage: stage.name.clone(),
+                state,
+                look,
+                history: [
+                    (refine, StageWord::Refining),
+                    (author, StageWord::Working),
+                    (review, StageWord::InReview),
+                    (merge, StageWord::Merging),
+                ]
+                .into_iter()
+                .find_map(|(s, word)| (s == Some(stage)).then_some(word)),
+                round,
+                agent: agent.map(|a| a.id.clone()),
+                runtime: agent.and_then(|a| a.runtime.clone()),
+                model: agent.and_then(|a| a.model.clone()),
+                sent_back_from: sent_back.filter(|_| active).map(str::to_owned),
+                color: stage.color.clone(),
+            }
+        })
+        .collect()
+}
+
+fn stage_state(
+    world: &World,
+    i: &model::Issue,
+    agent: Option<&model::Agent>,
+) -> (StageRowState, StageLook) {
+    use StageRowState as State;
+    if world.stopped_by(&i.id).is_some() {
+        return (State::Stopped, StageLook::NeedsPerson);
+    }
+    if !i.main_red.is_empty() || world.person_to_merge(i).is_some() {
+        return (State::NeedsPerson, StageLook::NeedsPerson);
+    }
+    match agent.map(|a| &a.state) {
+        Some(AgentState::Blocked { .. }) => (State::Blocked, StageLook::NeedsPerson),
+        Some(AgentState::Errored { .. }) => (State::Errored, StageLook::NeedsPerson),
+        Some(AgentState::Working { .. }) => (State::Working, StageLook::Working),
+        Some(AgentState::Idle) => (State::Idle, StageLook::Working),
+        Some(AgentState::Unknown) => (State::Unknown, StageLook::Waiting),
+        _ if i.stage == Stage::Merging => (State::Working, StageLook::Working),
+        _ => (State::Next, StageLook::Next),
     }
 }
 
@@ -1485,6 +1824,60 @@ mod tests {
         ]);
         let (mut w, _) =
             World::default().replay_at(events.iter().enumerate().map(|(n, e)| (minute(n), e)));
+        let id = watch("12");
+        let now = minute(events.len() - 1);
+        w.apply_at(
+            now,
+            &synced("watch", "12", "Check the signal shutters", vec![]),
+        );
+        w.issues.get_mut(&id).unwrap().stage = Stage::Refining;
+        w.apply_at(
+            now,
+            &Event::PlanWritten {
+                issue: id.clone(),
+                plan: Plan::default(),
+            },
+        );
+        let reviewing = w.issues.get_mut(&id).expect("synced");
+        reviewing.stage = Stage::InReview { round: 1 };
+        reviewing.round = 1;
+        reviewing.group = Some(GroupId::new("night-watch"));
+        w.apply_at(
+            now,
+            &Event::ReviewFinished {
+                issue: id.clone(),
+                round: 1,
+                verdict: Verdict::Block {
+                    points: vec!["Check the shutters at dusk".into()],
+                },
+                failed: None,
+                open: None,
+                size: None,
+                opened: None,
+                took_ms: None,
+            },
+        );
+        w.apply_at(
+            now,
+            &Event::AgentStarted {
+                agent: AgentId::new("author-6"),
+                group: GroupId::new("night-watch"),
+                role: Role::Author,
+                issue: Some(id),
+                machine: MachineId::new("pseudopolis"),
+                folder: None,
+                fresh: None,
+                secret_digest: Some(digest(6)),
+                runtime: Some(RUNTIME.into()),
+                model: Some(MODEL.into()),
+                session_id: None,
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
+            },
+        );
+        change_at(&mut w, now, "author-6", working("checking the shutters"));
         let mut at = |id: IssueId, stage: Stage, round: u8| {
             let i = w.issues.get_mut(&id).expect("synced");
             i.stage = stage;
@@ -1715,6 +2108,143 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_issues_status_word_and_flow_rows_follow_its_state() {
+        let mut w = world();
+        let id = IssueId::new("watch", "12");
+        let dep = IssueId::new("watch", "7");
+        let project = id.project.clone();
+        let author = AgentId::new("author-6");
+        let show = |w: &World| issue_view(w, &w.issues[&id]);
+        let issue = show(&w);
+        assert_eq!(issue.status, StatusWord::Busy);
+        assert!(
+            !serde_json::to_value(&issue)
+                .expect("issue")
+                .as_object()
+                .unwrap()
+                .contains_key("close_kind")
+        );
+        let poses: Vec<_> = issue
+            .stages
+            .iter()
+            .map(|row| (row.stage.as_str(), row.look, row.round))
+            .collect();
+        assert_eq!(
+            poses,
+            [
+                ("plan", StageLook::Done, 1),
+                ("plan-review", StageLook::Done, 0),
+                ("implement", StageLook::Working, 2),
+                ("review", StageLook::Waiting, 1),
+                ("merge", StageLook::Waiting, 0),
+            ]
+        );
+        let row = &issue.stages[2];
+        assert_eq!(row.sent_back_from.as_deref(), Some("review"));
+        assert_eq!(row.agent.as_ref(), Some(&author));
+        assert_eq!(row.runtime.as_deref(), Some(RUNTIME));
+        assert_eq!(row.model.as_deref(), Some(MODEL));
+
+        w.issues.get_mut(&dep).unwrap().stage = Stage::New;
+        w.apply(&synced(
+            "watch",
+            "12",
+            "Check the signal shutters",
+            vec![dep.clone()],
+        ));
+        change_at(&mut w, minute(30), "author-6", AgentState::Idle);
+        w.issues.get_mut(&id).unwrap().stage = Stage::Ready;
+        assert_eq!(show(&w).status, StatusWord::Blocked, "waits on #7");
+        w.issues.get_mut(&dep).unwrap().stage = Stage::Done;
+        change_at(&mut w, minute(30), "author-6", AgentState::Ended);
+        assert_eq!(show(&w).status, StatusWord::Waiting);
+        w.issues.get_mut(&id).unwrap().stage = Stage::New;
+        let new = show(&w);
+        assert_eq!(new.status, StatusWord::New);
+        assert_eq!(new.column.as_deref(), Some("plan"));
+        assert_eq!(new.stages[0].look, StageLook::Next);
+
+        let fixture = world();
+        for (key, state) in [
+            ("2", StageRowState::Stopped),
+            ("4", StageRowState::Blocked),
+            ("5", StageRowState::Errored),
+        ] {
+            let issue = issue_view(&fixture, &fixture.issues[&IssueId::new("watch", key)]);
+            assert_eq!(issue.status, StatusWord::Blocked, "watch#{key}");
+            assert!(
+                issue
+                    .stages
+                    .iter()
+                    .any(|row| row.state == state && row.look == StageLook::NeedsPerson),
+                "watch#{key}"
+            );
+        }
+
+        let mut closed = synced("watch", "7", "Oil the gate", vec![]);
+        let Event::IssueSynced { closed: close, .. } = &mut closed else {
+            unreachable!()
+        };
+        *close = true;
+        w.issues.get_mut(&dep).unwrap().stage = Stage::New;
+        w.apply(&closed);
+        assert_eq!(
+            issue_view(&w, &w.issues[&dep]).close_kind,
+            Some(CloseKind::ClosedByPerson)
+        );
+        w.issues.get_mut(&id).unwrap().stage = Stage::Merging;
+        w.apply(&Event::Merged {
+            issue: id.clone(),
+            repo: None,
+            commit: None,
+        });
+        let merged = show(&w);
+        assert_eq!(
+            (merged.status, merged.close_kind, merged.column),
+            (StatusWord::Done, Some(CloseKind::Merged), None)
+        );
+        let mut json = serde_json::to_value(show(&w)).expect("issue");
+        json["close_kind"] = "closed_with_finding".into();
+        let finding: Issue = serde_json::from_value(json.clone()).expect("issue");
+        assert_eq!(finding.close_kind, Some(CloseKind::ClosedWithFinding));
+        assert_eq!(serde_json::to_value(finding).expect("issue"), json);
+
+        w.apply(&Event::SettingSet {
+            scope: Scope::Project(project.clone()),
+            role: None,
+            key: crate::flow::FLOW_SETTING.into(),
+            value: Value::Text(
+                r##"
+[[stage]]
+name = "survey"
+color = "#2e8465"
+[[stage]]
+name = "build"
+checkout = "worktree"
+"##
+                .into(),
+            ),
+            by: "person".into(),
+        });
+        w.issues.get_mut(&id).unwrap().stage = Stage::New;
+        let view = View::new(&w, &BTreeMap::new());
+        let stages = &view
+            .projects
+            .iter()
+            .find(|p| p.id == project)
+            .unwrap()
+            .stages;
+        assert_eq!(
+            stages.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["survey", "build"]
+        );
+        assert_eq!(stages[0].color.as_deref(), Some("#2e8465"));
+        let issue = issue_of(&view, "watch#12");
+        assert_eq!(issue.column.as_deref(), Some("survey"));
+        assert_eq!(issue.stages[0].color, stages[0].color);
+    }
+
     /// A host over the snapshot world after one batch, whose problems include a
     /// line for the blocked reviewer naming its readers' folder and one for the
     /// errored author naming its work folder's path.
@@ -1759,7 +2289,7 @@ mod tests {
             .values()
             .map(|a| a.secret_digest.clone().expect("every agent has one").0)
             .collect();
-        assert_eq!(digests.len(), 5);
+        assert_eq!(digests.len(), 6);
         for line in ["the clock strikes thirteen", "listening at midnight"] {
             assert!(json.contains(line), "{line} is not in {json}");
         }
@@ -2137,6 +2667,27 @@ mod tests {
                 .and_then(|view| view.remove("milestones"))
                 .expect("milestones");
             assert_eq!(parsed(json).milestones, []);
+            let view = without(SNAPSHOT, "stages");
+            assert!(view.projects.iter().all(|p| p.stages.is_empty()));
+            assert!(view.issues.iter().all(|i| i.stages.is_empty()));
+            assert!(
+                without(SNAPSHOT, "column")
+                    .issues
+                    .iter()
+                    .all(|i| i.column.is_none())
+            );
+            assert!(
+                without(SNAPSHOT, "status")
+                    .issues
+                    .iter()
+                    .all(|i| i.status == StatusWord::Unknown)
+            );
+            assert!(
+                parsed(SNAPSHOT)
+                    .issues
+                    .iter()
+                    .all(|i| i.close_kind.is_none())
+            );
             let view = without(SNAPSHOT, "checks");
             assert!(view.issues.iter().all(|i| i.checks.is_empty()));
             let view = without(SNAPSHOT, "reviews");
@@ -2158,6 +2709,11 @@ mod tests {
                 serde_json::from_str(r#""polishing""#).expect("a word")
             }
             assert_eq!(word::<StageWord>(), StageWord::Unknown);
+            assert_eq!(word::<StatusWord>(), StatusWord::Unknown);
+            assert_eq!(word::<CloseKind>(), CloseKind::Unknown);
+            assert_eq!(word::<StageKind>(), StageKind::Unknown);
+            assert_eq!(word::<StageLook>(), StageLook::Unknown);
+            assert_eq!(word::<StageRowState>(), StageRowState::Unknown);
             assert_eq!(word::<StateWord>(), StateWord::Unknown);
             assert_eq!(word::<VerdictWord>(), VerdictWord::Unknown);
             assert_eq!(word::<Cost>(), Cost::Unknown);
@@ -2272,7 +2828,7 @@ mod tests {
             let view = View::new(&w, &BTreeMap::new());
             assert_eq!(
                 of(&view, "watch", "The Clacks"),
-                Some((2, 6, Some("2026-12-12".into())))
+                Some((2, 7, Some("2026-12-12".into())))
             );
             assert_eq!(of(&view, "watch", "Snuff"), Some((0, 0, None)));
             assert_eq!(of(&view, "unseen", "The Clacks"), Some((0, 1, None)));
@@ -2283,7 +2839,7 @@ mod tests {
                 open: false,
             });
             let view = View::new(&w, &BTreeMap::new());
-            assert_eq!(of(&view, "watch", "The Clacks"), Some((2, 6, None)));
+            assert_eq!(of(&view, "watch", "The Clacks"), Some((2, 7, None)));
             assert_eq!(view.milestones.len(), 3);
         }
     }

@@ -40,7 +40,9 @@ use crate::components::nav::project_colour::ProjectColour;
 use crate::components::surfaces::app_shell::AppShell;
 use crate::components::surfaces::milestone_card::MilestoneCard;
 use crate::components::surfaces::status_bar::StatusBar;
-use crate::composites::board::stage_board::{BoardIssue, BoardLane, StageBoard, board_card};
+use crate::composites::board::stage_board::{
+    BoardColumn, BoardIssue, BoardLane, StageBoard, board_card,
+};
 use crate::composites::daemon::hold_control::{HoldCommand, HoldControl};
 use crate::composites::daemon::problem_list::{Problem, ProblemList};
 use crate::composites::issues::issue_actions::{IssueActions, IssueActionsAgent};
@@ -103,6 +105,8 @@ pub struct ProjectView {
     /// How many of the project's issues are at each stage, every stage in the daemon's order.
     /// The page draws no StageCounts now; the board's lanes say their own.
     pub stages: Vec<(Stage, usize)>,
+    /// The columns from the project flow, in order.
+    pub columns: Option<Vec<BoardColumn>>,
     /// The page title: the project's name.
     pub title: SharedString,
     /// Where the project's issues and code live.
@@ -227,7 +231,7 @@ pub struct IssueDetail {
     /// The issue as the daemon's commands name it; none when there is no daemon to send to.
     pub id: Option<IssueId>,
     /// The stages a person may move it to, as the daemon lists them; Move to offers these.
-    pub moves: Vec<Stage>,
+    pub moves: Vec<SharedString>,
     /// The agents a person may assign to it now, each with the issue it is on now.
     pub assignable: Vec<IssueActionsAgent>,
     /// The agents on it now, which a person may unassign or stop.
@@ -1120,10 +1124,14 @@ impl Project {
 
     /// The command that moves the issue `key` to `stage`, when the daemon gave its id.
     pub fn move_command_for(&self, key: &SharedString, stage: Stage) -> Option<Command> {
+        self.named_move_command(key, word(stage).name())
+    }
+
+    fn named_move_command(&self, key: &SharedString, stage: &str) -> Option<Command> {
         let issue = self.view.details.get(key)?.id.clone()?;
         Some(Command::Move {
             issue,
-            stage: word(stage).name().into(),
+            stage: stage.into(),
         })
     }
 
@@ -1155,16 +1163,16 @@ impl Project {
     /// toast why it was not done. An accepted move shows in the issue's stage from the next view.
     pub fn move_to(&mut self, stage: Stage, cx: &mut Context<Self>) {
         if let Some(key) = self.selected.clone() {
-            self.move_issue(&key, stage, cx);
+            self.move_issue(&key, word(stage).name(), cx);
         }
     }
 
     /// Moves the issue `key` to `stage`, from its card's drag or menu or the pane's menu, as
     /// [`Project::move_to`] does for the selected issue.
-    pub fn move_issue(&mut self, key: &SharedString, stage: Stage, cx: &mut Context<Self>) {
+    pub fn move_issue(&mut self, key: &SharedString, stage: &str, cx: &mut Context<Self>) {
         self.actions_open = false;
         self.dirty = true;
-        if let Some(command) = self.move_command_for(key, stage) {
+        if let Some(command) = self.named_move_command(key, stage) {
             self.send(command, None, cx);
         }
     }
@@ -1767,6 +1775,7 @@ struct StatusFacts {
 /// The board: its lanes, the issue open in the pane, and whether the pane lies over it.
 #[derive(Clone, PartialEq)]
 struct BoardFacts {
+    columns: Option<Vec<BoardColumn>>,
     lanes: Vec<BoardLane>,
     selected: Option<SharedString>,
     pane_over: bool,
@@ -1959,6 +1968,7 @@ fn listed(issue: &IssueSummary) -> IssueSummary {
         key: issue.key.clone(),
         title: SharedString::default(),
         stage: issue.stage,
+        squares: Vec::new(),
         group: issue.group.clone(),
         milestone: issue.milestone.clone(),
         agents: Vec::new(),
@@ -2257,6 +2267,7 @@ impl Project {
         let view = &self.view;
         let selected = self.selected.clone();
         let board = BoardFacts {
+            columns: view.columns.clone(),
             lanes: view.lanes.clone(),
             selected: selected.clone(),
             pane_over: self.shown().is_some(),
@@ -2824,14 +2835,25 @@ fn board_build(
         let wiring = wiring.clone();
         let open = opener(&page);
         StageBoard::new("board", f.lanes.clone())
+            .columns(f.columns.clone())
             .selected(f.selected.clone())
             .pane_over(f.pane_over)
             .on_open(move |key, window, cx| open(key, window, cx))
             .on_move(move |key, stage, _: &mut Window, cx: &mut App| {
                 moving
                     .update(cx, |p, cx| {
-                        p.move_issue(key, stage, cx);
-                        p.changed(cx);
+                        if let Some(target) = p.view.details.get(key).and_then(|detail| {
+                            detail
+                                .moves
+                                .iter()
+                                .find(|target| {
+                                    target.strip_prefix("flow:").unwrap_or(target) == stage.as_ref()
+                                })
+                                .cloned()
+                        }) {
+                            p.move_issue(key, &target, cx);
+                            p.changed(cx);
+                        }
                     })
                     .ok();
             })
@@ -3109,6 +3131,7 @@ fn card_row(page: &WeakEntity<Project>, f: &RowFacts) -> AnyElement {
         issue.stage,
         issue.status,
     )
+    .squares(issue.squares.clone())
     .selected(f.selected)
     .done(f.done)
     .dimmed(f.paused)

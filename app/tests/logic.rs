@@ -717,6 +717,7 @@ mod board {
             key: SharedString::from(format!("clacks#{decisions}")),
             title: "Night lamps switch on by the clock".into(),
             stage: Stage::Ready,
+            column: Stage::Ready.name().into(),
             agents: Vec::new(),
             decisions,
             updated: None,

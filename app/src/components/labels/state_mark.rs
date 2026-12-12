@@ -12,6 +12,7 @@ use crate::components::labels::stage_square::{SquareLook, SquareSize, StageSquar
 use crate::components::labels::stage_tag::Stage;
 use crate::components::labels::status_tag::Status;
 use crate::components::overlays::tooltip::{Placement, Tooltip};
+use crate::theme::values::Rgba;
 use crate::theme::{self, Hue, colour, size};
 
 /// The states an agent is in.
@@ -68,6 +69,7 @@ pub struct StateMark {
     id: SharedString,
     state: AgentState,
     stage: Option<Stage>,
+    flow: Option<(SharedString, Option<Rgba>)>,
     since: Option<SharedString>,
 }
 
@@ -78,6 +80,7 @@ impl StateMark {
             id: id.into(),
             state,
             stage: None,
+            flow: None,
             since: None,
         }
     }
@@ -91,6 +94,12 @@ impl StateMark {
     /// takes; without one it takes the accent and the sweep.
     pub fn stage(mut self, stage: Option<Stage>) -> Self {
         self.stage = stage;
+        self
+    }
+
+    /// The name and color of a stage in a project flow.
+    pub fn flow_stage(mut self, stage: Option<(SharedString, Option<Rgba>)>) -> Self {
+        self.flow = stage;
         self
     }
 
@@ -120,7 +129,17 @@ impl RenderOnce for StateMark {
                 .stage
                 .filter(|stage| theme::stage(stage.name()).is_some_and(|v| v.mark.is_some()))
                 .map_or("", Stage::name);
-            StageSquare::new(format!("{}-square", self.id), name, SquareSize::Row, look)
+            let (name, color) = self
+                .flow
+                .as_ref()
+                .map_or((name, None), |(name, color)| (name.as_ref(), *color));
+            StageSquare::new(
+                format!("{}-square", self.id),
+                name.to_owned(),
+                SquareSize::Row,
+                look,
+            )
+            .colour(color)
         };
         let mark = match self.state {
             AgentState::Working => square(SquareLook::AtWork { idle: false }).into_any_element(),

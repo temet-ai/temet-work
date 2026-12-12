@@ -14,6 +14,7 @@ use crate::components::look::code;
 use crate::components::nav::drag::{DropHook, DropLook, Hook, bounds_probe};
 use crate::components::overlays::tooltip::Tooltip;
 use crate::list_state::IssueStatus;
+use crate::theme::values::Rgba;
 use crate::theme::{Hue, colour, space, text};
 
 /// How tall a row is, in pixels.
@@ -66,6 +67,14 @@ pub fn square_looks(stage: Stage, status: IssueStatus) -> Vec<(Stage, SquareLook
         .collect()
 }
 
+/// One flow stage square on an issue line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineSquare {
+    pub name: SharedString,
+    pub look: SquareLook,
+    pub color: Option<Rgba>,
+}
+
 type OnOpen = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
@@ -75,6 +84,7 @@ pub struct IssueLine {
     title: SharedString,
     stage: Stage,
     status: IssueStatus,
+    squares: Vec<LineSquare>,
     selected: bool,
     done: bool,
     dimmed: bool,
@@ -99,6 +109,7 @@ impl IssueLine {
             title: title.into(),
             stage,
             status,
+            squares: Vec::new(),
             selected: false,
             done: false,
             dimmed: false,
@@ -107,6 +118,12 @@ impl IssueLine {
             drag: None,
             drops: Vec::new(),
         }
+    }
+
+    /// Draws the project's flow squares in order.
+    pub fn squares(mut self, squares: Vec<LineSquare>) -> Self {
+        self.squares = squares;
+        self
     }
 
     /// Draws the row as the selected one: the number in the accent, the title medium.
@@ -203,23 +220,33 @@ impl RenderOnce for IssueLine {
                 None => word.into_any_element(),
             }
         });
-        let squares =
-            div()
-                .opacity(if self.dimmed { 0.45 } else { 1. })
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(3.))
-                .children(square_looks(self.stage, self.status).into_iter().map(
-                    |(stage, look)| {
-                        StageSquare::new(
-                            format!("{selector}-{}", stage.name()),
-                            stage.name(),
-                            SquareSize::Row,
-                            look,
-                        )
-                    },
-                ));
+        let squares = if self.squares.is_empty() {
+            square_looks(self.stage, self.status)
+                .into_iter()
+                .map(|(stage, look)| LineSquare {
+                    name: stage.name().into(),
+                    look,
+                    color: None,
+                })
+                .collect()
+        } else {
+            self.squares
+        };
+        let squares = div()
+            .opacity(if self.dimmed { 0.45 } else { 1. })
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(3.))
+            .children(squares.into_iter().map(|square| {
+                StageSquare::new(
+                    format!("{selector}-{}", square.name),
+                    square.name,
+                    SquareSize::Row,
+                    square.look,
+                )
+                .colour(square.color)
+            }));
         let bounds = Rc::new(std::cell::Cell::new(None));
         let hover = colour::hover(cx);
         let wash = colour::selected_fill(cx);

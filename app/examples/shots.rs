@@ -467,7 +467,13 @@ const SHOTS: &[Shot] = &[
     },
     Shot {
         mode: ViewMode::Board,
+        selected: None,
         ..shot("live-dark-1440-board", "dark", Source::Live)
+    },
+    Shot {
+        mode: ViewMode::Board,
+        selected: None,
+        ..shot("live-light-1440-board", "light", Source::Live)
     },
     Shot {
         mode: ViewMode::Agents,
@@ -847,6 +853,7 @@ fn milestones_page() -> Project {
     use temet_work_core::milestone_run::{Action, MilestoneRun, Pending, RunState};
     let repo = "ankh-morpork/watch";
     let issue = |n: u64, title: &str, milestone: &str, stage, status| IssueSummary {
+        squares: Vec::new(),
         key: format!("{repo}#{n}").into(),
         title: title.to_string().into(),
         stage,
@@ -1420,6 +1427,7 @@ fn state_mark_rows(cx: &App) -> AnyElement {
 /// An agent on a card, running.
 fn running(id: &str) -> IssueCardAgent {
     IssueCardAgent {
+        flow_stage: None,
         id: id.to_string().into(),
         label: id.to_string().into(),
         status: Status::Running,
@@ -1454,6 +1462,7 @@ fn board_issue(
         key: key.to_string().into(),
         title: title.to_string().into(),
         stage,
+        column: stage.name().into(),
         agents: agent.map(running).into_iter().collect(),
         decisions: 0,
         updated: Some(updated.to_string().into()),
@@ -1775,6 +1784,7 @@ fn in_the_shell(cx: &App) -> AnyElement {
         },
     };
     let issue = |key: &str, title: &str, stage, agent: &str, updated: &str| IssueSummary {
+        squares: Vec::new(),
         key: st(key),
         title: st(title),
         stage,
@@ -1843,6 +1853,7 @@ fn in_the_shell(cx: &App) -> AnyElement {
 /// The MilestonePanel shots' issues, radar 0.4's, in a table.
 fn radar_issues(id: &'static str) -> IssueTable {
     let issue = |key: &str, title: &str, stage, agent: &str, updated: &str| IssueSummary {
+        squares: Vec::new(),
         key: st(key),
         title: st(title),
         stage,
@@ -1886,6 +1897,7 @@ fn radar_issues(id: &'static str) -> IssueTable {
 /// The IssueTable shot grouped by stage with the Milestone column.
 fn by_stage_with_milestone() -> IssueTable {
     let issue = |key: &str, title: &str, stage, milestone: &str, updated: &str| IssueSummary {
+        squares: Vec::new(),
         key: st(key),
         title: st(title),
         stage,
@@ -2289,7 +2301,7 @@ impl Render for Gallery {
                 .child(
                     IssueActions::new(Stage::Ready)
                         .on_refine(|_, _| {})
-                        .move_to(vec![Stage::New])
+                        .move_to(vec!["new".into()])
                         .on_move(|_, _, _| {})
                         .assignable(vec![IssueActionsAgent {
                             id: "refiner-82".into(),

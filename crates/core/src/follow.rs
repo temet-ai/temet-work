@@ -10,7 +10,7 @@ use crate::ids::{AgentId, GroupId, IssueId, ProjectId};
 use crate::model::Cost;
 use crate::view::{
     Agent, Check, Decision, Group, Issue, MessageLine, Milestone, NoteLine, OutcomeCount,
-    PersonCheck, Project, Review, StageWord, StateWord, View,
+    PersonCheck, Project, Review, StageRow, StageWord, StateWord, StatusWord, View,
 };
 
 /// What a connection follows besides the summary.
@@ -80,6 +80,12 @@ pub struct AtWork {
     pub title: String,
     /// The project's stage name.
     pub stage: String,
+    /// Its board column in the project flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<String>,
+    /// Its current status.
+    #[serde(default)]
+    pub status: StatusWord,
     /// The loop state within the stage.
     #[serde(default)]
     pub loop_word: StageWord,
@@ -127,6 +133,9 @@ pub struct IssueDetail {
     pub offers: Vec<crate::role_choice::Offer>,
     /// `project#key`.
     pub id: String,
+    /// Its stage rows in flow order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<StageRow>,
     /// Its notes, oldest first.
     pub notes: Vec<NoteLine>,
     /// The issue's latest twenty steps, oldest first.
@@ -255,6 +264,7 @@ impl Snapshot {
                 .collect();
             put(Item::Detail(Box::new(IssueDetail {
                 id: issue.id.clone(),
+                stages: issue.stages.clone(),
                 choices: issue.choices.clone(),
                 offers: issue.offers.clone(),
                 notes: issue.notes.clone(),
@@ -270,6 +280,7 @@ impl Snapshot {
                 decisions: own.iter().filter(|d| d.overturned_to.is_none()).count(),
                 open: own.iter().filter(|d| open(d)).count(),
                 issue: Issue {
+                    stages: Vec::new(),
                     choices: Vec::new(),
                     offers: Vec::new(),
                     notes: Vec::new(),
@@ -398,6 +409,7 @@ impl Snapshot {
                 Item::Issue(line) => {
                     let mut issue = line.issue.clone();
                     if let Some(Item::Detail(d)) = self.items.get(&Key::Detail(issue.id.clone())) {
+                        issue.stages = d.stages.clone();
                         issue.notes = d.notes.clone();
                         issue.steps = d.steps.clone();
                         issue.messages = d.messages.clone();
@@ -447,6 +459,10 @@ fn thin(at: &AtWork) -> Issue {
         id: at.id.clone(),
         title: at.title.clone(),
         stage: at.stage.clone(),
+        column: at.column.clone(),
+        status: at.status,
+        close_kind: None,
+        stages: Vec::new(),
         loop_word: at.loop_word,
         stage_text: String::new(),
         milestone: None,
@@ -500,6 +516,8 @@ fn summary(view: &View, project: &Project) -> ProjectSummary {
                 id: i.id.clone(),
                 title: i.title.clone(),
                 stage: i.stage.clone(),
+                column: i.column.clone(),
+                status: i.status,
                 loop_word: i.loop_word(),
                 agents,
                 stopped: i.stopped.clone(),

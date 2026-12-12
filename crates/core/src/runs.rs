@@ -87,6 +87,9 @@ pub struct Run {
 pub struct StageRuns {
     /// The stage, with the round of its last run.
     pub stage: Stage,
+    /// The flow stage these runs belong to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Its runs.
     pub runs: Vec<Run>,
 }
@@ -591,7 +594,12 @@ impl Fold {
     /// The runs read, by stage from refining to merging, oldest first within
     /// a stage.
     pub fn finish(self) -> Vec<StageRuns> {
-        grouped(self.runs)
+        grouped(
+            self.runs
+                .into_iter()
+                .map(|(stage, run)| (stage, None, run))
+                .collect(),
+        )
     }
 
     /// The steps recovered from one issue's earlier log in start order.
@@ -661,6 +669,7 @@ impl World {
                     };
                     Some((
                         l.phase,
+                        Some(s.stage.clone()),
                         Run {
                             step: Some(s.step),
                             start: Some(l.start.clone()),
@@ -685,17 +694,26 @@ impl World {
     }
 }
 
-fn grouped(mut runs: Vec<(Stage, Run)>) -> Vec<StageRuns> {
-    runs.sort_by_key(|(stage, run)| (ordinal(*stage), run.started_ms));
+fn grouped(mut runs: Vec<(Stage, Option<String>, Run)>) -> Vec<StageRuns> {
+    runs.sort_by(
+        |(left, left_name, left_run), (right, right_name, right_run)| {
+            (ordinal(*left), left_name, left_run.started_ms).cmp(&(
+                ordinal(*right),
+                right_name,
+                right_run.started_ms,
+            ))
+        },
+    );
     let mut out: Vec<StageRuns> = Vec::new();
-    for (stage, run) in runs {
+    for (stage, name, run) in runs {
         match out.last_mut() {
-            Some(last) if ordinal(last.stage) == ordinal(stage) => {
+            Some(last) if ordinal(last.stage) == ordinal(stage) && last.name == name => {
                 last.stage = stage;
                 last.runs.push(run);
             }
             _ => out.push(StageRuns {
                 stage,
+                name,
                 runs: vec![run],
             }),
         }

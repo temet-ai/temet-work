@@ -652,6 +652,17 @@ impl Project {
                 key: format!("{project}#{}", d.number).into(),
                 title: d.title.clone().into(),
                 stage: Stage::Done,
+                squares: self
+                    .view
+                    .columns
+                    .iter()
+                    .flatten()
+                    .map(|column| crate::components::lists::issue_line::LineSquare {
+                        name: column.name.clone(),
+                        look: crate::components::labels::stage_square::SquareLook::Done,
+                        color: column.color,
+                    })
+                    .collect(),
                 group: None,
                 milestone: Some(m.name.clone()),
                 agents: Vec::new(),

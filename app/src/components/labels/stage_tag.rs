@@ -3,6 +3,8 @@
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
+use temet_work_core::view::StageKind;
+
 use crate::components::labels::icon::IconName;
 use crate::components::labels::tag::draw;
 use crate::theme::look::{self, State};
@@ -63,11 +65,27 @@ impl Stage {
     }
 }
 
+/// The icon for a stage in a project flow.
+pub fn stage_icon(name: &str, kind: StageKind) -> IconName {
+    theme::workflow_stage(name)
+        .or_else(|| theme::stage(name))
+        .and_then(|stage| IconName::from_name(stage.icon))
+        .unwrap_or(match kind {
+            StageKind::Session => IconName::Code,
+            StageKind::Review => IconName::EyeOpen,
+            StageKind::Merge => IconName::GitMerge,
+            StageKind::Run => IconName::Console,
+            StageKind::Unknown => IconName::Issue,
+        })
+}
+
 /// A minimal tag with the stage's icon and name, and the review round after it on the stages
 /// that have one.
 #[derive(IntoElement)]
 pub struct StageTag {
-    stage: Stage,
+    name: SharedString,
+    icon: IconName,
+    has_round: bool,
     round: Option<usize>,
     in_head: bool,
 }
@@ -75,7 +93,16 @@ pub struct StageTag {
 impl StageTag {
     pub fn new(stage: Stage) -> Self {
         Self {
-            stage,
+            has_round: stage.has_round(),
+            ..Self::named(stage.name(), stage.icon())
+        }
+    }
+
+    pub fn named(name: impl Into<SharedString>, icon: IconName) -> Self {
+        Self {
+            name: name.into(),
+            icon,
+            has_round: false,
             round: None,
             in_head: false,
         }
@@ -99,10 +126,10 @@ impl StageTag {
     /// The tag's words: the stage, with its round where it has one.
     pub fn text(&self) -> SharedString {
         match self.round {
-            Some(round) if round > 0 && self.stage.has_round() => {
-                format!("{}, round {round}", self.stage.name()).into()
+            Some(round) if round > 0 && self.has_round => {
+                format!("{}, round {round}", self.name).into()
             }
-            _ => self.stage.name().into(),
+            _ => self.name.clone(),
         }
     }
 }
@@ -110,7 +137,7 @@ impl StageTag {
 impl RenderOnce for StageTag {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = look::get(cx, "StageTag", "minimal", State::Rest);
-        let mut tag = draw(&look, Some(self.stage.icon()), self.text(), cx);
+        let mut tag = draw(&look, Some(self.icon), self.text(), cx);
         if self.in_head {
             let head = look::get(cx, "HTMLTable", "th: compact interactive", State::Rest);
             tag = tag
