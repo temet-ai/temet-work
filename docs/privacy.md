@@ -673,6 +673,24 @@ project prefix. File contents are not kept by this read. With no reviewer sessio
 opened paths and elapsed time are unread. These facts appear in the reviewer brief,
 issue status and thread, and follow the existing retention of review events and rounds.
 
+## Preparing a branch for review
+
+A ready event records the planned commands, stage names, timeouts, repositories
+and issue branches. The runner sends the command, expected commit and worktree
+path to the worktree's machine. It runs with the account and credentials on that
+machine. A rebase fetches from the Git remote and can push a rewritten issue
+branch. The remote sees the branch name and the commits it receives.
+
+The issue and event log keep the old and new commits and the default branch
+name and head. Reviewer briefs include up to 30 merged commit IDs and subjects,
+up to 20 changed paths per commit and a count of omitted commits. A conflict
+can put file names in the author's fix request. Each submitted check keeps
+its command and commit for pass reuse.
+A failed check keeps the last 30 lines of output, capped at 4 KiB, in the
+event, a result note and the fix request. That output may contain anything the
+command prints. The worktree's Git metadata holds the latest command log and
+results keyed by the command and commit until the worktree is removed.
+
 ## Checks before merges
 
 The runner sends the issue id, reviewed commit, command, timeout and checkout and worktree

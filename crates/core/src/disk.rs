@@ -95,6 +95,11 @@ impl World {
                 Some(self.reader_place(self.issues.get(issue)?, Role::Reviewer).0)
             }
             Effect::Prepare { folder, .. } => folder_machine(folder),
+            Effect::PrepareReview { issue, repo, .. } => Some(
+                self.stage_folder(self.issues.get(issue)?, repo)?
+                    .machine
+                    .clone(),
+            ),
             Effect::RunBugTest { issue, .. } => {
                 folder_machine(self.issues.get(issue)?.folder.as_ref()?)
             }

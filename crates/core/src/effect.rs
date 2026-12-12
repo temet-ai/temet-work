@@ -159,6 +159,12 @@ pub enum Effect {
         /// The pull requests to read.
         asks: Vec<crate::handover::HandoverAsk>,
     },
+    /// Run the next worktree command of this submission.
+    PrepareReview {
+        issue: IssueId,
+        repo: ProjectId,
+        sequence: u64,
+    },
     /// Check the pull request merged onto the default branch.
     RunMergeCheck {
         /// The issue.
@@ -468,6 +474,9 @@ impl Effect {
                 format!("read what {from} left on the pull requests of {issue}")
             }
             Self::Merge { issue } => format!("merge {issue}"),
+            Self::PrepareReview { issue, repo, .. } => {
+                format!("prepare {issue} for review in {repo}")
+            }
             Self::RunMergeCheck { issue, repo } => {
                 format!("check {issue} before merging in {repo}")
             }
@@ -539,7 +548,8 @@ impl Effect {
 /// Whether `key`, a problem's key, describes work on a checkout or worktree
 /// ([`Effect::describe`]).
 pub(crate) fn of_folder_work(key: &str) -> bool {
-    key.starts_with("remove the worktree ")
+    (key.starts_with("prepare ") && key.contains(" for review in "))
+        || key.starts_with("remove the worktree ")
         || (key.starts_with("check ") && key.contains(" before merging in "))
         || (key.starts_with("switch ") && key.ends_with(" back to its default branch"))
 }

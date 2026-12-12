@@ -1301,6 +1301,60 @@ After the merge the issue closes when its project's after-merge commands pass. W
 `run` stage, it closes immediately. Its author worktree is released at the merge; a main
 folder is switched back to its default branch once its agents have stopped.
 
+### Checks before review
+
+Each project controls whether the daemon rebases its issue branches. In
+`.temet/flow.toml`, set `rebase_before_review = false` under `[project]` to
+leave the branch history to the author. The default is `true`. The runner
+checks that the current branch is the issue's branch and refuses to
+rewrite the default branch.
+
+```toml
+[project]
+rebase_before_review = true
+
+[[stage]]
+name = "implement"
+checkout = "worktree"
+check = "make test"
+
+[[stage]]
+name = "review"
+reviewers = ["code-reviewer"]
+check = "make check"
+timeout_minutes = 20
+```
+
+When the author runs `ready`, the daemon runs the worktree stage's `check`
+at the submitted commit. A failure sends the last lines of output to the
+author and counts as a send-back. The author resumes the same session when
+it can be resumed. Submitting again while a command is outstanding is refused.
+
+Before code review the daemon fetches the issue and default branches. It
+rebases a clean, pushed issue branch that is behind the default branch.
+The push uses `--force-with-lease` with the exact commit read from the remote.
+If the remote changes, the push fails. An uncommitted change or an unpushed
+commit goes back to the author. On a conflict the runner aborts the rebase
+and returns one point naming the files. Neither case counts as a send-back.
+Reviewers see which commits merged on the default branch. CI must pass
+on the new head before the reviewers start.
+
+The review stage's `check` runs after the rebase. A failure counts as a
+send-back and goes to the stage named by `on_revise`, or the preceding
+session stage when the key is absent. Parallel review stages share one
+rebase per repository. All their checks must pass at the same head before
+any code reviewer starts. Pushing another commit during review runs the
+review checks for that repository at the new head without another rebase.
+For an area issue, each repository supplies the command for the matching
+stage name in its own flow file.
+
+Both commands run in the issue's worktree on its machine with the commit as
+`$1`. Each has a 60-minute timeout unless its stage sets a positive
+`timeout_minutes`. A pass is reused for the same repository, command and
+commit, even across stages. A stage without an issue worktree, such as plan
+review, reports its `check` in Problems and skips it. The merge stage has its
+own check below.
+
 ### The merge stage's check
 
 Set `check` on the first merge stage in `.temet/flow.toml` to test the change together with

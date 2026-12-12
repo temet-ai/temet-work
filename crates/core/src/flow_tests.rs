@@ -1479,3 +1479,56 @@ fn refused_reviewer_values_fall_back_independently_and_name_the_seat() {
         assert!(err.contains("plan-review"), "{fields}: {err}");
     }
 }
+
+#[test]
+fn stage_check_and_rebase_follow_the_worktree_boundary() {
+    let text = "[[stage]]\nname='plan'\ncheck='early'\n[[stage]]\nname='read'\nreviewers=['vimes']\ncheck='early'\n[[stage]]\nname='implement'\ncheckout='worktree'\ncheck='make tests'\n[[stage]]\nname='review'\nreviewers=['vimes']\ncheck='make check'\ntimeout_minutes=7";
+    let flow = parse(text).unwrap();
+    assert!(flow.facts.rebase_before_review());
+    assert!(
+        !parse("[project]\nrebase_before_review=false")
+            .unwrap()
+            .facts
+            .rebase_before_review()
+    );
+    assert!(parse("[project]\nrebase_before_review='no'").is_err());
+    assert_eq!(
+        flow.stage_of(Step::Author)
+            .unwrap()
+            .check
+            .as_ref()
+            .unwrap()
+            .command,
+        "make tests"
+    );
+    assert_eq!(
+        flow.stage_of(Step::Review)
+            .unwrap()
+            .check
+            .as_ref()
+            .unwrap()
+            .timeout_minutes,
+        7
+    );
+    let w = watch(Some(&[(FILE.into(), text.into())]));
+    let problems = w.project_file_problems();
+    let [(_, why)] = &problems[..] else {
+        panic!("{problems:?}")
+    };
+    assert!(
+        why.contains("stage plan")
+            && why.contains("stage read")
+            && !why.contains("stage implement")
+            && !why.contains("stage review"),
+        "{why}"
+    );
+    for invalid in ["check=' '", "check='make test'\ntimeout_minutes=0"] {
+        assert!(
+            parse(&format!(
+                "[[stage]]\nname='implement'\ncheckout='worktree'\n{invalid}"
+            ))
+            .is_err(),
+            "{invalid}"
+        );
+    }
+}

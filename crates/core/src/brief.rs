@@ -2038,6 +2038,31 @@ fn to_judge(issue: &Issue, round: u8, pointer: &str) -> Vec<Part> {
         Part::Whole("The plan's checks, numbered as --failed takes them:\n".into()),
         checks(issue, true, pointer),
     ];
+    if issue.round == round && !issue.in_pre_worktree_review() {
+        for (repo, update) in &issue.preparation.updates {
+            if !update.merged.is_empty() {
+                parts.push(Part::Whole(format!(
+                    "Commits merged into {} in {repo} through {} since the branch diverged\n",
+                    update.default_branch, update.base
+                )));
+                let entries = update
+                    .merged
+                    .iter()
+                    .map(|line| -> Entry {
+                        let item = Item::new(line);
+                        let pointer = pointer.to_string();
+                        Box::new(move |cap| format!("- {}\n", item.printed(2, cap, &pointer)))
+                    })
+                    .collect();
+                parts.push(Part::acted_on(entries, |left: Range<usize>| {
+                    format!("{} more commits omitted\n", left.len())
+                }));
+                if update.omitted > 0 {
+                    parts.push(Part::Whole(format!("{} more commits\n", update.omitted)));
+                }
+            }
+        }
+    }
     if issue.active_review().is_some() && !issue.fix.is_empty() {
         parts.push(Part::Whole(
             "Points sent back to this review stage:\n".into(),
@@ -2766,6 +2791,20 @@ pub(crate) mod tests {
                  unnamed counts as passed. An approve passes every check and takes no --failed."
             ),
             "{again}"
+        );
+        issue.round = 2;
+        issue.preparation.updates.insert(
+            id.project.clone(),
+            crate::stage_check::Update {
+                merged: vec!["beef Mend the bell".into()],
+                omitted: 2,
+                ..Default::default()
+            },
+        );
+        let text = next_round(&issue, 2, &[], &[]);
+        assert!(
+            text.contains("beef Mend the bell") && text.contains("2 more commits"),
+            "{text}"
         );
     }
 

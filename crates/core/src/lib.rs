@@ -60,6 +60,7 @@ pub mod sender;
 pub mod settings;
 mod setup;
 pub mod socket;
+pub mod stage_check;
 pub mod stagecheck;
 mod stages;
 pub mod stagetext;

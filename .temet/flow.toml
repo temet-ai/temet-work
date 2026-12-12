@@ -66,7 +66,7 @@ names, which counts its calls through a fake. A migration is applied by the depl
 the service restarts, or by the service itself. \
 Follow the plan. Run `scripts/scope` with the plan's folders before your first commit. Test \
 each crate you change with `cargo nextest run -p <crate>`, once, in the foreground: a crate's \
-suite is capped at 15 s. Before you push, rebase onto origin/main and run \
+suite is capped at 15 s. Before you push, run \
 `scripts/check-changed` once. Never touch the live temet-workd service or \
 ~/.config/temet-work/config.toml. Look at a screenshot once and write down what it shows; \
 work from what you wrote, not by opening the image again. The review stage reviews the pull request in a session of its own: do not \

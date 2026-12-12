@@ -39,6 +39,7 @@ fn ready(changes: Vec<TestChange>) -> Event {
         pulls: [(pid("watch"), "57".to_string())].into(),
         replies: Vec::new(),
         tests: Some(ReadyTests {
+            preparation: Vec::new(),
             size: vec![change_size("watch")],
             changes,
             base: BASE.into(),

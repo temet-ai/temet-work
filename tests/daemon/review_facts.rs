@@ -80,6 +80,7 @@ fn review_facts_are_logged_over_the_socket_and_unread_files_leave_the_verdict_un
                 pulls: Default::default(),
                 replies: Vec::new(),
                 tests: Some(ReadyTests {
+                    preparation: Vec::new(),
                     size: size.clone(),
                     changes: Vec::new(),
                     base: "a".repeat(40),

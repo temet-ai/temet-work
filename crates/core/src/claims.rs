@@ -112,6 +112,7 @@ impl World {
             | Effect::RunBugTest { issue: i, .. }
             | Effect::ReadOpened { issue: i, .. }
             | Effect::ReadHandover { issue: i, .. }
+            | Effect::PrepareReview { issue: i, .. }
             | Effect::RunMergeCheck { issue: i, .. }
             | Effect::Merge { issue: i }
             | Effect::Reopen { issue: i }

@@ -220,6 +220,12 @@ pub struct Issue {
     /// pull request not on record.
     #[serde(default)]
     pub review_waived: bool,
+    /// Work to do at the submitted commit before a reviewer can start.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::stage_check::Preparation::empty"
+    )]
+    pub preparation: crate::stage_check::Preparation,
     /// Its review rounds, in the order they finished.
     #[serde(default)]
     pub reviews: Vec<Review>,

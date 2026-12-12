@@ -338,6 +338,11 @@ impl World {
         if self.stopped_issues.contains_key(&issue.id) {
             return None;
         }
+        if let Some(job) = issue.preparing() {
+            return self
+                .stage_folder(issue, &job.repo)
+                .map(|f| f.machine.clone());
+        }
         if self.bug_test_due(issue).is_some() {
             return issue
                 .folder
@@ -480,7 +485,7 @@ impl World {
                 role: Role::Author | Role::Reviewer,
                 ..
             } => issue,
-            Effect::RunBugTest { issue, .. } => issue,
+            Effect::PrepareReview { issue, .. } | Effect::RunBugTest { issue, .. } => issue,
             _ => return false,
         };
         self.issues

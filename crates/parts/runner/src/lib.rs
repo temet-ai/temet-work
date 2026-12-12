@@ -34,6 +34,8 @@ pub mod errored;
 pub mod fake;
 mod merge_check;
 pub mod prepare;
+pub mod rebase;
+pub mod stage_check;
 pub mod wire;
 
 /// What the daemon types into an agent whose turn ended on a usage limit, once
@@ -556,6 +558,10 @@ enum Sending {
 
 /// What a runner call brought back, for [`Part::settled`].
 enum Called {
+    StageWork {
+        key: stage_check::Key,
+        result: Result<String, RunnerError>,
+    },
     MergeCheck {
         key: merge_check::CheckKey,
         result: Result<String, RunnerError>,
@@ -918,6 +924,8 @@ pub struct Runners {
     /// time, however often the loop asks.
     bug_tests: BTreeSet<(IssueId, u8)>,
     after_merges: BTreeSet<(ProjectId, String)>,
+    stage_work: BTreeSet<stage_check::Key>,
+    stage_failures: BTreeMap<stage_check::Key, Failure>,
     merge_checks: BTreeSet<ProjectId>,
     merge_check_failures: BTreeMap<merge_check::CheckKey, Failure>,
     /// How long one run of a bug test or a case's tests may take;
@@ -4433,6 +4441,16 @@ impl Part for Runners {
         for at in self.send_failures.values().filter_map(|f| f.again) {
             next.at(at);
         }
+        self.stage_failures.retain(|(id, repo, sequence), failure| {
+            let due = world.issues.get(id).is_some_and(|i| {
+                i.preparation.sequence == *sequence
+                    && i.preparing().is_some_and(|j| &j.repo == repo)
+            });
+            if due {
+                next.at(failure.next(PREPARE_AGAIN_MS));
+            }
+            due
+        });
         self.merge_check_failures
             .retain(|(issue, repo, head), fail| {
                 if world
@@ -4502,6 +4520,7 @@ impl Part for Runners {
             return Outcome::done();
         };
         match *called {
+            Called::StageWork { key, result } => self.stage_work_ran(world, key, result, now_ms),
             Called::MergeCheck { key, result } => self.merge_check_ran(world, key, result, now_ms),
             Called::AfterMerge {
                 project,
@@ -4998,6 +5017,11 @@ impl Part for Runners {
                 }
             }
             Effect::Prepare { issue, folder } => self.prepare(world, issue, folder, now_ms),
+            Effect::PrepareReview {
+                issue,
+                repo,
+                sequence,
+            } => self.prepare_review(world, (issue.clone(), repo.clone(), *sequence), now_ms),
             Effect::RunMergeCheck { issue, repo } => {
                 self.run_merge_check(world, issue, repo, now_ms)
             }

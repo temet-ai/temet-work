@@ -118,7 +118,7 @@ pub struct Stage {
     pub effort: Option<String>,
     /// The command and machine of a run stage.
     pub run: Option<Run>,
-    /// The command to check the change before merging.
+    /// The command to check the submitted, rebased or merged change.
     pub check: Option<Run>,
 }
 
@@ -149,6 +149,8 @@ pub struct Run {
 /// when the file does not set it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
+    /// Whether an issue branch follows the default branch before review.
+    pub rebase_before_review: Option<bool>,
     /// An issue's branch, with `{n}` for the issue's number.
     pub branch: Option<String>,
     /// The folder under the repository that issue worktrees go in.
@@ -172,11 +174,16 @@ pub fn default_facts() -> Facts {
 }
 
 impl Facts {
+    pub fn rebase_before_review(&self) -> bool {
+        self.rebase_before_review.unwrap_or(true)
+    }
+
     /// These facts, each that is not set taken from the default stage file.
     pub fn or_defaults(&self) -> Facts {
         let d = default_facts();
         let pick = |own: &Option<String>, d: Option<String>| own.clone().or(d);
         Facts {
+            rebase_before_review: self.rebase_before_review.or(d.rebase_before_review),
             branch: pick(&self.branch, d.branch),
             worktrees: pick(&self.worktrees, d.worktrees),
             agents: pick(&self.agents, d.agents),
@@ -371,6 +378,13 @@ pub fn parse(text: &str) -> Result<Flow, String> {
     let facts = match table.get("project") {
         None => Facts::default(),
         Some(toml::Value::Table(p)) => Facts {
+            rebase_before_review: p
+                .get("rebase_before_review")
+                .map(|v| {
+                    v.as_bool()
+                        .ok_or("rebase_before_review must be true or false")
+                })
+                .transpose()?,
             branch: word(p, "branch")?,
             worktrees: word(p, "worktrees")?,
             agents: word(p, "agents")?,
@@ -475,7 +489,7 @@ pub fn parse(text: &str) -> Result<Flow, String> {
             run: (kind == Kind::Run)
                 .then(|| command("run", None))
                 .transpose()?,
-            check: (kind == Kind::Merge && s.contains_key("check"))
+            check: (kind != Kind::Run && s.contains_key("check"))
                 .then(|| command("check", Some(crate::world::LOCAL)))
                 .transpose()?,
             brief: word(s, "brief")?,
@@ -553,13 +567,34 @@ pub fn body(file: &str) -> &str {
 }
 
 impl Flow {
+    pub(crate) fn check_problems(&self) -> impl Iterator<Item = String> + '_ {
+        self.stages
+            .iter()
+            .filter(|s| {
+                s.check.is_some()
+                    && match s.kind {
+                        Kind::Session => !s.is_worktree(),
+                        Kind::Review => {
+                            self.author_index().is_none() || self.is_pre_worktree(&s.name)
+                        }
+                        _ => false,
+                    }
+            })
+            .map(|s| {
+                format!(
+                    "stage {} has no issue worktree for its check, so the check is ignored",
+                    s.name
+                )
+            })
+    }
+
     /// Stage values refused by the runtimes of the roles `group` runs.
     pub fn problems(
         &self,
         group: &crate::model::Group,
         runtime: Option<&crate::settings::Choice>,
     ) -> Vec<String> {
-        let mut problems = Vec::new();
+        let mut problems: Vec<_> = self.check_problems().collect();
         for stage in &self.stages {
             for (seat, choice) in &stage.reviewer_choices {
                 if !stage.reviewers.contains(seat) {
