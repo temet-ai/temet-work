@@ -414,6 +414,7 @@ fn index(c: &Command) -> usize {
         Command::ProjectOf { .. } => 87,
         Command::Changes { .. } => 88,
         Command::Emit { .. } => 89,
+        Command::SearchIssues { .. } => 90,
     }
 }
 
@@ -453,6 +454,11 @@ fn commands() -> Vec<Command> {
         Command::ProjectOf {
             machine: temet_work_core::ids::MachineId::new("pseudopolis"),
             path: "/srv/watch".into(),
+        },
+        Command::SearchIssues {
+            project: ProjectId::new("watch"),
+            words: "lamp".into(),
+            hide: Default::default(),
         },
         Command::Show {
             project: watch(),

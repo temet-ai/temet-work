@@ -21,7 +21,7 @@ use crate::world::World;
 
 /// One command.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "command", rename_all = "snake_case")]
+#[serde(remote = "Self", tag = "command", rename_all = "snake_case")]
 pub enum Command {
     /// A page of changes to one repository.
     Changes {
@@ -172,6 +172,17 @@ pub enum Command {
         /// Where to read; the default branch's head when none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<At>,
+    },
+    /// Issue numbers matching every word in the last open tracker listing.
+    #[serde(rename(serialize = "search"))]
+    SearchIssues {
+        /// The project or area.
+        project: ProjectId,
+        /// Whitespace-separated literal words.
+        words: String,
+        /// Holdout issue keys excluded for this sender.
+        #[serde(skip)]
+        hide: std::collections::BTreeSet<String>,
     },
     /// Each line of a project's repository at a point that matches a pattern.
     /// It changes nothing.
@@ -1000,6 +1011,38 @@ pub enum Command {
     },
 }
 
+impl Serialize for Command {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Command::serialize(self, serializer)
+    }
+}
+
+/// The client sends both kinds of search as `search`. Only the tracker reads words.
+impl<'de> Deserialize<'de> for Command {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut data = serde_json::Value::deserialize(deserializer)?;
+        match data.get("command").and_then(serde_json::Value::as_str) {
+            Some("search") if data.get("words").is_some() => {
+                if ["pattern", "at", "hide"]
+                    .iter()
+                    .any(|field| data.get(field).is_some())
+                {
+                    return Err(D::Error::custom(
+                        "issue search takes words without pattern, at or hide",
+                    ));
+                }
+                data["command"] = "search_issues".into();
+            }
+            Some("search_issues") => {
+                return Err(D::Error::custom("use search with project and words"));
+            }
+            _ => {}
+        }
+        Command::deserialize(data).map_err(D::Error::custom)
+    }
+}
+
 /// The point of a repository that [`Command::Show`] and [`Command::Search`] read
 /// at, when it is not the default branch's head.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1167,6 +1210,7 @@ impl Command {
             | Self::Show { .. }
             | Self::Search { .. }
             | Self::Code { .. }
+            | Self::SearchIssues { .. }
             | Self::Set { .. }
             | Self::Unset { .. }
             | Self::Version { .. }
@@ -2628,6 +2672,12 @@ impl World {
                 }
                 if !std::path::Path::new(path).is_absolute() || path.contains('\0') {
                     return Err("project-of needs an absolute path".into());
+                }
+                return Ok(None);
+            }
+            Command::SearchIssues { words, .. } => {
+                if words.trim().is_empty() {
+                    return Err("issue search needs at least one word".into());
                 }
                 return Ok(None);
             }
