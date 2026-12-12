@@ -188,8 +188,11 @@ the time of the sample. Request ids, individual timestamps and transcript text
 stay on the agent's machine. The final sample is stored in the event and agent
 row. A resumed session's count includes earlier steps in that session.
 
-With `review_requests` set, the issue records the stage, seat, step, round,
-reviewer, request baseline and whether a verdict prompt was scheduled.
+With `review_requests` set, the daemon passes a continued review step's start
+time to the usage reader in `TEMET_WORK_REVIEW_STARTED_MS`. The reader returns
+the number of requests since that time when every request has a timestamp.
+The issue records the stage, seat, step, round, reviewer, request baseline
+and whether a verdict prompt was scheduled.
 The prompt sent to the reviewer names the issue and round and asks for a
 verdict with `temet-work review`. The timeline records when it was queued.
 If the daemon stops before delivery, it leaves the request recorded and does

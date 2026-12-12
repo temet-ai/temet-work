@@ -2008,6 +2008,15 @@ impl Runners {
             let held = Arc::clone(&self.adapters[*i].runner);
             let (agent, lost) = (agent.clone(), agent.clone());
             let review = world.review_read(id);
+            if let Some(start) = review
+                .as_ref()
+                .and_then(|r| world.continued_review_start(r))
+            {
+                program.env.push((
+                    temet_work_core::review_requests::REVIEW_STARTED_MS.into(),
+                    start.to_string(),
+                ));
+            }
             work.push(Work::blocking_or(
                 move || Called::Usage {
                     agent,
@@ -8430,7 +8439,7 @@ mod tests {
 
     #[test]
     fn reviewer_request_budget_delivers_only_to_the_current_round() {
-        for expire in [false, true] {
+        for (expire, paused) in [(true, false), (false, false), (false, true)] {
             let (mut part, handle) = shared();
             let mut w = world();
             w.apply(&Event::ProjectAdded {
@@ -8479,9 +8488,9 @@ mod tests {
                     .any(|e| matches!(e, Event::ReviewMetered { .. }))
             );
             assert_eq!(reads(&calls), 1);
-            let report = |total, at_ms| {
+            let report = |total: u64, at_ms: u64, step: Option<u64>| {
                 let mut json: serde_json::Value = serde_json::from_str(READING).expect("reading");
-                json["requests"] = serde_json::json!({"total":total,"at_ms":at_ms});
+                json["requests"] = serde_json::json!({"total":total,"at_ms":at_ms,"step":step});
                 let _ = handle
                     .fake
                     .lock()
@@ -8489,29 +8498,23 @@ mod tests {
                     .clone()
                     .prints("agent-usage", &json.to_string());
             };
-            report(2, 61_000);
-            still(&mut part, &mut w, 61_000);
-            assert!(w.issues[&issue].review_meters.is_empty());
-            fake.work(&terminal);
-            report(3, 121_000);
-            let events = due_here(&mut part, &w, 121_000).events;
-            let mut sends = 0;
-            for e in events {
-                for effect in w.apply_at(121_000, &e) {
-                    if matches!(effect, Effect::RequestVerdict { .. }) {
-                        sends += 1;
-                        assert_eq!(carry(&mut part, &effect, &w), Outcome::done());
+            let poll = |part: &mut Runners, w: &mut World, at_ms, total, step| {
+                report(total, at_ms, step);
+                let mut sends = 0;
+                for event in due_here(part, w, at_ms).events {
+                    for effect in w.apply_at(at_ms, &event) {
+                        if matches!(effect, Effect::RequestVerdict { .. }) {
+                            sends += 1;
+                            assert_eq!(carry(part, &effect, w), Outcome::done());
+                        }
                     }
                 }
-            }
-            assert_eq!(
-                sends,
-                1,
-                "read={:?}, sample={:?}, budget={:?}",
-                w.review_read(&agent),
-                part.readings().get(&agent),
-                w.setting_count(&issue, Some(Role::Reviewer), "review_requests")
-            );
+                sends
+            };
+            assert_eq!(poll(&mut part, &mut w, 61_000, 2, None), 0);
+            assert!(w.issues[&issue].review_meters.is_empty());
+            fake.work(&terminal);
+            assert_eq!(poll(&mut part, &mut w, 121_000, 3, None), 1);
             assert_eq!(tells(), 0);
             assert_eq!(part.waiting(), 1);
             if expire {
@@ -8525,7 +8528,7 @@ mod tests {
             )));
             assert_eq!(part.waiting(), 0);
             assert_eq!(tells(), usize::from(!expire));
-            report(8, 181_000);
+            report(8, 181_000, None);
             let later = still(&mut part, &mut w, 181_000);
             assert!(
                 !later
@@ -8561,19 +8564,49 @@ mod tests {
                     },
                 );
                 assert_eq!(w.review_read(&agent).expect("continued review").round, 2);
-                report(10, 241_000);
-                still(&mut part, &mut w, 241_000);
-                assert_eq!(tells(), 1);
-                report(11, 301_000);
-                for event in due_here(&mut part, &w, 301_000).events {
-                    for effect in w.apply_at(301_000, &event) {
-                        if matches!(effect, Effect::RequestVerdict { .. }) {
-                            assert_eq!(carry(&mut part, &effect, &w), Outcome::done());
-                        }
-                    }
+                if paused {
+                    w.apply_at(185_000, &Event::Held);
                 }
-                assert_eq!(tells(), 2);
-                assert_eq!(reads(&calls), 6);
+                let in_round = if paused { 3 } else { 0 };
+                assert_eq!(
+                    poll(&mut part, &mut w, 241_000, 11, Some(in_round)),
+                    0,
+                    "paused={paused}"
+                );
+                assert_eq!(tells(), 1, "paused={paused}");
+                if paused {
+                    w.apply_at(242_000, &Event::Resumed);
+                }
+                let total = if paused { 11 } else { 14 };
+                assert_eq!(
+                    poll(&mut part, &mut w, 301_000, total, Some(3)),
+                    1,
+                    "paused={paused}"
+                );
+                assert_eq!(tells(), 2, "paused={paused}");
+                assert_eq!(
+                    poll(&mut part, &mut w, 361_000, total + 1, Some(4)),
+                    0,
+                    "paused={paused}"
+                );
+                assert_eq!(tells(), 2, "paused={paused}");
+                assert_eq!(reads(&calls), 7);
+                let starts: Vec<_> = calls
+                    .lock()
+                    .expect("calls")
+                    .iter()
+                    .filter_map(|call| {
+                        let fake::Call::Exec { program, .. } = call else {
+                            return None;
+                        };
+                        program
+                            .env
+                            .iter()
+                            .find(|(key, _)| key == "TEMET_WORK_REVIEW_STARTED_MS")
+                            .map(|(_, value)| value.clone())
+                    })
+                    .collect();
+                assert_eq!(starts, ["184000"; 3], "paused={paused}");
             }
         }
     }

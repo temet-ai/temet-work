@@ -4,6 +4,9 @@ use crate::ids::{AgentId, IssueId};
 use crate::model::{AgentState, ReviewMeter, Role, SessionRequests, Stage, StepStart};
 use crate::{Effect, Event, Stream, World};
 
+/// The start time passed to a continued review's session reader.
+pub const REVIEW_STARTED_MS: &str = "TEMET_WORK_REVIEW_STARTED_MS";
+
 /// The review step that owned a usage read when it began.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewRead {
@@ -78,6 +81,16 @@ impl World {
         })
     }
 
+    /// The boundary for counting requests in a continued reviewer session.
+    pub fn continued_review_start(&self, read: &ReviewRead) -> Option<u64> {
+        let step = self.steps.get(&(read.issue.clone(), read.step))?;
+        if !matches!(step.by_loop.as_ref()?.start, StepStart::Continued) {
+            return None;
+        }
+        self.setting_count(&read.issue, Some(Role::Reviewer), "review_requests")?;
+        Some(step.started_ms)
+    }
+
     /// Only an accepted reading can establish a continued session's baseline
     /// or spend the round's single request.
     pub fn review_sample(
@@ -104,20 +117,15 @@ impl World {
             return None;
         }
         let saved = prior.filter(|m| m.agent == read.agent);
-        let baseline = if let Some(m) = saved {
-            m.baseline
-        } else {
-            match &step.by_loop.as_ref()?.start {
-                StepStart::Continued => previous
-                    .filter(|p| p.at_ms <= step.started_ms)
-                    .map_or(sample.total, |p| p.total),
-                StepStart::Resumed { from, .. } => self
-                    .agents
-                    .get(from)
-                    .and_then(|a| a.used?.requests)
-                    .map_or(sample.total, |p| p.total),
-                _ => 0,
-            }
+        let baseline = match (&step.by_loop.as_ref()?.start, saved) {
+            (StepStart::Continued, _) => sample.total.checked_sub(sample.step?)?,
+            (_, Some(m)) => m.baseline,
+            (StepStart::Resumed { from, .. }, None) => self
+                .agents
+                .get(from)
+                .and_then(|a| a.used?.requests)
+                .map_or(sample.total, |p| p.total),
+            _ => 0,
         };
         let requested = sample.total.saturating_sub(baseline) > limit;
         if !requested

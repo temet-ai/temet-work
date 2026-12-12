@@ -1404,6 +1404,9 @@ pub struct SessionRequests {
     /// Requests in the preceding hour when each request has a known time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hour: Option<u64>,
+    /// Requests since the supplied step start when every request has a known time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
     /// The time of this reading in milliseconds since the epoch.
     pub at_ms: u64,
 }
@@ -1414,11 +1417,24 @@ impl SessionRequests {
         Self {
             total: 0,
             hour: Some(0),
+            step: None,
             at_ms,
         }
     }
     /// Adds a distinct request, keeping its time only as part of the count.
     pub fn observe(&mut self, time: Option<u64>) {
+        self.observe_since(time, None);
+    }
+
+    /// Counts a request in the session and, when supplied, the current step.
+    pub fn observe_since(&mut self, time: Option<u64>, started_ms: Option<u64>) {
+        self.step = match (started_ms, time) {
+            (Some(start), Some(t)) if self.total == 0 || self.step.is_some() => {
+                let count = self.step.unwrap_or(0);
+                Some(count.saturating_add(u64::from(t >= start && t <= self.at_ms)))
+            }
+            _ => None,
+        };
         self.total = self.total.saturating_add(1);
         match time {
             Some(t) if t <= self.at_ms && self.at_ms - t < 3_600_000 => {

@@ -308,8 +308,11 @@ first request. A busy reviewer gets the prompt between turns if the review is
 still open.
 
 Each reviewer seat in each review stage has its own budget. A new round starts
-a new count. Replacing a reviewer or retrying in the same round cannot trigger
-a second prompt for that seat.
+a new count. When the same session continues, the reader counts requests from
+the start of the new review step. Requests made during a pause count toward
+the limit. The daemon checks it on the next reading after the pause ends.
+Replacing a reviewer or retrying in the same round cannot trigger a second
+prompt for that seat.
 
 ### Keeping an author's context small
 

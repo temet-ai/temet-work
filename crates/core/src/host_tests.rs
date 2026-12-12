@@ -2170,6 +2170,7 @@ fn sample(at_ms: u64, total: u64) -> crate::model::SessionRequests {
     crate::model::SessionRequests {
         total,
         hour: None,
+        step: None,
         at_ms,
     }
 }
@@ -2374,21 +2375,32 @@ fn reviewer_request_budget_is_spent_once_per_round() {
         h.world().review_sample(&r, None, sample(21, 31)).is_none(),
         "old step"
     );
+    let continued = |at_ms, count| crate::model::SessionRequests {
+        step: Some(count),
+        ..sample(at_ms, 33 + count)
+    };
+    assert_eq!(h.world().continued_review_start(&second), Some(20));
+    assert!(
+        h.world()
+            .review_sample(&second, Some(sample(17, 30)), sample(21, 33))
+            .is_none(),
+        "unknown step count"
+    );
     let baseline = h
         .world()
-        .review_sample(&second, Some(sample(17, 30)), sample(21, 32))
+        .review_sample(&second, Some(sample(17, 30)), continued(21, 2))
         .expect("baseline");
     h.handle(21, baseline).expect("record");
     assert_eq!(asks(), 1);
     let next = World::from_loaded(h.world().objects(), BTreeMap::new());
     let verdict = next
-        .review_sample(&second, None, sample(22, 33))
+        .review_sample(&second, None, continued(22, 3))
         .expect("second crossing");
     h.handle(22, verdict).expect("second verdict");
     assert_eq!(asks(), 2);
     assert!(
         h.world()
-            .review_sample(&second, None, sample(23, 39))
+            .review_sample(&second, None, continued(23, 6))
             .is_none()
     );
 }

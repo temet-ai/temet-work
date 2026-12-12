@@ -959,6 +959,15 @@
             "null"
           ]
         },
+        "step": {
+          "description": "Requests since the supplied step start when every request has a known time.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "total": {
           "description": "Requests since the session started, including those before a resume.",
           "format": "uint64",
