@@ -1652,6 +1652,12 @@ fn schedules_round_trip(db: &Db) {
     assert_eq!(w.personal_schedules, h.world().personal_schedules);
     assert_eq!(w.schedule_queues, h.world().schedule_queues);
     assert_eq!(w.schedule_due_ms(), Some(10_010));
+    let owner = db.store("carrot");
+    block_on(store.claim(Stream::Global)).unwrap().unwrap();
+    block_on(owner.claim(Stream::Project(project.clone()))).unwrap().unwrap();
+    let mut project_host = Host::new(loaded(&owner).unwrap(), vec![]);
+    let stale = project_host.flush(10_010).unwrap().batch;
+    assert!(!stale.writes().contains(&Stream::Global));
     let mut h = Host::new(w, vec![]);
     h.handle(
         20,
@@ -1660,7 +1666,11 @@ fn schedules_round_trip(db: &Db) {
         },
     )
     .unwrap();
-    block_on(store.commit(vec![h.flush(20).unwrap().batch])).unwrap();
+    block_on(store.commit(vec![h.take_batch()])).unwrap();
+    let why = block_on(owner.commit(vec![stale])).unwrap_err();
+    assert!(why.0.contains("stale") && why.0.contains("global"), "{why}");
+    let mut project_host = Host::new(loaded(&owner).unwrap(), vec![]);
+    block_on(owner.commit(vec![project_host.flush(10_011).unwrap().batch])).unwrap();
     let w = loaded(&store).unwrap();
     assert!(w.personal_schedules.is_empty());
     assert!(w.schedule_queues[&project].entries.is_empty());

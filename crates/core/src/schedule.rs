@@ -73,7 +73,10 @@ mod plan;
 mod queue;
 pub use plan::Plan;
 pub use plan::{Resolved, ZoneRequest};
-pub use queue::{Alarm, Cause, Change, Entry, Missed, Queue, ResultOfRun, Run, Waiting};
+pub use queue::{
+    Alarm, Cause, Change, Diagnostic, Entry, Missed, Problem, Queue, ResultOfRun, Run, Start,
+    Waiting,
+};
 
 #[cfg(test)]
 #[path = "schedule_tests.rs"]

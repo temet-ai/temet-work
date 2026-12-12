@@ -57,7 +57,7 @@ fn done(name: &str, id: u64, passed: bool) -> Event {
             result: if passed {
                 ResultOfRun::Passed
             } else {
-                ResultOfRun::Failed
+                ResultOfRun::Failed("The bell rope broke.".to_string().into())
             },
         },
     )
@@ -114,6 +114,8 @@ fn schedules_follow_the_clock_and_queue() {
             retries_keep_their_attempt_and_an_after_chain_uses_each_completion_once,
         ),
         ("commit", a_run_stays_with_the_uncommitted_batch),
+        ("hold and restore", only_unchanged_waiters_survive_a_hold),
+        ("dispatch refused", a_refusal_releases_only_its_own_start),
     ];
     for (case, check) in cases {
         eprintln!("schedule case {case}");
@@ -392,18 +394,170 @@ pub(crate) fn schedules_move_with_the_claim() {
     assert_eq!(h.flush(wake).unwrap().next_ms, None);
     assert_eq!(follower.flush(wake).unwrap().next_ms, Some(wake + DAY));
     assert_eq!(runs.take().len(), 1);
-    let mut no_part = Host::new(world(BELL), vec![]);
-    no_part.flush(first).unwrap();
-    assert!(entry(&no_part, "bells").unavailable);
+    let mut no_part = Host::new(
+        world("[[schedule]]\nname='bells'\nevery='hour'\nrun='ring'\nat_most='1/day'"),
+        vec![],
+    );
+    no_part.flush(HOUR).unwrap();
+    assert_eq!(entry(&no_part, "bells").problem, Some(Problem::Unavailable));
     assert!(entry(&no_part, "bells").active.is_empty());
-    assert!(no_part.problems().keys().any(|key| key.contains("bells")));
+    assert!(entry(&no_part, "bells").starts.is_empty());
+    assert!(
+        no_part
+            .problems()
+            .values()
+            .any(|why| why.contains("No part"))
+    );
+    let mut installed = runs.host(World::from_loaded(
+        no_part.world().objects(),
+        BTreeMap::new(),
+    ));
+    installed.flush(2 * HOUR).unwrap();
+    assert_eq!(runs.take().len(), 1);
+    assert_eq!(entry(&installed, "bells").starts.len(), 1);
+    assert!(!installed.problems().keys().any(|key| key.contains("bells")));
     no_part.handle(first + 1, flow("")).unwrap();
     no_part.flush(first + 1).unwrap();
     assert!(!no_part.problems().keys().any(|key| key.contains("bells")));
 }
 
+fn only_unchanged_waiters_survive_a_hold() {
+    for flush_between in [true, false] {
+        let runs = Runs::default();
+        let bells = format!("{BELL}\ndebounce='10s'");
+        let gong = bells.replace("bells", "gong");
+        let both = format!("{bells}\n{gong}");
+        let mut h = runs.host(world(&both));
+        let at = 390 * MIN;
+        assert_eq!(h.flush(at).unwrap().next_ms, Some(at + 10_000));
+        assert!(entry(&h, "bells").waiting.is_some());
+        let pending = entry(&h, "gong").waiting.clone();
+        h.handle(at + 1_000, Event::Held).unwrap();
+        h.handle(at + 2_000, flow(&gong)).unwrap();
+        if flush_between {
+            assert_eq!(h.flush(at + 2_000).unwrap().next_ms, None);
+        }
+        assert!(
+            !h.world().schedule_queues[&watch()]
+                .entries
+                .contains_key("bells")
+        );
+        h.handle(at + 3_000, flow(&both)).unwrap();
+        assert_eq!(h.flush(at + 3_000).unwrap().next_ms, None);
+        let mut h = runs.host(World::from_loaded(h.world().objects(), BTreeMap::new()));
+        assert_eq!(entry(&h, "gong").waiting, pending);
+        assert!(runs.take().is_empty());
+        h.handle(at + 11_000, Event::Resumed).unwrap();
+        assert_eq!(h.flush(at + 11_000).unwrap().next_ms, Some(at + DAY));
+        assert!(entry(&h, "bells").waiting.is_none());
+        assert_eq!(entry(&h, "bells").next.unwrap().wake_ms, at + DAY);
+        let [run]: [Run; 1] = runs.take().try_into().unwrap();
+        assert_eq!(run.name, "gong");
+        assert_eq!(
+            run.input,
+            pending.unwrap(),
+            "flush between edits: {flush_between}"
+        );
+    }
+}
+
+fn a_refusal_releases_only_its_own_start() {
+    struct Refuse;
+    impl Part for Refuse {
+        fn id(&self) -> &'static str {
+            "clacks"
+        }
+        fn carry_out(&mut self, effect: &Effect, _: &World, _: u64) -> Outcome {
+            if matches!(effect, Effect::RunSchedule { .. }) {
+                Outcome::Failed(format!(
+                    "No terminal available. sk-{}\nprivate output",
+                    "x".repeat(30)
+                ))
+            } else {
+                Outcome::NotMine
+            }
+        }
+    }
+    let runs = Runs::default();
+    let mut h = runs.host(world("[[schedule]]\nname='bells'\nevery='hour'\nrun='ring'\nat_most='2/day'\noverlap='allow'\nretries=1"));
+    h.flush(HOUR).unwrap();
+    let first = runs.take().remove(0);
+    let mut refusing = Host::new(
+        World::from_loaded(h.world().objects(), BTreeMap::new()),
+        vec![Box::new(Refuse)],
+    );
+    let refused = refusing.flush(2 * HOUR).unwrap();
+    let events = serde_json::to_string(&refused.batch.events).unwrap();
+    assert!(
+        events.contains("[redacted:")
+            && !events.contains("sk-")
+            && !events.contains("private output")
+    );
+    let e = entry(&refusing, "bells");
+    assert_eq!(
+        e.starts,
+        [Start {
+            id: first.id,
+            at_ms: HOUR
+        }]
+    );
+    assert!(e.active.contains_key(&first.id) && e.waiting.is_none());
+    let mut h = runs.host(World::from_loaded(
+        refusing.world().objects(),
+        BTreeMap::new(),
+    ));
+    assert_eq!(h.flush(2 * HOUR + 1).unwrap().next_ms, Some(3 * HOUR));
+    assert!(
+        h.problems()
+            .values()
+            .any(|why| why.contains("dispatch refused") && why.contains("No terminal available"))
+    );
+    h.flush(3 * HOUR).unwrap();
+    assert_eq!(runs.take().len(), 1);
+    assert!(!h.problems().keys().any(|k| k.contains("bells")));
+    h.flush(4 * HOUR).unwrap();
+    assert!(runs.take().is_empty());
+}
+
+fn spring_zone() -> TimeZone {
+    TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap()
+}
+
+const GAP_CRON: &str = "0,30 2 * * *";
+
 #[test]
 fn schedules_catch_up_once() {
+    let runs = Runs::default();
+    let source =
+        format!("[[schedule]]\nname='bells'\ncron='{GAP_CRON}'\nzone='Watch/Clock'\nrun='ring'");
+    let mut h = runs.host(world(&source));
+    let request = h.world().schedule_zones_needed();
+    let zones = Resolved::from([("Watch/Clock".into(), Ok(spring_zone()))]);
+    h.accept_schedule_zones(&request, zones.clone());
+    h.flush(when("2024-03-10T06:00Z")).unwrap();
+    let mut h = runs.host(World::from_loaded(h.world().objects(), BTreeMap::new()));
+    h.accept_schedule_zones(&request, zones);
+    let batch = h.flush(when("2024-03-10T08:00Z")).unwrap().batch;
+    let missed = Missed {
+        first_ms: when("2024-03-10T07:00Z"),
+        last_ms: when("2024-03-10T07:30Z"),
+        count: 2,
+    };
+    assert_eq!(entry(&h, "bells").missed, Some(missed));
+    let records = batch
+        .events
+        .iter()
+        .filter_map(|(_, event)| {
+            if let Event::ScheduleChanged { change, .. } = event
+                && let Change::Elapsed { missed, .. } = **change
+            {
+                return missed;
+            }
+            None
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(records, [missed]);
+    assert!(runs.take().is_empty());
     let first = 390 * MIN;
     for (case, when, expected_missed, expected_runs) in [
         ("three minutes", first + 3 * MIN, 0, 1),
@@ -562,6 +716,20 @@ fn retries_keep_their_attempt_and_an_after_chain_uses_each_completion_once() {
         h = runs.host(World::from_loaded(h.world().objects(), BTreeMap::new()));
         h.flush(at).unwrap();
     }
+    let mut h = runs.host(World::from_loaded(h.world().objects(), BTreeMap::new()));
+    h.flush(at + 1).unwrap();
+    assert!(
+        h.problems()
+            .values()
+            .any(|why| why.contains("no retries left") && why.contains("bell rope broke"))
+    );
+    h.flush(trigger_at + DAY).unwrap();
+    let recovered = runs.take().remove(0);
+    h.handle(trigger_at + DAY, done("bells", recovered.id, true))
+        .unwrap();
+    h.flush(trigger_at + DAY).unwrap();
+    assert!(!h.problems().keys().any(|k| k.contains("bells")));
+    assert_eq!(runs.take().len(), 1);
     let mut h = runs.host(world(&format!("{BELL}\nretries=2")));
     h.flush(trigger_at).unwrap();
     let r = runs.take().remove(0);
@@ -670,7 +838,14 @@ fn each_source_keeps_its_names_and_waits_for_the_right_zone() {
     assert_eq!(other.flush(DAY).unwrap().next_ms, Some(DAY + 390 * MIN));
     assert!(entry(&other, "bells").missed.is_none());
 
-    let zone = TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+    let zone = spring_zone();
+    let cron = Timing::cron(GAP_CRON).unwrap();
+    let first = cron.next(&zone, when("2024-03-10T06:00Z"), false).unwrap();
+    assert_eq!(first.nominal_ms, when("2024-03-10T07:00Z"));
+    let second = cron.next(&zone, first.nominal_ms + 1, false).unwrap();
+    assert_eq!(second.nominal_ms, when("2024-03-10T07:30Z"));
+    let mixed = Timing::cron("0,30 2,3 * * *").unwrap();
+    assert_eq!(mixed.next(&zone, first.nominal_ms + 1, false), Some(second));
     for (name, hour, start, first, second) in [
         (
             "morning in spring",

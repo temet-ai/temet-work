@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use ::store::contract::{
     Claim, Cursor, Followed, Follower, Held, Holders, Page, Pruned, Retention, Unread,
-    checked_claims, expected, held_by_another, loaded_at, lost_claim, saw, stale,
+    checked_claims, expected, held_by_another, loaded_at, lost_claim, saw, stale, written,
 };
 use ::store::contract::{Happened, PAGE_ROWS, Paged};
 use ::store::core::cases::{CaseRow, CaseWhole};
@@ -446,11 +446,11 @@ fn kind_of(body: &str) -> String {
 type Query = sqlx::query::Query<'static, sqlx::Postgres, sqlx::postgres::PgArguments>;
 
 /// `commit.sql` for `batches`, written by `daemon` under the claims `checked`,
-/// expecting each stream they write at the last number `wrote` gives.
+/// with the expected version of each guarded stream.
 fn commit_query(
     daemon: &str,
     checked: &BTreeMap<Stream, u64>,
-    wrote: &BTreeMap<Stream, u64>,
+    versions: &BTreeMap<Stream, u64>,
     batches: &[Batch],
 ) -> Result<Query, StoreError> {
     let p = Params::of(batches)?;
@@ -492,6 +492,7 @@ fn commit_query(
         del.2.push(at.key);
         del.3.push(at.round);
     }
+    let writes = written(batches);
     Ok(sqlx::query(sql::COMMIT)
         .bind(daemon.to_string())
         .bind(
@@ -525,16 +526,22 @@ fn commit_query(
         .bind(del.2)
         .bind(del.3)
         .bind(
-            wrote
+            versions
                 .keys()
                 .map(|s| s.kind().to_string())
                 .collect::<Vec<_>>(),
         )
-        .bind(wrote.keys().map(Stream::key).collect::<Vec<_>>())
+        .bind(versions.keys().map(Stream::key).collect::<Vec<_>>())
         .bind(
-            wrote
+            versions
                 .values()
                 .map(|n| i64::try_from(*n).unwrap_or(i64::MAX))
+                .collect::<Vec<_>>(),
+        )
+        .bind(
+            versions
+                .keys()
+                .map(|s| writes.contains(s))
                 .collect::<Vec<_>>(),
         ))
 }

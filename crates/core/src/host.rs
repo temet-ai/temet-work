@@ -234,9 +234,7 @@ pub struct Batch {
     /// The parts' kept answers that changed since the last batch
     /// ([`crate::Part::kept`]), for a daemon that shares its store.
     pub facts: Vec<crate::Fact>,
-    /// Each stream's last number this daemon had applied, loaded or followed when it made the
-    /// batch, for the streams it writes: a shared store refuses the commit when a stream is at
-    /// another number than the higher of this and its handle's last load or commit.
+    /// The last number applied for each stream whose version guards the batch.
     pub applied: BTreeMap<crate::Stream, u64>,
 }
 
@@ -253,6 +251,19 @@ impl Batch {
             .get(n)
             .cloned()
             .unwrap_or(crate::Stream::Global)
+    }
+
+    /// Streams whose versions must still hold, including the source of personal schedules.
+    pub fn guarded_streams(&self) -> BTreeSet<crate::Stream> {
+        let mut streams = self.writes();
+        if self
+            .events
+            .iter()
+            .any(|(_, e)| matches!(e, Event::ScheduleChanged { .. }))
+        {
+            streams.insert(crate::Stream::Global);
+        }
+        streams
     }
 
     /// Every stream it writes, once each: its events' streams, and those
@@ -762,6 +773,14 @@ impl Host {
         self.shown
     }
 
+    fn changes_schedule_inputs(event: &Event) -> bool {
+        matches!(
+            event,
+            Event::PersonalSchedulesSet { .. } | Event::ProjectFileRead { .. }
+        ) || matches!(event, Event::SettingSet { key, .. } | Event::SettingUnset { key, .. }
+                if key == crate::flow::FLOW_SETTING)
+    }
+
     /// Counts `event`, about to be applied, toward [`Host::shown`], and makes the
     /// next batch compare the whole world when the view shows it.
     fn note_applied(&mut self, event: &Event) {
@@ -771,11 +790,8 @@ impl Host {
                 | Event::Resumed
                 | Event::ProjectAdded { .. }
                 | Event::ProjectRemoved { .. }
-                | Event::ProjectFileRead { .. }
-                | Event::PersonalSchedulesSet { .. }
                 | Event::ScheduleChanged { .. }
-        ) || matches!(event, Event::SettingSet { key, .. } | Event::SettingUnset { key, .. }
-            if key == crate::flow::FLOW_SETTING);
+        ) || Self::changes_schedule_inputs(event);
         let shows = crate::view::shows(event);
         self.shown += u64::from(shows);
         self.wide |= shows;
@@ -1279,6 +1295,18 @@ impl Host {
         self.run(now_ms, stops.into_iter().rev().map(Step::LetGo).collect())
     }
 
+    fn invalidate_held_schedules(&self, event: &Event, stack: &mut Vec<Step>) {
+        if self.world.held && Self::changes_schedule_inputs(event) {
+            stack.extend(
+                self.world
+                    .schedule_removals()
+                    .into_iter()
+                    .rev()
+                    .map(Step::Event),
+            );
+        }
+    }
+
     fn run(&mut self, now_ms: u64, mut stack: Vec<Step>) -> Result<(), String> {
         let mut steps = 0;
         while let Some(mut step) = stack.pop() {
@@ -1302,6 +1330,7 @@ impl Host {
                 Step::Followed(at_ms, e) => {
                     self.note_applied(&e);
                     let effects = self.world.apply_redacted_at(at_ms, &e);
+                    self.invalidate_held_schedules(&e, &mut stack);
                     stack.extend(
                         effects
                             .into_iter()
@@ -1323,6 +1352,7 @@ impl Host {
                     let before = self.stages();
                     self.note_applied(&e);
                     let effects = self.world.apply_redacted_at(now_ms, &e);
+                    self.invalidate_held_schedules(&e, &mut stack);
                     self.streams.push(self.world.stream(&e));
                     let notices = self.notices_of(&e, before);
                     stack.extend(effects.into_iter().rev().map(Step::Effect));
@@ -1363,7 +1393,11 @@ impl Host {
                             name: run.name.clone(),
                             change: Box::new(crate::schedule::Change::Finished {
                                 id: run.id,
-                                result: crate::schedule::ResultOfRun::Unavailable,
+                                result: if let Outcome::Failed(why) = outcome {
+                                    crate::schedule::ResultOfRun::Refused(why.into())
+                                } else {
+                                    crate::schedule::ResultOfRun::Unavailable
+                                },
                             }),
                         }));
                         continue;

@@ -1572,24 +1572,32 @@ fn two_daemons_on_one_store_hold_and_hand_over_claims() {
 fn the_project_holder_uses_the_global_schedule_until_it_loses_the_claim() {
     use temet_work::config::Config;
     use temet_work_core::Work;
+    type Starts = Vec<(String, u64)>;
     #[derive(Clone, Default)]
-    struct Bells(Arc<AtomicU64>);
+    struct Bells(Arc<Mutex<Starts>>);
     impl Part for Bells {
         fn id(&self) -> &'static str {
             "bells"
         }
         fn carry_out(&mut self, effect: &Effect, _: &World, _: u64) -> Outcome {
-            if !matches!(effect, Effect::RunSchedule { .. }) {
+            let Effect::RunSchedule { run, .. } = effect else {
                 return Outcome::NotMine;
-            }
+            };
+            let requested = (run.name.clone(), run.id);
             let starts = Arc::clone(&self.0);
             Outcome::later(Work::blocking(move || {
-                starts.fetch_add(1, Ordering::SeqCst);
+                starts.lock().unwrap().push(requested);
             }))
         }
     }
     let text = "[[project]]\nid='watch'\nrepo='fake:ankh-morpork/watch'\npath='/srv/watch'\n[[schedule]]\nproject='watch'\nname='bells'\nevery='hour'\nrun='ring'";
-    let config = Config::parse(text).unwrap();
+    let drum = "[[schedule]]\nproject='watch'\nname='drum'\nevery='2h'\nrun='sound'";
+    let config = Config::parse(&format!("{text}\n{drum}")).unwrap();
+    let remaining = Config::parse(&format!(
+        "{}{drum}",
+        text.split_once("[[schedule]]").unwrap().0
+    ))
+    .unwrap();
     let fake = store();
     let mut global = Daemon::start(fake.daemon("vimes"), |_| Wants::default());
     let mut owner = Daemon::start(fake.daemon("carrot"), Wants::of);
@@ -1616,7 +1624,50 @@ fn the_project_holder_uses_the_global_schedule_until_it_loses_the_claim() {
     );
     assert_eq!(owner.host.world().personal_schedules, config.schedules);
     assert!(owner.host.logged().is_empty());
-    let mut due = owner.host.flush(3_600_000).unwrap();
+    let mut initial = owner.host.flush(1).unwrap().batch;
+    owner.shared.mark(&mut initial);
+    block_on(owner.store.commit(vec![initial])).unwrap();
+    global.follow(global.shared.from());
+
+    let mut stale = owner.host.flush(3_600_000).unwrap();
+    assert_eq!(stale.jobs.len(), 1);
+    owner.shared.mark(&mut stale.batch);
+    assert!(!stale.batch.writes().contains(&Stream::Global));
+    publish(&mut global.host, &remaining);
+    global.commit().unwrap();
+    let why = block_on(owner.store.commit(vec![stale.batch])).unwrap_err();
+    assert!(why.0.contains("stale") && why.0.contains("global"), "{why}");
+    drop(stale.jobs);
+    assert!(bells.0.lock().unwrap().is_empty());
+    let loaded = block_on(owner.store.load()).unwrap();
+    owner.shared.loaded(&loaded.after);
+    let world = World::from_loaded(loaded, Default::default());
+    assert_eq!(global.host.world().schedule_queues, world.schedule_queues);
+    let _ = owner.host.reload(world);
+    let mut next = owner.host.flush(7_200_000).unwrap();
+    owner.shared.mark(&mut next.batch);
+    block_on(owner.store.commit(vec![next.batch])).unwrap();
+    assert_eq!(next.jobs.len(), 1);
+    for job in next.jobs {
+        owner.host.settle(7_200_000, job.run()).unwrap();
+    }
+    global.follow(global.shared.from());
+    let loaded = World::from_loaded(block_on(fake.load()).unwrap(), Default::default());
+    assert_eq!(global.host.world().schedule_queues, loaded.schedule_queues);
+    assert_eq!(owner.host.world().schedule_queues, loaded.schedule_queues);
+    let queue = &loaded.schedule_queues[&watch()];
+    assert!(!queue.entries.contains_key("bells"));
+    assert_eq!(queue.entries["drum"].active.len(), 1);
+    assert!(queue.entries["drum"].active.contains_key(&queue.serial));
+    assert_eq!(
+        std::mem::take(&mut *bells.0.lock().unwrap()),
+        [("drum".to_string(), queue.serial)]
+    );
+
+    publish(&mut global.host, &config);
+    global.commit().unwrap();
+    owner.follow(owner.shared.from());
+    let mut due = owner.host.flush(10_800_000).unwrap();
     assert_eq!(due.jobs.len(), 1);
     owner.shared.mark(&mut due.batch);
     fake.expire(&Stream::Project(watch()));
@@ -1626,15 +1677,15 @@ fn the_project_holder_uses_the_global_schedule_until_it_loses_the_claim() {
     assert!(global.shared.claims().projects.contains(&watch()));
     assert!(block_on(owner.store.commit(vec![due.batch])).is_err());
     drop(due.jobs);
-    assert_eq!(bells.0.load(Ordering::SeqCst), 0);
+    assert!(bells.0.lock().unwrap().is_empty());
     let mut next = Host::new(global.host.world().clone(), vec![Box::new(bells.clone())]).defer();
-    let mut due = next.flush(3_600_000).unwrap();
+    let mut due = next.flush(10_800_000).unwrap();
     global.shared.mark(&mut due.batch);
     block_on(global.store.commit(vec![due.batch])).unwrap();
     assert_eq!(due.jobs.len(), 1);
     for job in due.jobs {
-        next.settle(3_600_000, job.run()).unwrap();
+        next.settle(10_800_000, job.run()).unwrap();
     }
-    assert_eq!(bells.0.load(Ordering::SeqCst), 1);
-    assert!(next.flush(3_600_000).unwrap().jobs.is_empty());
+    assert_eq!(bells.0.lock().unwrap().len(), 1);
+    assert!(next.flush(10_800_000).unwrap().jobs.is_empty());
 }

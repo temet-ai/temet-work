@@ -55,15 +55,56 @@ pub struct Entry {
     pub next: Option<Alarm>,
     pub waiting: Option<Waiting>,
     pub active: BTreeMap<u64, u8>,
-    pub starts: VecDeque<u64>,
+    pub starts: VecDeque<Start>,
     pub missed: Option<Missed>,
-    pub unavailable: bool,
+    pub problem: Option<Problem>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Start {
+    pub id: u64,
+    pub at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String")]
+pub struct Diagnostic(String);
+
+impl From<String> for Diagnostic {
+    fn from(reason: String) -> Self {
+        let line = reason.lines().next().unwrap_or_default().trim();
+        Self(
+            crate::redact::text(line)
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(300)
+                .collect(),
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Problem {
+    Unavailable,
+    Refused(Diagnostic),
+    Exhausted(Diagnostic),
+}
+
+impl Problem {
+    pub(super) fn description(&self) -> String {
+        match self {
+            Self::Unavailable => "No part could start the schedule.".into(),
+            Self::Refused(why) => format!("Schedule dispatch refused. {}", why.0),
+            Self::Exhausted(why) => format!("Schedule failed with no retries left. {}", why.0),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResultOfRun {
     Passed,
-    Failed,
+    Failed(Diagnostic),
+    Refused(Diagnostic),
     Unavailable,
 }
 
@@ -131,7 +172,7 @@ impl Entry {
             let index = self.starts.len().checked_sub(limit.count as usize)?;
             self.starts
                 .get(index)
-                .map(|t| t.saturating_add(limit.period_ms))
+                .map(|t| t.at_ms.saturating_add(limit.period_ms))
         });
         Some(w.due_ms.max(limit.unwrap_or(0)))
     }
@@ -145,14 +186,16 @@ impl Entry {
             while self
                 .starts
                 .front()
-                .is_some_and(|t| t.saturating_add(limit.period_ms) <= at)
+                .is_some_and(|t| t.at_ms.saturating_add(limit.period_ms) <= at)
             {
                 self.starts.pop_front();
             }
-            self.starts.push_back(at);
+            self.starts.push_back(Start { id, at_ms: at });
         }
         self.active.insert(id, input.attempt);
-        self.unavailable = false;
+        if !matches!(self.problem, Some(Problem::Exhausted(_))) {
+            self.problem = None;
+        }
         Some(Run {
             name: name.into(),
             id,
@@ -223,17 +266,32 @@ impl Queue {
             }
             Change::Finished { id, result } => {
                 let attempt = e.active.remove(id)?;
-                e.unavailable = *result == ResultOfRun::Unavailable;
-                if e.unavailable {
-                    return None;
-                }
-                let passed = *result == ResultOfRun::Passed;
-                if !passed && attempt < s.retries {
-                    e.push(s, at, arrival, Cause::Retry(*id), attempt + 1);
-                }
-                if passed && e.waiting.as_ref().is_some_and(|w| w.attempt > 0) {
-                    e.waiting = None;
-                }
+                let passed = match result {
+                    ResultOfRun::Unavailable | ResultOfRun::Refused(_) => {
+                        e.starts.retain(|start| start.id != *id);
+                        e.problem = Some(if let ResultOfRun::Refused(why) = result {
+                            Problem::Refused(why.clone())
+                        } else {
+                            Problem::Unavailable
+                        });
+                        return None;
+                    }
+                    ResultOfRun::Passed => {
+                        e.problem = None;
+                        if e.waiting.as_ref().is_some_and(|w| w.attempt > 0) {
+                            e.waiting = None;
+                        }
+                        true
+                    }
+                    ResultOfRun::Failed(why) => {
+                        if attempt < s.retries {
+                            e.push(s, at, arrival, Cause::Retry(*id), attempt + 1);
+                        } else {
+                            e.problem = Some(Problem::Exhausted(why.clone()));
+                        }
+                        false
+                    }
+                };
                 for (child, d) in &definitions.entries {
                     if matches!(&d.schedule.timing,Timing::After(n) if n==name)
                         && let Some(next) = self.entries.get_mut(child).filter(|v| v.key == d.key)

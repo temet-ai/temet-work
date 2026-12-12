@@ -234,35 +234,41 @@ impl World {
                         key,
                         format!("zone {} cannot be read. {why}", d.schedule.zone),
                     ));
-                } else if self
+                } else if let Some(problem) = self
                     .schedule_queues
                     .get(p)
                     .and_then(|q| q.entries.get(name))
-                    .is_some_and(|e| e.key == d.key && e.unavailable)
+                    .filter(|e| e.key == d.key)
+                    .and_then(|e| e.problem.as_ref())
                 {
-                    out.push((key, "No part could start the schedule.".into()));
+                    out.push((key, problem.description()));
                 }
             }
         }
         out
     }
 
-    pub(crate) fn configure_schedules(&self, now: u64) -> Vec<Event> {
+    pub(crate) fn schedule_removals(&self) -> Vec<Event> {
         let mut events = vec![];
         for (project, q) in &self.schedule_queues {
-            if !self.schedules_here(project) {
+            if !self.decides(&Stream::Project(project.clone())) {
                 continue;
             }
-            for name in q.entries.keys() {
-                if !self
+            for (name, active) in &q.entries {
+                let current = self
                     .schedule_plans
                     .get(project)
-                    .is_some_and(|p| p.entries.contains_key(name))
-                {
+                    .and_then(|p| p.entries.get(name));
+                if current.is_none_or(|d| self.held && d.key != active.key) {
                     events.push(event(project, name, Change::Removed));
                 }
             }
         }
+        events
+    }
+
+    pub(crate) fn configure_schedules(&self, now: u64) -> Vec<Event> {
+        let mut events = self.schedule_removals();
         for (project, plan) in &self.schedule_plans {
             if !self.schedules_here(project) {
                 continue;

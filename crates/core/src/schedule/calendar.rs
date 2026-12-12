@@ -247,13 +247,22 @@ impl Timing {
             today
         };
         for _ in 0..(366 * 8 + 2) {
-            let mut found = None;
+            let mut found: Option<Tick> = None;
             let first = if date == today {
                 from.hour() as u16 * 60 + from.minute() as u16
             } else {
                 0
             };
-            self.occurrences(date, first, |at, until| {
+            let gap = match self {
+                Self::Cron(c) if !c.matches(date) => 0,
+                Self::Every { .. } | Self::Cron(_) => forward_gap_minutes(zone, date),
+                _ => 0,
+            };
+            let mut through = u16::MAX;
+            self.occurrences(date, first.saturating_sub(gap), |at, until| {
+                if at > through {
+                    return false;
+                }
                 let Some(nominal_ms) = instant(zone, date, at) else {
                     return true;
                 };
@@ -265,11 +274,14 @@ impl Timing {
                     return true;
                 }
                 if nominal_ms >= from_ms || (open && closes_ms.is_some_and(|t| from_ms < t)) {
-                    found = Some(Tick {
-                        nominal_ms,
-                        closes_ms,
-                    });
-                    return false;
+                    if found.is_none_or(|tick| nominal_ms < tick.nominal_ms) {
+                        found = Some(Tick {
+                            nominal_ms,
+                            closes_ms,
+                        });
+                    }
+                    through = through.min(at.saturating_add(gap));
+                    return gap > 0;
                 }
                 true
             });
@@ -280,6 +292,21 @@ impl Timing {
         }
         None
     }
+}
+
+fn forward_gap_minutes(zone: &TimeZone, date: Date) -> u16 {
+    let midnight = |day: Date| {
+        zone.to_timestamp(day.at(0, 0, 0, 0))
+            .ok()
+            .map(|t| t.as_second())
+    };
+    let Some(start) = midnight(date) else {
+        return 0;
+    };
+    let Some(end) = date.tomorrow().ok().and_then(midnight) else {
+        return 0;
+    };
+    ((86_400 - (end - start)).max(0) as u64).div_ceil(60) as u16
 }
 
 fn instant(zone: &TimeZone, date: Date, minute: u16) -> Option<u64> {

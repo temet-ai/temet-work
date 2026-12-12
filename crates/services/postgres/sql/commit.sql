@@ -5,7 +5,7 @@
 -- count, so a claim another daemon took over writes nothing and is named in `lost`. A stream
 -- it writes whose claim another daemon holds, lapsed or not, writes nothing either and is
 -- named in `theirs`. The claim decides who writes; each stream's last number guards a
--- handover. After the claims it locks the `streams` row of each stream it writes, in key
+-- handover. After the claims it locks the `streams` row of each guarded stream, in key
 -- order, and a stream whose last number is not the one the daemon last applied writes
 -- nothing either and is named in `stale`: a daemon that took a claim over before it applied
 -- the last holder's last events loads again and decides anew.
@@ -18,15 +18,16 @@
 -- $1 daemon; $2-$4 the claims to check (kind, key, epoch); $5-$11 the events in order
 -- (stream, time in ms, kind, project, issue, agent, body); $12-$17 the objects put (table,
 -- kind, key, round, body, the number of the event after which it was put, 0 for none);
--- $18-$21 the objects removed (table, kind, key, round); $22-$24 every stream written
--- (kind, key, the last number the daemon applied of it, 0 for none): the events' and those
--- whose rows the objects are.
+-- $18-$21 the objects removed (table, kind, key, round); $22-$25 every guarded stream
+-- (kind, key, last number applied or zero, whether the batch writes it).
 WITH wanted AS (
     SELECT w.kind, w.key, w.epoch
     FROM unnest($2::text[], $3::text[], $4::bigint[]) AS w(kind, key, epoch)
+), guarded AS (
+    SELECT * FROM unnest($22::text[], $23::text[], $24::bigint[], $25::boolean[])
+        AS g(kind, key, seq, writes)
 ), written AS (
-    SELECT w.kind, w.key, w.seq
-    FROM unnest($22::text[], $23::text[], $24::bigint[]) AS w(kind, key, seq)
+    SELECT kind, key FROM guarded WHERE writes
 ), locked AS (
     SELECT c.kind, c.key, c.daemon, c.epoch
     FROM temet_work.claims c
@@ -48,13 +49,13 @@ WITH wanted AS (
     -- locks in one order.
     SELECT s.stream, s.seq
     FROM temet_work.streams s
-    WHERE s.stream IN (SELECT kind || ':' || key FROM written)
+    WHERE s.stream IN (SELECT kind || ':' || key FROM guarded)
         AND (SELECT count(*) FROM locked) >= 0
     ORDER BY s.stream
     FOR UPDATE
 ), stale AS (
     SELECT w.kind, w.key, coalesce(c.seq, 0) AS seq, w.seq AS expected
-    FROM written w
+    FROM guarded w
     LEFT JOIN seqs_now c ON c.stream = w.kind || ':' || w.key
     WHERE coalesce(c.seq, 0) <> w.seq
 ), ok AS (
