@@ -60,10 +60,15 @@ pub(super) fn an_agent_reaches_its_daemon_from_another_folder() {
             fake_runner(),
         );
         host.advance(0).expect("starts an agent");
-        let starts = starts.lock().expect("starts");
-        let [start] = starts.as_slice() else {
-            panic!("{case}: expected one agent start, got {}", starts.len());
-        };
+        let refiner_env = starts
+            .lock()
+            .expect("starts")
+            .iter()
+            .find(|start| start.labels.get("agent").map(String::as_str) == Some("refiner-1"))
+            .unwrap_or_else(|| panic!("{case}: refiner-1 did not start"))
+            .program
+            .env
+            .clone();
         let mut status = Command::new(env!("CARGO_BIN_EXE_temet-work"))
             .arg("status")
             .current_dir(worktree.path())
@@ -72,7 +77,7 @@ pub(super) fn an_agent_reaches_its_daemon_from_another_folder() {
             .env("TEMET_WORK_SANDBOX", "1")
             .env("TEMET_WORK_DAEMON", "ssh://watch.invalid")
             .env("TEMET_WORK_SOCKET", inherited)
-            .envs(start.program.env.iter().map(|(key, value)| (key, value)))
+            .envs(refiner_env)
             .env("PATH", worktree.path())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
