@@ -450,6 +450,7 @@ struct Message {
     /// A verdict request expires with its review step.
     review: Option<ReviewRead>,
     prompt: Option<Box<temet_work_core::prompt::Prompt>>,
+    reminder: bool,
 }
 
 /// The count of reminders to an agent its issue waits on.
@@ -1474,6 +1475,7 @@ impl Runners {
                 sending: false,
                 prompt: None,
                 review: None,
+                reminder: true,
             });
             return None;
         }
@@ -1851,7 +1853,15 @@ impl Runners {
         let mut work = Vec::new();
         self.outbox.retain(|m| {
             let id = AgentId::new(m.agent.clone());
-            world.person_stopped(&id).is_none()
+            let waits_for_peer = !m.sending
+                && m.reminder
+                && m.issue
+                    .as_ref()
+                    .and_then(|issue| world.issues.get(issue))
+                    .zip(world.agents.get(&id))
+                    .is_some_and(|(issue, agent)| issue.peers.waits_for(agent.role));
+            !waits_for_peer
+                && world.person_stopped(&id).is_none()
                 && !(m.tells
                     && m.issue
                         .as_ref()
@@ -1992,6 +2002,7 @@ impl Runners {
             hears: None,
             sending: false,
             prompt: Some(Box::new(prompt)),
+            reminder: false,
             review: None,
         });
         self.deliver_to(world, &agent.0)
@@ -3214,7 +3225,8 @@ impl Runners {
                                 events.push(Event::MessageNotHeard {
                                     issue,
                                     message: n,
-                                    why: "the message remains in the input box after delivery".into(),
+                                    why: "the message remains in the input box after delivery"
+                                        .into(),
                                 });
                             } else {
                                 events.push(Event::MessageHeard {
@@ -5632,6 +5644,7 @@ impl Part for Runners {
                     sending: false,
                     prompt: Some(Box::new(prompt)),
                     review: None,
+                    reminder: false,
                 });
                 self.deliver_to(world, &target.id.0)
             }
@@ -5651,6 +5664,7 @@ impl Part for Runners {
                     sending: false,
                     prompt: None,
                     review: Some(read.clone()),
+                    reminder: false,
                 });
                 self.deliver_to(world, &read.agent.0)
             }
@@ -5721,6 +5735,7 @@ impl Part for Runners {
                     sending: false,
                     prompt: Some(Box::new(prompt)),
                     review: None,
+                    reminder: false,
                 });
                 self.deliver_to(world, &reviewer.id.0)
             }
@@ -5749,6 +5764,7 @@ impl Part for Runners {
                     sending: false,
                     prompt: None,
                     review: None,
+                    reminder: false,
                 });
                 self.deliver_to(world, &agent.0)
             }
@@ -10339,7 +10355,13 @@ mod tests {
     fn peer_questions_pause_reminders_until_settled() {
         use temet_work_core::{Command, model::Stage};
         let issue = IssueId::new("ankh", "1");
-        for case in ["answer", "failure", "no answer", "end before receipt"] {
+        for case in [
+            "answer",
+            "failure",
+            "no answer",
+            "end before receipt",
+            "busy",
+        ] {
             let mut w = world();
             at_stage(&mut w, Stage::Working);
             let (mut part, handle) = shared();
@@ -10363,7 +10385,24 @@ mod tests {
                 question,
                 text: "The first bell.".into(),
             };
+            let minute = 60_000;
+            let attempts = || handle.fake.lock().unwrap().send_attempts();
+            let terminal = TerminalId("t1".into());
+            let busy = case == "busy";
             still(&mut part, &mut w, 0);
+            if busy {
+                let due = part.due(&w, 10 * minute);
+                apply(&mut w, &due.events);
+                handle.fake.lock().unwrap().work(&terminal);
+                for work in due.work {
+                    let events = settle_all(&mut part, &w, 10 * minute, work);
+                    apply(&mut w, &events);
+                }
+                assert_eq!(
+                    (attempts(), typed_reminders(&handle), part.waiting()),
+                    (1, 0, 1)
+                );
+            }
             for text in ["Which bell?", "Which shift?"] {
                 send(
                     &mut w,
@@ -10375,10 +10414,17 @@ mod tests {
                     },
                 );
             }
-            let minute = 60_000;
-            for t in [10, 20, 30] {
+            if busy {
+                handle.fake.lock().unwrap().unblock(&terminal);
+            }
+            for t in [11, 20, 30] {
                 still(&mut part, &mut w, t * minute);
                 assert_eq!(calls(), (0, 0, 0), "{case} at {t}");
+                assert_eq!(
+                    (attempts(), part.waiting()),
+                    (usize::from(busy), 0),
+                    "{case} at {t}"
+                );
             }
             send(&mut w, &recipient, reply(1));
             still(&mut part, &mut w, 40 * minute);
@@ -10394,7 +10440,7 @@ mod tests {
                 why: "the clacks is down".into(),
             };
             match case {
-                "answer" => send(&mut w, &recipient, reply(2)),
+                "answer" | "busy" => send(&mut w, &recipient, reply(2)),
                 "failure" => {
                     w.apply(&failure);
                 }
@@ -10427,9 +10473,11 @@ mod tests {
             for t in [41 * minute, 51 * minute - 1] {
                 still(&mut part, &mut w, t);
                 assert_eq!(calls(), (0, 0, 0), "{case} at {t}");
+                assert_eq!(attempts(), usize::from(busy), "{case} at {t}");
             }
             still(&mut part, &mut w, 51 * minute);
             assert_eq!(calls(), (1, 0, 0), "{case}");
+            assert_eq!(attempts(), 1 + usize::from(busy), "{case}");
         }
     }
 

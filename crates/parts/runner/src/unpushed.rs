@@ -399,6 +399,7 @@ impl Runners {
             hears: None,
             sending: false,
             review: None,
+            reminder: false,
         });
         self.deliver_to(world, name)
     }

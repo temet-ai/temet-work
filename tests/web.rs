@@ -939,7 +939,6 @@ fn commands() -> Vec<Command> {
             stage: "review".into(),
             json: true,
         },
-
         Command::NotesAsRead {
             issue: issue(),
             step: 1,

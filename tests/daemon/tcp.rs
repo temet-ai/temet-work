@@ -1273,7 +1273,6 @@ fn one_of_each() -> Vec<Command> {
             stage: "review".into(),
             json: true,
         },
-
         Command::NotesAsRead {
             issue: IssueId::new("ankh", "1"),
             step: 2,

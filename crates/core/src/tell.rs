@@ -23,6 +23,11 @@ const HEAR_BYTES: usize = 9_000;
 const SEPARATOR: &str = "\n\n";
 
 impl PeerQuestions {
+    /// Whether the role has an outstanding question.
+    pub fn waits_for(&self, role: Role) -> bool {
+        self.waiting.contains_key(&role)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -794,7 +799,7 @@ impl World {
                 .issue
                 .as_ref()
                 .and_then(|id| self.issues.get(id))
-                .is_some_and(|i| i.peers.waiting.contains_key(&agent.role))
+                .is_some_and(|i| i.peers.waits_for(agent.role))
             && !self.awaits_answer(agent)
             && !self.asked_arbiter(agent)
     }
