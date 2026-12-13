@@ -575,6 +575,17 @@ fn schedule_placement_uses_the_first_eligible_machine() {
         fn id(&self) -> &'static str {
             "watch-checks"
         }
+        fn disk_free(&self) -> BTreeMap<MachineId, crate::model::DiskReading> {
+            [(
+                machine("attic"),
+                crate::model::DiskReading {
+                    free_bytes: 0,
+                    read_ms: 5,
+                },
+            )]
+            .into()
+        }
+
         fn schedule_candidate(
             &mut self,
             _: &World,
@@ -642,13 +653,6 @@ fn schedule_placement_uses_the_first_eligible_machine() {
                 },
             });
         }
-        w.disk_free.insert(
-            machine("attic"),
-            crate::model::DiskReading {
-                free_bytes: 0,
-                read_ms: 0,
-            },
-        );
         let runs = Runs::default();
         let mut host = Host::new(w, vec![Box::new(Checks), Box::new(runs.clone())]).defer();
         host.set_claims(Some(Claims {

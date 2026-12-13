@@ -214,18 +214,14 @@ impl World {
         machine: MachineId,
     ) -> Result<Target, String> {
         let scope = Scope::Project(p.clone());
-        let setting = |key: &str| {
-            self.text_at(&scope, None, key)
-                .or_else(|| self.catalog.get(key)?.default.clone())
-        };
+        let defaults = self.schedule_defaults(p);
         let work = &run.work;
         let plugins = work.list("plugins");
         let account = if matches!(work.action, Action::Session { .. }) || !plugins.is_empty() {
             let runtime = work
                 .option("program")
                 .map(String::from)
-                .or_else(|| setting("runtime"))
-                .unwrap_or_default();
+                .unwrap_or(defaults.runtime);
             if let Some(c) = self.catalog.get("runtime") {
                 if !c.allowed.contains(&runtime) {
                     return Err(format!("runtime {runtime} unavailable"));
@@ -241,12 +237,11 @@ impl World {
             }
             let names = work
                 .option("account")
-                .map(String::from)
-                .or_else(|| setting(&format!("account.{runtime}")))
-                .or_else(|| setting("account"));
+                .map(crate::accounts::names)
+                .or_else(|| self.account_list_for(&scope, None, &runtime));
             let name = names
                 .map(|names| {
-                    crate::accounts::names(&names)
+                    names
                         .into_iter()
                         .find(|n| {
                             self.account_folders
@@ -271,7 +266,7 @@ impl World {
         Ok(Target {
             machine,
             session: matches!(work.action, Action::Session { .. }),
-            runner: setting("runner").unwrap_or_default(),
+            runner: defaults.runner,
             account,
             plugins,
         })

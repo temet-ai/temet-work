@@ -42,13 +42,24 @@ impl World {
     /// runs `runtime`, over `scope`'s chain, nearest level first. `None` when
     /// no level sets one.
     pub fn account_list(&self, scope: &Scope, role: Role, runtime: &str) -> Option<Vec<String>> {
+        self.account_list_for(scope, Some(role), runtime)
+    }
+
+    pub(crate) fn account_list_for(
+        &self,
+        scope: &Scope,
+        role: Option<Role>,
+        runtime: &str,
+    ) -> Option<Vec<String>> {
         let own = format!("{ACCOUNT}.{runtime}");
         self.chain(scope).into_iter().find_map(|(_, at)| {
             [own.as_str(), ACCOUNT].into_iter().find_map(|key| {
-                self.settings
-                    .get(&(at.clone(), Some(role), key.to_string()))
-                    .or_else(|| self.settings.get(&(at.clone(), None, key.to_string())))
-                    .map(|e| names(&e.value.to_string()))
+                role.and_then(|role| {
+                    self.settings
+                        .get(&(at.clone(), Some(role), key.to_string()))
+                })
+                .or_else(|| self.settings.get(&(at.clone(), None, key.to_string())))
+                .map(|e| names(&e.value.to_string()))
             })
         })
     }

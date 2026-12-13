@@ -1370,7 +1370,11 @@ pub(super) fn the_same_request_gets_equal_replies_through_the_socket_and_through
         let by_socket = socket.send(&unnamed);
         let by_tcp = remote.send(&unnamed);
         assert_eq!(by_socket, by_tcp, "{name} from no agent");
-        if command.changes() {
+        if matches!(command, Command::RunNote { .. }) {
+            assert!(
+                matches!(&by_tcp,Ok(Reply::Refused{why,..}) if why=="no live session accepts this result")
+            );
+        } else if command.changes() {
             assert!(
                 matches!(&by_tcp, Ok(Reply::Refused { why, .. })
                     if why.starts_with(&format!("{name} is a person's command and the request carries no person token"))),

@@ -12,6 +12,7 @@ pub(super) struct Schedules {
     observations: BTreeMap<Key, Seen>,
     again: BTreeMap<Key, u64>,
     pub waiting: BTreeSet<Account>,
+    awaiting_disk: BTreeSet<MachineId>,
 }
 
 #[derive(Default)]
@@ -417,8 +418,12 @@ impl Runners {
                 .get(m)
                 .is_none_or(|r| now.saturating_sub(r.read_ms) > temet_work_core::disk::STALE_MS)
         {
+            if self.schedules.awaiting_disk.insert(m.clone()) {
+                self.wake.wake();
+            }
             return Err("awaiting disk reading".into());
         }
+        self.schedules.awaiting_disk.remove(m);
         if let Some(account) = &t.account {
             if t.session && !self.schedules.builders.contains_key(&account.runtime) {
                 return Err("no installed session runtime".into());
@@ -513,9 +518,7 @@ impl Runners {
             read: self.schedules.read.clone(),
             builder: self.schedules.builders.clone(),
             account,
-            permission: w
-                .text_at(&Scope::Project(p.clone()), None, "permission")
-                .unwrap_or_default(),
+            permission: w.schedule_defaults(p).permission,
             env,
         };
         self.schedules.busy.insert(e.key());
@@ -788,10 +791,8 @@ impl Runners {
                     let Some(idle) = seen.idle.filter(|_| !e.command()) else {
                         continue;
                     };
-                    let scope = Scope::Project(e.window.project.clone());
-                    let delay = w
-                        .number_at(&scope, None, "remind_after")
-                        .saturating_mul(60_000);
+                    let defaults = w.schedule_defaults(&e.window.project);
+                    let delay = defaults.remind_after.saturating_mul(60_000);
                     if delay == 0 {
                         continue;
                     }
@@ -800,7 +801,7 @@ impl Runners {
                         next.at(at);
                         continue;
                     }
-                    if seen.sent >= w.number_at(&scope, None, "reminders") {
+                    if seen.sent >= defaults.reminders {
                         events.extend(e.finish(failure("idle session gave no result"), now));
                         Task::Stop(terminal)
                     } else {
