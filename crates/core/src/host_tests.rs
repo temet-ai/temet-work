@@ -4305,6 +4305,7 @@ fn closed_request_is_committer_only() {
         "held",
         "reopen",
         "slot",
+        "takeover",
         "missing runtime",
         "missing runner",
     ] {
@@ -4326,7 +4327,7 @@ fn closed_request_is_committer_only() {
             role: Role::Refiner,
             folder: None
         }));
-        if case == "slot" {
+        if matches!(case, "slot" | "takeover") {
             h.world
                 .slots
                 .entry(MachineId::new("local"))
@@ -4334,12 +4335,14 @@ fn closed_request_is_committer_only() {
                 .sessions = Some(1);
         }
         let (mut follower, seen) = recorded(h.world.clone(), Some(claims_of("clacks", false, &[])));
-        let request = h
-            .world
-            .events(None, &named(&h.world, &id, "plan"))
-            .unwrap()
-            .remove(0);
-        let raced = named(&h.world, &id, "implement");
+        let raced = named(&follower.world, &id, "implement");
+        let submissions = [
+            h.world.events(None, &named(&h.world, &id, "plan")),
+            follower.world.events(None, &raced),
+        ];
+        assert_eq!(submissions.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(submissions[1].as_ref().unwrap_err().contains("claim"));
+        let request = submissions.into_iter().next().unwrap().unwrap().remove(0);
         if case.starts_with("missing") {
             let parts: Vec<Box<dyn Part>> = if case == "missing runtime" {
                 vec![]
@@ -4357,6 +4360,40 @@ fn closed_request_is_committer_only() {
             continue;
         }
         h.handle(2, request.clone()).unwrap();
+        assert_eq!(
+            logged(&h)
+                .iter()
+                .chain(logged(&follower).iter())
+                .filter(|e| matches!(e, Event::StageStartRequested { .. }))
+                .count(),
+            1
+        );
+        if case == "takeover" {
+            assert_eq!(h.discussion_slots.len(), 1);
+            let parked = h.flush(2).unwrap();
+            assert!(parked.jobs.is_empty());
+            slow.journal.commit(&parked.batch);
+            let slot = h.discussion_slots.keys().next().unwrap().clone();
+            assert!(h.world.room_for(&slot));
+            assert!(h.world.requests.contains_key(&slot));
+            h.world
+                .groups
+                .get_mut(&GroupId::new("watch"))
+                .unwrap()
+                .queue_low = Some(0);
+            let mut claims = claims_of("watch", true, &[]);
+            claims.projects.insert(id.project.clone());
+            h.set_claims(Some(claims));
+            h.recover(2).unwrap();
+            assert_eq!(
+                logged(&h)
+                    .iter()
+                    .filter(|e| matches!(e,Event::SlotGranted {slot:s,ticket:Some(_)} if *s==slot))
+                    .count(),
+                1
+            );
+            assert!(h.discussion_slots.is_empty());
+        }
         if case == "slot" {
             let (slot, ticket) = h.world.requests.iter().next().unwrap();
             let grant = Event::SlotGranted {
@@ -4376,13 +4413,6 @@ fn closed_request_is_committer_only() {
             .is_empty()
         );
         assert!(h.world.events(None, &raced).is_err());
-        assert_eq!(
-            logged(&h)
-                .iter()
-                .filter(|e| matches!(e, Event::StageStartRequested { .. }))
-                .count(),
-            1
-        );
         let mut batch = h.flush(3).unwrap();
         slow.journal.commit(&batch.batch);
         assert_eq!(batch.jobs.len(), 1, "{case}");
@@ -4416,12 +4446,34 @@ fn closed_request_is_committer_only() {
         }
         assert_eq!(
             slow.ran.lock().unwrap().len(),
-            usize::from(matches!(case, "start" | "slot")),
+            usize::from(matches!(case, "start" | "slot" | "takeover")),
             "{case}"
         );
-        if matches!(case, "start" | "slot") {
+        if matches!(case, "start" | "slot" | "takeover") {
             assert!(h.world.agents.values().any(|a| a.discussion == Some(1)));
             assert!(h.flush(8).unwrap().jobs.is_empty());
+            assert!(h.world.issues[&id].selection.start.is_none());
+            assert!(h.world.requests.is_empty() && h.world.active_slots.is_empty());
+            if matches!(case, "slot" | "takeover") {
+                let machine = MachineId::new("local");
+                assert!(!h.world.slot_free(&machine));
+                let agent = h.world.agents.keys().next().unwrap().clone();
+                h.handle(
+                    9,
+                    Event::AgentChanged {
+                        agent,
+                        state: AgentState::Ended,
+                        lost: false,
+                    },
+                )
+                .unwrap();
+                h.recover(10).unwrap();
+                assert!(h.world.slot_free(&machine));
+                assert!(h.flush(11).unwrap().jobs.is_empty());
+                if case == "takeover" {
+                    assert!(h.world.grants.is_empty());
+                }
+            }
         } else if case == "held" {
             assert!(h.problems().values().any(|why| why.contains("held")));
             assert!(h.world.issues[&id].selection.start.is_none());

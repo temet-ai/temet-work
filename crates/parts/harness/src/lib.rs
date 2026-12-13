@@ -1804,7 +1804,7 @@ pub fn run(
                 .map(|p| with_credentials(c, p)),
                 None => trust,
             };
-            if readers {
+            if readers && launch.discussion.is_none() {
                 Some(made_then(dir, trust))
             } else {
                 trust
@@ -3416,7 +3416,27 @@ mod tests {
                 stage: "implement".into(),
                 guard: temet_work_core::version::Guard::FORCE,
             };
-            let start = w.apply(&w.events(None, &command).unwrap()[0]).remove(0);
+            let request = w.events(None, &command).unwrap().remove(0);
+            if fail {
+                let (part, count) = away(true);
+                let mut isolated = w.clone();
+                isolated.issues.remove(&IssueId::new("ankh", "2"));
+                isolated.groups.values_mut().next().unwrap().queue_low = Some(0);
+                let mut host = temet_work_core::Host::new(isolated, vec![Box::new(part)]);
+                let baseline = asked(&count);
+                host.handle(1, request.clone()).unwrap();
+                for now in [2, 1_000_000] {
+                    host.recover(now).unwrap();
+                }
+                assert!(
+                    host.problems()["discuss ankh#1 at implement"].contains("octarine"),
+                    "{:?}",
+                    host.problems()
+                );
+                assert_eq!(asked(&count) - baseline, 1);
+                assert!(host.world().agents.is_empty());
+            }
+            let start = w.apply(&request).remove(0);
             let (mut part, n) = away(fail);
             let Outcome::Later { work, .. } = part.carry_out(&start, &w, 0) else {
                 panic!("discussion")
@@ -3438,7 +3458,7 @@ mod tests {
                 Effect::Run {
                     launch,
                     resume: None,
-                    before: Some(_),
+                    before: None,
                     program,
                     ..
                 },

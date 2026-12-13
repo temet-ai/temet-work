@@ -310,18 +310,67 @@ fn an_issue_refined_worked_reviewed_twice_fixed_and_merged_lists_each_stage_and_
     let mut closed = world().replay_at(rows.iter().map(|(at, e)| (*at, e))).0;
     closed.readers = Some("/srv/readers".into());
     let id = watch_12();
-    let event = closed
-        .events(None, &crate::world::tests::named(&closed, &id, "plan"))
-        .unwrap()
-        .remove(0);
-    closed.apply(&event);
-    let launch = closed.launch_discussion(&id, 1).unwrap();
+    let before = closed.issues[&id].clone();
+    assert!(before.has_merged && before.closed_by_loop && before.measured.is_some());
+    assert!(!before.outcomes.is_empty());
+    assert_eq!(before.reviews.len(), 2);
+    assert!(before.reviews.iter().all(|r| r.outcome.is_some()));
+    let preserved = |w: &World| {
+        let i = &w.issues[&id];
+        assert!(i.has_merged && i.closed_by_loop);
+        assert_eq!(i.stage, Stage::Done);
+        assert_eq!(i.merged, before.merged);
+        assert_eq!(i.measured, before.measured);
+        assert_eq!(i.outcomes, before.outcomes);
+        assert_eq!(i.reviews, before.reviews);
+        assert_eq!(i.flow, before.flow);
+    };
     let mut later = rows.clone();
-    later.extend([
-        (8200, event),
-        (8300, start(&launch.agent.0, Role::Refiner, "local", "hex")),
-        (8400, ended(&launch.agent.0)),
-    ]);
+    for n in 1..=3 {
+        let at = 1_000_000 + n * 100;
+        let event = closed
+            .events(None, &crate::world::tests::named(&closed, &id, "plan"))
+            .unwrap()
+            .remove(0);
+        closed.apply_at(at, &event);
+        later.push((at, event));
+        let launch = closed.launch_discussion(&id, n).unwrap();
+        assert!(launch.execution.is_none());
+        assert!(closed.launch_wait(&launch, "golem", at).is_none());
+        let agent = launch.agent;
+        for event in [
+            start(&agent.0, Role::Refiner, "local", "hex"),
+            Event::AgentByPerson {
+                agent: agent.clone(),
+            },
+            Event::LaunchPending {
+                agent: agent.clone(),
+            },
+            Event::LaunchSettled {
+                agent: agent.clone(),
+            },
+            ended(&agent.0),
+        ] {
+            closed.apply_at(at + 1, &event);
+            later.push((at + 1, event));
+            preserved(&closed);
+        }
+    }
+    let replay = world().replay_at(later.iter().map(|(at, e)| (*at, e))).0;
+    let loaded = World::from_loaded(replay.objects(), Default::default());
+    for mut w in [closed, replay, loaded] {
+        preserved(&w);
+        w.readers = Some("/srv/readers".into());
+        let event = w
+            .events(None, &crate::world::tests::named(&w, &id, "plan"))
+            .unwrap()
+            .remove(0);
+        w.apply_at(1_000_400, &event);
+        let launch = w.launch_discussion(&id, 4).unwrap();
+        let wait = w.launch_wait(&launch, "golem", 1_000_400).unwrap();
+        assert_eq!(wait.until_ms, Some(1_900_101));
+        assert!(w.launch_wait(&launch, "golem", 1_900_101).is_none());
+    }
     assert_eq!(runs(&later), stages);
     let seen: Vec<(Stage, Vec<Seen>)> = stages
         .iter()

@@ -1323,12 +1323,7 @@ impl World {
                 base,
                 issue_text,
             } => {
-                let discussion = issue.as_ref().and_then(|id| {
-                    let i = self.issues.get(id)?;
-                    let r = i.selection.start.as_ref()?;
-                    (r.discussion.as_ref() == Some(agent))
-                        .then(|| (i.selection.requests, r.stage.clone()))
-                });
+                let discussion = self.reserved_discussion(issue.as_ref(), agent);
                 if !self.agents.contains_key(agent) {
                     *self.counters.agents.entry(*role).or_default() += 1;
                 }

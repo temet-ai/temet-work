@@ -1954,6 +1954,7 @@ impl Host {
         let before = self.stages();
         self.note_applied(e);
         let effects = self.world.apply_redacted_at(now_ms, e);
+        self.dispatch_granted_discussion(e, stack);
         self.invalidate_held_schedules(e, stack);
         self.lists.applied(&self.world, e, now_ms);
         self.streams.push(self.world.stream(e));
@@ -1965,6 +1966,18 @@ impl Host {
                 .rev()
                 .map(|notice| Step::Effect(Effect::Notify { notice })),
         );
+    }
+
+    fn dispatch_granted_discussion(&mut self, e: &Event, stack: &mut Vec<Step>) {
+        if let Event::SlotGranted {
+            slot,
+            ticket: Some(_),
+        } = e
+            && self.world.granted(slot)
+            && let Some(effect) = self.discussion_slots.remove(slot)
+        {
+            stack.push(Step::Effect(effect));
+        }
     }
 
     fn fail_discussion(
@@ -2017,15 +2030,7 @@ impl Host {
                 Step::Followed(at_ms, e) => {
                     self.note_applied(&e);
                     let effects = self.world.apply_redacted_at(at_ms, &e);
-                    if let Event::SlotGranted {
-                        slot,
-                        ticket: Some(_),
-                    } = &e
-                        && self.world.granted(slot)
-                        && let Some(effect) = self.discussion_slots.remove(slot)
-                    {
-                        stack.push(Step::Effect(effect));
-                    }
+                    self.dispatch_granted_discussion(&e, &mut stack);
                     self.invalidate_held_schedules(&e, &mut stack);
                     self.lists.applied(&self.world, &e, at_ms);
                     stack.extend(

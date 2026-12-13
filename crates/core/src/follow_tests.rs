@@ -1354,6 +1354,16 @@ fn followed_start_decisions() {
     w.readers = Some("/srv/readers".into());
     compare(&w, "plan", "");
     compare(&w, "implement", "");
+    let mut command_stage = w.clone();
+    command_stage.apply(&crate::flow::tests::saved(
+        &id,
+        serde_json::json!([
+            {"name":"plan"}, {"name":"implement","checkout":"worktree"},
+            {"name":"integration","run":"make","on":"morpork"}, {"name":"land","merge":true}
+        ]),
+        2,
+    ));
+    compare(&command_stage, "integration", "session stage");
     for stage in ["plan-review", "review", "merge"] {
         compare(&w, stage, "session stage");
     }

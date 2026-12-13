@@ -160,6 +160,16 @@ fn rate(mut times: Vec<u64>, now: u64, window: u64, max: usize) -> Option<u64> {
 }
 
 impl World {
+    pub(crate) fn reserved_discussion(
+        &self,
+        issue: Option<&IssueId>,
+        agent: &AgentId,
+    ) -> Option<(u64, String)> {
+        let i = self.issues.get(issue?)?;
+        let r = i.selection.start.as_ref()?;
+        (r.discussion.as_ref() == Some(agent)).then(|| (i.selection.requests, r.stage.clone()))
+    }
+
     pub(crate) fn record_launch(&mut self, at_ms: Option<u64>, event: &Event) {
         match event {
             Event::AgentStarted {
@@ -174,7 +184,15 @@ impl World {
                 if self.agents.contains_key(agent) {
                     return;
                 }
-                let key = Key::new(group, issue.as_ref(), *role);
+                let key = match (issue, self.reserved_discussion(issue.as_ref(), agent)) {
+                    (Some(issue), Some((_, stage))) => Key::Seat {
+                        issue: issue.clone(),
+                        role: *role,
+                        stage,
+                        seat: None,
+                    },
+                    _ => Key::new(group, issue.as_ref(), *role),
+                };
                 let attempts = self.launches.entry(key).or_default();
                 if attempts.iter().any(|a| a.agent == *agent) {
                     return;

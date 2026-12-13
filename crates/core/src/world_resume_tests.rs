@@ -71,10 +71,7 @@ fn rota_events() -> [Event; 4] {
 #[test]
 fn closed_discussions_preserve_the_original_workflow() {
     let id = rota12();
-    for (name, role, merged) in [
-        ("plan", Role::Refiner, false),
-        ("repair", Role::Author, true),
-    ] {
+    for (name, role) in [("plan", Role::Refiner), ("repair", Role::Author)] {
         let [group, folder, mut sync, _] = rota_events();
         if let Event::IssueSynced { closed, .. } = &mut sync {
             *closed = true;
@@ -107,12 +104,6 @@ fn closed_discussions_preserve_the_original_workflow() {
             Event::Resumed,
         ]);
         let configure = |w: &mut World| {
-            if merged {
-                let i = w.issues.get_mut(&id).unwrap();
-                i.has_merged = true;
-                i.merged.insert(id.project.clone());
-                i.closed_by_loop = true;
-            }
             w.readers = Some("/srv/readers".into());
             w.daemon_host = Some("watch.invalid".into());
         };

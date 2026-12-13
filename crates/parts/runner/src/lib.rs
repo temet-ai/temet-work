@@ -2856,6 +2856,7 @@ impl Runners {
                 agent: launch.agent.clone(),
             }])
             .collect();
+        let discussion = launch.discussion.is_some();
         if let Some(check) = &launch.check {
             let mut pending = launch.clone();
             if let Some(cleanup) = pending.check.as_mut().and_then(|c| c.cleanup.as_mut()) {
@@ -2867,6 +2868,7 @@ impl Runners {
             return Outcome::later(Work::blocking_or(
                 move || {
                     let result = readiness::Attempt {
+                        discussion,
                         cutting,
                         request,
                         held,
@@ -2935,7 +2937,7 @@ impl Runners {
                     &held,
                     &agent,
                     &start,
-                    before.as_ref(),
+                    Preparation::new(discussion, before.as_ref()),
                     resume.as_ref(),
                     fresh,
                     cutting,
@@ -4401,17 +4403,58 @@ fn original_folder(held: &Held, start: &Start) -> Result<(), String> {
         .map_err(|e| format!("original folder unavailable: {e}"))
 }
 
+enum Preparation<'a> {
+    Discussion(Option<&'a Program>),
+    Ordinary(Option<&'a Program>),
+}
+
+impl<'a> Preparation<'a> {
+    fn new(discussion: bool, before: Option<&'a Program>) -> Self {
+        if discussion {
+            Self::Discussion(before)
+        } else {
+            Self::Ordinary(before)
+        }
+    }
+}
+
 fn select_start(
     held: &Held,
     agent: &str,
     start: &Start,
-    before: Option<&Program>,
+    before: Preparation<'_>,
     resume: Option<&(Program, Program)>,
     fresh: bool,
     cutting: bool,
 ) -> (Result<Start, NotUp>, Option<Result<(), String>>) {
     let place = start.machine.as_deref().unwrap_or("this machine");
-    if let Some(before) = before {
+    if let Preparation::Discussion(trust) = before {
+        let mkdir = Program {
+            argv: vec![
+                "mkdir".into(),
+                "-p".into(),
+                "--".into(),
+                start.cwd.to_string_lossy().into_owned(),
+            ],
+            env: vec![],
+        };
+        for (program, why) in [
+            (Some(&mkdir), "readers folder creation failed"),
+            (trust, "readers folder trust failed"),
+        ] {
+            if let Some(program) = program
+                && held.exec(start.machine.as_deref(), program).is_err()
+            {
+                return (
+                    Err(NotUp {
+                        why: why.into(),
+                        sent: false,
+                    }),
+                    None,
+                );
+            }
+        }
+    } else if let Preparation::Ordinary(Some(before)) = before {
         if let Err(e) = held.exec(start.machine.as_deref(), before) {
             let why = format!("cannot trust {} on {place}: {e}", start.cwd.display());
             eprintln!("not started: {agent}: {why}");
@@ -13731,16 +13774,19 @@ mod tests {
             "programs"
         }
         fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
-            let Effect::StartAgent {
-                group,
-                role,
-                issue,
-                folder,
-            } = effect
-            else {
-                return Outcome::NotMine;
+            let launch = match effect {
+                Effect::StartAgent {
+                    group,
+                    role,
+                    issue,
+                    folder,
+                } => world.launch(group, *role, issue, folder.as_ref()),
+                Effect::Discuss { issue, request, .. } => {
+                    world.launch_discussion(issue, *request).ok()
+                }
+                _ => return Outcome::NotMine,
             };
-            let Some(launch) = world.launch(group, *role, issue, folder.as_ref()) else {
+            let Some(launch) = launch else {
                 return Outcome::Failed("unknown issue".into());
             };
             Outcome::Done {
@@ -13804,6 +13850,132 @@ mod tests {
         events
     }
 
+    struct DiscussionPrograms {
+        trust: &'static str,
+        calls: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl Part for DiscussionPrograms {
+        fn id(&self) -> &'static str {
+            "discussion"
+        }
+        fn carry_out(&mut self, effect: &Effect, world: &World, now: u64) -> Outcome {
+            let call = match effect {
+                Effect::Discuss { .. } => "build",
+                Effect::Run { .. } => "run",
+                Effect::StartAgent { .. }
+                | Effect::Prepare { .. }
+                | Effect::RequestFix { .. }
+                | Effect::StartReview { .. }
+                | Effect::RunStage { .. }
+                | Effect::PrepareReview { .. }
+                | Effect::RunMergeCheck { .. }
+                | Effect::Merge { .. }
+                | Effect::RunAfterMerge { .. }
+                | Effect::Reopen { .. }
+                | Effect::Close { .. }
+                | Effect::Retitle { .. }
+                | Effect::File { .. }
+                | Effect::BlockedBy { .. }
+                | Effect::ResumeAgent { .. } => "workflow or tracker",
+                _ => return Outcome::NotMine,
+            };
+            self.calls.lock().unwrap().push(call);
+            let mut outcome = CheckedPrograms.carry_out(effect, world, now);
+            if let Outcome::Done { effects, .. } = &mut outcome
+                && let [Effect::Run { before, .. }] = effects.as_mut_slice()
+            {
+                *before = Some(Program {
+                    argv: vec![self.trust.into()],
+                    env: vec![],
+                });
+            }
+            outcome
+        }
+    }
+
+    fn checked_discussions(world: &World, request: &Event) {
+        for case in ["checkout", "creation", "trust", "terminal", "success"] {
+            let mut w = world.clone();
+            let mut fake = FakeRunner::default().prints("1", "ready");
+            if matches!(case, "checkout" | "success") {
+                w.folders.get_mut(&FolderId::new("f1")).unwrap().kind =
+                    temet_work_core::model::FolderKind::Main;
+                if case == "success" {
+                    fake = fake.prints("-c", "done 0123456789abcdef0123456789abcdef01234567\n");
+                }
+            }
+            if case == "creation" {
+                fake = fake.exec_fails(RunnerError::Other("private detail".into()));
+            }
+            if case == "terminal" {
+                fake.fail_next_start(RunnerError::Unreached("terminal unavailable".into()));
+            }
+            let trust = if case == "trust" {
+                fake::FAIL_PROGRAM
+            } else {
+                "trust"
+            };
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let mut runners = Runners::default();
+            runners.add(Box::new(fake.clone()));
+            let programs = DiscussionPrograms {
+                trust,
+                calls: calls.clone(),
+            };
+            let mut h = temet_work_core::Host::new(w, vec![Box::new(programs), Box::new(runners)]);
+            h.handle(1, request.clone()).unwrap();
+            for now in [2, 60_002, 1_000_000] {
+                h.flush(now).unwrap();
+            }
+            let problem = "discuss ankh#1 at implement";
+            if case == "success" {
+                assert!(!h.problems().contains_key(problem), "{:?}", h.problems());
+                assert_eq!(
+                    scripts_of(&fake.calls())
+                        .iter()
+                        .filter(|(_, script, _)| script.contains("worktree add"))
+                        .count(),
+                    1
+                );
+            } else {
+                let why = h
+                    .problems()
+                    .get(problem)
+                    .unwrap_or_else(|| panic!("{case}: {:?}", h.problems()));
+                assert!(
+                    why.contains(case)
+                        && !why.contains("private detail")
+                        && !why.contains("exited 1"),
+                    "{case}: {why}"
+                );
+            }
+            assert_eq!(*calls.lock().unwrap(), ["build", "run"], "{case}");
+            let execs = calls_of(&fake.calls());
+            let count = |prefix: &str| execs.iter().filter(|s| s.starts_with(prefix)).count();
+            assert_eq!(
+                count("exec on here: mkdir "),
+                usize::from(case != "checkout"),
+                "{case}"
+            );
+            assert_eq!(
+                count(&format!("exec on here: {trust}")),
+                usize::from(!matches!(case, "checkout" | "creation")),
+                "{case}"
+            );
+            assert_eq!(
+                fake.starts().lock().unwrap().len(),
+                usize::from(matches!(case, "success" | "terminal")),
+                "{case}"
+            );
+            assert_eq!(fake.send_attempts(), 0);
+            assert!(h.world().readiness_waits.is_empty());
+            assert!(
+                matches!(h.world().launch_discussion(&IssueId::new("ankh","1"),1),Err(why) if why=="discussion request expired")
+            );
+        }
+    }
+
     fn discussion_at_limit() {
         let mut w = World::replay(&group_of(1, &["1"])).0;
         at_stage(&mut w, temet_work_core::model::Stage::Done);
@@ -13814,7 +13986,9 @@ mod tests {
             stage: "implement".into(),
             guard: temet_work_core::version::Guard::FORCE,
         };
-        w.apply(&w.events(None, &command).unwrap()[0]);
+        let request = w.events(None, &command).unwrap().remove(0);
+        checked_discussions(&w, &request);
+        w.apply(&request);
         let launch = w.launch_discussion(&issue, 1).unwrap();
         let agent = launch.agent.clone();
         let cwd = launch.brief.folder.clone().unwrap();
@@ -13891,7 +14065,14 @@ mod tests {
             .into_iter()
             .partition(|call| call.contains("df -Pk"));
         assert_eq!(samples.len(), 6);
-        assert_eq!(actions, ["exec on here: trust", "start on here"]);
+        assert_eq!(
+            actions,
+            [
+                format!("exec on here: mkdir -p -- {}", cwd.display()),
+                "exec on here: trust".into(),
+                "start on here".into()
+            ]
+        );
         fake.end_program(&t);
         for now in [nov27(18, 6), nov27(18, 7)] {
             still(&mut again, &mut w, now);
