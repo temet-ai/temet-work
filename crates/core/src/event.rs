@@ -134,6 +134,10 @@ pub enum Event {
     /// request, the issues it closes and the commits it reverts. Reported only once every pull
     /// request lookup of the range succeeded, so the commits and the cursor move together.
     Landed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        baseline: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        history: Vec<crate::history::Record>,
         /// The project.
         project: ProjectId,
         /// The commit on the default branch the report goes up to.
@@ -310,6 +314,8 @@ pub enum Event {
     },
     /// The tracker reported an issue, new or changed.
     IssueSynced {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        labels: Option<Vec<String>>,
         /// The issue.
         issue: IssueId,
         /// Its title.
@@ -931,6 +937,8 @@ pub enum Event {
     /// The change merged: one repository's pull request, or (from older logs, and
     /// when left out) all of them.
     Merged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        snapshot: Option<Box<crate::history::Record>>,
         /// The commit merged into the default branch.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         commit: Option<String>,

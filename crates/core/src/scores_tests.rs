@@ -132,6 +132,8 @@ impl Log {
     /// commits: what landed before it is not reported.
     fn start_counting(&mut self, project: &ProjectId) {
         self.log(Event::Landed {
+            history: Vec::new(),
+            baseline: None,
             project: project.clone(),
             upto: "p-0".into(),
             commits: Vec::new(),
@@ -199,6 +201,7 @@ impl Log {
 
     fn synced(&mut self, issue: &IssueId, closed: bool) {
         self.log(Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: "Mend the clock".into(),
             milestone: None,
@@ -332,6 +335,8 @@ impl Log {
     fn landed(&mut self, project: &ProjectId, commits: Vec<LandedCommit>) {
         let upto = commits.last().map(|c| c.commit.clone()).unwrap_or_default();
         self.log(Event::Landed {
+            history: Vec::new(),
+            baseline: None,
             project: project.clone(),
             upto,
             commits,
@@ -521,6 +526,7 @@ fn issue_a(log: &mut Log) {
     log.verdict(&a, true);
     log.checks(&a, true);
     log.log(Event::Merged {
+        snapshot: None,
         commit: None,
         issue: a.clone(),
         repo: None,
@@ -1154,6 +1160,7 @@ fn a_merge_reverted_within_14_days_reads_reverted_and_both_are_unknown_before_th
     log.verdict(&a(), true);
     log.checks(&a(), true);
     log.log(Event::Merged {
+        snapshot: None,
         commit: None,
         issue: a(),
         repo: None,

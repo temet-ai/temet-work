@@ -57,6 +57,7 @@ fn folder(id: &str) -> Event {
 
 fn sync(key: &str, milestone: &str, order: u64) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: issue(key),
         title: format!("Mend clock {key}"),
         milestone: Some(MilestoneId::new(milestone)),
@@ -135,6 +136,7 @@ fn approved(key: &str) -> [Event; 2] {
 
 fn merged(key: &str) -> Event {
     Event::Merged {
+        snapshot: None,
         commit: None,
         issue: issue(key),
         repo: None,

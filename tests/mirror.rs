@@ -812,6 +812,7 @@ fn closed_milestone_reads_through_mirror_once_and_keeps_closed_group_unchanged()
             agents: Default::default(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("watch", "3"),
             title: "Wind the watch house clock".into(),
             milestone: None,
@@ -821,6 +822,7 @@ fn closed_milestone_reads_through_mirror_once_and_keeps_closed_group_unchanged()
             closed: false,
         },
         Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("watch", "3"),
             title: "Wind the watch house clock".into(),
             milestone: None,

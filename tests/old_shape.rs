@@ -141,6 +141,7 @@ fn a_log_written_before_the_change_replays_and_its_clones_leave_once_their_issue
                 agents: Default::default(),
             },
             Event::IssueSynced {
+                labels: None,
                 issue: issue.clone(),
                 title: "Mend the clock".into(),
                 milestone: Some(temet_work_core::ids::MilestoneId::new("Next")),

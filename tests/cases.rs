@@ -72,6 +72,7 @@ impl Run {
             agents: 0,
         };
         run.apply(Event::IssueSynced {
+            labels: None,
             issue: run.issue.clone(),
             title: "Mend the clock".into(),
             milestone: milestone.map(MilestoneId::new),
@@ -211,6 +212,7 @@ impl Run {
         assert_eq!(self.stage(), Stage::Merging);
         self.effects.clear();
         self.apply(Event::Merged {
+            snapshot: None,
             commit: None,
             issue: self.issue.clone(),
             repo: Some(ProjectId::new(project)),
@@ -442,6 +444,7 @@ fn case_2_a_python_project_sets_up_each_worktree_before_its_author_and_runs_noth
     });
     rest.effects.clear();
     rest.apply(Event::Merged {
+        snapshot: None,
         commit: None,
         issue: rest.issue.clone(),
         repo: None,

@@ -65,6 +65,7 @@ fn world(f: &Fix, kind: FolderKind, command: &str, base: Option<&str>, head: &st
         kind,
     });
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: issue(),
         title: "The bell rings at noon".into(),
         milestone: None,

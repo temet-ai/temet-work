@@ -724,6 +724,7 @@ mod tests {
         let issues = jira.issues("DEMO").expect("recorded issues");
         assert_eq!(issues.len(), 3);
         let a = &issues[0];
+        assert_eq!(a.meta.as_ref().unwrap().labels[0].name, "night");
         assert_eq!(a.key, "DEMO-41");
         assert_eq!(a.title, "Rework the sign-in page");
         assert_eq!(a.order, 41);

@@ -123,6 +123,7 @@ pub fn batches() -> Vec<Vec<Event>> {
         ],
         vec![
             Event::IssueSynced {
+                labels: None,
                 issue: twelve(),
                 title: "Find who rang the bell".into(),
                 milestone: None,
@@ -1156,6 +1157,7 @@ pub fn done_history(from_ms: u64) -> Vec<(u64, Event)> {
             status: Some(503),
         },
         Event::IssueSynced {
+            labels: None,
             issue: twelve(),
             title: "Find who rang the bell".into(),
             milestone: None,

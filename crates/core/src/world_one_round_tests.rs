@@ -375,6 +375,7 @@ fn flow_world(flow_toml: &str) -> (World, Vec<Event>) {
         },
         Event::LoopRulesChanged,
         Event::IssueSynced {
+            labels: None,
             issue: watch_12(),
             title: "Keep the watch lamp lit".into(),
             milestone: None,

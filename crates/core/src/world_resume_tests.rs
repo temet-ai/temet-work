@@ -48,6 +48,7 @@ fn planned() -> World {
             kind: Default::default(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: rota12(),
             title: "Mend the clock in the Watch House".into(),
             milestone: Some(MilestoneId::new("Hogswatch")),
@@ -571,6 +572,7 @@ fn a_person_resumes_carrots_session_with_the_loops_launch() {
     assert!(!w.over_for_good(a));
     assert!(!w.waiting_on(a));
     let closed = Event::IssueSynced {
+        labels: None,
         issue: rota12(),
         title: "Mend the clock in the Watch House".into(),
         milestone: Some(MilestoneId::new("Hogswatch")),

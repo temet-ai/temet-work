@@ -227,6 +227,7 @@ fn loop_steps_share_the_issue_history_with_clients() {
     host.handle(
         8_000,
         Event::Merged {
+            snapshot: None,
             issue: issue.clone(),
             repo: None,
             commit: None,

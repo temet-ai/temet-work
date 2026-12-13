@@ -250,6 +250,7 @@ impl World {
             }
         }
         (!jobs.is_empty()).then_some(ReadyTests {
+            paths: Default::default(),
             preparation: jobs,
             size: Vec::new(),
             changes: Vec::new(),
@@ -521,6 +522,7 @@ pub(crate) mod tests {
             briefs: [(crate::flow::FILE.into(), text)].into(),
         });
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: id.clone(),
             title: "Light the lamps".into(),
             milestone: None,

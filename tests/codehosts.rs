@@ -87,6 +87,7 @@ fn world() -> World {
         });
         let issue = IssueId::new(id, "1");
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: "an issue".into(),
             milestone: None,
@@ -204,6 +205,7 @@ fn a_main_pipeline_held_at_a_manual_job_is_listed_while_the_next_repository_wait
     }
     let issue = IssueId::new("guild", "GLD-1");
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: issue.clone(),
         title: "an issue".into(),
         milestone: None,

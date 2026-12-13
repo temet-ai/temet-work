@@ -155,6 +155,7 @@ impl Run {
 
     fn sync(&mut self, issue: &IssueId) {
         self.apply(Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: format!("Mend the gate, part {}", issue.key),
             milestone: None,
@@ -274,6 +275,7 @@ impl Run {
             on_main: Vec::new(),
         });
         self.apply(Event::Merged {
+            snapshot: None,
             commit: None,
             issue: issue.clone(),
             repo: None,
@@ -450,6 +452,7 @@ fn assignment_is_the_same_on_a_replay_and_an_experiment_decision_is_in_the_globa
     let (a, b) = (watch("40"), watch("41"));
     for (i, at, at_ms) in [(&a, 1_000_000, started - 1), (&b, 1, started + 1)] {
         restarted.apply(&Event::IssueSynced {
+            labels: None,
             issue: i.clone(),
             title: "Count the swamp dragons".into(),
             milestone: None,

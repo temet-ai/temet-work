@@ -37,6 +37,8 @@ fn world(read: Option<&str>, landed: Option<&str>) -> World {
     }
     if let Some(upto) = landed {
         w.apply(&Event::Landed {
+            history: Vec::new(),
+            baseline: Some(upto.into()),
             project: watch(),
             upto: upto.into(),
             commits: Vec::new(),
@@ -90,12 +92,14 @@ fn reverted() -> Range {
         upto: R.into(),
         commits: vec![
             NewCommit {
+                files: Some(vec!["src/rota.rs".into()]),
                 commit: M.into(),
                 at_ms: 1_700_000_120_000,
                 landed: true,
                 reverts: Vec::new(),
             },
             NewCommit {
+                files: Some(vec!["src/rota.rs".into()]),
                 commit: R.into(),
                 at_ms: 1_700_000_180_000,
                 landed: true,
@@ -133,6 +137,8 @@ fn found(
 /// The report of [`reverted`], with M's pull request.
 fn reported() -> Event {
     Event::Landed {
+        history: Vec::new(),
+        baseline: Some(R.into()),
         project: watch(),
         upto: R.into(),
         commits: vec![
@@ -194,6 +200,8 @@ fn the_count_starts_at_the_head_and_is_reported_with_the_file_at_once() {
                 briefs: BTreeMap::new(),
             },
             Event::Landed {
+                history: Vec::new(),
+                baseline: Some(P.into()),
                 project: watch(),
                 upto: P.into(),
                 commits: Vec::new(),
@@ -209,6 +217,21 @@ fn a_range_is_reported_once_each_landed_commits_pull_request_is_known_and_the_fi
     let asked = Arc::clone(&host.commits_asked);
     let mut part = part(host);
     let mut w = world(Some(P), Some(P));
+    let id = IssueId::new("watch", "7");
+    w.apply(&Event::IssueSynced {
+        issue: id.clone(),
+        labels: Some(vec!["lamps".into()]),
+        title: "Light the lamps".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 7,
+        from_outside: false,
+        closed: false,
+    });
+    let mut old = w.clone();
+    old.project_files.get_mut(&watch()).unwrap().history_from = None;
+    let pulls = [(M.to_string(), Some(twelve()))].into();
+    assert_eq!(landed_event(&old, watch(), reverted(), &pulls), reported());
     assert_eq!(started(&mut part, &w, 0), Since::After(P.into()));
     let text = "[review]\nrounds = 3\n";
     let Outcome::Later { events: now, work } = part.file_read(
@@ -247,7 +270,21 @@ fn a_range_is_reported_once_each_landed_commits_pull_request_is_known_and_the_fi
         }]
     );
     let landed = events(part.settled(work.wait(), &w, 2));
-    assert_eq!(landed, [reported()]);
+    let mut expected = reported();
+    let Event::Landed { history, .. } = &mut expected else {
+        unreachable!()
+    };
+    let mut record = w.snapshot_merge(
+        &w.issues[&id],
+        &watch(),
+        "12",
+        "",
+        Some(vec!["src/rota.rs".into()]),
+    );
+    record.commit = Some(M.into());
+    record.at_ms = 1_700_000_120_000;
+    history.push(record);
+    assert_eq!(landed, [expected]);
     assert!(part.files[&watch()].owed, "a read is owed");
     assert_eq!(
         *asked.lock().expect("asked"),
@@ -259,6 +296,16 @@ fn a_range_is_reported_once_each_landed_commits_pull_request_is_known_and_the_fi
     for e in &landed {
         w.apply(e);
     }
+    assert_eq!(
+        w.merged(
+            &watch(),
+            &Default::default(),
+            Some("lamps"),
+            Some("src/rota.rs")
+        )
+        .len(),
+        1
+    );
     assert_eq!(w.project_files[&watch()].landed.as_deref(), Some(R));
     let every = w.source_number(&watch(), "sync_every") * 1000;
     assert!(part.read_files(&w, every).0.is_empty());

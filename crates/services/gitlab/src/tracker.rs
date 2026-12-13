@@ -390,6 +390,7 @@ mod tests {
         let keys: Vec<(&str, u64)> = issues.iter().map(|i| (i.key.as_str(), i.order)).collect();
         assert_eq!(keys, [("3", 3), ("5", 5), ("8", 8)]);
         let a = &issues[0];
+        assert_eq!(a.meta.as_ref().unwrap().labels[0].name, "night");
         assert_eq!(a.title, "Light the lamps on the Brass Bridge");
         assert_eq!(
             a.body,

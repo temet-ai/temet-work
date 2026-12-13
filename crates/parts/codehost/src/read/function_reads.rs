@@ -173,7 +173,7 @@ pub fn touched_functions(
 ) -> Result<TouchedFunctions, String> {
     repo.with(&copies, |copy| {
         let (base, head) = comparison(copy, &repo.what(), tip)?;
-        changes_at(copy, base, head, hide)
+        changes_at(copy, base, head, hide, &mut None)
     })
 }
 
@@ -182,6 +182,7 @@ pub(super) fn changes_at(
     base: String,
     head: String,
     hide: &[String],
+    files: &mut Option<Vec<String>>,
 ) -> Result<TouchedFunctions, String> {
     let paths = copy.bounded_read(
         &[
@@ -199,6 +200,14 @@ pub(super) fn changes_at(
         64 * 1024 * 1024,
     )?;
     let paths = paths.split(|b| *b == 0).collect::<BTreeSet<_>>();
+    if hide.is_empty() {
+        *files = Some(temet_work_core::history::names(
+            paths
+                .iter()
+                .filter(|p| !p.is_empty())
+                .filter_map(|p| std::str::from_utf8(p).ok().map(str::to_owned)),
+        ));
+    }
     let before = copy.function_index(&base)?;
     let after = copy.function_index(&head)?;
     let mut groups = BTreeMap::new();

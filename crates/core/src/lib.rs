@@ -24,6 +24,7 @@ pub mod flow;
 pub mod follow;
 pub mod handover;
 pub mod health;
+pub mod history;
 pub mod host;
 pub mod ids;
 pub mod investigation;

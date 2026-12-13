@@ -128,6 +128,7 @@ pub type Read = Box<dyn FnOnce() -> Vec<Change> + Send>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
+    pub files: Option<Vec<String>>,
     pub project: ProjectId,
     pub head: String,
     pub base: String,
@@ -149,6 +150,7 @@ impl Request {
     pub fn failed(&self, project: &ProjectId, why: &str) -> Change {
         let error = Err(redact::text(why).into_owned());
         Change {
+            files: None,
             project: project.clone(),
             head: self
                 .heads
@@ -316,21 +318,36 @@ impl World {
             );
             parts.insert(parts.len() - 2, Part::Sources(ranges));
         }
-        if !matches!(role, Role::Reviewer | Role::Arbiter) {
-            return parts;
-        }
+        let reviewing = matches!(role, Role::Reviewer | Role::Arbiter);
         let round = i.review_for(stage).map_or(i.round.max(1), |r| r.round);
         let name = stage.unwrap_or("review");
-        let Some(request) = self.change_request(i, name, round) else {
-            return parts;
-        };
+        let request = reviewing
+            .then(|| self.change_request(i, name, round))
+            .flatten();
+        let gathered = request
+            .as_ref()
+            .and_then(|r| self.gathered.get(&r.key()).filter(|g| &g.request == r))
+            .and_then(|g| g.changes.as_deref());
+        let related = self.related(i, role, gathered.map(Vec::as_slice).unwrap_or_default());
+        if !related.is_empty() {
+            let source = "earlier merged issues";
+            labelled(&mut parts, source, Part::Whole(format!("\n{source}:\n")));
+            labelled(
+                &mut parts,
+                source,
+                Part::first(
+                    Rank::History,
+                    related
+                        .into_iter()
+                        .map(|line| -> Entry { Box::new(move |_| line.clone()) })
+                        .collect(),
+                    move |left| format!("[{source}: {} older entries omitted]\n", left.len()),
+                ),
+            );
+        }
+        let Some(request) = request else { return parts };
         let missing;
-        let changes = match self
-            .gathered
-            .get(&request.key())
-            .filter(|g| g.request == request)
-            .and_then(|g| g.changes.as_deref())
-        {
+        let changes = match gathered {
             Some(changes) => changes,
             None => {
                 missing = request.unavailable("change has not been read");

@@ -131,6 +131,7 @@ fn brief_print_lists_each_stages_parts_in_order_with_their_source() {
             kind: FolderKind::default(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("ankh", "1"),
             title: "The rota".into(),
             milestone: None,

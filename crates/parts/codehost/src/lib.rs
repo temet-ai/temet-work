@@ -1456,6 +1456,7 @@ fn merge_retry_delay(failures: u32) -> u64 {
 pub struct CodeHosts {
     reading_branches: BTreeSet<(IssueId, ProjectId)>,
     branches_failed: BTreeMap<(IssueId, ProjectId), (String, u64)>,
+    omitted_paths: BTreeSet<ProjectId>,
     inbox: changes::Inbox,
     adapters: Vec<Adapter>,
     /// The issues whose pull requests are being read, so a second read does
@@ -1680,16 +1681,20 @@ fn since_of(world: &World, project: &ProjectId, looking: bool) -> read::Since {
 /// The report of `range`, with each landed commit's pull request from
 /// `pulls` and the issues its description closes.
 fn landed_event(
+    world: &World,
     project: ProjectId,
     range: read::Range,
     pulls: &BTreeMap<String, Option<PullOfCommit>>,
 ) -> Event {
+    let state = world.project_files.get(&project);
+    let mut active = state.is_some_and(|s| s.history_from.is_some() && s.history_from == s.landed);
+    let mut history = Vec::new();
     let commits = range
         .commits
         .into_iter()
         .map(|c| {
             let pull = pulls.get(&c.commit).cloned().flatten();
-            temet_work_core::model::LandedCommit {
+            let commit = temet_work_core::model::LandedCommit {
                 closes: pull
                     .as_ref()
                     .map(|p| temet_work_core::links::closes_in(&p.text))
@@ -1699,10 +1704,18 @@ fn landed_event(
                 at_ms: c.at_ms,
                 landed: c.landed,
                 reverts: c.reverts,
+            };
+            if active {
+                history.extend(world.landing_records(&project, &commit, c.files));
+            } else if state.and_then(|s| s.history_from.as_ref()) == Some(&commit.commit) {
+                active = true;
             }
+            commit
         })
         .collect();
     Event::Landed {
+        history,
+        baseline: (active || !range.cut).then(|| range.upto.clone()),
         project,
         upto: range.upto,
         commits,
@@ -1807,6 +1820,7 @@ fn work_read(world: &World, read: WorkRead) -> Outcome {
 /// change adds, edits or removes under `.temet-work/` and the commit at its
 /// head they were read at.
 struct Touched {
+    paths: Option<Vec<String>>,
     main: String,
     project: ProjectId,
     name: String,
@@ -1923,12 +1937,14 @@ fn touched_by(
         head: route.0.pull_ref(&number),
     };
     let read::TouchedAt {
+        paths,
         head,
         main,
         base,
         files,
     } = read::touched(Arc::clone(copies), pull, CONFIG_FOLDER)?;
     Ok(Touched {
+        paths,
         main,
         project,
         name,
@@ -2265,7 +2281,7 @@ struct HeldRuns {
 /// What a try to merge one pull request found.
 enum Tried {
     /// It merged, now or before, at this commit when read.
-    Merged(Option<String>),
+    Merged(Option<String>, String, Option<Vec<String>>),
     /// Its head is this commit, not the one review judged: nothing merged,
     /// and the loop hears of the new head ([`Event::PullHead`]).
     Moved(String),
@@ -2303,6 +2319,7 @@ async fn try_merge(
     let number = &merge.number;
     let judged = merge.judged.as_deref();
     let mut read_at = None;
+    let mut paths = None;
     let pull = host
         .pull(name, number, false)
         .await
@@ -2333,6 +2350,7 @@ async fn try_merge(
         if !touched.files.is_empty() {
             return Ok(Tried::Refused(config_refusal(&[&touched])));
         }
+        paths = touched.paths;
         read_at = Some(touched.head.clone());
         if !pull.head.is_empty() && pull.head != touched.head {
             return Err(format!(
@@ -2344,7 +2362,7 @@ async fn try_merge(
         }
     }
     let tried = match pull.state {
-        PullState::Merged => Tried::Merged(None),
+        PullState::Merged => Tried::Merged(None, pull.head, None),
         PullState::Closed => Tried::Closed,
         PullState::Open if pull.conflicting => Tried::Refused(format!(
             "pull request {number} conflicts with the branch it merges into"
@@ -2357,7 +2375,7 @@ async fn try_merge(
             .merge(name, number, &merge.how, read_at.as_deref().or(judged))
             .await
         {
-            Ok(()) => Tried::Merged(None),
+            Ok(()) => Tried::Merged(None, read_at.unwrap_or(pull.head), paths),
             Err(e)
                 if ["not mergeable", "merge conflict", "conflicts"]
                     .iter()
@@ -2368,7 +2386,9 @@ async fn try_merge(
             Err(e) => return Err(e.to_string()),
         },
     };
-    if matches!(tried, Tried::Merged(_)) && merge.read_commit {
+    if let Tried::Merged(_, head, files) = &tried
+        && merge.read_commit
+    {
         let merged = host
             .merged_pull(name, number)
             .await
@@ -2376,7 +2396,11 @@ async fn try_merge(
         if merged.merge.trim().is_empty() {
             return Err("merged pull request has no merge commit".into());
         }
-        return Ok(Tried::Merged(Some(merged.merge)));
+        return Ok(Tried::Merged(
+            Some(merged.merge),
+            head.clone(),
+            files.clone(),
+        ));
     }
     Ok(tried)
 }
@@ -2987,6 +3011,9 @@ impl CodeHosts {
                 match pull.state {
                     PullState::Merged if world.needs_merge_commit(&issue.id, &repo) => {}
                     PullState::Merged => events.push(Event::Merged {
+                        snapshot: Some(Box::new(
+                            world.snapshot_merge(issue, &repo, number, &pull.head, None),
+                        )),
                         commit: None,
                         issue: issue.id.clone(),
                         repo: Some(repo),
@@ -3386,6 +3413,7 @@ impl CodeHosts {
             }
             return Outcome::Done {
                 events: vec![Event::Merged {
+                    snapshot: None,
                     commit: None,
                     issue: issue.clone(),
                     repo: None,
@@ -3449,7 +3477,7 @@ impl CodeHosts {
     }
 
     /// Takes in what a try to merge found.
-    fn merge_tried(&mut self, tried: MergeTried, now_ms: u64) -> Outcome {
+    fn merge_tried(&mut self, world: &World, tried: MergeTried, now_ms: u64) -> Outcome {
         let MergeTried {
             execution: _,
             issue,
@@ -3458,10 +3486,13 @@ impl CodeHosts {
             tried,
         } = tried;
         match tried {
-            Ok(Tried::Merged(commit)) => {
+            Ok(Tried::Merged(commit, head, files)) => {
                 self.merge_failed.remove(&issue);
                 Outcome::Done {
                     events: vec![Event::Merged {
+                        snapshot: world.issues.get(&issue).map(|i| {
+                            Box::new(world.snapshot_merge(i, &repo, &number, &head, files))
+                        }),
                         commit,
                         issue,
                         repo: Some(repo),
@@ -3637,7 +3668,7 @@ impl CodeHosts {
         let mut events = match at.file {
             Some(found) if held != Some(at.commit.as_str()) => vec![Event::ProjectFileRead {
                 project: project.clone(),
-                commit: at.commit,
+                commit: at.commit.clone(),
                 text: found.text,
                 briefs: found.briefs,
             }],
@@ -3653,6 +3684,20 @@ impl CodeHosts {
             events,
             effects: Vec::new(),
         };
+        if let read::Since::After(cursor) = &since
+            && world
+                .project_files
+                .get(&project)
+                .is_some_and(|s| s.history_from.is_none())
+        {
+            events.push(Event::Landed {
+                project: project.clone(),
+                upto: cursor.clone(),
+                baseline: Some(at.commit),
+                history: vec![],
+                commits: vec![],
+            });
+        }
         let range = match at.landed {
             Some(_) if file.looking || since == read::Since::Off => return done(events),
             None => return done(events),
@@ -3662,9 +3707,12 @@ impl CodeHosts {
             }
             Some(Ok(range)) => range,
         };
+        if range.commits.iter().any(|c| c.landed && c.files.is_none()) {
+            self.omitted_paths.insert(project.clone());
+        }
         if !range.commits.iter().any(|c| c.landed) {
             file.landing = None;
-            events.push(landed_event(project, range, &BTreeMap::new()));
+            events.push(landed_event(world, project, range, &BTreeMap::new()));
             return done(events);
         }
         let route = match route {
@@ -3684,7 +3732,7 @@ impl CodeHosts {
     /// Takes in what the lookups of a range that landed found: the report of
     /// the range once every lookup worked, nothing when one failed. A read of
     /// the project's file is owed either way.
-    fn landed(&mut self, landing: Landing) -> Outcome {
+    fn landed(&mut self, world: &World, landing: Landing) -> Outcome {
         let Landing {
             project,
             range,
@@ -3699,7 +3747,7 @@ impl CodeHosts {
             Ok(pulls) => {
                 file.landing = None;
                 Outcome::Done {
-                    events: vec![landed_event(project, range, &pulls)],
+                    events: vec![landed_event(world, project, range, &pulls)],
                     effects: Vec::new(),
                 }
             }
@@ -4152,6 +4200,17 @@ fn with_tests(world: &World, event: Event, found: &[Touched]) -> Event {
         }
     }
     let tests = ReadyTests {
+        paths: ordered
+            .iter()
+            .filter_map(|t| {
+                Some(temet_work_core::history::Paths {
+                    repo: t.project.clone(),
+                    pull: t.number.clone(),
+                    head: t.head.clone(),
+                    files: t.paths.clone()?,
+                })
+            })
+            .collect(),
         preparation,
         size: ordered.iter().filter_map(|t| t.size.clone()).collect(),
         changes: ordered
@@ -4361,6 +4420,7 @@ impl Part for CodeHosts {
                         {
                             match host.merged_pull(&name, &number).await {
                                 Ok(m) if !m.merge.trim().is_empty() => merged.push(Event::Merged {
+                                    snapshot: None,
                                     issue: issue.clone(),
                                     repo: Some(repo.clone()),
                                     commit: Some(m.merge),
@@ -4512,6 +4572,7 @@ impl Part for CodeHosts {
                 .chain(self.main_errors.iter().map(|(repo, why)| {
                     format!("{repo}: the default branch's checks, which hold pull requests, could not be read or run again: {why}")
                 }))
+                .chain(self.omitted_paths.iter().map(|repo|format!("{repo}: changed file list omitted from merge history because it was too large or not UTF-8")))
                 .chain(self.inbox.problems())
                 .chain(self.refused.iter().map(|(repo, why)| {
                     format!("{repo}: a delivery on its channel was refused: {why}")
@@ -4596,6 +4657,21 @@ impl Part for CodeHosts {
                 }) {
                     return Outcome::Done { events: observed, effects: Vec::new() };
                 }
+                let mut merged = merged;
+                for event in &mut merged {
+                    if let Event::Merged {
+                        repo: Some(repo),
+                        snapshot,
+                        ..
+                    } = event
+                        && let Some((_, number, Ok(pull))) =
+                            pulls.iter().find(|(p, _, _)| p == repo)
+                    {
+                        *snapshot = Some(Box::new(
+                            world.snapshot_merge(i, repo, number, &pull.head, None),
+                        ));
+                    }
+                }
                 let i = i.clone();
                 return match self.found(world, &i, pulls, &main) {
                     Ok(mut events) => {
@@ -4657,6 +4733,11 @@ impl Part for CodeHosts {
                     self.merging.remove(&merge.issue);
                     return Outcome::done();
                 }
+                if let Ok(t) = &found
+                    && t.paths.is_none()
+                {
+                    self.omitted_paths.insert(t.project.clone());
+                }
                 return merge.start(Some(found));
             }
             Err(note) => note,
@@ -4674,7 +4755,7 @@ impl Part for CodeHosts {
                 {
                     return Outcome::done();
                 }
-                return self.merge_tried(*tried, now_ms);
+                return self.merge_tried(world, *tried, now_ms);
             }
             Err(note) => note,
         };
@@ -4683,7 +4764,7 @@ impl Part for CodeHosts {
             Err(note) => note,
         };
         let note = match note.downcast::<Landing>() {
-            Ok(landing) => return self.landed(*landing),
+            Ok(landing) => return self.landed(world, *landing),
             Err(note) => note,
         };
         let note = match note.downcast::<WorkRead>() {
@@ -4711,7 +4792,17 @@ impl Part for CodeHosts {
             Err(note) => note,
         };
         match note.downcast::<ReadyChecked>() {
-            Ok(checked) => ready_checked(world, *checked),
+            Ok(checked) => {
+                if let Ok(found) = &checked.found {
+                    self.omitted_paths.extend(
+                        found
+                            .iter()
+                            .filter(|t| t.paths.is_none())
+                            .map(|t| t.project.clone()),
+                    );
+                }
+                ready_checked(world, *checked)
+            }
             Err(_) => Outcome::done(),
         }
     }
@@ -4942,6 +5033,7 @@ mod tests {
         for (key, number) in [("1", "57"), ("2", "58"), ("3", "59")] {
             let issue = IssueId::new("ankh", key);
             w.apply(&Event::IssueSynced {
+                labels: None,
                 issue: issue.clone(),
                 title: format!("issue {key}"),
                 milestone: None,
@@ -5201,7 +5293,7 @@ mod tests {
             number: "57".into(),
             tried: Err("the clacks are down".into()),
         };
-        let _ = part.merge_tried(tried, 9_000);
+        let _ = part.merge_tried(&World::default(), tried, 9_000);
         assert_eq!(
             part.merge_failed.get(&issue).map(|(_, at, _)| *at),
             Some(9_000)
@@ -5222,6 +5314,7 @@ mod tests {
             pulls: Default::default(),
             replies: vec![],
             tests: Some(ReadyTests {
+                paths: Default::default(),
                 preparation: vec![Job {
                     head: "cafe".into(),
                     repo: repo.clone(),
@@ -5424,6 +5517,13 @@ mod tests {
         };
         let merged = Outcome::Done {
             events: vec![Event::Merged {
+                snapshot: Some(Box::new(w.snapshot_merge(
+                    &w.issues[&IssueId::new("ankh", "1")],
+                    &ProjectId::new("ankh"),
+                    "57",
+                    "",
+                    None,
+                ))),
                 commit: None,
                 issue: IssueId::new("ankh", "1"),
                 repo: Some(ProjectId::new("ankh")),
@@ -5526,7 +5626,7 @@ mod tests {
         };
         assert!(matches!(
             carry_out_here(&mut part, &merge, &w, 0),
-            Outcome::Done { .. }
+            Outcome::Done {events,..} if matches!(&events[..],[Event::Merged{snapshot:Some(r),..}] if r.pull=="57" && r.files.is_none())
         ));
         assert_eq!(reads_of(&reads), asked(&[("57", false)]));
     }
@@ -5663,6 +5763,7 @@ mod tests {
             repo: None,
         });
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: watch_12(),
             title: "A night shift rota".into(),
             milestone: None,
@@ -5935,6 +6036,13 @@ mod tests {
             merged,
             Outcome::Done {
                 events: vec![Event::Merged {
+                    snapshot: Some(Box::new(w.snapshot_merge(
+                        &w.issues[&watch_12()],
+                        &ProjectId::new("watch"),
+                        "58",
+                        "",
+                        None
+                    ))),
                     commit: None,
                     issue: watch_12(),
                     repo: Some(ProjectId::new("watch")),
@@ -6563,6 +6671,7 @@ mod tests {
         });
         let issue = IssueId::new(id, "1");
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: "t".into(),
             milestone: None,
@@ -6684,6 +6793,7 @@ mod tests {
                 });
             }
             w.apply(&Event::IssueSynced {
+                labels: None,
                 issue: gld(),
                 title: "t".into(),
                 milestone: None,
@@ -6740,6 +6850,7 @@ mod tests {
             }
             let found =
                 [("svc", "2", "beef"), ("ui", "1", "cafe")].map(|(repo, number, head)| Touched {
+                    paths: Some(vec![]),
                     project: pid(repo),
                     number: number.into(),
                     head: head.into(),
@@ -6820,9 +6931,16 @@ mod tests {
             Effect::Merge { issue: gld() }
         }
 
-        fn merged(repo: &str) -> Outcome {
+        fn merged(w: &World, repo: &str) -> Outcome {
             Outcome::Done {
                 events: vec![Event::Merged {
+                    snapshot: Some(Box::new(w.snapshot_merge(
+                        &w.issues[&gld()],
+                        &pid(repo),
+                        &w.issues[&gld()].pulls[&pid(repo)],
+                        "",
+                        None,
+                    ))),
                     commit: None,
                     issue: gld(),
                     repo: Some(pid(repo)),
@@ -6838,8 +6956,9 @@ mod tests {
             let repos = fake.merged_repos.clone();
             let mains = fake.mains.clone();
             let mut part = part(fake);
-            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged(&w, "ui"));
             w.apply(&Event::Merged {
+                snapshot: None,
                 commit: None,
                 issue: gld(),
                 repo: Some(pid("ui")),
@@ -6854,9 +6973,13 @@ mod tests {
                 .lock()
                 .expect("lock")
                 .insert("group/ui".into(), Checks::Passed);
-            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("svc"));
+            assert_eq!(
+                carry_out_here(&mut part, &merge(), &w, 0),
+                merged(&w, "svc")
+            );
             assert_eq!(*repos.lock().expect("lock"), ["group/ui", "group/svc"]);
             let effects = w.apply(&Event::Merged {
+                snapshot: None,
                 commit: None,
                 issue: gld(),
                 repo: Some(pid("svc")),
@@ -6898,14 +7021,19 @@ mod tests {
         fn once_every_repository_has_merged_nothing_is_due_any_more() {
             let mut w = world(Stage::Merging);
             let mut part = part(host(Checks::Passed, Checks::Passed));
-            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged(&w, "ui"));
             w.apply(&Event::Merged {
+                snapshot: None,
                 commit: None,
                 issue: gld(),
                 repo: Some(pid("ui")),
             });
-            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("svc"));
+            assert_eq!(
+                carry_out_here(&mut part, &merge(), &w, 0),
+                merged(&w, "svc")
+            );
             w.apply(&Event::Merged {
+                snapshot: None,
                 commit: None,
                 issue: gld(),
                 repo: Some(pid("svc")),
@@ -6961,6 +7089,7 @@ mod tests {
             .enumerate()
             {
                 part.merge_tried(
+                    &w,
                     MergeTried {
                         execution: 0,
                         issue: gld(),
@@ -6984,9 +7113,13 @@ mod tests {
                 assert!(calls.lock().unwrap().is_empty(), "no early merge request");
                 at += delay;
             }
-            assert_eq!(carry_out_here(&mut part, &merge(), &w, at), merged("ui"));
+            assert_eq!(
+                carry_out_here(&mut part, &merge(), &w, at),
+                merged(&w, "ui")
+            );
             assert!(part.merge_failed.is_empty());
             part.merge_tried(
+                &w,
                 MergeTried {
                     execution: 0,
                     issue: gld(),
@@ -7045,8 +7178,9 @@ mod tests {
                 .expect("lock")
                 .insert("group/ui".into(), failed("deploy-tests"));
             let mut part = part(fake);
-            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged(&w, "ui"));
             w.apply(&Event::Merged {
+                snapshot: None,
                 commit: None,
                 issue: gld(),
                 repo: Some(pid("ui")),
@@ -7081,13 +7215,17 @@ mod tests {
                 .expect("lock")
                 .insert("group/ui".into(), Checks::Pending);
             let mut part = part(fake);
-            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged(&w, "ui"));
             w.apply(&Event::Merged {
+                snapshot: None,
                 commit: None,
                 issue: gld(),
                 repo: Some(pid("ui")),
             });
-            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("svc"));
+            assert_eq!(
+                carry_out_here(&mut part, &merge(), &w, 0),
+                merged(&w, "svc")
+            );
         }
 
         #[test]
@@ -7121,13 +7259,17 @@ mod tests {
                 .expect("lock")
                 .insert("group/ui".into(), failed("other"));
             let mut part = part_of(hosts);
-            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged(&w, "ui"));
             w.apply(&Event::Merged {
+                snapshot: None,
                 commit: None,
                 issue: gld(),
                 repo: Some(pid("ui")),
             });
-            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("svc"));
+            assert_eq!(
+                carry_out_here(&mut part, &merge(), &w, 0),
+                merged(&w, "svc")
+            );
             assert_eq!(*repos[0].lock().expect("lock"), ["group/ui"]);
             assert_eq!(*repos[1].lock().expect("lock"), ["group/svc"]);
         }
@@ -7266,8 +7408,9 @@ mod tests {
                 .expect("lock")
                 .insert("group/ui".into(), Checks::None);
             let mut part = part(fake);
-            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged(&w, "ui"));
             w.apply(&Event::Merged {
+                snapshot: None,
                 commit: None,
                 issue: gld(),
                 repo: Some(pid("ui")),
@@ -7284,7 +7427,10 @@ mod tests {
                 ));
             }
             mains.lock().expect("lock").clear();
-            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("svc"));
+            assert_eq!(
+                carry_out_here(&mut part, &merge(), &w, 0),
+                merged(&w, "svc")
+            );
         }
 
         #[test]
@@ -7296,8 +7442,9 @@ mod tests {
                 .expect("lock")
                 .insert("group/ui".into(), Checks::None);
             let mut part = part(fake).every(60_000);
-            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged(&w, "ui"));
             w.apply(&Event::Merged {
+                snapshot: None,
                 commit: None,
                 issue: gld(),
                 repo: Some(pid("ui")),
@@ -7316,8 +7463,9 @@ mod tests {
                 .pulls
                 .remove(&pid("svc"));
             let mut part = part(host(Checks::Passed, Checks::Passed));
-            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("ui"));
+            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged(&w, "ui"));
             let effects = w.apply(&Event::Merged {
+                snapshot: None,
                 commit: None,
                 issue: gld(),
                 repo: Some(pid("ui")),
@@ -7337,7 +7485,10 @@ mod tests {
             fake.pulls[0].1.state = PullState::Merged;
             let repos = fake.merged_repos.clone();
             let mut part = part(fake);
-            assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged("svc"));
+            assert_eq!(
+                carry_out_here(&mut part, &merge(), &w, 0),
+                merged(&w, "svc")
+            );
             assert_eq!(*repos.lock().expect("lock"), ["group/svc"]);
         }
     }
@@ -7391,6 +7542,13 @@ mod tests {
             let read = work_reports(&mut part, &w, 0);
             assert_eq!(read.problem, None);
             let merged = Event::Merged {
+                snapshot: Some(Box::new(w.snapshot_merge(
+                    &w.issues[&watch_12()],
+                    &ProjectId::new("watch"),
+                    "57",
+                    "c0ffee",
+                    None,
+                ))),
                 commit: None,
                 issue: watch_12(),
                 repo: Some(ProjectId::new("watch")),

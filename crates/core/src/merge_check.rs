@@ -178,6 +178,7 @@ mod tests {
 
     fn ready(w: &mut World, issue: &IssueId) -> Vec<Effect> {
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: "Light the lamps".into(),
             milestone: None,
@@ -259,6 +260,7 @@ mod tests {
             }]
         );
         let next = w.apply(&Event::Merged {
+            snapshot: None,
             issue: first.clone(),
             repo: Some(first.project.clone()),
             commit: Some("c1".into()),

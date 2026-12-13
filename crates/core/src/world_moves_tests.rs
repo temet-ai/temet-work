@@ -125,6 +125,7 @@ fn started(id: &str, role: Role, issue: IssueId, folder: Option<&str>) -> Event 
 
 fn synced(issue: IssueId, order: u64) -> Event {
     Event::IssueSynced {
+        labels: None,
         title: format!("issue {issue}"),
         issue,
         milestone: None,
@@ -378,6 +379,7 @@ fn merging() -> Logged {
 fn done() -> Logged {
     let mut l = merging();
     l.apply(Event::Merged {
+        snapshot: None,
         commit: None,
         issue: twelve(),
         repo: Some(pid("watch")),
@@ -658,6 +660,7 @@ fn guild_half_merged() -> Logged {
         open: Some(vec![]),
     });
     l.apply(Event::Merged {
+        snapshot: None,
         commit: None,
         issue: gld(),
         repo: Some(pid("ui")),

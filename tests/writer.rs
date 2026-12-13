@@ -425,6 +425,7 @@ fn a_command_waiting_on_work_whose_commit_fails_is_answered_why() {
             repo: None,
         },
         Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: "Mend the clock".into(),
             milestone: None,
@@ -616,6 +617,7 @@ fn a_trend_read_folds_the_log_as_scores_does() {
             agents: Default::default(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: "Mend the clock".into(),
             milestone: None,

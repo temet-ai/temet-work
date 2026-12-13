@@ -19,6 +19,7 @@ fn watch(key: &str) -> IssueId {
 
 fn synced(project: &str, key: &str, title: &str, closed: bool) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: IssueId::new(project, key),
         title: title.into(),
         milestone: Some(MilestoneId::new("The Clacks")),
@@ -420,6 +421,7 @@ fn an_issue_done_within_14_days_of_the_last_event_is_listed_and_a_dependency_hea
     closed.push((
         AS_OF,
         Event::IssueSynced {
+            labels: None,
             issue: watch("11"),
             title: String::new(),
             milestone: None,

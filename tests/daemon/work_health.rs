@@ -60,6 +60,7 @@ fn health_and_issue_detail_show_work_readings() {
     let issue = IssueId::new("watch", "1");
     let folder = FolderId::new("night");
     world.apply(&Event::IssueSynced {
+        labels: None,
         issue: issue.clone(),
         title: "Light the lamps".into(),
         milestone: None,

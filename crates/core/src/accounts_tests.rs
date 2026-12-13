@@ -89,6 +89,7 @@ fn world() -> Vec<(u64, Event)> {
         (
             AT_1640,
             Event::IssueSynced {
+                labels: None,
                 issue: ankh("1"),
                 title: "Wind the clock of the Tower of Art".into(),
                 milestone: Some(MilestoneId::new("m1")),

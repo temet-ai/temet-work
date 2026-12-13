@@ -54,6 +54,7 @@ fn setup() -> Vec<Event> {
 fn ready_issue(key: &str, order: u64) -> [Event; 2] {
     [
         Event::IssueSynced {
+            labels: None,
             issue: issue(key),
             title: format!("Mend clock {key}"),
             milestone: Some(MilestoneId::new("Clocks")),
@@ -146,11 +147,13 @@ impl Finish {
     fn event(self) -> Event {
         match self {
             Self::Merged => Event::Merged {
+                snapshot: None,
                 commit: None,
                 issue: issue("3"),
                 repo: None,
             },
             Self::Closed => Event::IssueSynced {
+                labels: None,
                 issue: issue("3"),
                 title: "Mend clock 3".into(),
                 milestone: Some(MilestoneId::new("Clocks")),
@@ -296,6 +299,7 @@ fn a_main_folder_is_switched_back_once_its_author_has_ended_and_given_out_only_a
         assert_eq!(w.issues[&issue("4")].stage, Stage::Ready);
         assert_eq!(w.folders[&main_folder()].holder, None);
         let order = Event::IssueSynced {
+            labels: None,
             issue: issue("5"),
             title: "Mend clock 5".into(),
             milestone: Some(MilestoneId::new("Elsewhere")),

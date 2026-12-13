@@ -43,6 +43,7 @@ fn planned(pulled: bool) -> World {
             kind: Default::default(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: rota12(),
             title: "Mend the clock in the Watch House".into(),
             milestone: Some(MilestoneId::new("Hogswatch")),

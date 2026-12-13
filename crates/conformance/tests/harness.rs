@@ -472,6 +472,7 @@ mod daemon {
                 },
             });
             world.apply(&Event::IssueSynced {
+                labels: None,
                 issue: issue.clone(),
                 title: title.lines().next().unwrap().into(),
                 milestone: None,

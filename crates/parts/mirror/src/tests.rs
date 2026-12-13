@@ -793,6 +793,7 @@ fn associate_pull(
     world.apply_at(
         200,
         &Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: format!("Issue {issue_key}"),
             milestone: None,

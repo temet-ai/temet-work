@@ -40,6 +40,7 @@ fn world(repos: &[(&str, &str)]) -> World {
         });
     }
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: watch_12(),
         title: "A night shift rota".into(),
         milestone: None,
@@ -75,6 +76,7 @@ fn city() -> World {
         tracker_name: "CITY".into(),
     });
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: city_12(),
         title: "A night shift for the guild too".into(),
         milestone: None,
@@ -1724,6 +1726,7 @@ fn a_merge_reads_the_change_again_at_the_head_it_merges_and_refuses_one_a_commit
     let i = w.issues.get_mut(&watch_12()).expect("issue");
     i.stage = Stage::Working;
     i.pulls.clear();
+    let copies = part.copies_kept().unwrap();
     let ready_59 = |part: &mut CodeHosts, w: &World| {
         carry_out_here(
             part,
@@ -1805,6 +1808,13 @@ fn a_merge_reads_the_change_again_at_the_head_it_merges_and_refuses_one_a_commit
         merge(&mut part, &mut w, 60_000),
         Outcome::Done {
             events: vec![Event::Merged {
+                snapshot: Some(Box::new(w.snapshot_merge(
+                    &w.issues[&watch_12()],
+                    &watch_project(),
+                    "59",
+                    &late,
+                    Some(vec!["src/bell.rs".into(), "src/rota.rs".into()])
+                ))),
                 commit: None,
                 issue: watch_12(),
                 repo: Some(watch_project()),
@@ -1814,6 +1824,16 @@ fn a_merge_reads_the_change_again_at_the_head_it_merges_and_refuses_one_a_commit
     );
     assert_eq!(*merged.lock().expect("merged"), ["59"]);
     assert_eq!(*merged_at.lock().expect("merged at"), [Some(late.clone())]);
+    assert_eq!(
+        copies
+            .ran
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|args| args.iter().any(|a| a == "--name-status"))
+            .count(),
+        4
+    );
 }
 
 #[test]
@@ -1857,6 +1877,13 @@ fn a_merge_merges_only_the_head_review_judged_and_reports_a_newer_one() {
         carry_out_here(&mut part, &merge, &w, 0),
         Outcome::Done {
             events: vec![Event::Merged {
+                snapshot: Some(Box::new(w.snapshot_merge(
+                    &w.issues[&watch_12()],
+                    &watch_project(),
+                    "59",
+                    "",
+                    None
+                ))),
                 commit: None,
                 issue: watch_12(),
                 repo: Some(watch_project()),
@@ -1923,6 +1950,13 @@ fn a_hold_or_a_move_back_while_the_merge_reads_the_change_merges_nothing_until_i
         carry_out_here(&mut part, &Effect::Merge { issue: watch_12() }, &w, 0),
         Outcome::Done {
             events: vec![Event::Merged {
+                snapshot: Some(Box::new(w.snapshot_merge(
+                    &w.issues[&watch_12()],
+                    &watch_project(),
+                    "59",
+                    "",
+                    Some(vec!["src/rota.rs".into()])
+                ))),
                 commit: None,
                 issue: watch_12(),
                 repo: Some(watch_project()),
@@ -1951,7 +1985,7 @@ fn revert_of(m: &str) -> String {
 
 fn rota(dir: &Path, configured: bool) -> Rota {
     let origin = Origin::new(dir, "watch");
-    let mut first = vec![("README.md", "The Night Watch\n")];
+    let mut first = vec![("README.md", "The Night Watch\n"), ("rota.txt", "night\n")];
     if configured {
         first.push((CONFIG, "[review]\nrounds = 2\n"));
     }
@@ -1959,7 +1993,11 @@ fn rota(dir: &Path, configured: bool) -> Rota {
         (None, &first[..], "The watch house", "refs/heads/main"),
         (
             Some(":1"),
-            &[("src/rota.rs", "pub fn rota() {}\n")],
+            &[
+                ("src/rota.rs", "pub fn rota() {}\n"),
+                ("rota.txt", REMOVED),
+                ("night rota.txt", "night\n"),
+            ],
             "Watch rota (#12)",
             "refs/heads/main",
         ),
@@ -1992,6 +2030,7 @@ fn watch_repo(origin: &Origin) -> read::Repo {
 /// landed, and what it reverts.
 fn listed(origin: &Origin, commit: &str, landed: bool, reverts: &[&str]) -> NewCommit {
     NewCommit {
+        files: Some(vec!["src/rota.rs".into()]),
         commit: commit.into(),
         at_ms: origin.time_of(commit) * 1000,
         landed,
@@ -2025,10 +2064,16 @@ fn a_read_lists_what_landed_since_the_last_report_whatever_head_it_read_before()
             .expect("reads")
         };
         let after_p = || Since::After(rota.p.clone());
+        let mut moved = listed(&rota.origin, &rota.m, true, &[]);
+        moved.files = Some(vec![
+            "night rota.txt".into(),
+            "rota.txt".into(),
+            "src/rota.rs".into(),
+        ]);
         let whole = Range {
             upto: rota.r.clone(),
             commits: vec![
-                listed(&rota.origin, &rota.m, true, &[]),
+                moved.clone(),
                 listed(&rota.origin, &rota.r, true, &[&rota.m]),
             ],
             cut: false,
@@ -2052,7 +2097,7 @@ fn a_read_lists_what_landed_since_the_last_report_whatever_head_it_read_before()
             read(None, after_p(), 1).landed,
             Some(Ok(Range {
                 upto: rota.m.clone(),
-                commits: vec![listed(&rota.origin, &rota.m, true, &[])],
+                commits: vec![moved],
                 cut: true,
             }))
         );
@@ -2110,7 +2155,10 @@ fn a_branch_commit_that_reverts_is_listed_with_the_merge_that_landed_it() {
             commits: vec![
                 listed(&origin, m, true, &[]),
                 listed(&origin, &x, false, &[m]),
-                listed(&origin, &g, true, &[]),
+                NewCommit {
+                    files: Some(Vec::new()),
+                    ..listed(&origin, &g, true, &[])
+                },
             ],
             cut: false,
         }))
@@ -2127,6 +2175,7 @@ fn landed_of(events: &[Event]) -> Vec<(String, Vec<LandedCommit>)> {
                 project,
                 upto,
                 commits,
+                ..
             } if *project == watch_project() => Some((upto.clone(), commits.clone())),
             _ => None,
         })
@@ -2213,6 +2262,8 @@ fn the_part_reports_a_revert_of_a_merged_pull_request_once_every_lookup_worked()
     assert_eq!(
         due_at(&mut part, &mut w, 120_000),
         [Event::Landed {
+            history: Vec::new(),
+            baseline: Some(r.clone()),
             project: watch_project(),
             upto: r.clone(),
             commits: vec![

@@ -58,6 +58,7 @@ fn events() -> Vec<Event> {
             kind: Default::default(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("ankh", "1"),
             title: "Mend the clock".into(),
             milestone: Some(MilestoneId::new("m1")),
@@ -620,6 +621,7 @@ fn replaying_an_investigation_gives_the_same_state_as_applying_its_events() {
             at_ms: 1_795_784_700_000,
         },
         Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("ankh", "2"),
             title: "Wind the clock".into(),
             milestone: Some(MilestoneId::new("m1")),
@@ -876,6 +878,7 @@ fn a_persons_assign_and_unassign_and_a_moved_agents_brief_survive_the_log_and_re
     let mut events = events();
     events.extend([
         Event::IssueSynced {
+            labels: None,
             issue: issue("2"),
             title: "Ring the bell".into(),
             milestone: Some(MilestoneId::new("m1")),

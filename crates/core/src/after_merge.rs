@@ -589,6 +589,7 @@ mod tests {
     fn sync(w: &mut World, project: &ProjectId, n: &str) -> IssueId {
         let issue = IssueId::new(&project.0, n);
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: format!("Light lamp {n}"),
             milestone: None,
@@ -606,6 +607,7 @@ mod tests {
         i.stage = Stage::Merging;
         i.pulls.insert(project.clone(), n.into());
         w.apply(&Event::Merged {
+            snapshot: None,
             issue,
             repo: Some(project.clone()),
             commit: Some(format!("c{n}")),
@@ -633,6 +635,7 @@ mod tests {
         i.stage = Stage::Merging;
         i.pulls.insert(p.clone(), key.into());
         w.apply(&Event::Merged {
+            snapshot: None,
             issue: id,
             repo: Some(p.clone()),
             commit: Some(head.into()),
@@ -978,6 +981,7 @@ mod tests {
         i.pulls.insert(other.clone(), "second".into());
         for repo in [&p, &other] {
             let event = Event::Merged {
+                snapshot: None,
                 issue: issue.clone(),
                 repo: Some(repo.clone()),
                 commit: Some("head".into()),
@@ -1066,6 +1070,7 @@ mod tests {
             w.apply(&saved(&issue, list, 1));
             w.apply(&saved(&issue, json!(null), 2));
             let event = Event::Merged {
+                snapshot: None,
                 issue: issue.clone(),
                 repo: Some(repo.clone()),
                 commit: (!machine.is_empty()).then(|| "feed".into()),

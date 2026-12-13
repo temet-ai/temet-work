@@ -1795,6 +1795,7 @@ mod level {
                 tracker_name: String::new(),
             },
             Event::IssueSynced {
+                labels: None,
                 issue: IssueId::new("radar", "44"),
                 title: "t".into(),
                 milestone: Some(MilestoneId::new("Sign-in")),
@@ -2193,6 +2194,7 @@ mod milestone {
             );
             let mut events = events.clone();
             events.push(Event::IssueSynced {
+                labels: None,
                 issue: IssueId::new("radar", "45"),
                 title: "t".into(),
                 milestone: None,
@@ -2202,6 +2204,7 @@ mod milestone {
                 closed: false,
             });
             events.push(Event::IssueSynced {
+                labels: None,
                 issue: IssueId::new("radar", "46"),
                 title: "t".into(),
                 milestone: Some(MilestoneId::new("Other")),
@@ -2247,6 +2250,7 @@ mod milestone {
                 tracker_name: "GLD".into(),
             });
             events.push(Event::IssueSynced {
+                labels: None,
                 issue: IssueId::new("guild", "GLD-1"),
                 title: "t".into(),
                 milestone: Some(MilestoneId::new("Heist")),
@@ -2299,6 +2303,7 @@ mod area {
                 repo: None,
             });
             events.push(Event::IssueSynced {
+                labels: None,
                 issue: IssueId::new("guild", "GLD-1"),
                 title: "t".into(),
                 milestone: None,

@@ -134,6 +134,8 @@ pub struct ChangeSize {
 /// [`crate::Event::PullRequestReady`] it gives.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReadyTests {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<crate::history::Paths>,
     /// What the author submitted for checking, in execution order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preparation: Vec<crate::stage_check::Job>,

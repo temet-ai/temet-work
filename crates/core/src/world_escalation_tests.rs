@@ -239,6 +239,7 @@ fn refining(author: AgentSpec) -> Run {
             by: "file".into(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: watch44(),
             title: "Mend the clock".into(),
             milestone: None,

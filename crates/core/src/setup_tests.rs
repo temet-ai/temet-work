@@ -139,6 +139,7 @@ fn host() -> (Host, Captured<Effect>, Captured<String>) {
 
 fn synced(key: &str) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("ankh", key),
         title: format!("Mend clock {key}"),
         milestone: Some(MilestoneId::new("m1")),
