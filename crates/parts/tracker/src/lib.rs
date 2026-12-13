@@ -3121,21 +3121,21 @@ mod tests {
             }
         }
         shared.fake().issues[1].1.body = format!("{}é", "a".repeat(8191));
-        let edit = due_here(&mut part, &w, 240_000).events;
+        let edit = due_here(&mut part, &w, 540_000).events;
         assert!(
             matches!(edit.as_slice(), [Event::IssueBodyObserved { issue, excerpt, .. }] if *issue == two && excerpt.len() == 8191)
         );
         apply(&mut w, &edit);
-        assert!(due_here(&mut part, &w, 300_000).events.is_empty());
+        assert!(due_here(&mut part, &w, 600_000).events.is_empty());
         assert_eq!(
             shared
                 .fake()
                 .conditional
                 .load(std::sync::atomic::Ordering::SeqCst),
-            5
+            10
         );
         shared.fake().issues[1].1.closed = true;
-        let closed = due_here(&mut part, &w, 540_000).events;
+        let closed = due_here(&mut part, &w, 660_000).events;
         apply(&mut w, &closed);
         assert_eq!(w.issues[&two].labels, Some(vec!["lamps".into()]));
         assert_eq!(
@@ -3143,7 +3143,7 @@ mod tests {
                 .fake()
                 .conditional
                 .load(std::sync::atomic::Ordering::SeqCst),
-            9
+            11
         );
         assert!(matches!(
             closed.as_slice(),
