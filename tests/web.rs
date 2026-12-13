@@ -425,6 +425,7 @@ fn index(c: &Command) -> usize {
         Command::Ask { .. } => 98,
         Command::Answer { .. } => 99,
         Command::Questions { .. } => 100,
+        Command::Preview { .. } => 101,
     }
 }
 
@@ -933,6 +934,12 @@ fn commands() -> Vec<Command> {
             issue: issue(),
             before: None,
         },
+        Command::Preview {
+            issue: "#12".into(),
+            stage: "review".into(),
+            json: true,
+        },
+
     ]
 }
 

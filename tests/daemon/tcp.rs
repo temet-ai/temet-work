@@ -748,11 +748,13 @@ fn variant(command: &Command) -> usize {
         Command::Ask { .. } => 97,
         Command::Answer { .. } => 98,
         Command::Questions { .. } => 99,
+        Command::Preview { .. } => 100,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 100;
+const VARIANTS: usize = 101;
+
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -1264,6 +1266,12 @@ fn one_of_each() -> Vec<Command> {
             issue: IssueId::new("ankh", "1"),
             before: None,
         },
+        Command::Preview {
+            issue: "#1".into(),
+            stage: "review".into(),
+            json: true,
+        },
+
     ];
     assert_eq!(
         all.iter().map(variant).collect::<Vec<_>>(),

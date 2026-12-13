@@ -124,7 +124,7 @@ impl crate::Host {
     /// The key and text of `issue`'s text at the last sync, none when no
     /// part has read it or it is empty.
     pub(crate) fn issue_text_kept(&self, issue: &IssueId) -> Option<(String, String)> {
-        let text = self.issue_text(issue).ok()?.text;
+        let text = crate::redact::text(&self.issue_text(issue).ok()?.text).into_owned();
         (!text.is_empty()).then(|| (records::text_key(&text), text))
     }
 
@@ -182,6 +182,21 @@ impl crate::Host {
                     at_ms: 0,
                 });
                 texts.push((spans, json));
+            }
+            if !launch.prompts.fresh.parts.is_empty() {
+                let receipt = self.world().receipt(
+                    issue,
+                    launch.stage.as_deref(),
+                    &launch.prompts.fresh,
+                    launch.prompts.resume.as_ref(),
+                    false,
+                    &mut texts,
+                );
+                kept.push(Event::PromptRecorded {
+                    issue: issue.clone(),
+                    agent: agent.clone(),
+                    receipt: Box::new(receipt),
+                });
             }
             texts.push((key, task));
             *base = self.world().base_of(issue, launch.folder.as_ref());

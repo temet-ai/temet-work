@@ -31,6 +31,7 @@ temet-work notes --search WORDS [--project P] [--kind K]  the notes on any issue
 temet-work changes PROJECT [--after ID] [--kind KIND]           one page of committed repository changes
 temet-work emit PROJECT KIND KEY=VALUE...                      a person records a repository change
 temet-work thread ISSUE [--after N|--json [--before N]]         the issue's recorded activity (also: timeline)
+temet-work brief ISSUE --stage S [--json]  preview the stage prompt, sources and sizes without starting it
 temet-work brief print ISSUE [--stage S] [--json]  what each stage of the issue's workflow tells a session, each
                                             part with its source, read from this checkout's instruction files
 temet-work brief check PROJECT [--at COMMIT]  the conflicts between the stages of the project's workflow, each

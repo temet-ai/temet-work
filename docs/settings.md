@@ -74,6 +74,7 @@ which is the one in effect.
 | `effort_cap` | the machine file, `[settings] effort_cap` | no | every level | `high`; a runtime that takes no `high` stops at its highest effort below `max` | the loop, when an issue goes back to be fixed again and its author steps up its effort ("Escalation", below) |
 | `compact_at` | the machine file, `[settings] compact_at`, usually under `[settings.author]` | yes | every level | none: the runtime compacts as its own settings say. It takes 100,000 to 1,000,000 tokens | the `claude` runtime, which starts the agent with `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set to it, so Claude Code compacts the agent's context at that size whatever the person's own `autoCompactWindow` says ("Keeping an author's context small", below); the other runtimes leave it out |
 | `subagent_model` | the machine file, `[settings] subagent_model`, usually under `[settings.author]` | yes | every level | none: the agent's subagents run its own model, or the one their definition names | the `claude` runtime, which starts the agent with `CLAUDE_CODE_SUBAGENT_MODEL` set to it and `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1`, so every subagent runs that model, including those whose definition names another; the other runtimes leave it out |
+| `context_budget` | the machine file, `[settings] context_budget` | no | every level | 28,000 tokens | how much of the instructions, earlier steps and change each stage receives |
 | `fresh_at` | the machine file, `[settings] fresh_at` | no | every level | 200,000 tokens | the loop, when a review round blocks: an author whose latest reading holds at least that much context is stopped, and a fresh author takes the round ("Keeping an author's context small", below) |
 | `review_requests` | the machine file, `[settings]` | yes | every level | unset | the runner, once per seat and review round in a stage |
 | `trial_issues` | the machine file, `[settings] trial_issues` | no | every level | 5 | the loop, read for a rule's issue when a person puts the rule on trial: how many issues the trial takes, and how many merged issues before it they are measured against (`docs/commands.md`, "Rules on trial") |
@@ -351,6 +352,10 @@ subagents were $125. Three settings keep that down, and only a person sets them.
   tokens.
 - `subagent_model` is the model every subagent of the agent runs, such as `sonnet` under an
   `opus` author.
+- `context_budget` counts one estimated token for every four bytes of the
+  redacted stage prompt, rounded up. The 100 KiB brief limit still applies.
+  A smaller budget cuts older steps and commits first. Use
+  `temet-work brief ISSUE --stage STAGE` to see what fits.
 - `fresh_at` decides what happens when a review round blocks. When the running author's
   latest reading (the context `temet-work status` shows for it, read once a minute) is at or
   over `fresh_at`, 200,000 tokens unless a level sets another, the author is stopped instead
@@ -635,6 +640,7 @@ not recorded:
 | `effort_cap` | it decides how hard, and so how dearly, every later author on the issue may be made to think |
 | `compact_at` | it decides how much context every later agent on the issue carries into each request, and so what each request costs |
 | `subagent_model` | it decides the model, and so the cost, of every subagent of every later agent on the issue |
+| `context_budget` | it sets how much context later sessions receive |
 | `fresh_at` | it decides whether every later review round on the issue goes to the author that holds all the earlier ones, and so what each fix costs |
 | `review_requests` | it decides how many model requests a reviewer gets before the loop asks for its verdict |
 | `trial_issues` | it decides how long a rule an agent did not choose is tried on later agents, and what its outcome is measured against |

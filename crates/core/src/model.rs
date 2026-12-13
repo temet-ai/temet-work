@@ -2454,6 +2454,10 @@ pub const WORKFLOW_UNTIL_CHARS: usize = 64;
 /// What the loop recorded for an agent or merge step.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LoopStep {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompts: Vec<crate::prompt::Receipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Vec<usize>>,
     pub agent: Option<AgentId>,
     pub role: Option<Role>,
     pub phase: Stage,

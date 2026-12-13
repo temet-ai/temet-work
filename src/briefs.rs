@@ -267,7 +267,7 @@ pub trait Daemon {
     fn ask(&self, command: temet_work_core::Command) -> Result<String, String>;
 }
 
-const USAGE: &str = "usage: temet-work brief print ISSUE [--stage STAGE] [--json]\n       temet-work brief check PROJECT [--at COMMIT]";
+const USAGE: &str = "usage: temet-work brief ISSUE --stage STAGE [--json]\n       temet-work brief print ISSUE [--stage STAGE] [--json]\n       temet-work brief check PROJECT [--at COMMIT]";
 
 /// The value after `flag` in `args`, and `args` without both.
 fn take(args: &[String], flag: &str) -> Result<(Vec<String>, Option<String>), String> {
@@ -307,6 +307,13 @@ pub fn run(
         serde_json::from_str::<Parts>(&reply).map_err(|e| format!("the daemon's reply: {e}"))
     };
     match args.as_slice() {
+        [issue] if at.is_none() && stage.is_some() => {
+            daemon.ask(temet_work_core::Command::Preview {
+                issue: issue.to_string(),
+                stage: stage.unwrap_or_default(),
+                json: as_json,
+            })
+        }
         [verb, issue] if *verb == "print" => {
             if at.is_some() {
                 return Err(format!("brief print takes no --at\n{USAGE}"));

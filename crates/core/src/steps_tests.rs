@@ -1778,10 +1778,102 @@ fn texts_put(host: &mut Host) -> std::collections::BTreeMap<String, String> {
 
 #[test]
 fn a_steps_setup_and_texts_are_kept_and_shared_between_steps() {
+    loop_prompt_texts();
     a_step_start_keeps_its_setup();
     two_steps_with_one_brief_share_one_text();
     two_steps_that_loaded_one_file_share_one_text();
     a_daemon_that_holds_only_the_issue_keeps_its_texts();
+}
+
+fn loop_prompt_texts() {
+    use crate::runs::tests::{start, watch_12, world};
+    let id = watch_12();
+    let mut host = Host::new(world(), vec![]);
+    let mut log = Vec::new();
+    let credential = format!("AKIA{}", "W".repeat(16));
+    let mut shared = None;
+    for (index, who) in ["angua", "carrot", "detritus"].into_iter().enumerate() {
+        let agent = AgentId::new(who);
+        let mut prompt = crate::prompt::Prompt::default();
+        prompt.push("stage", &format!("The watch {credential}"));
+        prompt.push("seat", who);
+        let mut texts = Vec::new();
+        let mut fallback = crate::prompt::Prompt::default();
+        fallback.push("resume", "Resume the watch");
+        let receipt = host.world().receipt(
+            &id,
+            Some("review"),
+            &prompt,
+            Some(&fallback),
+            false,
+            &mut texts,
+        );
+        host.put_texts(&id.project, texts, 1);
+        let from = AgentId::new("vimes");
+        let choice = if index == 2 {
+            Event::SessionResumed {
+                agent: agent.clone(),
+                from,
+                session_id: "night".into(),
+            }
+        } else {
+            Event::SessionNotResumed {
+                agent: agent.clone(),
+                from,
+                why: "no earlier session".into(),
+            }
+        };
+        let confirmed = Event::PromptDelivered {
+            agent: agent.clone(),
+        };
+        for e in [
+            start(who, Role::Reviewer, "local", "hex"),
+            Event::PromptRecorded {
+                agent: agent.clone(),
+                issue: id.clone(),
+                receipt: Box::new(receipt),
+            },
+            choice,
+            confirmed.clone(),
+            confirmed,
+        ] {
+            host.handle(1, e.clone()).unwrap();
+            log.push(e);
+        }
+        let stored = texts_put(&mut host);
+        assert_eq!(stored.len(), if index == 0 { 3 } else { 1 });
+        assert!(!serde_json::to_string(&log).unwrap().contains(&credential));
+        assert!(stored.values().all(|t| !t.contains(&credential)));
+        let step = host.world().steps_on(&id).next_back().unwrap();
+        let [record] = step.by_loop.as_ref().unwrap().prompts.as_slice() else {
+            panic!("missing receipt")
+        };
+        assert!(record.delivered && record.alternative.is_none());
+        if index == 0 {
+            shared = Some(record.parts[0].key.clone());
+            assert_eq!(stored[&record.parts[0].key], "The watch [redacted:aws]");
+            assert_eq!(
+                record
+                    .parts
+                    .iter()
+                    .map(|p| stored[&p.key].as_str())
+                    .collect::<String>(),
+                prompt.text()
+            );
+        } else {
+            assert!(!stored.contains_key(shared.as_ref().unwrap()));
+            if index == 1 {
+                assert_eq!(&record.parts[0].key, shared.as_ref().unwrap());
+            } else {
+                assert_eq!(record.parts[0].key, text_key("Resume the watch"));
+            }
+        }
+    }
+    let mut replay = world();
+    for e in log {
+        replay.apply_at(1, &e);
+    }
+    assert_eq!(replay.steps, host.world().steps);
 }
 
 fn a_step_start_keeps_its_setup() {

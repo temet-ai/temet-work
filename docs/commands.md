@@ -1809,6 +1809,21 @@ now, by the same rule `assign` checks.
 
 ## Reading a workflow's stages
 
+To see what a session would receive now, run
+`temet-work brief '#12' --stage review --json`. Quote the leading `#` so the
+shell passes it on. If two projects have issue 12, give the full name, such
+as `ankh-morpork/watch#12`. Use the stage name from the workflow, or
+`'review (arbiter)'` for the arbiter of the review stage.
+
+This person command works while the daemon is held. It starts no session,
+sends no message and keeps no texts. Without `--json` it lists the sources
+and sizes, then prints the prompt. The JSON object gives `issue`, `stage`,
+`mode`, `bytes`, `tokens` and `parts`. Join the parts' `text` in order with
+no separator to get the exact prompt. Each part gives its `source`, `bytes`
+and estimated `tokens`. The mode tells you whether this would start a fresh
+session, resume one or continue a running one. If a failed resume can start
+fresh, `fallback` shows that prompt too.
+
 `temet-work brief print ISSUE [--stage STAGE] [--json]` prints, for each stage of the issue's
 workflow, every part of the text a session of that stage is told, in the order it receives
 them, each under its source: the config folder's files, the work folder's files (`AGENTS.md`,
@@ -1835,6 +1850,21 @@ a cap nor a rule for work that has not changed) and `unanswered` (a situation th
 and nowhere answers: the author's session has closed, a session's work runs in the background).
 
 ## What a brief holds
+
+A stage sees the completed steps in order, with the round, verdict or ruling,
+checks and result where recorded. An author gets the plan and review results.
+A reviewer and an arbiter also get each pull request's commits, patch from
+the merge base and affected functions. From round two they see the patch
+since the last completed review of that stage on the same pull request.
+An empty patch means no change. An unavailable source names what was missing.
+
+`context_budget` defaults to 28,000 estimated tokens. Count a token per four
+UTF-8 bytes, rounding up once for the prompt and separately for each part.
+The smaller of this allowance and the byte limit below applies. Older steps
+and commits give way first. A line names each cut source and counts omitted
+entries or gives the original size. If even the commands and notices cannot
+fit, the preview explains why and the loop reports the problem without
+starting the session.
 
 Every brief, next-round message and fix message is held to 100 KiB (102,400 bytes). A
 brief is one argument of the command that starts its agent, and Linux refuses one over
@@ -1878,7 +1908,7 @@ agent records notes, and holds the notes on the issue its role needs: the latest
 an agent of its role first, then for a reviewer every note of the authors, for an arbiter
 those of the authors and the reviewers, and for a refiner of an issue sent back those of the
 refiners before it. Each note is cut at 1,000 characters with `(cut here; temet-work notes
-ISSUE prints it whole)`, the first that fit are kept, and a line counts the rest and names
+ISSUE prints it whole)`, the latest that fit are kept, and a line counts the rest and names
 `temet-work notes ISSUE`. A next-round or fix message holds the notes others wrote on the
 issue since the agent's last message, the same way. The last reminder before an idle agent's
 session is stopped asks it for a `handoff` note. No brief or message asks an agent to write a

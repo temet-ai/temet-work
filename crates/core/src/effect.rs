@@ -134,6 +134,13 @@ pub enum Effect {
         /// The step that exceeded its budget.
         read: crate::review_requests::ReviewRead,
     },
+    /// Keep the stage message the runner delivered.
+    KeepPrompt {
+        issue: IssueId,
+        agent: AgentId,
+        upto: u64,
+        prompt: Box<crate::prompt::Prompt>,
+    },
     /// Ask the issue's author to fix what the review or the checks found.
     RequestFix {
         /// The issue.
@@ -493,6 +500,7 @@ impl Effect {
                 "ask {} for a verdict on {} in round {}",
                 read.agent, read.issue, read.round
             ),
+            Self::KeepPrompt { agent, .. } => format!("keep prompt for {agent}"),
             Self::RequestFix { issue, .. } => format!("send the fixes for {issue} to its author"),
             Self::StartReview { issue, round } => format!("start review round {round} of {issue}"),
             Self::RunStage { issue, step } => format!("run command step {step} of {issue}"),

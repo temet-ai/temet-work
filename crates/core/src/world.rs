@@ -174,6 +174,7 @@ impl World {
 /// Everything the loop knows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct World {
+    pub gathered: BTreeMap<(IssueId, String), crate::prompt::Gather>,
     pub personal_schedules: crate::schedule::Personal,
     pub schedule_queues: BTreeMap<ProjectId, crate::schedule::Queue>,
     pub schedule_plans: BTreeMap<ProjectId, crate::schedule::Plan>,
@@ -1791,7 +1792,19 @@ impl World {
                     };
                 }
             }
-            Event::LaunchPending { .. } | Event::LaunchSettled { .. } => {}
+            Event::PromptRecorded { issue, receipt, .. } => {
+                self.keep_start_texts(
+                    issue,
+                    receipt
+                        .parts
+                        .iter()
+                        .chain(receipt.alternative.iter().flatten())
+                        .map(|part| part.key.clone()),
+                );
+            }
+            Event::PromptDelivered { .. }
+            | Event::LaunchPending { .. }
+            | Event::LaunchSettled { .. } => {}
             Event::QuotaProbe {
                 account,
                 retry_ms,
@@ -4288,7 +4301,7 @@ impl World {
     /// Whether `effect` would start an agent on an issue a person stopped an
     /// agent of, or tell something to an agent a person stopped; the loop drops
     /// such an effect.
-    fn waits_for_person(&self, effect: &Effect) -> bool {
+    pub(crate) fn waits_for_person(&self, effect: &Effect) -> bool {
         let stopped = |issue: &IssueId, role: Role| match self.running(issue, role) {
             Some(a) => self.person_stops.contains_key(&a.id),
             None => self.stopped_issues.contains_key(issue),
@@ -4379,7 +4392,7 @@ impl World {
         }
     }
 
-    fn launch_stage(&self, id: &IssueId, role: Role) -> Option<String> {
+    pub(crate) fn launch_stage(&self, id: &IssueId, role: Role) -> Option<String> {
         let i = self.issues.get(id)?;
         if role == Role::Arbiter
             && let Some(q) = i.open_question()
@@ -4491,7 +4504,8 @@ impl World {
             stage_name.as_deref(),
             seat_name.as_deref(),
         );
-        let (resume, fresh) = match self.start_resume_for(
+        let mut resumed = None;
+        let (mut resume, fresh) = match self.resume_with_prompt(
             issue,
             role,
             &machine,
@@ -4500,6 +4514,7 @@ impl World {
             stage_name.as_deref(),
             execution,
             seat_name.as_deref(),
+            &mut resumed,
         ) {
             Ok(resume) => (Some(resume), None),
             Err(why) => (None, Some(why)),
@@ -4515,7 +4530,14 @@ impl World {
             .as_ref()
             .map(crate::variants::Variant::passages)
             .unwrap_or_default();
-        let (written, spans) = brief::written(
+        let heard: Vec<_> = self
+            .brief_notes_for(issue, role)
+            .into_iter()
+            .cloned()
+            .collect();
+        let evidence = self.evidence(i, role, stage_name.as_deref(), &heard);
+        let limit = self.prompt_limit(issue);
+        let (written, prompt) = brief::stage(
             role,
             &i.for_review(stage_name.as_deref()),
             self.source_name(issue),
@@ -4532,11 +4554,7 @@ impl World {
                     stage_name.as_deref(),
                     seat_name.as_deref(),
                 ),
-                issue_notes: self
-                    .brief_notes_for(issue, role)
-                    .into_iter()
-                    .cloned()
-                    .collect(),
+                issue_notes: heard,
                 passages,
                 handover: if role == Role::Author {
                     self.handover_text(issue)
@@ -4546,8 +4564,16 @@ impl World {
             },
             &self.pulled(i),
             &self.rules_for(issue, group),
+            (evidence, limit),
         );
+        let prompt = prompt.with_heads(self, i);
+        let spans = prompt.spans.clone();
+        let prompts = crate::prompt::Modes::new(prompt, resumed, resume.as_ref(), limit);
+        if let (Some(resume), Some(rendered)) = (&mut resume, &prompts.resume) {
+            resume.message = rendered.text();
+        }
         Some(Launch {
+            prompts,
             agent,
             group: group.clone(),
             machine,
@@ -4602,8 +4628,30 @@ impl World {
         execution: Option<u32>,
         seat: Option<&str>,
     ) -> Result<crate::launch::Resume, crate::launch::Fresh> {
+        self.resume_with_prompt(
+            issue, role, machine, folder, chosen, stage, execution, seat, &mut None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resume_with_prompt(
+        &self,
+        issue: &IssueId,
+        role: Role,
+        machine: &MachineId,
+        folder: Option<&FolderId>,
+        chosen: &crate::stages::Chosen,
+        stage: Option<&str>,
+        execution: Option<u32>,
+        seat: Option<&str>,
+        prompt: &mut Option<crate::prompt::Prompt>,
+    ) -> Result<crate::launch::Resume, crate::launch::Fresh> {
         self.call_resume(issue, role, machine, folder).map_or_else(
-            || self.resume_of_for(issue, role, machine, folder, chosen, stage, execution, seat),
+            || {
+                self.resume_of_for(
+                    issue, role, machine, folder, chosen, stage, execution, seat, prompt,
+                )
+            },
             Ok,
         )
     }
@@ -4618,7 +4666,9 @@ impl World {
         folder: Option<&FolderId>,
         chosen: &crate::stages::Chosen,
     ) -> Result<crate::launch::Resume, crate::launch::Fresh> {
-        self.resume_of_for(issue, role, machine, folder, chosen, None, None, None)
+        self.resume_of_for(
+            issue, role, machine, folder, chosen, None, None, None, &mut None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4632,6 +4682,7 @@ impl World {
         stage: Option<&str>,
         execution: Option<u32>,
         seat: Option<&str>,
+        prompt: &mut Option<crate::prompt::Prompt>,
     ) -> Result<crate::launch::Resume, crate::launch::Fresh> {
         use crate::launch::Fresh;
         let mut of_role: Vec<&Agent> = self
@@ -4717,19 +4768,13 @@ impl World {
                 return Err(Fresh::LostSoonAfterResume);
             }
         }
-        let heard = || -> Vec<crate::model::Note> {
-            self.notes_since(&last.id).into_iter().cloned().collect()
-        };
         let message = match round {
-            Some(None) if !i.told => brief::fixes_hearing(i, &self.repos_of(i), &i.fix, &heard()),
-            Some(Some(n)) if !i.told => brief::review_hearing(
-                i,
-                n,
-                &self.pulled(i),
-                &self.brief_notes_on(&i.id, &self.repos_of(i), Role::Reviewer),
-                &heard(),
-                &self.readers_folder_on(&self.folders_of(i), machine),
-            ),
+            Some(n) if !i.told => {
+                let rendered = self.continuation(last, i, n, &i.fix);
+                let text = rendered.text();
+                *prompt = Some(rendered);
+                text
+            }
             _ if last.lost_waited_on => brief::resume_message(role, issue, &last.id),
             _ => brief::resume_after_end(role, issue, &last.id),
         };
@@ -5667,7 +5712,7 @@ impl World {
     /// Whether `effect` starts or tells an agent, or asks for a merge, on a paused
     /// issue. The loop drops it; [`World::missing`] asks again once the issue is
     /// back in scope and the daemon is not held.
-    fn waits_for_scope(&self, effect: &Effect) -> bool {
+    pub(crate) fn waits_for_scope(&self, effect: &Effect) -> bool {
         match effect {
             Effect::StartAgent { issue, .. }
             | Effect::RequestFix { issue, .. }

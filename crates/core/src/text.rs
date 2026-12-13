@@ -2027,23 +2027,24 @@ mod settings {
             let target = Target::parse("radar#44");
             let want = "\
 radar#44, author
-  runtime        alpha   built in
-  model          opus    task, set by refiner-3
-  permission     auto    built in
-  ci             true    built in
-  merge          squash  built in
-  merged_by      daemon  built in
-  remind_after   10      built in
-  reminders      2       built in
-  unpushed_wait  30      built in
-  starts         3       built in
-  sync_every     60      built in
-  ci_every       30      built in
-  effort_cap     high    built in
-  sandbox        false   built in
-  fresh_at       200000  built in
-  trial_issues   5       built in
-  replay_budget  0       built in
+  runtime         alpha   built in
+  model           opus    task, set by refiner-3
+  permission      auto    built in
+  ci              true    built in
+  merge           squash  built in
+  merged_by       daemon  built in
+  remind_after    10      built in
+  reminders       2       built in
+  unpushed_wait   30      built in
+  starts          3       built in
+  sync_every      60      built in
+  ci_every        30      built in
+  effort_cap      high    built in
+  sandbox         false   built in
+  context_budget  28000   built in
+  fresh_at        200000  built in
+  trial_issues    5       built in
+  replay_budget   0       built in
 ";
             let shown = settings(&w, &target, Some(Role::Author)).expect("a known issue");
             let (values, versions) = shown.split_once("Local versions\n").unwrap();
@@ -2064,12 +2065,12 @@ radar#44, author
                 "{for_reviewer}"
             );
             assert!(
-                for_reviewer.contains("permission     plan          project"),
+                for_reviewer.contains("permission      plan          project"),
                 "{for_reviewer}"
             );
             let for_author = settings(&w, &Target::parse("radar"), Some(Role::Author)).expect("ok");
             assert!(
-                for_author.contains("permission     auto          built in"),
+                for_author.contains("permission      auto          built in"),
                 "{for_author}"
             );
             assert!(settings(&w, &Target::parse("nowhere"), None).is_err());
@@ -2159,18 +2160,18 @@ radar#44, author
                 }
             }
             assert!(
-                listed(&w).contains("  machine        mac     task, set by person\n"),
+                listed(&w).contains("  machine         mac     task, set by person\n"),
                 "{}",
                 listed(&w)
             );
             let reviewer = settings(&w, &target, Some(Role::Reviewer)).expect("known");
             assert!(
-                reviewer.contains("  machine        klatch  task, set by person\n"),
+                reviewer.contains("  machine         klatch  task, set by person\n"),
                 "{reviewer}"
             );
             let project = settings(&w, &Target::parse("radar"), None).expect("known");
             assert!(
-                project.contains("  machine        local         project, set by person\n"),
+                project.contains("  machine         local         project, set by person\n"),
                 "{project}"
             );
         }
@@ -2308,13 +2309,13 @@ Problems
             let listed = |w: &World, role| settings(w, &target, Some(role)).expect("known");
             let author = listed(&w, Role::Author);
             assert!(
-                author.contains("  model          opus    task, set by refiner-3\n"),
+                author.contains("  model           opus    task, set by refiner-3\n"),
                 "{author}"
             );
             assert!(!author.contains("sonnet"), "{author}");
             let reviewer = listed(&w, Role::Reviewer);
             assert!(
-                reviewer.contains("  runtime        beta    task, set by person\n"),
+                reviewer.contains("  runtime         beta    task, set by person\n"),
                 "{reviewer}"
             );
             assert!(
@@ -2324,7 +2325,7 @@ Problems
             set(&mut w, task(), Some(Role::Reviewer), "model.beta", "gpt-x");
             let reviewer = listed(&w, Role::Reviewer);
             assert!(
-                reviewer.contains("  model          gpt-x   task, set by person\n"),
+                reviewer.contains("  model           gpt-x   task, set by person\n"),
                 "{reviewer}"
             );
             assert_eq!(listed(&w, Role::Author), author);
@@ -2385,14 +2386,14 @@ Problems
         {
             let command = "The clacks towers belong to the Grand Trunk:\n  ask before changing them.\n  The semaphore code is theirs\n  too.";
             let without = listings(&world());
-            let widest_gap = " ".repeat("replay_budget".len() + "squash".len() + 4);
+            let widest_gap = " ".repeat("context_budget".len() + "squash".len() + 4);
             for (before, after) in without
                 .iter()
                 .zip(listings(&with_setting("investigate", command)))
             {
                 let (row, below, others) = take_row(&after, "investigate");
                 assert_eq!(
-                    row, "  investigate            project, set by person",
+                    row, "  investigate             project, set by person",
                     "{after}"
                 );
                 assert_eq!(below.join("\n"), command, "{after}");
@@ -2430,7 +2431,7 @@ Problems
             {
                 let (row, below, others) = take_row(&after, "investigate");
                 assert_eq!(
-                    row, "  investigate            project, set by person",
+                    row, "  investigate             project, set by person",
                     "{after}"
                 );
                 assert_eq!(below, [long.as_str()], "{after}");
@@ -2442,12 +2443,12 @@ Problems
                 let (row, below, _) = take_row(&after, "investigate");
                 assert_eq!(
                     row,
-                    format!("  investigate    {fits}  project, set by person"),
+                    format!("  investigate     {fits}  project, set by person"),
                     "{after}"
                 );
                 assert!(below.is_empty(), "{after}");
                 assert!(
-                    after.contains(&format!("  merge          {:40}  built in\n", "squash")),
+                    after.contains(&format!("  merge           {:40}  built in\n", "squash")),
                     "{after}"
                 );
             }

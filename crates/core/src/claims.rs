@@ -107,6 +107,7 @@ impl World {
             Effect::StartAgent { issue: i, .. }
             | Effect::Retitle { issue: i, .. }
             | Effect::BlockedBy { issue: i, .. }
+            | Effect::KeepPrompt { issue: i, .. }
             | Effect::RequestFix { issue: i, .. }
             | Effect::StartReview { issue: i, .. }
             | Effect::RunStage { issue: i, .. }

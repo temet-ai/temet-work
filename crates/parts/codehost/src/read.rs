@@ -1235,3 +1235,177 @@ pub(crate) fn workflow_agents(
         Ok(texts)
     })
 }
+
+const PROMPT_READ: usize = 512 * 1024;
+
+fn pinned(copy: &Copy<'_>, what: &str, sha: &str) -> Result<String, String> {
+    let found = copy.resolve(&Point::Commit(sha.into()), what)?;
+    if found != sha {
+        return Err(format!("expected commit {sha}, found {found}"));
+    }
+    Ok(found)
+}
+
+pub(crate) fn gather(
+    copies: &Copies,
+    pull: &Pull,
+    request: &temet_work_core::prompt::Request,
+) -> Result<temet_work_core::prompt::Change, String> {
+    let project = &pull.repo.project;
+    let what = pull.repo.what();
+    pull.repo.with(copies, |copy| {
+        let tip = || {
+            copy.resolve(
+                &Point::Pull {
+                    number: pull.number.clone(),
+                    head: pull.head.clone(),
+                },
+                &what,
+            )
+        };
+        let head = match request.heads.get(project).filter(|h| !h.is_empty()) {
+            Some(sha) => {
+                if copy.commit(sha)?.as_ref() != Some(sha) {
+                    tip()?;
+                }
+                pinned(copy, &what, sha)?
+            }
+            None => tip()?,
+        };
+        let read = |args: &[&str]| copy.bounded_read(args, None, PROMPT_READ).map(text);
+        let diff = |from: &str| {
+            read(&[
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                from,
+                &head,
+                "--",
+            ])
+        };
+        let delta = (request.round > 1).then(|| {
+            let from = request
+                .previous_head(project)
+                .ok_or("no matching previous head")?;
+            if from == head {
+                return Ok(String::new());
+            }
+            pinned(copy, &what, from)?;
+            diff(from)
+        });
+        let base = copy
+            .resolve(&Point::Default, &what)
+            .and_then(|main| read(&["merge-base", &main, &head]))
+            .map(|s| s.trim().to_owned());
+        let mut change = match base {
+            Ok(base) => {
+                let range = format!("{base}..{head}");
+                let commits = read(&["log", "--reverse", "--format=%H %s", &range, "--"]);
+                let patch = diff(&base);
+                let functions = function_reads::changes_at(copy, base.clone(), head.clone(), &[])
+                    .and_then(|touched| excerpts(copy, &touched));
+                temet_work_core::prompt::Change {
+                    project: project.clone(),
+                    head: head.clone(),
+                    base,
+                    commits,
+                    patch,
+                    functions,
+                    delta: None,
+                }
+            }
+            Err(why) => request.failed(project, &why),
+        };
+        change.head = head;
+        change.delta = delta;
+        Ok(change)
+    })
+}
+
+fn excerpts(copy: &Copy<'_>, touched: &TouchedFunctions) -> Result<String, String> {
+    use std::fmt::Write;
+    let before = copy.function_index(&touched.base)?;
+    let after = copy.function_index(&touched.head)?;
+    let mut selected = Vec::new();
+    let mut blobs = BTreeMap::new();
+    let mut size = 0;
+    let mut out = String::new();
+    for change in &touched.changes {
+        let (index, range, kind) = match (&change.before, &change.after) {
+            (None, Some(range)) => (&after, range, "added"),
+            (Some(_), Some(range)) => (&after, range, "edited"),
+            (Some(range), None) => (&before, range, "removed"),
+            _ => continue,
+        };
+        let file = index
+            .files
+            .iter()
+            .find(|f| *f.path == change.path)
+            .ok_or("missing indexed file")?;
+        let definition = file
+            .functions
+            .iter()
+            .find(|f| *f.name == change.name && f.start == *range.start() && f.end == *range.end())
+            .ok_or("missing indexed function")?;
+        if !blobs.contains_key(&file.blob) {
+            if size + file.size > 8 * 1024 * 1024 {
+                break;
+            }
+            blobs.insert(&file.blob, (file.size, &[][..]));
+            size += file.size;
+        }
+        selected.push((kind, file, definition));
+        if selected.len() >= 1024 {
+            break;
+        }
+    }
+    if !blobs.is_empty() {
+        let ids: String = blobs.keys().map(|id| format!("{id}\n")).collect();
+        let batch = copy.bounded_read(
+            &["cat-file", "--batch"],
+            Some(ids.into_bytes()),
+            size + blobs.len() * 96,
+        )?;
+        let mut bytes = batch.as_slice();
+        for (id, (len, source)) in &mut blobs {
+            let header = format!("{id} blob {len}\n");
+            let rest = bytes
+                .strip_prefix(header.as_bytes())
+                .filter(|b| b.get(*len) == Some(&b'\n'))
+                .ok_or("bad source batch")?;
+            *source = &rest[..*len];
+            bytes = &rest[*len + 1..];
+        }
+        let mut printed = 0;
+        for (kind, file, f) in selected {
+            let body = blobs[&file.blob]
+                .1
+                .get(f.span.clone())
+                .ok_or("missing definition")?;
+            if out.len() + body.len() + file.path.len() + f.name.len() + 64 > PROMPT_READ {
+                break;
+            }
+            let _ = writeln!(
+                out,
+                "{kind} {}:{}-{} {}\n{}",
+                file.path,
+                f.start,
+                f.end,
+                f.name,
+                String::from_utf8_lossy(body)
+            );
+            printed += 1;
+        }
+        if printed < touched.changes.len() {
+            let _ = writeln!(
+                out,
+                "[{} changed functions omitted at the read limit]",
+                touched.changes.len() - printed
+            );
+        }
+    } else if !touched.changes.is_empty() {
+        return Err("function sources exceed the read limit".into());
+    }
+    Ok(out)
+}

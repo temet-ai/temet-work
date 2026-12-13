@@ -611,7 +611,7 @@ fn note_pointer(issue: &IssueId) -> String {
 }
 
 /// `notes` on `issue` as part of a brief or a message, under `heading`: each
-/// cut at [`fit::ITEM_CHARS`] characters, the first that fit kept and the rest
+/// cut at [`fit::ITEM_CHARS`] characters, the latest that fit kept and the rest
 /// counted on a line. Nothing when there are none.
 fn issue_notes_part(issue: &IssueId, notes: &[Note], heading: &str) -> Vec<Part> {
     if notes.is_empty() {
@@ -635,14 +635,14 @@ fn issue_notes_part(issue: &IssueId, notes: &[Note], heading: &str) -> Vec<Part>
     let id = issue.clone();
     vec![
         Part::Whole(format!("{heading}:\n")),
-        Part::first(Rank::Notes, entries, move |left: Range<usize>| {
+        Part::latest(Rank::Notes, entries, move |left: Range<usize>| {
             let notes = if left.len() == 1 {
                 "note is"
             } else {
                 "notes are"
             };
             format!(
-                "{} more {notes} left out here; temet-work notes {id} prints every one.\n",
+                "{} earlier {notes} left out here; temet-work notes {id} prints every one.\n",
                 left.len()
             )
         }),
@@ -675,6 +675,30 @@ pub fn written(
     pulls: &[Pulled],
     rules: &[String],
 ) -> (Brief, Vec<crate::variants::Span>) {
+    let (brief, prompt) = stage(
+        role,
+        issue,
+        source,
+        repos,
+        place,
+        pulls,
+        rules,
+        (Vec::new(), fit::LIMIT),
+    );
+    (brief, prompt.spans)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stage(
+    role: Role,
+    issue: &Issue,
+    source: Option<&str>,
+    repos: &[ProjectId],
+    place: Workplace,
+    pulls: &[Pulled],
+    rules: &[String],
+    context: (Vec<Part>, usize),
+) -> (Brief, crate::prompt::Prompt) {
     let Workplace {
         folder,
         reads,
@@ -693,7 +717,10 @@ pub fn written(
         &passages,
         handover.as_deref(),
     );
-    let (task, spans) = with_rules(parts, &notes, rules, &passages, Some(&issue.id));
+    let mut parts = rule_parts(parts, &notes, rules, &passages, Some(&issue.id), context.0);
+    parts.insert(0, Part::Whole(format!("{MARKER} ")));
+    let prompt = fit::layout(parts, context.1);
+    let task = prompt.text();
     let brief = Brief {
         role,
         issue: Some(issue.id.clone()),
@@ -708,7 +735,7 @@ pub fn written(
         subagent_model: None,
         sandbox: None,
     };
-    (brief, spans)
+    (brief, prompt)
 }
 
 /// The rules a brief carries besides its role's own text.
@@ -739,6 +766,32 @@ pub fn moved(
     pulls: &[Pulled],
     rules: &Rules,
 ) -> String {
+    moved_prompt(
+        line,
+        role,
+        issue,
+        source,
+        repos,
+        reads,
+        pulls,
+        rules,
+        (Vec::new(), fit::LIMIT),
+    )
+    .text()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn moved_prompt(
+    line: &str,
+    role: Role,
+    issue: &Issue,
+    source: Option<&str>,
+    repos: &[ProjectId],
+    reads: &ReadersFolder,
+    pulls: &[Pulled],
+    rules: &Rules,
+    context: (Vec<Part>, usize),
+) -> crate::prompt::Prompt {
     let mut parts = vec![Part::Whole(line.to_string())];
     let none = Passages::default();
     parts.extend(role_parts(
@@ -751,14 +804,16 @@ pub fn moved(
         pulls,
         &none,
     ));
-    with_rules(
+    let mut parts = rule_parts(
         with_notes(parts, &issue.id, role, rules.heard, &none, None),
         rules.own,
         rules.kept,
         &none,
         Some(&issue.id),
-    )
-    .0
+        context.0,
+    );
+    parts.insert(0, Part::Whole(format!("{MARKER} ")));
+    fit::layout(parts, context.1)
 }
 
 /// What an agent of `role` on `issue` is told when it carries on the session of
@@ -1379,20 +1434,32 @@ pub(crate) fn before_stop(task: &str) -> &str {
 /// The brief's parts laid out, ending with [`STOP`] and then the kept rules,
 /// with where each of its passages lies in the text.
 fn with_rules(
-    mut parts: Vec<Part>,
+    parts: Vec<Part>,
     notes: &[(ProjectId, String)],
     rules: &[String],
     passages: &Passages,
     issue: Option<&IssueId>,
 ) -> (String, Vec<crate::variants::Span>) {
+    laid_out_spans(rule_parts(parts, notes, rules, passages, issue, Vec::new()))
+}
+
+fn rule_parts(
+    mut parts: Vec<Part>,
+    notes: &[(ProjectId, String)],
+    rules: &[String],
+    passages: &Passages,
+    issue: Option<&IssueId>,
+    evidence: Vec<Part>,
+) -> Vec<Part> {
     let at = match parts.last() {
         Some(Part::Command(_)) => parts.len() - 1,
         _ => parts.len(),
     };
     let mut before = project_notes_under(notes, passages, issue);
+    before.extend(evidence);
     before.extend(passage(passages, &Passage::End, Vec::new(), issue));
     parts.splice(at..at, before);
-    parts.push(Part::Whole(format!("\n\n{STOP}")));
+    parts.push(Part::Command(format!("\n\n{STOP}")));
     if !rules.is_empty() {
         let mut kept = vec![Part::Whole("\n\nRules from overturned decisions:\n".into())];
         let entries = rules
@@ -1413,7 +1480,7 @@ fn with_rules(
         }));
         parts.extend(passage(passages, &Passage::Rules, kept, issue));
     }
-    laid_out_spans(parts)
+    parts
 }
 
 /// [`project_notes`] as a variant leaves them: each project's text is its own
@@ -1976,11 +2043,15 @@ pub fn fixes_hearing(
     points: &[String],
     heard: &[Note],
 ) -> String {
+    laid_out(fix_parts(issue, repos, points, heard))
+}
+
+fn fix_parts(issue: &Issue, repos: &[ProjectId], points: &[String], heard: &[Note]) -> Vec<Part> {
     let id = &issue.id;
     let laid_out = |mut parts: Vec<Part>| {
         let at = parts.len() - 1;
         parts.splice(at..at, since_last(id, heard));
-        laid_out(parts)
+        parts
     };
     let pointer = cut_pointer(id);
     let lacking = repos.iter().filter(|r| !issue.pulls.contains_key(*r));
@@ -2323,6 +2394,17 @@ pub fn next_round_hearing(
     heard: &[Note],
     reads: &ReadersFolder,
 ) -> String {
+    laid_out(round_parts(issue, round, pulls, _notes, heard, reads))
+}
+
+fn round_parts(
+    issue: &Issue,
+    round: u8,
+    pulls: &[Pulled],
+    _notes: &[(ProjectId, String)],
+    heard: &[Note],
+    reads: &ReadersFolder,
+) -> Vec<Part> {
     let id = &issue.id;
     if issue.active_review().is_some_and(|rev| rev.pre_worktree) {
         let stage_name = issue
@@ -2347,7 +2429,7 @@ pub fn next_round_hearing(
             "When the plan holds, run: temet-work review {id} approve\n\
              When it needs revision, run: temet-work review {id} block \"<point>\" ..."
         )));
-        return laid_out(parts);
+        return parts;
     }
     let mut parts = vec![Part::Whole(format!(
         "The author pushed fixes for {id}; this is review round {round}.\n\
@@ -2370,7 +2452,39 @@ pub fn next_round_hearing(
         "<what is still wrong>",
         several(pulls),
     )));
-    laid_out(parts)
+    parts
+}
+
+impl crate::World {
+    /// The stage message for a running or resumed agent.
+    pub fn continuation(
+        &self,
+        agent: &crate::model::Agent,
+        issue: &Issue,
+        round: Option<u8>,
+        points: &[String],
+    ) -> crate::prompt::Prompt {
+        let heard: Vec<_> = self.notes_since(&agent.id).into_iter().cloned().collect();
+        let stage = agent.stage.as_deref();
+        let mut parts = if let Some(n) = round {
+            let pulls = self.pulled(issue);
+            let review = issue.for_review(stage);
+            revision_parts(&review, n, &pulls, &heard).unwrap_or_else(|| {
+                round_parts(&review, n, &pulls, &[], &heard, &self.reads_of(agent))
+            })
+        } else {
+            fix_parts(issue, &self.repos_of(issue), points, &heard)
+        };
+        let at = parts.len().saturating_sub(1);
+        let mut evidence = self.evidence(issue, agent.role, stage, &heard);
+        if agent.role == Role::Author && issue.plan.is_some() {
+            evidence.push(Part::Whole("The plan's checks:\n".into()));
+            evidence.push(checks(issue, false, &cut_pointer(&issue.id)));
+        }
+        parts.splice(at..at, evidence);
+        parts.insert(0, Part::Whole(format!("{MARKER} ")));
+        fit::layout(parts, self.prompt_limit(&issue.id)).with_heads(self, issue)
+    }
 }
 
 /// What a running reviewer of round `round` of `issue`, in a folder `reads`
@@ -2397,6 +2511,10 @@ pub fn revision_hearing(
     pulls: &[Pulled],
     heard: &[Note],
 ) -> Option<String> {
+    revision_parts(issue, round, pulls, heard).map(laid_out)
+}
+
+fn revision_parts(issue: &Issue, round: u8, pulls: &[Pulled], heard: &[Note]) -> Option<Vec<Part>> {
     let id = &issue.id;
     let short = |c: &str| c.get(..12).unwrap_or(c).to_string();
     let moved: Vec<(String, String, &ProjectId)> = issue
@@ -2444,7 +2562,7 @@ pub fn revision_hearing(
         "<what is still wrong>",
         several(pulls),
     )));
-    Some(laid_out(parts))
+    Some(parts)
 }
 
 /// The notes `heard` on `issue` that others wrote since an agent's last
@@ -2779,9 +2897,144 @@ pub(crate) mod tests {
     #[test]
     fn a_reviewer_hears_the_checks_its_stage_text_the_last_rounds_points_and_what_changed_since_its_head()
      {
+        gathered_round();
         a_reviewer_hears_the_plans_checks_and_its_projects_stage_text_on_every_round();
         a_reviewer_is_told_the_checks_and_the_points_of_the_round_before_by_number();
         a_reviewer_told_of_a_commit_pushed_in_review_judges_what_changed_since_its_head();
+    }
+
+    fn gathered_round() {
+        use crate::prompt::{Change, Gather, Prompt};
+        use crate::runs::tests::{rows, watch_12, world};
+        use crate::settings::{Scope, Value};
+        let mut w = world();
+        let id = watch_12();
+        let project = id.project.clone();
+        for (at, mut e) in rows().into_iter().take_while(|(at, _)| *at < 6200) {
+            if let Event::ReviewFinished { failed, .. } = &mut e {
+                *failed = Some(vec![1])
+            }
+            if let Event::PlanWritten { plan, .. } = &mut e {
+                plan.checks
+                    .push(Check::new("The rota covers Sam", "Read the rota"));
+            }
+            w.apply_at(at, &e);
+            if at == 4200 {
+                w.issues
+                    .get_mut(&id)
+                    .unwrap()
+                    .heads
+                    .insert(project.clone(), "f00d".into());
+                let receipt = w.receipt(
+                    &id,
+                    Some("review"),
+                    &Prompt::default(),
+                    None,
+                    true,
+                    &mut vec![],
+                );
+                w.apply(&Event::PromptRecorded {
+                    issue: id.clone(),
+                    agent: AgentId::new("angua"),
+                    receipt: Box::new(receipt),
+                });
+            }
+        }
+        let i = w.issues.get_mut(&id).unwrap();
+        i.heads.insert(project.clone(), "beef".into());
+        let request = w.change_request(&w.issues[&id], "review", 2).unwrap();
+        assert_eq!(request.previous_head(&project), Some("f00d"));
+        let change = Change {
+            project: project.clone(),
+            base: "cafe".into(),
+            head: "beef".into(),
+            commits: Ok(format!("{}beef Fix the rota", "old commit\n".repeat(3000))),
+            patch: Ok("+Sam Vimes".into()),
+            delta: Some(Ok("+Carrot".into())),
+            functions: Ok("added watch.rs:1 fn rota() {}".into()),
+        };
+        w.gathered.insert(
+            request.key(),
+            Gather {
+                request: request.clone(),
+                changes: Some(std::sync::Arc::new(vec![change.clone()])),
+            },
+        );
+        let budget = |n| Event::SettingSet {
+            scope: Scope::Task(id.clone()),
+            role: None,
+            key: "context_budget".into(),
+            value: Value::Number(n),
+            by: "person".into(),
+        };
+        w.apply(&budget(3500));
+        let launch = |w: &World, role| w.launch(&GroupId::new("watch"), role, &id, None).unwrap();
+        let review = launch(&w, Role::Reviewer);
+        let prompt = &review.prompts.fresh;
+        let task = &review.brief.task;
+        assert_eq!(prompt.text(), *task);
+        assert_eq!(prompt.tokens, task.len().div_ceil(4));
+        assert!(prompt.tokens <= 3500 && task.len() <= fit::LIMIT);
+        let mut last = 0;
+        for text in [
+            "round 1, verdict block, checks failed [1]",
+            "commits watch#57 cafe..beef",
+            "older entries omitted",
+            "beef Fix the rota",
+            "full patch watch#57 cafe..beef",
+            "+Sam Vimes",
+            "patch since round 1 watch#57 f00d..beef",
+            "+Carrot",
+            "added watch.rs:1 fn rota() {}",
+        ] {
+            last += task[last..]
+                .find(text)
+                .unwrap_or_else(|| panic!("missing {text}: {task}"));
+        }
+        for role in [Role::Refiner, Role::Author, Role::Arbiter] {
+            let task = launch(&w, role).brief.task;
+            assert!(task.contains("verdict block"), "{role:?}");
+            assert_eq!(task.contains("+Carrot"), role == Role::Arbiter);
+        }
+        for (head, expected) in [("f00d", "(empty)"), ("beef", "unavailable: missing commit")] {
+            w.issues
+                .get_mut(&id)
+                .unwrap()
+                .heads
+                .insert(project.clone(), head.into());
+            let request = w.change_request(&w.issues[&id], "review", 2).unwrap();
+            let c = Change {
+                head: head.into(),
+                delta: Some(Err("missing commit".into())),
+                patch: Ok("夜".repeat(60000)),
+                ..change.clone()
+            };
+            w.gathered.insert(
+                request.key(),
+                Gather {
+                    request,
+                    changes: Some(std::sync::Arc::new(vec![c])),
+                },
+            );
+            let review = launch(&w, Role::Reviewer);
+            let task = &review.brief.task;
+            assert!(
+                task.contains(expected)
+                    && task.contains("cut from")
+                    && task.contains("fn rota()")
+                    && task.len() <= 14000,
+                "{expected}"
+            );
+            assert!(crate::variants::spans_refused(task, &review.spans).is_ok());
+        }
+        w.apply(&budget(1));
+        assert!(
+            launch(&w, Role::Reviewer)
+                .prompts
+                .refusal
+                .unwrap()
+                .contains("context_budget")
+        );
     }
 
     fn a_reviewer_hears_the_plans_checks_and_its_projects_stage_text_on_every_round() {

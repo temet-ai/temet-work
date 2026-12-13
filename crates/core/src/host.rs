@@ -332,6 +332,7 @@ pub struct Host {
     /// The objects as the last batch left them, to find what the next changed.
     snapshot: Snapshot,
     problems: BTreeMap<String, String>,
+    refused_prompts: BTreeMap<String, u64>,
     tracker_reads: BTreeMap<crate::ids::ProjectId, crate::view::TrackerState>,
     /// Whether work waits for [`Host::flush`] instead of running in place.
     deferred: bool,
@@ -515,6 +516,7 @@ impl Host {
             streams: Vec::new(),
             snapshot,
             problems: BTreeMap::new(),
+            refused_prompts: BTreeMap::new(),
             tracker_reads: BTreeMap::new(),
             deferred: false,
             queued: Vec::new(),
@@ -912,6 +914,11 @@ impl Host {
             self.disk_samples.clear();
             self.disk_scope_changed = true;
         }
+        if let Some(c) = &claims {
+            self.world
+                .gathered
+                .retain(|(id, _), _| c.decides(&crate::Stream::Issue(id.clone())));
+        }
         self.world.claims = claims;
         let world = &self.world;
         self.raise.extend(
@@ -1104,6 +1111,9 @@ impl Host {
     /// The answer to a command that reads code or CI, from the part that reads
     /// it ([`crate::Part::read`]), or why there is none.
     pub fn read(&mut self, command: &crate::Command) -> Result<crate::Answer, String> {
+        if let crate::Command::Preview { issue, stage, json } = command {
+            return self.preview(issue, stage, *json);
+        }
         let world = &self.world;
         self.parts
             .iter_mut()
@@ -1276,6 +1286,13 @@ impl Host {
     pub fn settle(&mut self, now_ms: u64, finished: Finished) -> Result<Vec<Answer>, String> {
         let Finished { part, origin, note } = finished;
         let mut stack = Vec::new();
+        if part == GATHER {
+            let result = note
+                .downcast::<Gathered>()
+                .map_err(|_| "missing change read")?;
+            self.finish_gather(*result);
+            return Ok(Vec::new());
+        }
         match self.parts.iter_mut().find(|p| p.id() == part) {
             Some(p) => {
                 let lost = note
@@ -1358,9 +1375,28 @@ impl Host {
         }
         self.investigations(now_ms, true)?;
         let missing = self.world.missing();
-        for event in missing.undeliverable {
-            self.handle(now_ms, event)?;
-        }
+        let issues = &self.world.issues;
+        self.world.gathered.retain(|(id, _), _| {
+            let keep = issues.get(id).is_some_and(|i| {
+                !i.pulls.is_empty()
+                    && matches!(
+                        i.stage,
+                        crate::model::Stage::InReview { .. }
+                            | crate::model::Stage::Arbitration { .. }
+                    )
+            });
+            if !keep {
+                self.problems.remove(&format!("change for {id}"));
+            }
+            keep
+        });
+        self.refused_prompts.retain(|key, _| {
+            let keep = missing.start.iter().any(|e| e.describe() == *key);
+            if !keep {
+                self.problems.remove(key);
+            }
+            keep
+        });
         self.problems.retain(|k, _| !k.starts_with(GAVE_UP));
         let asked: BTreeSet<String> = missing
             .start
@@ -1496,6 +1532,44 @@ impl Host {
                     }
                 }
                 Step::Effect(effect) => {
+                    if let Effect::KeepPrompt {
+                        issue,
+                        agent,
+                        upto,
+                        prompt,
+                    } = effect
+                    {
+                        if let Some(a) = self.world.agents.get(&agent)
+                            && a.works_on(&issue)
+                            && a.heard == upto
+                            && self.world.agent_step(&issue, &agent).is_some()
+                        {
+                            let mut texts = Vec::new();
+                            let receipt = self.world.receipt(
+                                &issue,
+                                a.stage.as_deref(),
+                                &prompt,
+                                None,
+                                true,
+                                &mut texts,
+                            );
+                            self.put_texts(&issue.project, texts, now_ms);
+                            stack.push(Step::Event(Event::PromptRecorded {
+                                issue,
+                                agent,
+                                receipt: Box::new(receipt),
+                            }));
+                        }
+                        continue;
+                    }
+                    if !self.refused_prompts.is_empty()
+                        && self.refused_prompts.get(&effect.describe()) == Some(&self.world.applied)
+                    {
+                        continue;
+                    }
+                    if self.wait_for_change(&effect) {
+                        continue;
+                    }
                     if let Effect::Run {
                         launch, runtime, ..
                     } = &effect
@@ -1621,6 +1695,9 @@ impl Host {
                     self.answered.push((ticket, Err(why)));
                 }
                 (None, Some(d)) => {
+                    if why.starts_with("context_budget ") {
+                        self.refused_prompts.insert(d.clone(), self.world.applied);
+                    }
                     self.problems.insert(d.clone(), why);
                 }
                 (None, None) => {
@@ -1942,6 +2019,7 @@ impl Host {
     /// failed, keeping what no event carries. Returns the work decided on since
     /// the last flush, which must not run.
     pub fn reload(&mut self, mut world: World) -> Vec<Job> {
+        self.refused_prompts.clear();
         let now = &self.world;
         world.catalog = now.catalog.clone();
         world.input_checks = now.input_checks.clone();
@@ -2122,3 +2200,182 @@ fn settle_here(part: &mut dyn Part, world: &World, now_ms: u64, outcome: Outcome
 #[cfg(test)]
 #[path = "host_tests.rs"]
 mod tests;
+
+const GATHER: &str = "stage change";
+
+struct Gathered {
+    request: crate::prompt::Request,
+    effect: Effect,
+    changes: Option<Vec<crate::prompt::Change>>,
+}
+
+impl Host {
+    fn changes_for(&self, effect: &Effect) -> Option<Vec<crate::prompt::Request>> {
+        use crate::model::Role;
+        let (issue, role) = match effect {
+            Effect::StartReview { issue, .. } => (issue, Role::Reviewer),
+            Effect::Brief { issue, agent } => {
+                let a = self.world.agents.get(agent)?;
+                if !matches!(a.role, Role::Reviewer | Role::Arbiter) || !a.awaits_brief() {
+                    return None;
+                }
+                (issue, a.role)
+            }
+            Effect::StartAgent {
+                issue,
+                role: role @ (Role::Reviewer | Role::Arbiter),
+                ..
+            } => (issue, *role),
+            _ => return None,
+        };
+        let i = self.world.issues.get(issue)?;
+        if i.pulls.is_empty() {
+            return None;
+        }
+        let stages: Vec<_> = match effect {
+            Effect::Brief { agent, .. } => self
+                .world
+                .agents
+                .get(agent)?
+                .stage
+                .clone()
+                .into_iter()
+                .collect(),
+            _ => i
+                .active_reviews()
+                .filter(|r| {
+                    !r.pre_worktree
+                        && match effect {
+                            Effect::StartReview { round, .. } => {
+                                r.round == *round && !r.arbitrating
+                            }
+                            _ => r.arbitrating == (role == Role::Arbiter),
+                        }
+                })
+                .map(|r| r.stage.clone())
+                .collect(),
+        };
+        let stages = if stages.is_empty() {
+            vec![
+                self.world
+                    .launch_stage(issue, role)
+                    .unwrap_or_else(|| "review".into()),
+            ]
+        } else {
+            stages
+        };
+        Some(
+            stages
+                .into_iter()
+                .filter_map(|stage| {
+                    let round = i
+                        .review_for(Some(&stage))
+                        .map_or(i.round.max(1), |r| r.round);
+                    self.world.change_request(i, &stage, round)
+                })
+                .collect(),
+        )
+    }
+
+    fn wait_for_change(&mut self, effect: &Effect) -> bool {
+        let Some(requests) = self.changes_for(effect) else {
+            return false;
+        };
+        let mut waiting = false;
+        for request in requests {
+            waiting |= self.gather_change(effect, request);
+        }
+        waiting
+    }
+
+    fn gather_change(&mut self, effect: &Effect, request: crate::prompt::Request) -> bool {
+        if let Some(g) = self.world.gathered.get(&request.key())
+            && g.request == request
+        {
+            return g.changes.is_none();
+        }
+        let read = self.change_reader(&request);
+        self.world.gathered.insert(
+            request.key(),
+            crate::prompt::Gather {
+                request: request.clone(),
+                changes: None,
+            },
+        );
+        let effect = effect.clone();
+        let lost = (request.clone(), effect.clone());
+        let run = move || Gathered {
+            request,
+            effect,
+            changes: Some(read()),
+        };
+        if !self.deferred {
+            self.finish_gather(run());
+            return false;
+        }
+        self.queued.push(Job {
+            part: GATHER,
+            origin: Origin {
+                effect: None,
+                ticket: None,
+            },
+            work: Work::blocking_or(run, move |_| Gathered {
+                request: lost.0,
+                effect: lost.1,
+                changes: None,
+            }),
+        });
+        true
+    }
+
+    fn finish_gather(&mut self, result: Gathered) {
+        let Gathered {
+            request,
+            effect,
+            changes,
+        } = result;
+        let issue = &request.issue;
+        if !self
+            .world
+            .gathered
+            .get(&request.key())
+            .is_some_and(|g| g.request == request && g.changes.is_none())
+        {
+            return;
+        }
+        self.world.gathered.remove(&request.key());
+        if self.world.held
+            || !self.world.acts_on(&effect)
+            || self.world.waits_for_person(&effect)
+            || self.world.waits_for_scope(&effect)
+            || !self
+                .changes_for(&effect)
+                .is_some_and(|v| v.contains(&request))
+        {
+            return;
+        }
+        let Some(changes) = changes else { return };
+        let key = format!("change for {issue}");
+        self.set_problem(
+            &key,
+            changes.iter().find_map(|change| change.problem(&request)),
+        );
+        self.world.gathered.insert(
+            request.key(),
+            crate::prompt::Gather {
+                request,
+                changes: Some(std::sync::Arc::new(changes)),
+            },
+        );
+    }
+
+    pub(crate) fn change_reader(&self, request: &crate::prompt::Request) -> crate::prompt::Read {
+        self.parts
+            .iter()
+            .find_map(|p| p.gather(&self.world, request))
+            .unwrap_or_else(|| {
+                let request = request.clone();
+                Box::new(move || request.unavailable("no part in this build reads changes"))
+            })
+    }
+}

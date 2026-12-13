@@ -563,6 +563,16 @@ pub enum Event {
         /// The one existing session or new start admitted.
         probe: Option<crate::outage::Probe>,
     },
+    /// The ordered texts prepared for a launch or sent to a running agent.
+    PromptRecorded {
+        issue: IssueId,
+        agent: AgentId,
+        receipt: Box<crate::prompt::Receipt>,
+    },
+    /// The session started with the selected prompt.
+    PromptDelivered {
+        agent: AgentId,
+    },
     /// A terminal start reserved before its external work begins.
     LaunchPending {
         agent: AgentId,
@@ -1672,6 +1682,8 @@ kinds!(
     StoppedAfterReminders,
     LimitReset,
     QuotaProbe,
+    PromptRecorded,
+    PromptDelivered,
     LaunchPending,
     LaunchSettled,
     AccountProbe,
