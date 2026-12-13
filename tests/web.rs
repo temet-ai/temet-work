@@ -430,6 +430,7 @@ fn index(c: &Command) -> usize {
         Command::Points { .. } => 106,
         Command::PreviewWorkflow { .. } => 107,
         Command::ApplyWorkflow { .. } => 108,
+        Command::StartStage { .. } => 109,
     }
 }
 
@@ -977,6 +978,11 @@ fn commands() -> Vec<Command> {
             edit,
             members: Vec::new(),
             force: false,
+        },
+        Command::StartStage {
+            issue: issue(),
+            stage: "plan".into(),
+            guard: Default::default(),
         },
     ]
 }

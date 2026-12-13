@@ -230,7 +230,7 @@ impl Command {
                 role: *role,
                 key: key.clone(),
             }),
-            Self::Move { issue, .. } => Some(Target::Issue {
+            Self::StartStage { issue, .. } | Self::Move { issue, .. } => Some(Target::Issue {
                 issue: issue.clone(),
             }),
             Self::Order { project, edit, .. } => Some(Target::Order {
@@ -369,6 +369,7 @@ impl Command {
             }
             | Self::Set { guard, .. }
             | Self::Unset { guard, .. }
+            | Self::StartStage { guard, .. }
             | Self::Move { guard, .. }
             | Self::RunMilestone { guard, .. }
             | Self::PauseMilestone { guard, .. }
@@ -397,6 +398,7 @@ impl Command {
             }
             | Self::Set { guard, .. }
             | Self::Unset { guard, .. }
+            | Self::StartStage { guard, .. }
             | Self::Move { guard, .. }
             | Self::RunMilestone { guard, .. }
             | Self::PauseMilestone { guard, .. }

@@ -1,0 +1,351 @@
+use super::Pass;
+use crate::admission::{Key, Phase};
+use crate::flow::{Flow, Kind};
+use crate::ids::IssueId;
+use crate::model::{Group, Issue, Role, Stage, Step};
+use crate::selection::{Deferred, StageStart};
+use crate::{Effect, Event, Stream, World};
+
+pub const START_CLAIM: &str = "this daemon does not hold the active issue claim";
+
+impl World {
+    pub(crate) fn stage_start(
+        &self,
+        i: &Issue,
+        flow: &Flow,
+        stage: &crate::flow::Stage,
+    ) -> Result<StageStart, String> {
+        if !self.decides(&Stream::Issue(i.id.clone())) {
+            return Err(START_CLAIM.into());
+        }
+        if stage.kind != Kind::Session {
+            return Err("only a session stage can be started here".into());
+        }
+        if i.stage == Stage::Done || !i.merged.is_empty() {
+            return Err("the issue is closed or merged".into());
+        }
+        if self.held {
+            return Err("the daemon is held".into());
+        }
+        if self.stopped_by(&i.id).is_some() {
+            return Err("a person stopped this issue".into());
+        }
+        if i.selection.start.is_some() {
+            return Err("a stage start is already pending".into());
+        }
+        let role = if stage.is_worktree() {
+            Role::Author
+        } else {
+            Role::Refiner
+        };
+        let deferred = i.selection.deferred.as_deref();
+        let due = match deferred {
+            Some(Deferred::Advance { .. }) => i
+                .flow
+                .as_ref()
+                .is_some_and(|f| flow.due_after(&f.completed).any(|s| s.name == stage.name)),
+            Some(d) => flow.pending_name(i, d) == Some(&stage.name),
+            None => {
+                flow.next_name(i) == stage.name
+                    && match i.stage {
+                        Stage::New => !i.from_outside && i.group.is_none(),
+                        Stage::Refining => role == Role::Refiner,
+                        Stage::Ready | Stage::Working | Stage::Fixing { .. } => {
+                            role == Role::Author
+                        }
+                        _ => i.fixing_in_review() && role == Role::Author,
+                    }
+            }
+        };
+        if !due || flow.stage_of(Step::of(role)) != Some(stage) {
+            return Err("this session is not due".into());
+        }
+        let fixing = matches!(
+            deferred,
+            Some(
+                Deferred::Revise { .. }
+                    | Deferred::Resume(Stage::Fixing { .. } | Stage::InReview { .. })
+            )
+        ) || (i.to_tell() == Some(role) && !i.told);
+        let phase = match deferred {
+            Some(Deferred::Resume(phase)) => *phase,
+            Some(Deferred::Revise { round, .. }) if role == Role::Author => {
+                Stage::Fixing { round: *round }
+            }
+            _ if role == Role::Refiner => Stage::Refining,
+            _ if i.stage == Stage::Ready => Stage::Working,
+            _ => i.stage,
+        };
+        if self.milestone_blocks(i)
+            || i.milestone
+                .as_ref()
+                .and_then(|m| self.milestone_runs.get(&(i.id.project.clone(), m.clone())))
+                .is_some_and(|run| run.blocks(phase))
+        {
+            return Err("the milestone blocks this session".into());
+        }
+        if i.open_question().is_some() {
+            return Err("an open question needs a ruling".into());
+        }
+        let group = self.start_group(i, role)?;
+        let same_role = |key: &Key| match key {
+            Key::Issue { issue, role: r } | Key::Seat { issue, role: r, .. } => {
+                issue == &i.id && *r == role
+            }
+            Key::Group { .. } => false,
+        };
+        if self.stopping(&i.id, role) {
+            return Err("the previous session is stopping".into());
+        }
+        if self.checking.values().flatten().any(|(k, _)| same_role(k))
+            || self
+                .launches
+                .iter()
+                .any(|(k, v)| same_role(k) && v.iter().any(|a| a.phase == Phase::Pending))
+        {
+            return Err("a session launch is pending".into());
+        }
+        let recipient = if let Some(agent) = self.running(&i.id, role) {
+            if !fixing || agent.awaits_brief() || self.replaced(agent) {
+                return Err("the session is already live".into());
+            }
+            Some(agent.id.clone())
+        } else {
+            self.check_session_room(i, group, role, &stage.name)?;
+            None
+        };
+        Ok(StageStart {
+            stage: stage.name.clone(),
+            role,
+            recipient,
+            round: i.round,
+            execution: i.flow.as_ref().map_or(0, |f| f.generation),
+            fix: i.selection.fixes,
+        })
+    }
+
+    fn start_group(&self, i: &Issue, role: Role) -> Result<&Group, String> {
+        let group = self
+            .stage_group(i, Step::of(role))
+            .and_then(|id| self.groups.get(&id))
+            .filter(|g| self.takes(g, i))
+            .ok_or("no group covers this session")?;
+        if let Some(wait) = self.start_waits(group, i).first() {
+            return Err(match &wait.why {
+                crate::placement::Why::On { on, .. } if on.unmatched().is_none() => {
+                    format!("waiting on dependency {on}")
+                }
+                _ => "waiting on a dependency outside the group".into(),
+            });
+        }
+        if !i.pieces.is_empty()
+            || i.preparing().is_some()
+            || (i.pending_command().is_some() && !i.fixing_in_review())
+        {
+            return Err("other work on this issue must finish first".into());
+        }
+        Ok(group)
+    }
+
+    fn check_session_room(
+        &self,
+        i: &Issue,
+        group: &Group,
+        role: Role,
+        stage: &str,
+    ) -> Result<(), String> {
+        self.seat_starts_ok(&i.id, role, i.flow.as_ref().map(|_| stage), None)?;
+        let folder = if role == Role::Author {
+            if i.folder.is_none() && i.stage != Stage::Ready {
+                return Err("the author has no assigned worktree".into());
+            }
+            let folders =
+                if let Some(first) = &i.folder {
+                    std::iter::once(first)
+                        .chain(&i.other_folders)
+                        .cloned()
+                        .collect()
+                } else {
+                    self.author_folders(i).ok_or_else(|| {
+                        if self
+                            .repos_of(i)
+                            .iter()
+                            .any(|p| self.worktree_full(p).is_some())
+                        {
+                            "the project worktree cap is full"
+                        } else if self.folders.values().any(|f| {
+                            f.project == self.folders_of(i) && !self.author_room(&f.machine)
+                        }) {
+                            "no free session slot for the author"
+                        } else {
+                            "no free worktree for the author"
+                        }
+                    })?
+                };
+            for id in &folders {
+                let f = self.folders.get(id).ok_or("the worktree is missing")?;
+                if !f.ready_for(&i.id) {
+                    self.check_room(&Effect::Prepare {
+                        issue: i.id.clone(),
+                        folder: id.clone(),
+                    })?;
+                }
+            }
+            Some(
+                folders
+                    .into_iter()
+                    .next()
+                    .ok_or("no worktree for the author")?,
+            )
+        } else {
+            if i.stage != Stage::Refining
+                && self
+                    .issues
+                    .values()
+                    .filter(|other| {
+                        other.group.as_ref() == Some(&group.id) && other.stage == Stage::Refining
+                    })
+                    .count()
+                    >= group.refining_at_once
+            {
+                return Err("the group has no free refiner slot".into());
+            }
+            None
+        };
+        self.check_room(&Effect::StartAgent {
+            group: group.id.clone(),
+            role,
+            issue: i.id.clone(),
+            folder,
+        })
+    }
+
+    fn check_room(&self, effect: &Effect) -> Result<(), String> {
+        if self.waits_for_disk(effect) {
+            return Err("the machine is low on disk space".into());
+        }
+        if self.waits_for_slot(effect) {
+            return Err(if matches!(effect, Effect::Prepare { .. }) {
+                "no free setup command slot"
+            } else {
+                "no free session slot on an eligible machine"
+            }
+            .into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn offer_requested(&self, id: &IssueId, out: &mut Vec<Effect>) {
+        let i = &self.issues[id];
+        let Some(request) = &i.selection.start else {
+            return;
+        };
+        let Some(group) = &i.group else { return };
+        if matches!(i.stage, Stage::New | Stage::Ready) {
+            return;
+        }
+        out.retain(|e| match e {
+            Effect::RequestFix { issue, .. }
+            | Effect::StartAgent {
+                issue,
+                role: Role::Author | Role::Refiner,
+                ..
+            } => issue != id,
+            _ => true,
+        });
+        if request.recipient.is_some() {
+            out.push(Effect::RequestFix {
+                issue: id.clone(),
+                points: i.fix.clone(),
+            });
+        } else if request.role == Role::Author {
+            out.extend(self.author_start(group, id));
+        } else {
+            out.push(Effect::StartAgent {
+                group: group.clone(),
+                issue: id.clone(),
+                role: request.role,
+                folder: None,
+            });
+        }
+    }
+
+    pub(crate) fn request_permits(&self, i: &Issue, e: &Effect) -> bool {
+        let Some(r) = &i.selection.start else {
+            return true;
+        };
+        let matches = match e {
+            Effect::RequestFix { points, .. } => {
+                r.recipient.is_some()
+                    && i.to_tell() == Some(r.role)
+                    && !i.told
+                    && *points == i.fix
+                    && self.running(&i.id, r.role).map(|a| &a.id) == r.recipient.as_ref()
+            }
+            Effect::StartAgent { role, .. } if *role == r.role => {
+                r.recipient.is_none() && self.running(&i.id, r.role).is_none()
+            }
+            Effect::Prepare { .. } | Effect::ReadIssueBranches { .. } => {
+                r.recipient.is_none() && r.role == Role::Author
+            }
+            _ => return true,
+        };
+        matches
+            && !self.paused(i)
+            && self.stopped_by(&i.id).is_none()
+            && self.start_group(i, r.role).is_ok()
+    }
+
+    pub(crate) fn update_requests(&mut self, event: &Event, effects: &[Effect], pass: &mut Pass) {
+        if matches!(event, Event::StageStartRequested { .. }) {
+            return;
+        }
+        let id = match event {
+            Event::IssueSynced { issue, .. } => issue.clone(),
+            _ => match self.stream(event) {
+                Stream::Issue(id) => id,
+                _ => return,
+            },
+        };
+        let Some(i) = self.issues.get(&id) else {
+            return;
+        };
+        let replaced = effects
+            .iter()
+            .any(|e| matches!(e,Effect::RequestFix{issue,..} if issue == &id))
+            && !matches!(
+                event,
+                Event::WorkflowSet { .. } | Event::WorkflowRenamed { .. }
+            );
+        let expired = i.selection.start.as_ref().is_some_and(|r| {
+            i.round != r.round
+                || i.flow.as_ref().map_or(0, |f| f.generation) != r.execution
+                || i.selection.fixes != r.fix
+                || self.stopped_by(&id).is_some()
+                || matches!(
+                    i.stage,
+                    Stage::Done | Stage::New | Stage::Ready | Stage::Merging
+                )
+                || matches!(event, Event::Moved { .. })
+                || match &r.recipient {
+                    Some(a) => {
+                        i.told
+                            || i.to_tell() != Some(r.role)
+                            || self
+                                .running(&id, r.role)
+                                .is_none_or(|live| live.id != *a || self.replaced(live))
+                    }
+                    None => matches!(event,Event::AgentStarted{role,..} if *role == r.role),
+                }
+        });
+        if replaced || expired {
+            let i = self.issues.get_mut(&id).unwrap();
+            if replaced {
+                i.selection.fixes += 1;
+                i.tells_from = self.applied;
+            }
+            i.selection.start = None;
+            pass.reopened(&id);
+        }
+    }
+}

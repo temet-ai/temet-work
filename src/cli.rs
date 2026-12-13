@@ -178,6 +178,8 @@ temet-work move ISSUE STAGE [--expect VERSION|--force]
                                             The words new and ready also work.
 temet-work stop AGENT                       a person's: stop one agent's terminal; no agent starts
                                             on its issue until temet-work start ISSUE
+temet-work start ISSUE --stage STAGE [--expect VERSION|--force]
+                                            a person starts one due session or sends its fix
 temet-work start ISSUE                      a person's: let agents start again on an issue whose
                                             agent a person stopped; that agent stays stopped
 temet-work assign ISSUE AGENT               a person's: move a running refiner, reviewer or arbiter
@@ -1166,7 +1168,9 @@ pub fn request(
     let (args, guard, client_id) = if matches!(
         args.first().map(String::as_str),
         Some("set" | "unset" | "move" | "milestone" | "machine")
-    ) {
+    ) || (args.first().is_some_and(|s| s == "start")
+        && args.iter().any(|s| s == "--stage"))
+    {
         let (mut args, expect) = take(args, "--expect")?;
         let force = args.iter().position(|arg| arg == "--force");
         if let Some(pos) = force {
@@ -1200,6 +1204,9 @@ pub fn request(
             .ok_or_else(|| format!("{s} is not an issue; write project#key, such as radar#44"))
     };
     let name = arg(0, "a command")?;
+    if name == "start" && (role.is_some() || milestone.is_some()) {
+        return Err("start takes ISSUE and an optional --stage STAGE".into());
+    }
     let json = has_json(args);
     if json
         && !matches!(
@@ -1549,6 +1556,18 @@ pub fn request(
         "resume" => Command::Resume,
         "project" | "group" | "agent" | "machine" => machine_command(name, args)?,
         "milestone" => milestone_command(args, crate::now_ms(), local_offset_secs)?,
+        "start"
+            if args.len() == 4
+                && args[2] == "--stage"
+                && !args[3].starts_with('-')
+                && !args[3].trim().is_empty() =>
+        {
+            Command::StartStage {
+                issue: issue()?,
+                stage: args[3].clone(),
+                guard: Default::default(),
+            }
+        }
         "stop" | "start" if args.len() != 2 => {
             let what = if name != "start" { "AGENT" } else { "ISSUE" };
             return Err(format!("{name} takes exactly one {what}\n\n{USAGE}"));
@@ -2860,10 +2879,23 @@ pub(crate) mod tests {
             "stop author-3 reviewer-1",
             "start",
             "start ankh#1 ankh#2",
+            "start ankh#1 --stage",
+            "start ankh#1 --stage plan extra",
+            "start ankh#1 --stage --stage",
+            "start ankh#1 --stage plan --stage implement",
         ] {
             let why = read(line).expect_err(line);
             assert!(why.contains("takes exactly one"), "{line}: {why}");
         }
+        assert_eq!(
+            read("start ankh#1 --stage survey"),
+            Ok(Command::StartStage {
+                issue: IssueId::new("ankh", "1"),
+                stage: "survey".into(),
+                guard: Default::default()
+            })
+        );
+        assert!(USAGE.contains("start ISSUE --stage STAGE"));
         assert!(read("start ankh").is_err(), "an issue is project#key");
         assert!(read("stop author-3 --json").is_err());
         assert!(

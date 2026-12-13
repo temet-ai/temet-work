@@ -1533,6 +1533,14 @@ fn a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_unti
     again.advance(180_000).expect("advance");
     assert_eq!(on_issue(&starts), 0, "still nothing");
 
+    let named = Command::StartStage {
+        issue: issue.clone(),
+        stage: "plan".into(),
+        guard: temet_work_core::version::Guard::FORCE,
+    };
+    let blocked = ask(&mut again, &Request::new(None, named), &Peer::Person);
+    assert!(matches!(blocked,Reply::Refused{why,..} if why.contains("person")));
+    assert_eq!(again.world().stopped_by(&issue), Some(&refiner));
     let started = ask(
         &mut again,
         &Request::new(
@@ -2284,8 +2292,29 @@ mod settings_commands {
         let listener = temet_work::socket::bind(&path).expect("bind");
         let pending = listen_on(listener, &person_file(&path));
         let server = std::thread::spawn(move || {
-            let mut host = Host::new(World::default(), vec![]);
-            for _ in 0..5 {
+            let (mut host, _) = host_with();
+            host.handle(0, Event::Held).unwrap();
+            host.advance(0).unwrap();
+            let id = IssueId::new("ankh", "1");
+            host.handle(
+                1,
+                Event::WorkflowSet {
+                    workflow: temet_work_core::model::IssueWorkflow {
+                        issue: id,
+                        stages: None,
+                        agents: Default::default(),
+                        agents_commit: None,
+                        planned: false,
+                        runs: false,
+                        until: None,
+                        at_ms: 1,
+                    },
+                },
+            )
+            .unwrap();
+            host.handle(2, Event::Resumed).unwrap();
+            host.take_batch();
+            for _ in 0..9 {
                 let pending = pending.recv().unwrap();
                 let reply = answer(&mut host, 42, &pending.request, &pending.peer).unwrap();
                 pending.answer(reply);
@@ -2348,7 +2377,44 @@ mod settings_commands {
             },
         ));
         assert_eq!(row(&shown, "sync_every"), "30 global, set by person");
+        let issue = IssueId::new("ankh", "1");
+        let read = Command::Version {
+            target: RecordTarget::Issue {
+                issue: issue.clone(),
+            },
+        };
+        let Reply::Version { version } = send(&first, read.clone()) else {
+            unreachable!()
+        };
+        assert_eq!(
+            send(&second, read),
+            Reply::Version {
+                version: version.clone()
+            }
+        );
+        let start = Command::StartStage {
+            issue,
+            stage: "plan".into(),
+            guard: Guard {
+                expect: Some(version),
+                force: false,
+            },
+        };
+        let applied = send(&first, start.clone());
+        let Reply::Applied { version, .. } = applied else {
+            panic!("{applied:?}")
+        };
+        assert!(
+            matches!(send(&second,start),Reply::Refused{conflict:Some(c),..} if c.current==version && c.code==ConflictCode::Changed)
+        );
         let events = server.join().unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::StageStartRequested { .. }))
+                .count(),
+            1
+        );
         assert_eq!(
             events
                 .iter()

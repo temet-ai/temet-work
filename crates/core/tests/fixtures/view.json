@@ -281,6 +281,8 @@
       "status": "blocked",
       "stages": [
         {
+          "can_start": false,
+          "start_refusal": "this session is not due",
           "column": 0,
           "stage": "plan",
           "state": "done",
@@ -289,6 +291,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 1,
           "after": [
             "plan"
@@ -299,6 +303,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "waiting on dependency watch#3",
           "column": 2,
           "after": [
             "plan-review"
@@ -310,6 +316,8 @@
           "round": 1
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 3,
           "after": [
             "implement"
@@ -321,6 +329,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 4,
           "after": [
             "review"
@@ -485,6 +495,7 @@
       "status": "new",
       "stages": [
         {
+          "can_start": true,
           "column": 0,
           "stage": "plan",
           "state": "next",
@@ -493,6 +504,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 1,
           "after": [
             "plan"
@@ -503,6 +516,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "this session is not due",
           "column": 2,
           "after": [
             "plan-review"
@@ -514,6 +529,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 3,
           "after": [
             "implement"
@@ -525,6 +542,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 4,
           "after": [
             "review"
@@ -694,6 +713,8 @@
       "status": "busy",
       "stages": [
         {
+          "can_start": false,
+          "start_refusal": "this session is not due",
           "column": 0,
           "stage": "plan",
           "state": "done",
@@ -702,6 +723,8 @@
           "round": 1
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 1,
           "after": [
             "plan"
@@ -712,6 +735,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "the session is already live",
           "column": 2,
           "after": [
             "plan-review"
@@ -727,6 +752,8 @@
           "sent_back_from": "review"
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 3,
           "after": [
             "implement"
@@ -738,6 +765,8 @@
           "round": 1
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 4,
           "after": [
             "review"
@@ -938,6 +967,8 @@
       "status": "blocked",
       "stages": [
         {
+          "can_start": false,
+          "start_refusal": "a person stopped this issue",
           "column": 0,
           "stage": "plan",
           "state": "stopped",
@@ -946,6 +977,8 @@
           "round": 1
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 1,
           "after": [
             "plan"
@@ -956,6 +989,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "a person stopped this issue",
           "column": 2,
           "after": [
             "plan-review"
@@ -967,6 +1002,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 3,
           "after": [
             "implement"
@@ -978,6 +1015,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 4,
           "after": [
             "review"
@@ -1164,6 +1203,8 @@
       "status": "busy",
       "stages": [
         {
+          "can_start": false,
+          "start_refusal": "this session is not due",
           "column": 0,
           "stage": "plan",
           "state": "done",
@@ -1172,6 +1213,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 1,
           "after": [
             "plan"
@@ -1182,6 +1225,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "the session is already live",
           "column": 2,
           "after": [
             "plan-review"
@@ -1196,6 +1241,8 @@
           "model": "anthill"
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 3,
           "after": [
             "implement"
@@ -1207,6 +1254,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 4,
           "after": [
             "review"
@@ -1406,6 +1455,8 @@
       "status": "blocked",
       "stages": [
         {
+          "can_start": false,
+          "start_refusal": "this session is not due",
           "column": 0,
           "stage": "plan",
           "state": "done",
@@ -1414,6 +1465,8 @@
           "round": 1
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 1,
           "after": [
             "plan"
@@ -1424,6 +1477,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "the author has no assigned worktree",
           "column": 2,
           "after": [
             "plan-review"
@@ -1435,6 +1490,8 @@
           "round": 3
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 3,
           "after": [
             "implement"
@@ -1449,6 +1506,8 @@
           "model": "anthill"
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 4,
           "after": [
             "review"
@@ -1678,6 +1737,8 @@
       "status": "blocked",
       "stages": [
         {
+          "can_start": false,
+          "start_refusal": "this session is not due",
           "column": 0,
           "stage": "plan",
           "state": "done",
@@ -1686,6 +1747,8 @@
           "round": 1
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 1,
           "after": [
             "plan"
@@ -1696,6 +1759,8 @@
           "round": 0
         },
         {
+          "can_start": false,
+          "start_refusal": "no group covers this session",
           "column": 2,
           "after": [
             "plan-review"
@@ -1711,6 +1776,8 @@
           "sent_back_from": "review"
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 3,
           "after": [
             "implement"
@@ -1722,6 +1789,8 @@
           "round": 1
         },
         {
+          "can_start": false,
+          "start_refusal": "only a session stage can be started here",
           "column": 4,
           "after": [
             "review"

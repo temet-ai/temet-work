@@ -128,6 +128,7 @@ pub enum Performed {
 /// Where a job came from, so what it brings back is filed in the right place.
 #[derive(Clone)]
 struct Origin {
+    request: Option<(crate::ids::IssueId, u64)>,
     slot: Option<crate::capacity::Slot>,
     checking: Option<Box<Effect>>,
     /// The effect it carries out, by its description, which keys its problem.
@@ -354,6 +355,7 @@ pub struct Host {
     snapshot: Snapshot,
     problems: BTreeMap<String, String>,
     refused_prompts: BTreeMap<String, u64>,
+    requested_work: BTreeSet<(crate::ids::IssueId, u64, String)>,
     tracker_reads: BTreeMap<crate::ids::ProjectId, crate::view::TrackerState>,
     /// Whether work waits for [`Host::flush`] instead of running in place.
     deferred: bool,
@@ -543,6 +545,7 @@ impl Host {
             snapshot,
             problems: BTreeMap::new(),
             refused_prompts: BTreeMap::new(),
+            requested_work: BTreeSet::new(),
             tracker_reads: BTreeMap::new(),
             deferred: false,
             queued: Vec::new(),
@@ -1574,6 +1577,7 @@ impl Host {
         let ticket = Ticket(self.tickets);
         self.performing.insert(ticket, Vec::new());
         let origin = Origin {
+            request: None,
             slot,
             checking: None,
             effect: Some(effect.describe()),
@@ -1734,6 +1738,12 @@ impl Host {
                 self.problems.remove(&format!("change for {id}"));
             }
             keep
+        });
+        self.requested_work.retain(|(id, n, _)| {
+            issues
+                .get(id)
+                .is_some_and(|i| i.selection.start.is_some() && i.selection.requests == *n)
+                && self.world.decides(&crate::Stream::Issue(id.clone()))
         });
         self.refused_prompts.retain(|key, _| {
             let keep = missing.start.iter().any(|e| e.describe() == *key);
@@ -1976,6 +1986,24 @@ impl Host {
                             continue;
                         }
                     }
+                    let requested = match &effect {
+                        Effect::Prepare { issue, .. }
+                        | Effect::RequestFix { issue, .. }
+                        | Effect::ReadIssueBranches { issue, .. }
+                        | Effect::StartAgent { issue, .. } => self
+                            .world
+                            .issues
+                            .get(issue)
+                            .filter(|i| i.selection.start.is_some())
+                            .map(|i| (issue.clone(), i.selection.requests, effect.describe())),
+                        _ => None,
+                    };
+                    if requested
+                        .as_ref()
+                        .is_some_and(|key| self.requested_work.contains(key))
+                    {
+                        continue;
+                    }
                     let slot = match self.place(now_ms, &effect) {
                         Ok(slot) => slot,
                         Err(why) => {
@@ -1986,9 +2014,23 @@ impl Host {
                         }
                     };
                     let (part, mut outcome) = self.offer(&effect, now_ms);
+                    let request = requested.and_then(|key| {
+                        let pending = match &outcome {
+                            Outcome::Later { .. } => true,
+                            Outcome::Done { effects, .. } => effects.is_empty(),
+                            Outcome::Failed(_) | Outcome::NotMine => false,
+                        };
+                        if !pending {
+                            return None;
+                        }
+                        let identity = (key.0.clone(), key.1);
+                        self.requested_work.insert(key);
+                        Some(identity)
+                    });
                     let reads = self.stamp_start(&effect, &mut outcome, now_ms);
                     stack.extend(reads.into_iter().rev().map(Step::Effect));
                     let mut origin = Origin {
+                        request,
                         slot,
                         checking: None,
                         effect: Some(effect.describe()),
@@ -2040,6 +2082,7 @@ impl Host {
                     (_, Outcome::NotMine | Outcome::Failed(_)) => {}
                     (part, outcome) => {
                         let origin = Origin {
+                            request: None,
                             slot: None,
                             checking: None,
                             effect: Some(effect.describe()),
@@ -2088,6 +2131,12 @@ impl Host {
         mut origin: Origin,
         outcome: Outcome,
     ) {
+        if matches!(outcome, Outcome::Failed(_) | Outcome::NotMine)
+            && let Some((id, n)) = origin.request.take()
+            && let Some(effect) = &origin.effect
+        {
+            self.requested_work.remove(&(id, n, effect.clone()));
+        }
         let change = self.keep_place(&mut origin.slot, &outcome);
         if origin.effect.is_none() && origin.ticket.is_none() {
             self.from_due += match &outcome {
@@ -2409,6 +2458,7 @@ impl Host {
                 part: id,
                 work,
                 origin: Origin {
+                    request: None,
                     slot: None,
                     checking: None,
                     effect: None,
@@ -2651,6 +2701,7 @@ impl Host {
         self.creation_reads.clear();
         self.workflow_checks.clear();
         self.refused_prompts.clear();
+        self.requested_work.clear();
         let now = &self.world;
         world.checking = now.checking.keys().cloned().map(|id| (id, None)).collect();
         world.catalog = now.catalog.clone();
@@ -2956,6 +3007,7 @@ impl Host {
         self.queued.push(Job {
             part: GATHER,
             origin: Origin {
+                request: None,
                 slot: None,
                 checking: None,
                 effect: None,

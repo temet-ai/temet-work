@@ -2531,6 +2531,9 @@ fn answer_here(
                         text: stopped_reply(host, agent),
                     });
                 }
+                temet_work_core::Command::StartStage { issue, stage, .. } => {
+                    return Ok(applied(host, format!("requested {stage} on {issue}")));
+                }
                 temet_work_core::Command::Start { issue } => {
                     return Ok(Reply::Done {
                         text: started_reply(host.world(), issue),
@@ -3441,6 +3444,51 @@ mod tests {
     fn a_versioned_cli_request_reads_once_or_uses_the_supplied_guard() {
         workflow_transport();
         the_plan_writer_sends_the_version_it_read_or_stops_without_a_write();
+        use temet_work_core::Command;
+        let args = "start ankh#1 --stage survey"
+            .split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        let named = crate::cli::request(&args, None, |_| unreachable!()).unwrap();
+        for fail in [true, false] {
+            let mut calls = Vec::new();
+            let reply = send_prepared(&named, |r| {
+                calls.push(r.clone());
+                if matches!(
+                    r.command,
+                    Command::Version {
+                        target: temet_work_core::version::Target::Issue { .. }
+                    }
+                ) {
+                    if fail {
+                        return Err("read failed".into());
+                    }
+                    return Ok(Reply::Version {
+                        version: Version::Revision(7),
+                    });
+                }
+                assert!(r.client_id.is_some());
+                assert_eq!(
+                    r.command.guard().unwrap().expect,
+                    Some(Version::Revision(7))
+                );
+                let wire = serde_json::to_value(&r.command).unwrap();
+                assert_eq!(wire["command"], "start_stage");
+                assert_eq!(wire["stage"], "survey");
+                Ok(Reply::version_refused(temet_work_core::version::Refusal {
+                    why: "the issue changed".into(),
+                    current: Some(Version::Revision(8)),
+                }))
+            });
+            assert_eq!(calls.len(), if fail { 1 } else { 2 });
+            if fail {
+                assert!(reply.is_err());
+            } else {
+                assert!(
+                    matches!(reply,Ok(Reply::Refused{conflict:Some(c),..}) if c.current==Version::Revision(8))
+                );
+            }
+        }
         use temet_work_core::version::{Guard, Version};
         let seen = Version::Token("v1-watch".into());
         for (name, args, fail_read, refused, calls) in [
@@ -3797,6 +3845,22 @@ mod tests {
             ));
         }
         assert_eq!(hold(Some(&token)), Peer::Person);
+        let named = Command::StartStage {
+            issue: temet_work_core::ids::IssueId::new("ankh", "1"),
+            stage: "plan".into(),
+            guard: Default::default(),
+        };
+        let world = temet_work_core::World::default();
+        for (person, by, ok) in [
+            (Some(token.as_str()), None, true),
+            (None, None, false),
+            (Some(token.as_str()), Some("carrot"), false),
+        ] {
+            let mut r = carrying(person, named.clone());
+            r.by = by.map(temet_work_core::ids::AgentId::new);
+            let sender = sender_of(&r, &peer_of(&r, &file));
+            assert_eq!(world.admit(&sender, &named).is_ok(), ok);
+        }
         assert_eq!(hold(None), Peer::NONE);
         assert_eq!(hold(Some("")), Peer::NONE);
         let Peer::Unproven { why: Some(why) } = hold(Some("not-the-token")) else {

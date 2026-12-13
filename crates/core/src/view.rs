@@ -712,6 +712,10 @@ pub enum StageRowState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StageRow {
     #[serde(default)]
+    pub can_start: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_refusal: Option<String>,
+    #[serde(default)]
     pub column: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<String>,
@@ -1804,7 +1808,10 @@ fn stage_rows(
             } else {
                 0
             };
+            let start_refusal = world.stage_start(i, flow, stage).err();
             StageRow {
+                can_start: start_refusal.is_none(),
+                start_refusal,
                 column: stage.column,
                 after: stage.after.clone(),
                 stage: stage.name.clone(),

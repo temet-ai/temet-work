@@ -1,7 +1,9 @@
 //! Reading and validating issue workflows.
 
 mod control;
+mod start;
 pub(crate) use control::{Control, Pass};
+pub use start::START_CLAIM;
 
 pub(crate) fn automatic() -> bool {
     true
@@ -506,7 +508,7 @@ impl World {
             && self
                 .issues
                 .get(&workflow.issue)
-                .is_some_and(|i| !i.selection.is_empty())
+                .is_some_and(|i| i.selection.has_execution())
         {
             crate::Event::WorkflowRenamed { workflow, renames }
         } else {

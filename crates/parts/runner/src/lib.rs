@@ -1870,9 +1870,16 @@ impl Runners {
 
     /// Queues a message unless the same one is already waiting or being sent.
     /// [`Runners::deliver`] sends it.
-    fn queue(&mut self, mut message: Message) {
+    fn queue(&mut self, message: Message) {
+        self.queue_since(message, 0);
+    }
+
+    fn queue_since(&mut self, mut message: Message, since: u64) {
         let waiting = self.outbox.iter().any(|m| {
-            m.agent == message.agent && m.text == message.text && m.review == message.review
+            m.agent == message.agent
+                && m.text == message.text
+                && m.review == message.review
+                && m.upto >= since
         });
         if !waiting {
             self.serial += 1;
@@ -1909,7 +1916,12 @@ impl Runners {
                         .as_ref()
                         .and_then(|issue| world.issues.get(issue))
                         .zip(world.agents.get(&id))
-                        .is_some_and(|(i, a)| !world.agent_is_active_for_stage(a, i)))
+                        .is_some_and(|(i, a)| {
+                            !world.agent_is_active_for_stage(a, i)
+                                || (!m.sending
+                                    && matches!(a.role, Role::Author | Role::Refiner)
+                                    && m.upto < i.tells_from)
+                        }))
         });
         for mut m in std::mem::take(&mut self.outbox) {
             if m.sending || only.is_some_and(|a| a != m.agent) {
@@ -5841,20 +5853,23 @@ impl Part for Runners {
                 self.outbox.retain(|m| {
                     !(m.agent == target.id.0 && m.tells && !m.sending && m.text != text)
                 });
-                self.queue(Message {
-                    id: 0,
-                    agent: target.id.0.clone(),
-                    issue: Some(issue.clone()),
-                    text,
-                    tells: true,
-                    upto: world.applied,
-                    briefs: false,
-                    hears: None,
-                    sending: false,
-                    prompt: Some(Box::new(prompt)),
-                    review: None,
-                    reminder: false,
-                });
+                self.queue_since(
+                    Message {
+                        id: 0,
+                        agent: target.id.0.clone(),
+                        issue: Some(issue.clone()),
+                        text,
+                        tells: true,
+                        upto: world.applied,
+                        briefs: false,
+                        hears: None,
+                        sending: false,
+                        prompt: Some(Box::new(prompt)),
+                        review: None,
+                        reminder: false,
+                    },
+                    i.tells_from,
+                );
                 self.deliver_to(world, &target.id.0)
             }
             Effect::RequestVerdict { read } => {
@@ -6538,17 +6553,68 @@ mod tests {
         assert!(screen.contains("temet-work ready ankh#1"));
 
         let mut w = world();
-        let mut part = runners();
+        let (mut part, handle) = shared();
+        let id = IssueId::new("ankh", "1");
         let asking = run(&mut part, &mut w, &[fake::PROMPT_PROGRAM]);
+        at_stage(&mut w, temet_work_core::model::Stage::InReview { round: 1 });
+        w.issues
+            .get_mut(&id)
+            .unwrap()
+            .revised_from
+            .insert(id.project.clone(), "beef".into());
+        let failure = Event::ChecksFinished {
+            issue: id.clone(),
+            passed: false,
+            failing: vec!["stopped clock".into()],
+            on_main: vec![],
+        };
+        let fix = w
+            .apply(&failure)
+            .into_iter()
+            .find(|e| matches!(e, Effect::RequestFix { .. }))
+            .unwrap();
         carry(&mut part, &fix, &w);
         carry(&mut part, &fix, &w);
         assert_eq!(part.waiting(), 1, "the same message waits once");
-        assert!(
-            !part
-                .screen(&asking.0)
-                .expect("screen")
-                .contains("stopped clock")
+        assert!(!screen_of(&handle.fake).contains("stopped clock"));
+        let original = part.outbox[0].text.clone();
+        let previous = part.outbox[0].upto;
+        assert!(w.apply(&failure).contains(&fix));
+        let current = w.issues[&id].tells_from;
+        assert!(current > previous);
+        assert!(!w.issues[&id].told);
+        carry(&mut part, &fix, &w);
+        assert_eq!(part.waiting(), 1);
+        assert_eq!(part.outbox[0].text, original);
+        assert_eq!(part.outbox[0].upto, current);
+        w.apply(&Event::Told {
+            issue: id.clone(),
+            upto: previous,
+        });
+        assert!(!w.issues[&id].told);
+        handle
+            .fake
+            .lock()
+            .unwrap()
+            .unblock(&TerminalId("t1".into()));
+        let events = still(&mut part, &mut w, 1);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Told {upto, ..} if *upto == current))
+                .count(),
+            1,
+            "{events:?}"
         );
+        assert_eq!(
+            screen_of(&handle.fake)
+                .matches("CI check stopped clock failed")
+                .count(),
+            1
+        );
+        assert_eq!(w.agents[&asking].heard, current);
+        assert!(w.issues[&id].told);
+        assert_eq!(part.waiting(), 0);
     }
 
     #[test]

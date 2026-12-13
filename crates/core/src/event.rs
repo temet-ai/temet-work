@@ -1122,6 +1122,10 @@ pub enum Event {
         /// The issue.
         issue: IssueId,
     },
+    StageStartRequested {
+        issue: IssueId,
+        request: crate::selection::StageStart,
+    },
     SlotRequested {
         slot: crate::capacity::Slot,
         ticket: u64,
@@ -1796,6 +1800,7 @@ kinds!(
     Moved,
     AgentStoppedByPerson,
     IssueStartedByPerson,
+    StageStartRequested,
     SlotRequested,
     SlotGranted,
     SlotReleased,

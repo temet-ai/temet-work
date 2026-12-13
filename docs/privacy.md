@@ -453,6 +453,21 @@ issue line. A wait can name the stage blocked by `workflow_manual` or the stage
 where a `workflow_stop` applies. These fields come from the existing workflow and
 execution records. Waiting alone triggers no new request or write.
 
+For `start ISSUE --stage STAGE` the CLI normally reads the issue revision and sends
+`start_stage` with the issue id, stage name, expected revision or force flag,
+client id and the usual person credential. The reply confirms the request with
+the new revision or explains the refusal. A stale revision returns `changed` and
+the current revision. Watchers receive the usual transient progress by client id.
+Issue details, including followed details, give each stage a `can_start` flag
+and an optional `start_refusal`. Older rows default to false with no reason.
+
+The issue stream records `StageStartRequested` with the issue id, stage, role,
+round, execution generation, fix generation and the recipient agent id for a
+delivery. The issue selection keeps the pending request through preparation,
+bound to the resulting execution. It clears on launch, delivery or supersession.
+Request and fix counters remain in the issue. The request event contains no
+credential, checkout path or copy of the fix text.
+
 When a workflow blocks a transition, the issue record keeps the pending stage,
 previous phase and any revision round or waiver. A deferred submission retains
 the submitted paths, change sizes, changed tests, base and head commits and

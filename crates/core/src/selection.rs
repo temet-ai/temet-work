@@ -9,6 +9,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) start: Option<StageStart>,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub(crate) requests: u64,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub(crate) fixes: u64,
     pub stages: Vec<Selected>,
     pub merges: BTreeMap<ProjectId, Merge>,
     pub merge_execution: u32,
@@ -57,9 +63,27 @@ pub struct Merge {
     pub commands: Vec<Run>,
 }
 
+fn zero(value: &u64) -> bool {
+    *value == 0
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageStart {
+    pub stage: String,
+    pub role: Role,
+    pub round: u8,
+    pub execution: u32,
+    pub fix: u64,
+    pub recipient: Option<crate::ids::AgentId>,
+}
+
 impl Selection {
     pub fn is_empty(&self) -> bool {
-        self.stages.is_empty() && self.merge_execution == 0 && self.deferred.is_none()
+        self.start.is_none() && self.requests == 0 && self.fixes == 0 && !self.has_execution()
+    }
+
+    pub(crate) fn has_execution(&self) -> bool {
+        !(self.stages.is_empty() && self.merge_execution == 0 && self.deferred.is_none())
     }
 
     pub fn get(&self, name: &str) -> Option<&Selected> {
@@ -204,7 +228,7 @@ impl World {
         i: &Issue,
         project: &'a Flow,
     ) -> std::borrow::Cow<'a, Flow> {
-        if i.selection.is_empty()
+        if !i.selection.has_execution()
             && !self.controlled(&i.id)
             && (!self.issue_flows_enabled() || self.saved_stages(&i.id).is_none())
         {
@@ -637,7 +661,7 @@ impl World {
         out: &mut Vec<crate::Effect>,
     ) -> Option<String> {
         let i = self.issues.get(id)?;
-        if i.selection.is_empty() {
+        if !i.selection.has_execution() {
             return Some(name.to_string());
         }
         let latest = self.latest_flow(id, &id.project);

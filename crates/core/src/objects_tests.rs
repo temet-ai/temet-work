@@ -207,7 +207,34 @@ fn logs() -> Vec<Vec<Event>> {
     assert_eq!(waiting.payload.as_ref().unwrap().captures["where"], "local");
     assert_eq!(host.world().repository_feeds[&project].disk.len(), 1);
     schedules.push(host.logged().iter().map(|(_, e)| e.clone()).collect());
+    let mut pending = crate::world::tests::stopped_after_plan();
+    let (world, _) = World::replay(&pending);
+    let id = crate::ids::IssueId::new("ankh", "12");
+    let requested = world
+        .events(None, &crate::world::tests::named(&world, &id, "implement"))
+        .unwrap();
+    let wire = serde_json::to_string(&requested).unwrap();
+    assert!(
+        wire.contains("StageStartRequested")
+            && wire.contains("implement")
+            && !wire.contains("/srv")
+    );
+    assert_eq!(
+        world.stream(&requested[0]),
+        crate::Stream::Issue(id.clone())
+    );
+    pending.extend(requested);
+    let (mut replayed, _) = World::replay(&pending);
+    let mut loaded = World::from_loaded(replayed.objects(), Default::default());
+    assert_eq!(replayed.issues[&id].selection, loaded.issues[&id].selection);
+    let selection = serde_json::to_value(&loaded.issues[&id].selection).unwrap();
+    assert_eq!(selection["requests"], 1);
+    assert_eq!(selection["start"]["stage"], "implement");
+    assert_eq!(replayed.missing().start, loaded.missing().start);
+    let prepared = crate::world::tests::prepared_watch();
+    assert_eq!(replayed.apply(&prepared), loaded.apply(&prepared));
     let mut all = vec![
+        pending,
         selected,
         experimented,
         limited,
