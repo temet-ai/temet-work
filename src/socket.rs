@@ -630,6 +630,12 @@ impl Connection for TcpStream {
     }
 }
 
+impl Connection for Channel {
+    fn disconnect_handle(&self) -> io::Result<crate::listeners::Disconnect> {
+        self.io.stream.disconnect_handle()
+    }
+}
+
 /// Answers each request line `lines` sends on `writer`, each judged by its own
 /// person token against the file at `person` ([`peer_of`]); `relayed` marks
 /// every request as relayed, whatever it says.
