@@ -111,7 +111,10 @@ impl Preparation {
         }
     }
 
-    pub(crate) fn replace_head(&mut self, repo: &ProjectId, head: &str) {
+    pub(crate) fn replace_head(&mut self, repo: &ProjectId, head: &str, first: bool) {
+        if first && let Some(tests) = &mut self.submitted {
+            tests.head = head.to_owned();
+        }
         for job in self
             .jobs
             .iter_mut()
@@ -173,7 +176,11 @@ impl Issue {
         let job = self.preparation.jobs.first()?;
         match self.stage {
             Stage::Working | Stage::Fixing { .. } if self.preparation.session() => Some(job),
-            Stage::InReview { .. } if !self.review_ok && !self.preparation.session() => Some(job),
+            Stage::InReview { .. } | Stage::Arbitration { .. }
+                if !self.review_ok && !self.preparation.session() =>
+            {
+                Some(job)
+            }
             _ => None,
         }
     }
@@ -810,33 +817,34 @@ pub(crate) mod tests {
         assert!(!w.issues[&id].preparation.pending());
     }
 
-    fn manual_preparation() {
-        use crate::world::tests::{named, observed, review_submission};
-        let mut log = review_submission();
-        let id = IssueId::new("ankh", "12");
+    pub(crate) fn add_check(log: &mut [Event], id: &IssueId, stage: &str, rebase: bool) {
         let mut jobs = Vec::new();
-        for action in [
-            Action::Rebase {
-                branch: "watch-12".into(),
-            },
-            Action::Check {
-                stage: "review".into(),
-                session: false,
+        if rebase {
+            jobs.push(Job {
+                repo: id.project.clone(),
+                head: "cafe".into(),
+                action: Action::Rebase {
+                    branch: "watch-12".into(),
+                },
+            });
+        }
+        jobs.push(Job {
+            repo: id.project.clone(),
+            head: "cafe".into(),
+            action: Action::Check {
+                stage: stage.into(),
+                session: stage == "implement",
                 run: Run {
-                    command: "make review".into(),
+                    command: format!("make {stage}"),
                     on: MachineId::new("morpork"),
                     timeout_minutes: 5,
                     check: None,
                 },
             },
-        ] {
-            jobs.push(Job {
-                repo: id.project.clone(),
-                head: "cafe".into(),
-                action,
-            });
+        });
+        if rebase {
+            jobs.push(jobs[1].clone());
         }
-        jobs.push(jobs[1].clone());
         let ready = log
             .iter_mut()
             .find(|e| matches!(e, Event::PullRequestReady { .. }))
@@ -852,6 +860,13 @@ pub(crate) mod tests {
             base: "face".into(),
             head: "cafe".into(),
         });
+    }
+
+    fn manual_preparation() {
+        use crate::world::tests::{named, observed, review_submission};
+        let mut log = review_submission();
+        let id = IssueId::new("ankh", "12");
+        add_check(&mut log, &id, "review", true);
         let (mut w, _) = World::replay(&log);
         assert!(
             !w.missing()

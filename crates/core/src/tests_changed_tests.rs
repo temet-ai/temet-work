@@ -172,6 +172,53 @@ fn a_bug_test_holds_the_review_until_its_run_for_the_round_whatever_it_shows_and
             ..
         }]
     ));
+    use crate::stage_check::{
+        Action,
+        tests::{add_check, check, finish},
+    };
+    use crate::world::tests::{named, observed};
+    add_check(&mut log, &id, "implement", false);
+    let (mut waiting, _) = World::replay(&log);
+    assert!(
+        !waiting
+            .missing()
+            .start
+            .iter()
+            .any(|e| matches!(e, Effect::PrepareReview { .. } | Effect::RunBugTest { .. }))
+    );
+    waiting.apply(&Event::PullHead {
+        issue: id.clone(),
+        repo: id.project.clone(),
+        number: "57".into(),
+        head: HEAD.into(),
+    });
+    waiting.apply(&observed(&id, HEAD));
+    let request = waiting
+        .events(None, &named(&waiting, &id, "review"))
+        .unwrap();
+    assert!(matches!(
+        waiting.apply(&request[0]).as_slice(),
+        [Effect::PrepareReview { .. }]
+    ));
+    let job = waiting.issues[&id].preparing().unwrap();
+    assert_eq!(job.head, HEAD);
+    assert!(matches!(job.action, Action::Check { session: true, .. }));
+    assert!(matches!(
+        finish(&mut waiting, &id, check(HEAD, true)).as_slice(),
+        [Effect::RunBugTest { round: 1, .. }]
+    ));
+    assert_eq!(
+        waiting.issues[&id].tests.as_ref().unwrap().head.as_deref(),
+        Some(HEAD)
+    );
+    waiting.apply(&result);
+    assert!(matches!(
+        waiting.missing().start.as_slice(),
+        [Effect::StartAgent {
+            role: Role::Reviewer,
+            ..
+        }]
+    ));
     let mut w = working(Some(BUG_TEST));
     let effects = w.apply(&ready(vec![]));
     assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round: 1 });

@@ -183,6 +183,7 @@ fn unassigning_the_latest_reviewer_does_not_resume_an_older_one() {
 }
 
 fn named_reviews() {
+    use crate::follow::tests::compare_start;
     use crate::world::tests::{named, stopped_after_plan};
     let id = IssueId::new("ankh", "12");
     for (plan, code) in [("plan-review", "review"), ("inspect", "audit")] {
@@ -204,6 +205,8 @@ fn named_reviews() {
         let (mut w, _) = World::replay(&log);
         w.readers = Some("/readers".into());
         let before = w.clone();
+        compare_start(&w, &id, plan, "");
+        compare_start(&w, &id, code, "missing pull request for ankh");
         assert_eq!(
             w.events(None, &named(&w, &id, code)),
             Err("missing pull request for ankh".into())
@@ -214,6 +217,7 @@ fn named_reviews() {
         let i = two.issues.get_mut(&id).unwrap();
         i.plan.as_mut().unwrap().repos = vec![id.project.clone(), ProjectId::new("guild")];
         i.pulls.insert(id.project.clone(), "57".into());
+        compare_start(&two, &id, code, "missing pull request for guild");
         assert_eq!(
             two.events(None, &named(&two, &id, code)),
             Err("missing pull request for guild".into())

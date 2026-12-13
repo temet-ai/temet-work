@@ -4554,15 +4554,23 @@ impl Part for CodeHosts {
             } else if rechecked {
                 self.recheck.remove(&issue);
             }
-            let ci = !reported && i.main_red.is_empty();
+            let active = i.flow.is_some()
+                && matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. });
             let mut reads = Vec::new();
             let mut missing = None;
             for repo in world.repos_of(i) {
                 let Some(number) = i.pulls.get(&repo).filter(|_| !i.merged.contains(&repo)) else {
                     continue;
                 };
+                let needs_ci = active
+                    && i.selection.readiness.get(&repo).is_none_or(|obs| {
+                        obs.number != *number
+                            || i.heads.get(&repo) != Some(&obs.head)
+                            || matches!(obs.checks, PullChecks::Unknown | PullChecks::Pending)
+                    });
+                let ci = (!reported || needs_ci) && i.main_red.is_empty();
                 match self.host_for(world, &repo) {
-                    Ok(route) => reads.push((repo, number.clone(), route)),
+                    Ok(route) => reads.push((repo, number.clone(), route, ci)),
                     Err(e) => {
                         missing = Some(e);
                         break;
@@ -4578,7 +4586,7 @@ impl Part for CodeHosts {
             self.reading.insert(issue.clone());
             let asked: Vec<(ProjectId, String)> = reads
                 .iter()
-                .map(|(repo, number, _)| (repo.clone(), number.clone()))
+                .map(|(repo, number, ..)| (repo.clone(), number.clone()))
                 .collect();
             let execution = i.selection.merge_execution;
             let input = ReviewInput::from(i);
@@ -4592,14 +4600,14 @@ impl Part for CodeHosts {
                 .collect();
             let mut observations = changes::Reads::start(world, asked.iter().map(|(repo, _)| repo));
             let lost_issue = issue.clone();
-            let blocks = reads.iter().any(|(_, _, (host, ..))| host.blocks());
+            let blocks = reads.iter().any(|(_, _, (host, ..), _)| host.blocks());
             let asks = Arc::clone(&self.ci_asks);
             work.push(self::work(
                 blocks,
                 async move {
                     let (mut pulls, mut main) = (Vec::new(), BTreeMap::new());
                     let mut merged = Vec::new();
-                    for (repo, number, (host, id, name)) in reads {
+                    for (repo, number, (host, id, name), ci) in reads {
                         let mut pull = host
                             .pull_observed(&name, &number, ci)
                             .await

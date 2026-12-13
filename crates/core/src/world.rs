@@ -2937,7 +2937,8 @@ impl World {
                 {
                     i.preparation.saw_head(repo);
                     if i.waiting_for_review() && i.heads.get(repo).is_some_and(|h| h != head) {
-                        i.preparation.replace_head(repo, head);
+                        i.preparation
+                            .replace_head(repo, head, first.as_ref() == Some(repo));
                         if let Some(crate::selection::Deferred::Submit {
                             tests: Some(tests), ..
                         }) = i.selection.deferred.as_deref_mut()
@@ -5900,7 +5901,20 @@ impl World {
             return;
         };
         if !previous.control.allows(&prior.name) {
-            let downstream = previous.descendants(&prior.name);
+            let mut downstream = previous.descendants(&prior.name);
+            let issue = &self.issues[issue_id];
+            if issue
+                .review_request()
+                .is_some_and(|r| r.stage == from_review_stage)
+                && issue.selection.failed_check.is_some()
+            {
+                for sibling in issue
+                    .active_reviews()
+                    .filter(|r| r.arbitrating && r.stage != from_review_stage)
+                {
+                    downstream.remove(sibling.stage.as_str());
+                }
+            }
             out.extend(self.stop_reviews(issue_id, |name| {
                 downstream.contains(name) || name == prior.name
             }));

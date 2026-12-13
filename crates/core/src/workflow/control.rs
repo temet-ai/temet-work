@@ -651,6 +651,15 @@ impl World {
                 .defer(Deferred::Resume(phase));
             return;
         }
+        if matches!(i.stage, Stage::Arbitration { .. })
+            && let Some(request) = i.review_request()
+            && let Some(review) = i.review_for(Some(&request.stage))
+            && review.generation == request.execution
+            && review.round == request.round
+            && flow.control.allows(&request.stage)
+        {
+            return;
+        }
         if !flow.blocks_next(i) {
             return;
         }

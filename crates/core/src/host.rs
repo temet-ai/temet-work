@@ -128,7 +128,7 @@ pub enum Performed {
 /// Where a job came from, so what it brings back is filed in the right place.
 #[derive(Clone)]
 struct Origin {
-    request: Option<(crate::ids::IssueId, u64, String)>,
+    request: Option<RequestedWork>,
     slot: Option<crate::capacity::Slot>,
     checking: Option<Box<Effect>>,
     /// The effect it carries out, by its description, which keys its problem.
@@ -328,12 +328,20 @@ const ERRORED: &str = "errored: ";
 /// between parts cannot hang the daemon.
 pub const MAX_STEPS: usize = 10_000;
 
+type RequestedWork = (crate::ids::IssueId, u64, String);
+
+impl Step {
+    fn effect(effect: Effect) -> Self {
+        Self::Carry(effect, None)
+    }
+}
+
 enum Step {
     Event(Event),
     /// An event another daemon committed, at its time: applied without being
     /// logged here, and what it leads to carried out where this daemon acts.
     Followed(u64, Event),
-    Effect(Effect),
+    Carry(Effect, Option<RequestedWork>),
     /// A stop for an agent of a claim this daemon lost ([`World::let_go`]):
     /// offered past the claims, and nothing to report when no part holds the
     /// agent.
@@ -355,7 +363,7 @@ pub struct Host {
     snapshot: Snapshot,
     problems: BTreeMap<String, String>,
     refused_prompts: BTreeMap<String, u64>,
-    requested_work: BTreeSet<(crate::ids::IssueId, u64, String)>,
+    requested_work: BTreeSet<RequestedWork>,
     tracker_reads: BTreeMap<crate::ids::ProjectId, crate::view::TrackerState>,
     /// Whether work waits for [`Host::flush`] instead of running in place.
     deferred: bool,
@@ -1805,7 +1813,7 @@ impl Host {
             self.world.finish_pieces(&mut finished);
             self.run(
                 now_ms,
-                finished.into_iter().rev().map(Step::Effect).collect(),
+                finished.into_iter().rev().map(Step::effect).collect(),
             )?;
         }
         self.investigations(now_ms, true)?;
@@ -1825,7 +1833,7 @@ impl Host {
             .iter()
             .filter(|wait| wait.until_ms <= now_ms)
             .filter_map(|wait| wait.resume.clone())
-            .map(|agent| Step::Effect(Effect::ResumeAgent { agent, at: None }))
+            .map(|agent| Step::effect(Effect::ResumeAgent { agent, at: None }))
             .collect();
         self.run(now_ms, retries)?;
         let missing = self.world.missing();
@@ -1905,7 +1913,7 @@ impl Host {
         self.problems.extend(self.world.stage_run_problems());
         self.run(
             now_ms,
-            missing.start.into_iter().rev().map(Step::Effect).collect(),
+            missing.start.into_iter().rev().map(Step::effect).collect(),
         )?;
         self.problems.retain(|k, _| !k.starts_with("session "));
         for part in &mut self.parts {
@@ -2003,12 +2011,12 @@ impl Host {
         self.lists.applied(&self.world, e, now_ms);
         self.streams.push(self.world.stream(e));
         let notices = self.notices_of(e, before);
-        stack.extend(effects.into_iter().rev().map(Step::Effect));
+        stack.extend(effects.into_iter().rev().map(Step::effect));
         stack.extend(
             notices
                 .into_iter()
                 .rev()
-                .map(|notice| Step::Effect(Effect::Notify { notice })),
+                .map(|notice| Step::effect(Effect::Notify { notice })),
         );
     }
 
@@ -2020,7 +2028,7 @@ impl Host {
             && self.world.granted(slot)
             && let Some(effect) = self.discussion_slots.remove(slot)
         {
-            stack.push(Step::Effect(effect));
+            stack.push(Step::effect(effect));
         }
     }
 
@@ -2060,14 +2068,22 @@ impl Host {
             if let Step::Event(e) | Step::Followed(_, e) = &step {
                 self.check_tidy(e);
             }
+            if let Step::Carry(_, Some(key)) = &step
+                && (!self.requested_work.remove(key)
+                    || !self.world.issues.get(&key.0).is_some_and(|i| {
+                        i.selection.requests == key.1 && i.review_request().is_some()
+                    }))
+            {
+                continue;
+            }
             match step {
                 Step::Event(e) if self.parks(&e) => {
                     self.parked.extend(crate::used::at_end(&self.world, &e));
                     self.parked.push(e);
                 }
                 Step::Event(e) if !self.world.writes(&self.world.stream(&e)) => {}
-                Step::Effect(effect) if !self.world.acts_on(&effect) => {}
-                Step::Effect(effect) if self.world.waits_for_outage(&effect) => {
+                Step::Carry(effect, _) if !self.world.acts_on(&effect) => {}
+                Step::Carry(effect, _) if self.world.waits_for_outage(&effect) => {
                     self.fail_discussion(
                         &mut stack,
                         effect.discussion_request(),
@@ -2085,7 +2101,7 @@ impl Host {
                             .into_iter()
                             .filter(|e| !e.committer_only())
                             .rev()
-                            .map(Step::Effect),
+                            .map(Step::effect),
                     );
                 }
                 Step::Event(mut e) => {
@@ -2113,7 +2129,7 @@ impl Host {
                         );
                     }
                 }
-                Step::Effect(effect) => {
+                Step::Carry(effect, resumed) => {
                     if let Effect::KeepPrompt {
                         issue,
                         agent,
@@ -2174,6 +2190,7 @@ impl Host {
                     }
                     let mut scoped = None;
                     let requested = match &effect {
+                        Effect::Run { .. } => resumed,
                         Effect::Discuss { issue, request, .. } => {
                             Some((issue.clone(), *request, effect.describe()))
                         }
@@ -2303,7 +2320,7 @@ impl Host {
                             })
                         });
                     let reads = self.stamp_start(&effect, &mut outcome, now_ms);
-                    stack.extend(reads.into_iter().rev().map(Step::Effect));
+                    stack.extend(reads.into_iter().rev().map(Step::effect));
                     let mut origin = Origin {
                         request,
                         slot,
@@ -2394,7 +2411,7 @@ impl Host {
         {
             self.world.checking.remove(&launch.agent);
             let reads = self.stamp_start(&effect, &mut outcome, now_ms);
-            stack.extend(reads.into_iter().rev().map(Step::Effect));
+            stack.extend(reads.into_iter().rev().map(Step::effect));
         }
         self.take(stack, part, origin, outcome);
     }
@@ -2454,7 +2471,19 @@ impl Host {
                 {
                     self.problems.insert(d.clone(), why);
                 }
-                stack.extend(effects.into_iter().rev().map(Step::Effect));
+                stack.extend(effects.into_iter().rev().map(|effect| {
+                    if let Effect::Run { launch, .. } = &effect
+                        && matches!(
+                            launch.brief.role,
+                            crate::model::Role::Reviewer | crate::model::Role::Arbiter
+                        )
+                        && effect.discussion_request().is_none()
+                    {
+                        Step::Carry(effect, origin.request.take())
+                    } else {
+                        Step::effect(effect)
+                    }
+                }));
                 Self::push_events(stack, events, change);
             }
             Outcome::Later { events, work } => {
@@ -2596,7 +2625,7 @@ impl Host {
         let mut steps: Vec<Step> = listed
             .difference(&told)
             .map(|key| {
-                Step::Effect(Effect::Notify {
+                Step::effect(Effect::Notify {
                     notice: Notice::problem(key, &self.problems[key]),
                 })
             })
@@ -3238,7 +3267,7 @@ impl Host {
         }
         self.run(
             now_ms,
-            effects.into_iter().rev().map(Step::Effect).collect(),
+            effects.into_iter().rev().map(Step::effect).collect(),
         )
     }
 

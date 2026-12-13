@@ -1254,41 +1254,44 @@ fn peer_questions_page_by_number() {
     assert!(issue.messages.is_empty());
 }
 
-fn followed_start_decisions() {
+pub(crate) fn compare_start(w: &World, id: &IssueId, name: &str, why: &str) {
     use crate::version::Guard;
+    use crate::world::tests::named;
+    let mut following = Following::default();
+    following.follow(&Followed::Issue(id.clone()));
+    let view = View::new(w, &Default::default());
+    let snapshot = Snapshot::for_followers(&view, w, 1).heard_by(&following);
+    let Item::Detail(detail) = &snapshot.items[&Key::Detail(id.to_string())] else {
+        unreachable!()
+    };
+    let row = detail.stages.iter().find(|s| s.stage == name).unwrap();
+    let mut json = serde_json::to_value(row).unwrap();
+    let command = named(w, id, name);
+    let result = w.events(None, &command);
+    assert_eq!(json["can_start"], result.is_ok(), "{name} {why}");
+    if why.is_empty() {
+        assert!(result.is_ok(), "{result:?}");
+        assert!(json.get("start_refusal").is_none());
+    } else {
+        let reason = result.unwrap_err();
+        assert!(reason.contains(why), "{why}: {reason}");
+        assert_eq!(json["start_refusal"], reason);
+        assert!(!reason.contains("/srv") && !reason.contains("secret"));
+        let mut forced = command;
+        forced.set_guard(Guard::FORCE).unwrap();
+        assert_eq!(w.events(None, &forced), Err(reason));
+    }
+    json.as_object_mut().unwrap().remove("can_start");
+    json.as_object_mut().unwrap().remove("start_refusal");
+    let old: crate::view::StageRow = serde_json::from_value(json).unwrap();
+    assert!(!old.can_start && old.start_refusal.is_none());
+}
+
+fn followed_start_decisions() {
     use crate::world::tests::{named, prepared_watch, started, stopped_after_plan};
     let id = IssueId::new("ankh", "12");
     let (base, _) = World::replay(&stopped_after_plan());
-    let mut following = Following::default();
-    following.follow(&Followed::Issue(id.clone()));
-    let compare = |w: &World, name: &str, why: &str| {
-        let view = View::new(w, &Default::default());
-        let snapshot = Snapshot::for_followers(&view, w, 1).heard_by(&following);
-        let Item::Detail(detail) = &snapshot.items[&Key::Detail(id.to_string())] else {
-            unreachable!()
-        };
-        let row = detail.stages.iter().find(|s| s.stage == name).unwrap();
-        let mut json = serde_json::to_value(row).unwrap();
-        let command = named(w, &id, name);
-        let result = w.events(None, &command);
-        assert_eq!(json["can_start"], result.is_ok(), "{name} {why}");
-        if why.is_empty() {
-            assert!(result.is_ok(), "{result:?}");
-            assert!(json.get("start_refusal").is_none());
-        } else {
-            let reason = result.unwrap_err();
-            assert!(reason.contains(why), "{why}: {reason}");
-            assert_eq!(json["start_refusal"], reason);
-            assert!(!reason.contains("/srv") && !reason.contains("secret"));
-            let mut forced = command;
-            forced.set_guard(Guard::FORCE).unwrap();
-            assert_eq!(w.events(None, &forced), Err(reason));
-        }
-        json.as_object_mut().unwrap().remove("can_start");
-        json.as_object_mut().unwrap().remove("start_refusal");
-        let old: crate::view::StageRow = serde_json::from_value(json).unwrap();
-        assert!(!old.can_start && old.start_refusal.is_none());
-    };
+    let compare = |w: &World, name: &str, why: &str| compare_start(w, &id, name, why);
     compare(&base, "implement", "");
     compare(&base, "plan", "not due");
     compare(&base, "review", "missing pull request for ankh");
