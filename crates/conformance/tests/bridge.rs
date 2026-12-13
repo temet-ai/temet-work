@@ -88,6 +88,35 @@ fn the_example_runtime_passes_the_runtime_contract_through_the_bridge() {
         Err(Failure::NotOffered)
     );
     assert!(old.rpc().recorded().is_empty());
+    for (protocol, features) in [("harness/1.11", "one_shot:imp"), ("harness/1.12", "other")] {
+        let script = format!(
+            r#"
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "discover":
+        result = dict(family="harness", protocol="{protocol}", features=["{features}"])
+    elif method == "harness.takes":
+        result = dict(models=[], efforts=[], permissions=[])
+    elif method == "harness.takes_session_id":
+        result = False
+    else:
+        assert method == "harness.one_shot"
+        result = "unexpected call"
+    print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
+"#
+        );
+        let unoffered =
+            bridge::harness::start("watch", vec!["python3".into(), "-c".into(), script]).unwrap();
+        assert_eq!(unoffered.small_model(), None, "{protocol} {features}");
+        unoffered.rpc().record();
+        assert_eq!(
+            unoffered.one_shot("imp", "private", &Process),
+            Err(Failure::NotOffered)
+        );
+        assert!(unoffered.rpc().recorded().is_empty());
+    }
     let script = r#"
 import json, sys
 for line in sys.stdin:
@@ -95,7 +124,7 @@ for line in sys.stdin:
     params = request["params"]
     method = request["method"]
     if method == "discover":
-        result = dict(family="harness", protocol="harness/1.10", features=["one_shot:imp"])
+        result = dict(family="harness", protocol="harness/1.12", features=["one_shot:imp"])
     elif method == "harness.takes":
         result = dict(models=[], efforts=[], permissions=[])
     elif method == "harness.takes_session_id":

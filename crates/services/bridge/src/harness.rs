@@ -34,7 +34,7 @@ pub fn start(id: &str, command: Vec<String>) -> Result<Bridged, String> {
             .protocol
             .split_once('.')
             .and_then(|(_, minor)| minor.parse::<u32>().ok())
-            .filter(|minor| *minor >= 10)
+            .filter(|minor| *minor >= 12)
             .and_then(|_| {
                 found.features.iter().find_map(|s| {
                     s.strip_prefix("one_shot:")
@@ -128,9 +128,13 @@ impl Harness for Bridged {
         let (method, params) = rpc::split(&request).map_err(|_| Failure::Invalid)?;
         let (value, _) = self
             .rpc
-            .call_on(&method, params, std::time::Duration::from_secs(30), false)
+            .call_bounded(&method, params, std::time::Duration::from_secs(30))
             .map_err(|e| match e {
-                Failed::Unanswered(why) if why.contains("no answer within") => Failure::Timeout,
+                Failed::Unanswered(why)
+                    if why.contains("no answer within") || why.contains("deadline expired") =>
+                {
+                    Failure::Timeout
+                }
                 _ => Failure::Exit,
             })?;
         match rpc::joined(&method, value) {

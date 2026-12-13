@@ -278,7 +278,7 @@ and opencode have none.
 
 ### One-shot harness calls
 
-A harness speaking `harness/1.10` or later in major version 1 can include
+A harness speaking `harness/1.12` or later in major version 1 can include
 `"one_shot:imp"` in its discovery features to offer `imp` as its default small
 model. The model must match its `takes` patterns. Without the feature or on
 an older protocol the daemon sends no prompt request.

@@ -1150,5 +1150,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.11"
+  "version": "1.12"
 }
