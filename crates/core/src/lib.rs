@@ -345,6 +345,16 @@ pub trait Part: Send {
         std::collections::BTreeMap::new()
     }
 
+    fn reads_issue_branches(&self) -> bool {
+        false
+    }
+
+    fn branch_holds(
+        &self,
+    ) -> std::collections::BTreeMap<(ids::FolderId, ids::IssueId), model::BranchHold> {
+        std::collections::BTreeMap::new()
+    }
+
     fn tracker_reads(
         &self,
         _world: &World,

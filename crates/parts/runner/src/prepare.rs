@@ -27,6 +27,40 @@ run() {
 	shift
 	out=$("$@" 2>&1) || fail "$what exited $?" "$out"
 }
+branch_available() {
+	run "git worktree list in $1" git -C "$1" -c core.quotePath=false worktree list --porcelain
+	wt=
+	while IFS= read -r line; do
+		case $line in
+		"worktree "*) wt=${line#worktree } ;;
+		"branch refs/heads/$2")
+			holder=$(cd -P -- "$wt" 2>/dev/null && pwd) || continue
+			[ "$holder" != "$3" ] || continue
+			printf 'held %s %s\n' "$2" "$holder"
+			exit 0
+			;;
+		esac
+	done <<EOF
+$out
+EOF
+}
+fetch_origin() {
+	out=$(LC_ALL=C git -C "$1" fetch --quiet origin 2>&1) && return 0
+	what="git fetch origin in $1 exited $?"
+	lock=$(printf '%s\n' "$out" | sed -n "s/.*Unable to create '\(.*\.lock\)': File exists.*/\1/p" | head -n 1)
+	if [ -z "$lock" ]; then
+		ref=$(printf '%s\n' "$out" | sed -n 's/.*fetching ref \(refs\/[^ ]*\) failed: reference already exists.*/\1/p' | head -n 1)
+		[ -n "$ref" ] || fail "$what" "$out"
+		common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) || fail "$what" "$out"
+		lock=$common/$ref.lock
+		[ -f "$lock" ] || fail "$what" "$out"
+	fi
+	if [ -f "$lock" ] && [ -n "$(find "$lock" -mmin +1 -print 2>/dev/null)" ]; then
+		fail "$what (stale ref lock)" "$out"
+	fi
+	printf 'ref_lock %s\n%s\n%s\n' "$what" "$out" "ref lock: $lock"
+	exit 0
+}
 default_branch() {
 	ref=$(git -C "$1" symbolic-ref --quiet --short refs/remotes/origin/HEAD) || {
 		run "git remote set-head origin --auto in $1" git -C "$1" remote set-head origin --auto
@@ -171,7 +205,7 @@ if ! worktree_of "$path" "$checkout"; then
 	run "git -C $checkout worktree prune" git -C "$checkout" worktree prune
 	run "git -C $checkout worktree add --detach $path" git -C "$checkout" worktree add --detach "$path"
 fi
-run "git fetch origin in $path" git -C "$path" fetch --quiet origin
+fetch_origin "$path"
 default_branch "$path"
 run "git checkout --detach origin/$default in $path" git -C "$path" checkout --quiet --detach --force "origin/$default"
 run "git reset --hard origin/$default in $path" git -C "$path" reset --quiet --hard "origin/$default"
@@ -191,6 +225,28 @@ worktrees=$4
 legacy=$5
 pool=$6
 echo "preparing the worktree $path of $checkout on $branch" >&2
+if ! worktree_of "$path" "$checkout"; then
+	run "git -C $checkout worktree prune" git -C "$checkout" worktree prune
+	branch_available "$checkout" "$branch" "$path"
+	fetch_origin "$checkout"
+	branch_available "$checkout" "$branch" "$path"
+	remove_folder "$path" "$worktrees"
+	parent=$(dirname "$path")
+	run "mkdir -p $parent" mkdir -p "$parent"
+	if git -C "$checkout" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+		start=origin/$branch
+	elif git -C "$checkout" show-ref --verify --quiet "refs/heads/$branch"; then
+		start=
+	else
+		default_branch "$checkout"
+		start=origin/$default
+	fi
+	if [ -n "$start" ]; then
+		run "git -C $checkout worktree add -B $branch $path $start" git -C "$checkout" worktree add -B "$branch" "$path" "$start"
+	else
+		run "git -C $checkout worktree add $path $branch" git -C "$checkout" worktree add "$path" "$branch"
+	fi
+fi
 if [ -n "$legacy" ] && [ -n "$pool" ] && [ "$legacy" != "$path" ]; then
 	case $legacy in
 	"$pool"/?*)
@@ -199,19 +255,6 @@ if [ -n "$legacy" ] && [ -n "$pool" ] && [ "$legacy" != "$path" ]; then
 		fi
 		;;
 	esac
-fi
-if ! worktree_of "$path" "$checkout"; then
-	remove_folder "$path" "$worktrees"
-	parent=$(dirname "$path")
-	run "mkdir -p $parent" mkdir -p "$parent"
-	run "git -C $checkout worktree prune" git -C "$checkout" worktree prune
-	run "git fetch origin in $checkout" git -C "$checkout" fetch --quiet origin
-	default_branch "$checkout"
-	start=origin/$default
-	if git -C "$checkout" rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1; then
-		start=origin/$branch
-	fi
-	run "git -C $checkout worktree add -B $branch $path $start" git -C "$checkout" worktree add -B "$branch" "$path" "$start"
 fi
 exclude_worktrees "$checkout" "$worktrees"
 copy_instructions "$checkout" "$path"
@@ -478,6 +521,14 @@ pub enum Said {
         /// the others, and when `git rev-parse HEAD` printed nothing.
         commit: Option<String>,
     },
+    Held {
+        branch: String,
+        holder: String,
+    },
+    RefLock {
+        what: String,
+        last: Vec<String>,
+    },
     /// A main folder is not clean on its default branch.
     Waits {
         /// The default branch.
@@ -521,20 +572,35 @@ pub fn said(stdout: &str) -> Option<Said> {
                 uncommitted,
             })
         }
-        "failed" => {
+        "held" => {
+            let (branch, holder) = rest.split_once(' ')?;
+            Some(Said::Held {
+                branch: branch.into(),
+                holder: holder.into(),
+            })
+        }
+        "failed" | "ref_lock" => {
             let printed: Vec<String> = lines
                 .map(str::trim_end)
                 .filter(|l| !l.trim().is_empty())
                 .map(String::from)
                 .collect();
             let last = printed[printed.len().saturating_sub(LAST_LINES)..].to_vec();
-            Some(Said::Failed {
-                what: rest.to_string(),
-                last,
-            })
+            let what = rest.to_string();
+            if word == "ref_lock" || is_ref_lock(&what, &last) {
+                Some(Said::RefLock { what, last })
+            } else {
+                Some(Said::Failed { what, last })
+            }
         }
         _ => None,
     }
+}
+
+fn is_ref_lock(what: &str, last: &[String]) -> bool {
+    what.starts_with("git fetch ")
+        && !what.contains("stale ref lock")
+        && last.iter().any(|line| line.contains(".lock': File exists"))
 }
 
 /// Why a main folder at `path` waits: its uncommitted files, and the branch it
@@ -605,6 +671,31 @@ mod tests {
                 uncommitted: 0
             })
         );
+        let common = std::env::temp_dir().join(format!("watch-lock-{}", std::process::id()));
+        let lock = common.join("refs/remotes/origin/lamps.lock");
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        let program = r#"
+git() {
+    case $3 in
+    fetch) echo 'error: fetching ref refs/remotes/origin/lamps failed: reference already exists' >&2; return 1 ;;
+    rev-parse) echo "$2" ;;
+    esac
+}
+fetch_origin "$1"
+"#;
+        for held in [false, true] {
+            if held {
+                std::fs::write(&lock, "").unwrap();
+            }
+            let out = std::process::Command::new("sh")
+                .args(["-c", &format!("{PRELUDE}{program}"), "sh"])
+                .arg(&common)
+                .output()
+                .unwrap();
+            let result = said(&String::from_utf8(out.stdout).unwrap()).unwrap();
+            assert_eq!(matches!(result, Said::RefLock { .. }), held, "{result:?}");
+        }
+        std::fs::remove_dir_all(common).unwrap();
         assert_eq!(said(""), None);
         assert_eq!(said("Cloning into...\n"), None);
     }

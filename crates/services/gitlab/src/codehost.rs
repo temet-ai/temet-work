@@ -216,6 +216,10 @@ impl BlockingCodeHost for GitLab {
             state,
             checks,
             conflicting: v.get("has_conflicts").and_then(Value::as_bool) == Some(true),
+            from_fork: v["source_project_id"]
+                .as_u64()
+                .zip(v["target_project_id"].as_u64())
+                .is_some_and(|(source, target)| source != target),
             draft: false,
             branch: v
                 .get("source_branch")
@@ -571,12 +575,13 @@ mod tests {
             host.pull(REPO, "7", true).expect("recorded").branch,
             "night-watch"
         );
-        let body = json!({"iid": 3, "state": "opened", "source_branch": "watch-12-night-shift"});
-        let mut host = GitLab::with(Box::new(Spy(Seen::default(), Ok(body.to_string()))));
-        assert_eq!(
-            host.pull(REPO, "3", true).expect("parses").branch,
-            "watch-12-night-shift"
-        );
+        for (source, fork) in [(5, true), (6, false)] {
+            let body = json!({"iid": 3, "state": "opened", "source_branch": "watch-12-night-shift", "source_project_id": source, "target_project_id": 6});
+            let mut host = GitLab::with(Box::new(Spy(Seen::default(), Ok(body.to_string()))));
+            let pull = host.pull(REPO, "3", true).expect("parses");
+            assert_eq!(pull.branch, "watch-12-night-shift");
+            assert_eq!(pull.from_fork, fork, "{source}");
+        }
         let none = json!({"iid": 3, "state": "opened"});
         let mut host = GitLab::with(Box::new(Spy(Seen::default(), Ok(none.to_string()))));
         assert_eq!(host.pull(REPO, "3", true).expect("parses").branch, "");

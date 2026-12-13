@@ -173,6 +173,8 @@ impl World {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct World {
     pub gathered: BTreeMap<(IssueId, String), crate::prompt::Gather>,
+    pub reads_issue_branches: bool,
+    pub branch_holds: BTreeMap<(FolderId, IssueId), crate::model::BranchHold>,
     pub personal_schedules: crate::schedule::Personal,
     pub schedule_queues: BTreeMap<ProjectId, crate::schedule::Queue>,
     pub schedule_plans: BTreeMap<ProjectId, crate::schedule::Plan>,
@@ -546,7 +548,16 @@ fn mark(i: &Issue) -> u64 {
         .map(|p| (p.checks.len(), p.repos.len(), p.settings.len()))
         .hash(&mut h);
     (i.review_ok, i.checks_ok, &i.pulls, &i.merged, i.fix.len()).hash(&mut h);
-    (&i.branches, &i.closed, i.main_red.len()).hash(&mut h);
+    (
+        &i.branches,
+        &i.fork_pulls,
+        &i.branches_checked,
+        &i.open_pull_branches,
+        &i.linked_branches,
+        &i.closed,
+        i.main_red.len(),
+    )
+        .hash(&mut h);
     (
         i.told,
         i.fix_keeps_round,
@@ -1114,6 +1125,10 @@ impl World {
                     main_red: Vec::new(),
                     pulls: BTreeMap::new(),
                     merged: BTreeSet::new(),
+                    fork_pulls: Default::default(),
+                    branches_checked: Default::default(),
+                    open_pull_branches: Default::default(),
+                    linked_branches: Default::default(),
                     branches: BTreeMap::new(),
                     heads: BTreeMap::new(),
                     closed: BTreeMap::new(),
@@ -1162,6 +1177,7 @@ impl World {
                     entry.pulls.clear();
                     entry.merged.clear();
                     entry.branches.clear();
+                    entry.fork_pulls.clear();
                     entry.closed.clear();
                     entry.has_merged = false;
                     entry.fix.clear();
@@ -1925,6 +1941,7 @@ impl World {
                             }
                             i.merged.remove(&repo);
                             i.branches.remove(&repo);
+                            i.fork_pulls.remove(&repo);
                             i.heads.remove(&repo);
                             i.review_waived = false;
                         }
@@ -2607,15 +2624,45 @@ impl World {
                     Self::send_back(i, round, points, true, arbiters, &mut out);
                 }
             }
+            Event::IssueBranchesRead {
+                issue,
+                project,
+                pulls,
+                linked,
+            } => {
+                if let Some(i) = self.issues.get_mut(issue) {
+                    i.branches_checked.insert(project.clone());
+                    i.open_pull_branches.insert(project.clone(), pulls.clone());
+                    i.linked_branches.insert(project.clone(), linked.clone());
+                }
+                if let Some(i) = self.issues.get(issue)
+                    && matches!(i.stage, Stage::Working | Stage::Fixing { .. })
+                    && !self.paused(i)
+                    && self.running(issue, Role::Author).is_none()
+                    && let Some(group) = &i.group
+                {
+                    out.extend(
+                        self.author_start(group, issue)
+                            .into_iter()
+                            .filter(|e| matches!(e, Effect::Prepare { .. })),
+                    );
+                }
+            }
             Event::PullBranch {
                 issue,
                 repo,
                 number,
                 branch,
+                from_fork,
             } => {
                 if let Some(i) = self.issues.get_mut(issue)
                     && i.pulls.get(repo) == Some(number)
                 {
+                    if *from_fork {
+                        i.fork_pulls.insert(repo.clone());
+                    } else {
+                        i.fork_pulls.remove(repo);
+                    }
                     i.branches.insert(repo.clone(), branch.clone());
                 }
             }
@@ -2779,7 +2826,10 @@ impl World {
                 {
                     i.pulls.remove(repo);
                     i.merged.remove(repo);
-                    let branch = i.branches.remove(repo);
+                    let branch = i
+                        .branches
+                        .remove(repo)
+                        .filter(|_| !i.fork_pulls.remove(repo));
                     i.heads.remove(repo);
                     i.closed.insert(
                         repo.clone(),
@@ -3452,7 +3502,29 @@ impl World {
         let (path, branch) = flow
             .facts
             .worktree(std::path::Path::new(checkout), &issue.key);
-        Some((path.to_string_lossy().into_owned(), branch))
+        Some((
+            path.to_string_lossy().into_owned(),
+            self.issue_branch(issue, &f.project, branch),
+        ))
+    }
+
+    pub fn issue_branch(&self, issue: &IssueId, project: &ProjectId, template: String) -> String {
+        let Some(i) = self.issues.get(issue) else {
+            return template;
+        };
+        i.branches
+            .get(project)
+            .filter(|_| {
+                i.pulls.contains_key(project)
+                    && !i.merged.contains(project)
+                    && !i.fork_pulls.contains(project)
+            })
+            .into_iter()
+            .chain(i.open_pull_branches.get(project).into_iter().flatten())
+            .chain(i.linked_branches.get(project).into_iter().flatten())
+            .find(|name| !name.is_empty())
+            .cloned()
+            .unwrap_or(template)
     }
 
     /// The folder issue worktrees of `project` are made in, in the checkout at
@@ -3593,7 +3665,11 @@ impl World {
                         repo,
                         number: number.clone(),
                         merged: issue.merged.contains(r),
-                        branch: issue.branches.get(r).cloned(),
+                        branch: issue
+                            .branches
+                            .get(r)
+                            .filter(|_| !issue.fork_pulls.contains(r))
+                            .cloned(),
                         closed: false,
                         several,
                     });
@@ -5195,6 +5271,7 @@ impl World {
             if let Some(i) = self.issues.get_mut(issue_id) {
                 i.heads.clear();
                 i.branches.clear();
+                i.fork_pulls.clear();
                 i.pulls.clear();
             }
             out.extend(self.stop(issue_id, &[Role::Author]));
@@ -6074,16 +6151,32 @@ impl World {
         let Some(i) = self.issues.get(issue) else {
             return Vec::new();
         };
-        let unready: Vec<Effect> = i
-            .folder
-            .iter()
-            .chain(&i.other_folders)
-            .filter(|f| self.folders.get(*f).is_some_and(|f| !f.ready_for(issue)))
-            .map(|f| Effect::Prepare {
-                issue: issue.clone(),
-                folder: f.clone(),
-            })
-            .collect();
+        let mut unready = Vec::new();
+        let mut reading = BTreeSet::new();
+        for id in i.folder.iter().chain(&i.other_folders) {
+            let Some(f) = self.folders.get(id) else {
+                continue;
+            };
+            if f.ready_for(issue) {
+                continue;
+            }
+            if self.reads_issue_branches
+                && matches!(f.kind, FolderKind::Worktree { .. })
+                && !i.branches_checked.contains(&f.project)
+            {
+                if reading.insert(&f.project) {
+                    unready.push(Effect::ReadIssueBranches {
+                        issue: issue.clone(),
+                        project: f.project.clone(),
+                    });
+                }
+            } else {
+                unready.push(Effect::Prepare {
+                    issue: issue.clone(),
+                    folder: id.clone(),
+                });
+            }
+        }
         if !unready.is_empty() {
             return unready;
         }

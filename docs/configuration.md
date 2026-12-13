@@ -957,7 +957,7 @@ it runs in `readers` in the checkout's worktrees folder (`.claude/worktrees/read
 the `worktrees` the project's stage file sets), a detached git worktree of the checkout,
 shared by all the project's readers there. Before each reader starts, the daemon makes it when
 it is missing, fetches, and puts it at the head of the default branch with nothing
-uncommitted, as it does an author's worktree ("Worktrees", below). It runs no `setup` there,
+uncommitted. It runs no `setup` there,
 and the readers build nothing in it. A plain folder already at that path, as one from before
 readers shared a checkout, is removed first, but only when no other reader runs there. While
 another reader runs there the refresh removes nothing and makes the folder only when nothing
@@ -994,11 +994,25 @@ recognise is typed into as before, and so is an agent of another runtime.
 
 ### Worktrees
 
-An issue's author works in a git worktree of the checkout at `path`, made for that issue:
-`PATH/.claude/worktrees/issue-N` on the branch `issue-N`, or where the project's stage file
-(`.temet/flow.toml`, `[project]`) says: its `worktrees` folder and `branch`, so
-`worktrees = "wt"` and `branch = "fix-{n}"` give `PATH/wt/fix-6` on `fix-6` for issue 6. The
-worktree shares the checkout's `.git`; temet-work adds its folder to the checkout's
+An issue's worktree goes under `PATH/.claude/worktrees/issue-N` by default. The
+`[project]` table in `.temet/flow.toml` can set `worktrees` and `branch`. For example,
+`worktrees = "wt"` and `branch = "fix-{n}"` give issue 6 the folder `PATH/wt/fix-6`.
+That folder stays the same even when the issue uses a branch such as `vimes/fix-lamps`.
+
+For a new worktree, temet-work first looks for an open pull request for the issue
+with its head in the same repository. On GitHub it reads the pull requests that
+would close the issue and the branches linked under **Development**. It uses the
+first matching pull request's branch, then the first linked branch if there is
+no match. It skips forks. Otherwise it uses the configured issue branch
+(`issue-N` by default).
+
+If another folder of the checkout has that branch checked out, the author waits.
+The issue's `waits` list shows `branch issue-12 is checked out in FOLDER`. Switch
+that folder to another branch to let the author start. Preparation checks again
+after a minute, or as soon as temet-work removes or switches back the holding
+folder. There is no separate poll.
+
+The worktree shares the checkout's `.git`; temet-work adds its folder to the checkout's
 `.git/info/exclude`, so the checkout's `git status` does not show it. `authors = 3` says how
 many authors run at once on the machine: the machine file's folders `worktrees/rota/1`..`3`
 beside the event log (`~/.local/state/temet-work/worktrees/rota/1` with the default log) are
@@ -1008,10 +1022,11 @@ worktrees through herdr-core on the checkout's machine, never on the daemon's lo
 
 Before an issue's author starts, temet-work makes the worktree ready:
 
-1. It fetches from the code host.
-2. It makes the worktree on the issue's branch, from the code host's copy of that branch when
-   it has one, else from the head of the default branch. A worktree already there is kept as
-   it is, with its commits and uncommitted files.
+1. For a new worktree it fetches from `origin`. If another Git process holds a ref lock,
+   it retries after one, two and four seconds before reporting a failure.
+2. It starts at the remote branch when available. If only a local branch exists, it keeps
+   its commits. Otherwise it creates the branch from the remote default branch. An existing
+   worktree keeps its commits and uncommitted files.
 3. It copies in your checkout's instruction files that git ignores in the worktree, through
    a committed `.gitignore` or `.git/info/exclude`, and that neither folder tracks:
    `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` at the top, and the files under

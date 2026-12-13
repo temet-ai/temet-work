@@ -943,6 +943,28 @@ fn an_issue_gets_its_own_worktree_where_the_project_says_and_it_is_removed_once_
             w.worktree_for(&f1, &six()),
             Some((path.into(), branch.into()))
         );
+        w.reads_issue_branches = true;
+        assert!(w.missing().start.contains(&Effect::ReadIssueBranches {
+            issue: six(),
+            project: six().project
+        }));
+        let read = w.apply(&Event::IssueBranchesRead {
+            issue: six(),
+            project: six().project,
+            pulls: vec!["vimes/lamps".into()],
+            linked: vec![],
+        });
+        assert_eq!(read, prepares);
+        assert_eq!(
+            w.worktree_for(&f1, &six()),
+            Some((path.into(), "vimes/lamps".into()))
+        );
+        let brief = w.stage_text(&six(), &six().project, Role::Author);
+        assert!(
+            brief.contains("This issue's branch is vimes/lamps."),
+            "{brief}"
+        );
+        assert!(!brief.contains(&format!("branch {branch},")), "{brief}");
         assert_eq!(w.folders[&f1].work_path(), "/srv/ankh/f1");
         let effects = w.apply(&Event::FolderPrepared {
             folder: f1.clone(),

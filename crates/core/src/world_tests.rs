@@ -1567,6 +1567,7 @@ fn watch_12_merging_57() -> World {
     let ready = ready_12(&w, "author-1", Some("57")).expect("ready 57");
     apply_all(&mut w, &ready);
     w.apply(&Event::PullBranch {
+        from_fork: false,
         issue: watch_12(),
         repo: pid("watch"),
         number: "57".into(),
@@ -1650,6 +1651,7 @@ fn a_pull_request_a_person_closed_is_dropped_and_the_next_author_is_asked_for_an
     assert_eq!(w.issues[&watch_12()].stage, Stage::Merging);
 
     w.apply(&Event::PullBranch {
+        from_fork: false,
         issue: watch_12(),
         repo: pid("watch"),
         number: "58".into(),
@@ -1922,6 +1924,7 @@ fn each_repositorys_branch_is_kept_named_in_a_conflict_and_its_closed_pull_reque
     let mut w = merging_two();
     let branch = |w: &mut World, repo: &str, number: &str, branch: &str| {
         w.apply(&Event::PullBranch {
+            from_fork: false,
             issue: gld(),
             repo: pid(repo),
             number: number.into(),
@@ -1955,6 +1958,7 @@ fn each_repositorys_branch_is_kept_named_in_a_conflict_and_its_closed_pull_reque
     let ready = ready_12(&w, "author-1", Some("57")).expect("ready 57");
     apply_all(&mut w, &ready);
     w.apply(&Event::PullBranch {
+        from_fork: false,
         issue: watch_12(),
         repo: pid("watch"),
         number: "57".into(),
@@ -1978,6 +1982,7 @@ fn each_repositorys_branch_is_kept_named_in_a_conflict_and_its_closed_pull_reque
     let mut w = merging_two();
     for (repo, number) in [("ui", "12"), ("api", "34")] {
         w.apply(&Event::PullBranch {
+            from_fork: false,
             issue: gld(),
             repo: pid(repo),
             number: number.into(),
@@ -2109,6 +2114,7 @@ fn watch_12_ci_running_57() -> World {
     let ready = ready_12(&w, "author-1", Some("57")).expect("ready 57");
     apply_all(&mut w, &ready);
     w.apply(&Event::PullBranch {
+        from_fork: false,
         issue: watch_12(),
         repo: pid("watch"),
         number: "57".into(),

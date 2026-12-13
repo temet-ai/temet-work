@@ -203,11 +203,7 @@ impl World {
                             || !matches!(folder.kind, FolderKind::Clone)
                             || facts.rebase_before_review == Some(true))
                     {
-                        let branch = item
-                            .branches
-                            .get(repo)
-                            .cloned()
-                            .unwrap_or_else(|| facts.branch(&id.key));
+                        let branch = self.issue_branch(id, repo, facts.branch(&id.key));
                         jobs.push(Job {
                             repo: repo.clone(),
                             head: String::new(),
@@ -892,13 +888,25 @@ pub(crate) mod tests {
     #[test]
     fn rebase_before_review_gates_review_briefs_merged_commits_and_treats_conflicts_uncounted() {
         let (mut w, id) = watch("", "check='make review'", true);
+        w.apply(&Event::IssueBranchesRead {
+            issue: id.clone(),
+            project: id.project.clone(),
+            pulls: vec![],
+            linked: vec!["vimes/lamps".into()],
+        });
         submit(&mut w, &id);
+        assert_eq!(
+            w.issues[&id].preparing().unwrap().action,
+            Action::Rebase {
+                branch: "vimes/lamps".into()
+            }
+        );
         let mut conflict = w.clone();
         finish(
             &mut conflict,
             &id,
             ResultOf::Conflict {
-                branch: "issue-12".into(),
+                branch: "vimes/lamps".into(),
                 base: "main".into(),
                 files: "watch.rs, bells.rs".into(),
             },
