@@ -3084,8 +3084,8 @@ fn depend(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, S
             why: "depend names no issue".into(),
         }));
     };
-    if let temet_work_core::Command::Depend { on, .. } = &request.command {
-        let owned = host
+    let already_owned = match &request.command {
+        temet_work_core::Command::Depend { on, .. } => host
             .world()
             .issues
             .get(issue)
@@ -3099,17 +3099,18 @@ fn depend(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, S
                     .cloned()
                     .collect::<Vec<_>>()
             })
-            .unwrap_or_default();
-        for on in owned {
-            host.handle(
-                now_ms,
-                temet_work_core::Event::DependencyLinked {
-                    issue: issue.clone(),
-                    on,
-                    at_ms: now_ms,
-                },
-            )?;
-        }
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    for on in already_owned {
+        host.handle(
+            now_ms,
+            temet_work_core::Event::DependencyLinked {
+                issue: issue.clone(),
+                on,
+                at_ms: now_ms,
+            },
+        )?;
     }
     if links.is_empty() {
         return Ok(Answered::now(Reply::Done {
@@ -3962,6 +3963,7 @@ mod tests {
             ..Default::default()
         });
         issue.publication.owned.insert(entry.clone());
+        issue.publication.present.insert(entry.clone());
         let mut host = Host::new(world, Vec::new());
         let request = Request::new(
             None,
@@ -3970,15 +3972,11 @@ mod tests {
                 on: vec![blocker],
             },
         );
-        let response = depend(&mut host, 1, &request).unwrap().wait();
+        let response = answer(&mut host, 1, &request, &Peer::Person).unwrap();
         assert!(matches!(response, Reply::Done { .. }));
-        assert!(
-            !host.world().issues[&target]
-                .publication
-                .owned
-                .contains(&entry)
-        );
-        let mut loaded = World::from_loaded(host.world().objects(), Default::default());
+        let loaded = World::from_loaded(host.world().objects(), Default::default());
+        assert!(!loaded.issues[&target].publication.owned.contains(&entry));
+        let mut loaded = loaded;
         loaded.issues.get_mut(&target).unwrap().plan = Some(Plan::default());
         assert!(!loaded.plan_delta(&target).remove.contains(&entry));
     }
