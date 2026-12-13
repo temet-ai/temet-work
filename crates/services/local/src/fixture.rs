@@ -73,6 +73,7 @@ mod tests {
             head: "a".repeat(40),
             dry_run: false,
             retired: false,
+            defer: false,
         };
         assert!(
             host.delete_branch(PROJECT, &[branch])

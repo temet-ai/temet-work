@@ -777,6 +777,7 @@
     "wake_with",
     "exec_within",
     "tracks_terminals",
+    "start_with_core",
     "tidy_terminals"
   ],
   "reply": {

@@ -401,6 +401,7 @@ pub struct Host {
     /// since: the next batch puts and removes them in the store.
     record_changes: crate::objects::Changes,
     workflow_owners: BTreeSet<crate::Stream>,
+    tidy_watch: Option<crate::tidy::Watch>,
     /// The events that reopen one of those issues, and the events on its
     /// stream after them, set aside in order until [`Host::rows_read`].
     parked: Vec<Event>,
@@ -575,6 +576,7 @@ impl Host {
             rows_out: BTreeSet::new(),
             rows_asked: BTreeSet::new(),
             workflow_owners: BTreeSet::new(),
+            tidy_watch: None,
             record_changes: crate::objects::Changes::default(),
             parked: Vec::new(),
             disk_samples: BTreeMap::new(),
@@ -1037,7 +1039,15 @@ impl Host {
                 .retain(|(id, _), _| c.decides(&crate::Stream::Issue(id.clone())));
         }
         let changed = self.world.claims != claims;
+        let owner_changed =
+            self.world.claims.as_ref().map(|c| &c.daemon) != claims.as_ref().map(|c| &c.daemon);
         self.world.claims = claims;
+        if changed
+            && let Some(watch) = &self.tidy_watch
+            && (owner_changed || self.world.allow_tidy(&watch.project, false).is_err())
+        {
+            watch.permit.revoke();
+        }
         if changed {
             self.recover_discussions = true;
             self.discussion_slots.retain(|_, e| self.world.acts_on(e));
@@ -1067,6 +1077,7 @@ impl Host {
         let mut event = event.clone();
         crate::redact::in_place(&mut event);
         if self.parks(&event) {
+            self.check_tidy(&event);
             self.followed_parked.push((at_ms, event));
             return Ok(());
         }
@@ -1955,6 +1966,33 @@ impl Host {
         })
     }
 
+    fn check_tidy(&mut self, event: &Event) {
+        let Some(watch) = &self.tidy_watch else {
+            return;
+        };
+        match event {
+            Event::TidyFinished { request } if *request == watch.id => self.tidy_watch = None,
+            Event::TidyStarted { reservation } if reservation.id == watch.id => (),
+            Event::TidyStarted { .. }
+            | Event::FolderAdded { .. }
+            | Event::FolderRemoved { .. }
+            | Event::ProjectRemoved { .. }
+            | Event::ProjectAdded { .. }
+            | Event::MachineSet { .. } => watch.permit.revoke(),
+            Event::PullBranch { branch, .. } if watch.names.contains(branch) => {
+                watch.permit.revoke()
+            }
+            Event::IssueSynced { closed: true, .. } => (),
+            _ if self
+                .issue_of(event)
+                .is_some_and(|id| watch.issues.contains(&id)) =>
+            {
+                watch.permit.revoke()
+            }
+            _ => (),
+        }
+    }
+
     fn log_event(&mut self, now_ms: u64, e: &Event, stack: &mut Vec<Step>) {
         self.logged.push((now_ms, e.clone()));
         let before = self.stages();
@@ -2018,6 +2056,9 @@ impl Host {
                 return Err(format!(
                     "stopped after {MAX_STEPS} steps: the parts keep asking for more"
                 ));
+            }
+            if let Step::Event(e) | Step::Followed(_, e) = &step {
+                self.check_tidy(e);
             }
             match step {
                 Step::Event(e) if self.parks(&e) => {
@@ -3025,6 +3066,9 @@ impl Host {
     /// failed, keeping what no event carries. Returns the work decided on since
     /// the last flush, which must not run.
     pub fn reload(&mut self, mut world: World) -> Vec<Job> {
+        if let Some(watch) = self.tidy_watch.take() {
+            watch.permit.revoke();
+        }
         self.creation_reads.clear();
         self.workflow_checks.clear();
         self.refused_prompts.clear();
@@ -3129,6 +3173,15 @@ impl Host {
     }
 
     fn offer(&mut self, effect: &Effect, now_ms: u64) -> (&'static str, Outcome) {
+        if let Effect::Prepare { folder, issue } = effect
+            && let Some(watch) = &self.tidy_watch
+            && self
+                .world
+                .worktree_for(folder, issue)
+                .is_some_and(|(_, name)| watch.names.contains(&name))
+        {
+            watch.permit.revoke();
+        }
         if let Effect::Tidy { project, dry_run } = effect {
             let request = match self.world.tidy_request(project, *dry_run) {
                 Ok(request) => request,
@@ -3144,11 +3197,13 @@ impl Host {
             for part in &mut self.parts {
                 let outcome = part.tidy(&request, &mut checks);
                 if !matches!(outcome, Outcome::NotMine) {
-                    if self.world.claims.is_some()
-                        && !dry_run
-                        && matches!(outcome, Outcome::Later { .. })
-                    {
-                        self.workflow_owners.insert(crate::tidy::stream(project));
+                    if !dry_run && matches!(outcome, Outcome::Later { .. }) {
+                        if let Some(prior) = self.tidy_watch.replace(request.watch()) {
+                            prior.permit.revoke();
+                        }
+                        if self.world.claims.is_some() {
+                            self.workflow_owners.insert(crate::tidy::stream(project));
+                        }
                     }
                     return (part.id(), outcome);
                 }

@@ -57,6 +57,7 @@ fn unsent(e: &RunnerError) -> RpcError {
 
 /// One connection to the core.
 struct Conn {
+    core: Option<String>,
     writer: UnixStream,
     reader: BufReader<UnixStream>,
     next: u64,
@@ -85,8 +86,14 @@ impl Conn {
             writer: stream,
             reader,
             next: 0,
+            core: None,
         };
-        conn.call("hello", json!({})).map_err(unreached)?;
+        let hello = conn.call("hello", json!({})).map_err(unreached)?;
+        conn.core = hello
+            .pointer("/core/id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
         Ok(conn)
     }
 
@@ -1041,8 +1048,27 @@ impl Herdr {
                 message: format!("cannot wait {} s for herdr-core: {e}", wait.as_secs()),
             })?;
         }
-        let result = conn.call(method, params.clone());
-        let kept = !longer || conn.wait_at_most(REQUEST_TIMEOUT).is_ok();
+        let mut result = conn.call(method, params.clone());
+        let mut reusable = true;
+        if method == "terminal.run"
+            && let Ok(reply) = &mut result
+            && let Some(launch) = params.pointer("/labels/launch").and_then(Value::as_str)
+            && let Some(address) = reply["address"].as_str()
+        {
+            let core = if let Some(machine) = params["on"].as_str() {
+                match conn.call("terminal.list", json!({"labels":{"launch":launch}})) {
+                    Ok(list) => tidy::remote_core(&list, machine, address, launch),
+                    Err(_) => {
+                        reusable = false;
+                        None
+                    }
+                }
+            } else {
+                conn.core.clone()
+            };
+            reply["_launch_core"] = json!(core);
+        }
+        let kept = reusable && (!longer || conn.wait_at_most(REQUEST_TIMEOUT).is_ok());
         if kept && !matches!(&result, Err(e) if e.kind == "io" || e.kind == UNSENT) {
             let mut idle = self.idle();
             if idle.len() < IDLE_KEPT {
@@ -1107,6 +1133,10 @@ impl Runner for Herdr {
     }
 
     fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
+        self.start_with_core(start).map(|(terminal, _)| terminal)
+    }
+
+    fn start_with_core(&self, start: &Start) -> Result<(TerminalId, Option<String>), RunnerError> {
         let params = run_params(start);
         let result = self.request("terminal.run", params.clone()).map_err(rpc)?;
         result
@@ -1140,7 +1170,10 @@ impl Runner for Herdr {
                         }
                     }
                 }
-                TerminalId(a.to_string())
+                (
+                    TerminalId(a.to_string()),
+                    result["_launch_core"].as_str().map(String::from),
+                )
             })
             .ok_or_else(|| {
                 RunnerError::Other("herdr-core gave no address for the new terminal".into())
@@ -2143,6 +2176,7 @@ mod tests {
     fn the_reader_wakes_the_part_after_each_event_it_takes_in_and_when_it_ends() {
         let (ours, mut core) = UnixStream::pair().expect("a pair of sockets");
         let conn = Conn {
+            core: None,
             writer: ours.try_clone().expect("a second handle"),
             reader: BufReader::new(ours),
             next: 0,

@@ -24,6 +24,7 @@ pub const IN_PROCESS: &[&str] = &[
     "wake_with",
     "exec_within",
     "tracks_terminals",
+    "start_with_core",
     "tidy_terminals",
 ];
 

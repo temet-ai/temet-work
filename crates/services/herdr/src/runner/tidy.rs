@@ -9,6 +9,33 @@ fn invalid() -> RunnerError {
     RunnerError::Other("cannot verify terminal inventory".into())
 }
 
+pub(super) fn remote_core(
+    list: &Value,
+    machine: &str,
+    address: &str,
+    launch: &str,
+) -> Option<String> {
+    let mut matches = list["machines"]
+        .as_array()?
+        .iter()
+        .filter(|m| m["name"] == machine);
+    let core = matches.next()?;
+    if matches.next().is_some()
+        || core["state"] != "connected"
+        || !address.starts_with(&format!("{machine}/"))
+        || !list["terminals"]
+            .as_array()?
+            .iter()
+            .any(|t| t["address"] == address && t["labels"]["launch"] == launch)
+    {
+        return None;
+    }
+    core["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(String::from)
+}
+
 impl Herdr {
     pub(super) fn clean(
         &self,
@@ -38,7 +65,8 @@ impl Herdr {
             for (key, value) in app_labels(&labels).ok_or_else(invalid)? {
                 labels.insert(key.into(), value);
             }
-            targets.push(json!({"terminal":address,"closed":t.closed,"labels":labels}));
+            targets
+                .push(json!({"terminal":address,"closed":t.closed,"labels":labels,"core":t.core}));
         }
         let path = if on.is_some() {
             None
@@ -81,6 +109,9 @@ fn parse(out: &str, terminals: &[Terminal]) -> Result<Terminals, RunnerError> {
         };
         let action = match row[2].as_str() {
             Some("remove") => Action::Remove,
+            Some("wrong_core") => {
+                Action::Failed("terminal core differs from the recorded launch".into())
+            }
             Some("held") => Action::Keep("live, mixed or unverified tab".into()),
             Some("failed") => {
                 Action::Failed("check process or terminal state before retrying".into())
@@ -97,6 +128,13 @@ fn parse(out: &str, terminals: &[Terminal]) -> Result<Terminals, RunnerError> {
 
 #[test]
 fn tidy_checks_the_full_inventory_and_waits_once_for_survivors() {
+    let list = json!({"machines":[{"name":"lancre","state":"connected","id":"watch"}],
+        "terminals":[{"address":"lancre/t1","labels":{"launch":"carrot"}}]});
+    assert_eq!(
+        remote_core(&list, "lancre", "lancre/t1", "carrot").as_deref(),
+        Some("watch")
+    );
+    assert!(remote_core(&list, "lancre", "lancre/t1", "vimes").is_none());
     let code = format!(
         "{}\n{}",
         HELPER.split_once("if __name__").unwrap().0,

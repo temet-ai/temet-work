@@ -66,15 +66,20 @@ impl Runners {
         id: &AgentId,
         runner: usize,
         terminal: &TerminalId,
+        core: Option<String>,
     ) -> Option<Event> {
         let a = world.agents.get(id)?;
         let adapter = &self.adapters[runner];
-        if !adapter.runner.tracks_terminals() || terminal.0.is_empty() {
+        if !adapter.runner.tracks_terminals()
+            || terminal.0.is_empty()
+            || core.as_deref().is_none_or(str::is_empty)
+        {
             return None;
         }
         Some(proof(
             a.issue.as_ref()?,
             Proof::Opened(Terminal {
+                core,
                 issue: a.issue.clone()?,
                 group: a.group.to_string(),
                 launch: a.secret_digest.as_ref()?.0.clone(),
@@ -150,6 +155,7 @@ impl Runners {
                         Ok(current) => current,
                         Err(why) => return Outcome::Failed(why),
                     };
+                request.recheck(&current);
                 let mut jobs = Vec::new();
                 for (machine, targets) in &request.machines {
                     let now = current.machines.get(machine);
@@ -223,10 +229,33 @@ impl Runners {
                     }
                     jobs.push(job);
                 }
+                let mut locks = RepositoryLocks::new();
+                for (source, answer) in &answers {
+                    if answer.write.is_some() {
+                        locks
+                            .entry((source.host.clone(), source.repo.clone()))
+                            .or_default();
+                    }
+                }
+                if !locks.is_empty() {
+                    for f in world.folders.values() {
+                        let FolderKind::Worktree { checkout } = &f.kind else {
+                            continue;
+                        };
+                        let Some(p) = world.projects.get(&f.project) else {
+                            continue;
+                        };
+                        if let Some(repo) = locks.get_mut(&(p.code_host.clone(), p.repo.clone())) {
+                            let key = (f.machine.clone(), checkout.clone());
+                            let lock = self.checkouts.entry(key.clone()).or_default();
+                            repo.insert(key, lock.clone());
+                        }
+                    }
+                }
                 self.tidying = Some(request.id);
                 let lost = request.clone();
                 Outcome::later(Work::blocking_or(
-                    move || Progress::Complete(run(request, answers, jobs)),
+                    move || Progress::Complete(run(request, answers, jobs, locks)),
                     move |_| Progress::Lost(lost, "checking machines"),
                 ))
             }
@@ -296,7 +325,26 @@ fn label(branch: &Branch) -> String {
     format!("local branch {} in {}", branch.name, branch.checkout)
 }
 
-fn run(request: Request, answers: Answers, jobs: Vec<Job>) -> Vec<Event> {
+type RepositoryLocks = BTreeMap<(String, String), BTreeMap<(MachineId, String), Arc<Mutex<()>>>>;
+
+fn run(
+    request: Request,
+    mut answers: Answers,
+    jobs: Vec<Job>,
+    locks: RepositoryLocks,
+) -> Vec<Event> {
+    if !request.dry_run {
+        for (source, answer) in &mut answers {
+            if answer.write.is_none() {
+                continue;
+            }
+            let _held: Vec<_> = locks[&(source.host.clone(), source.repo.clone())]
+                .values()
+                .map(|lock| lock.lock().unwrap_or_else(PoisonError::into_inner))
+                .collect();
+            answer.apply(&request.permit);
+        }
+    }
     let mut reports = BTreeMap::new();
     let mut reached = BTreeSet::new();
     for job in jobs {
@@ -314,6 +362,20 @@ fn run(request: Request, answers: Answers, jobs: Vec<Job>) -> Vec<Event> {
                 continue;
             };
             let _guard = checkout.lock.lock().unwrap_or_else(PoisonError::into_inner);
+            checkout.branches.retain(|b| {
+                let safe = request.permit.valid()
+                    && b.source
+                        .as_ref()
+                        .and_then(|s| answers.get(s))
+                        .is_some_and(|c| c.local_safe);
+                if !safe {
+                    report.item(
+                        label(b),
+                        Action::Keep("ownership or remote source changed".into()),
+                    );
+                }
+                safe
+            });
             let call = program(&checkout.path, &checkout.branches, request.dry_run);
             let Ok(output) = held.exec_within(on, &call, Duration::from_secs(45)) else {
                 report.item(
@@ -347,6 +409,10 @@ fn run(request: Request, answers: Answers, jobs: Vec<Job>) -> Vec<Event> {
             }
         }
         for (held, terminals) in job.terminals {
+            if !request.permit.valid() {
+                report.item("terminals".into(), Action::Keep("ownership changed".into()));
+                continue;
+            }
             let Some(held) = held.filter(|h| h.tracks_terminals()) else {
                 report.item(
                     "terminals".into(),

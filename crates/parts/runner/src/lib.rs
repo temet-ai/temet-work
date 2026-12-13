@@ -276,6 +276,10 @@ pub trait Runner: Send + Sync {
         false
     }
 
+    fn start_with_core(&self, start: &Start) -> Result<(TerminalId, Option<String>), RunnerError> {
+        self.start(start).map(|terminal| (terminal, None))
+    }
+
     /// Inspect this machine's live inventory once and act only on proved launches.
     fn tidy_terminals(
         &self,
@@ -649,7 +653,7 @@ enum Called {
         agent: String,
         runner: usize,
         machine: Option<String>,
-        result: Result<TerminalId, NotUp>,
+        result: StartedTerminal,
         prompt: Option<prompt::Prompt>,
         /// For a start that was to resume a session: whether it did, or why
         /// the fresh program started instead.
@@ -3052,7 +3056,7 @@ impl Runners {
         agent: String,
         runner: usize,
         machine: Option<String>,
-        result: Result<TerminalId, NotUp>,
+        result: StartedTerminal,
         world: &World,
         now_ms: u64,
     ) -> Outcome {
@@ -3075,8 +3079,8 @@ impl Runners {
         let launch = result
             .as_ref()
             .ok()
-            .and_then(|terminal| self.opened(world, &id, runner, terminal));
-        let result = match result {
+            .and_then(|(terminal, core)| self.opened(world, &id, runner, terminal, core.clone()));
+        let result = match result.map(|(terminal, _)| terminal) {
             Err(NotUp { sent: true, .. }) if self.terminals.contains_key(&agent) => {
                 Ok(self.terminals[&agent].1.clone())
             }
@@ -4420,13 +4424,15 @@ fn not_heard(issue: &IssueId, hears: &[u32], why: &str) -> Vec<Event> {
         .collect()
 }
 
+type StartedTerminal = Result<(TerminalId, Option<String>), NotUp>;
+
 fn start_selected(
     held: &Held,
     agent: &str,
     chosen: Result<Start, NotUp>,
     resumed: bool,
     request: Option<prompt::Request>,
-) -> (Result<TerminalId, NotUp>, Option<prompt::Prompt>) {
+) -> (StartedTerminal, Option<prompt::Prompt>) {
     let mut prompt = None;
     let result = chosen.and_then(|mut start| {
         if !resumed && let Some(request) = request {
@@ -4561,20 +4567,14 @@ fn select_start(
 
 /// Starts `start`'s terminal for `agent`, on `place`, and says so on standard
 /// error, with `how` after the terminal's id.
-fn start_now(
-    held: &Held,
-    agent: &str,
-    start: &Start,
-    place: &str,
-    how: &str,
-) -> Result<TerminalId, NotUp> {
-    match held.start(start) {
-        Ok(terminal) => {
+fn start_now(held: &Held, agent: &str, start: &Start, place: &str, how: &str) -> StartedTerminal {
+    match held.start_with_core(start) {
+        Ok((terminal, core)) => {
             eprintln!(
                 "started: {agent} on {place} in {} (terminal {terminal}){how}",
                 start.cwd.display()
             );
-            Ok(terminal)
+            Ok((terminal, core))
         }
         Err(e) => {
             eprintln!("not started: {agent} on {place}: {e}");
@@ -5584,17 +5584,29 @@ impl Part for Runners {
                     first.terminal = Some(terminal);
                     self.fail_first(&agent, "first prompt start was not confirmed", now_ms)
                 } else if let Some(file) = prompt
-                    && let Ok(terminal) = &result
+                    && let Ok((terminal, core)) = &result
                     && let Some(first) = self.first.get_mut(&agent)
                 {
                     first.ready(terminal.clone(), file, now_ms);
                     self.terminals
                         .insert(agent.clone(), (runner, terminal.clone()));
-                    if ended || self.cancelled_starts.contains(&agent) {
+                    let mut outcome = if ended || self.cancelled_starts.contains(&agent) {
                         self.fail_first(&agent, "first prompt cancelled", now_ms)
                     } else {
                         Outcome::done()
+                    };
+                    if let Some(opened) = self.opened(
+                        world,
+                        &AgentId::new(agent.clone()),
+                        runner,
+                        terminal,
+                        core.clone(),
+                    ) && let Outcome::Done { events, .. } | Outcome::Later { events, .. } =
+                        &mut outcome
+                    {
+                        events.insert(0, opened);
                     }
+                    outcome
                 } else {
                     self.first.remove(&agent);
                     self.after_start(agent.clone(), runner, machine, result, world, now_ms)
@@ -6313,9 +6325,14 @@ mod tests {
             panic!("failed launch")
         };
         assert!(!events.iter().any(|e| matches!(e, Event::TidyProof { .. })));
-        let Outcome::Done { events, .. } =
-            part.after_start(agent.0.clone(), 0, None, Ok(terminal.clone()), &w, 0)
-        else {
+        let Outcome::Done { events, .. } = part.after_start(
+            agent.0.clone(),
+            0,
+            None,
+            Ok((terminal.clone(), Some("watch".into()))),
+            &w,
+            0,
+        ) else {
             panic!("launch")
         };
         assert_eq!(
@@ -6357,6 +6374,7 @@ mod tests {
         }
         let recorded = w.launch_proof(&agent).unwrap();
         assert!(recorded.closed && recorded.ended);
+        assert_eq!(recorded.core.as_deref(), Some("watch"));
     }
 
     #[test]

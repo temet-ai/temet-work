@@ -52,6 +52,13 @@ mod code {
                         json!([])
                     }
                 }
+                "/merge_requests?state=opened&target_branch=rota&per_page=1" => {
+                    if self.0 == "destination" {
+                        json!([{"target_branch":"rota"}])
+                    } else {
+                        json!([])
+                    }
+                }
                 "/repository/branches/rota" if self.0 == "absent" => {
                     return Err("glab: 404 Branch Not Found (HTTP 404)".into());
                 }

@@ -465,6 +465,7 @@ fn tidy_delete_branch_runs_through_every_fixture() {
         head: head.clone(),
         dry_run: false,
         retired: false,
+        defer: false,
     };
     let mut fake = fake();
     fake.pulls.push((
@@ -476,7 +477,11 @@ fn tidy_delete_branch_runs_through_every_fixture() {
             ..pull("12", Checks::Passed)
         },
     ));
-    fake.tidy.refs.insert("rota".into(), head.clone());
+    fake.tidy
+        .refs
+        .lock()
+        .unwrap()
+        .insert("rota".into(), head.clone());
     let removed = fake.tidy.removed.clone();
     let state = || {
         Arc::new(Mutex::new(Ref {

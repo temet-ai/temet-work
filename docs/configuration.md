@@ -1120,7 +1120,8 @@ no issue holds. The branch stays in the checkout until a separate
 [`temet-work tidy` run](commands.md#cleaning-up-finished-work) can verify that
 the daemon made it here and merged the matching pull request. Tidy leaves
 your checked-out branch, worktree files, local-only commits and branches
-from before the daemon kept that evidence alone. A reopened issue needs fresh
+from before the daemon kept that evidence alone. An open pull or merge
+request protects both its source and destination. A reopened issue needs fresh
 evidence. A missing or changed branch creation entry in the local reflog also
 protects the branch. Use `temet-work tidy PROJECT --dry-run` to inspect each checkout first.
 

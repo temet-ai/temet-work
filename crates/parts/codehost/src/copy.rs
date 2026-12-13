@@ -234,7 +234,12 @@ impl Copies {
     }
 }
 
-pub(crate) fn delete_head(url: &str, branch: &str, head: &str) -> Result<(), String> {
+pub(crate) fn delete_head(
+    url: &str,
+    branch: &str,
+    head: &str,
+    permit: &crate::tidy::Permit,
+) -> Result<(), String> {
     if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) && !local(url) {
         return Err("network writes disabled in the sandbox".into());
     }
@@ -257,6 +262,9 @@ pub(crate) fn delete_head(url: &str, branch: &str, head: &str) -> Result<(), Str
         let reference = format!("refs/heads/{branch}");
         let lease = format!("--force-with-lease={reference}:{head}");
         let delete = format!(":{reference}");
+        if !permit.valid() {
+            return Err("ownership changed".into());
+        }
         let ran = git.git(
             Some(&dir),
             &[

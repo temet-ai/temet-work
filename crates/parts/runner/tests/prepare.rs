@@ -2750,6 +2750,7 @@ fn tidy_run(
                         Action::Keep("open pull request".into())
                     },
                     local_safe: safe,
+                    write: None,
                 },
             )
         })
@@ -2860,6 +2861,46 @@ fn tidy_requires_a_fresh_creation_a_missing_worktree_and_a_matching_direct_tip()
     assert_eq!(git(&r.watch, &["rev-parse", reference]), ahead);
     git(&r.watch, &["update-ref", reference, &head, &ahead]);
     assert_eq!(selected(&mut part, &w, false), 0, "open pull");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = r.root.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        put(
+            &bin,
+            "git",
+            format!(
+                r#"#!/bin/sh
+set -eu
+export PATH=${{PATH#*:}}
+if [ "$1" = update-ref ] && [ "$3" = -d ]; then
+    git update-ref {reference} {ahead} {head}
+    echo moved >> "$HOME/updates"
+fi
+exec git "$@"
+"#
+            ),
+        );
+        std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut race = local::part(Local::new(&r.root).with_bin(bin));
+        let mut changed = w.clone();
+        let items = tidy_run(&mut race, &mut changed, false, true);
+        assert_eq!(read(&r.root, "updates").as_deref(), Some("moved\n"));
+        assert_eq!(git(&r.watch, &["rev-parse", reference]), ahead);
+        assert!(
+            !items.iter().any(|i| i.action == Action::Remove),
+            "{items:?}"
+        );
+        assert!(
+            items.iter().any(|i| matches!(i.action, Action::Failed(_))),
+            "{items:?}"
+        );
+        let request = changed.tidy_request(&None, false).unwrap();
+        let [branch] = request.machines[&MachineId::new(LOCAL)].branches.as_slice() else {
+            panic!("local proof retired")
+        };
+        assert!(!branch.local_done);
+        git(&r.watch, &["update-ref", reference, &head, &ahead]);
+    }
     git(&r.watch, &["symbolic-ref", reference, "refs/heads/main"]);
     assert_eq!(selected(&mut part, &w, true), 0, "symbolic");
     git(&r.watch, &["update-ref", "--no-deref", reference, &head]);
@@ -2943,6 +2984,7 @@ fn tidy_requires_a_fresh_creation_a_missing_worktree_and_a_matching_direct_tip()
             issue_text: None,
         });
         let terminal = Terminal {
+            core: Some("watch".into()),
             agent: agent.clone(),
             launch: digest.0,
             issue: issue(),

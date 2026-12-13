@@ -51,7 +51,7 @@ class Processes:
     def __init__(self):
         self.mac = sys.platform == "darwin"
         if self.mac:
-            self.lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            self.lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
         else:
             required(sys.platform.startswith("linux"))
         self.excluded = {0, 1}
@@ -64,19 +64,27 @@ class Processes:
         if self.mac:
             layout = struct.Struct("=12I48s6I2Q")
             buf = ctypes.create_string_buffer(layout.size)
-            required(self.lib.proc_pidinfo(pid, 3, 0, buf, layout.size) == layout.size)
+            if self.lib.proc_pidinfo(pid, 3, 0, buf, layout.size) != layout.size:
+                raise OSError(ctypes.get_errno(), "cannot read process")
             row = layout.unpack(buf.raw)
             required(row[3] == pid)
             return row[4], row[-2:], row[1] == 5, row[5]
         root = Path("/proc") / str(pid)
         return (*linux_info((root / "stat").read_text(errors="replace")), root.stat().st_uid)
 
-    def identity(self, pid):
+    def identity(self, pid, checking=False):
         if pid in self.excluded:
             return None
         try:
-            _, start, zombie, user = self.info(pid)
-            if zombie or user != os.getuid():
+            try:
+                _, start, zombie, user = self.info(pid)
+            except (FileNotFoundError, ProcessLookupError):
+                return None
+            if zombie:
+                return None
+            if user != os.getuid():
+                if checking:
+                    raise ValueError("process owner changed")
                 return None
             if self.mac:
                 mib = (ctypes.c_int * 3)(1, 49, pid)
@@ -89,7 +97,11 @@ class Processes:
             env = environment(entries)
             if env:
                 return (start, *env)
+            if checking:
+                raise ValueError("missing process identity")
         except (OSError, ValueError, IndexError, struct.error):
+            if checking:
+                raise
             return None
 
     def inventory(self):
@@ -104,8 +116,11 @@ class Processes:
         try:
             if not self.mac and hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
                 fd = os.pidfd_open(pid)
-            if self.identity(pid) != who:
+            current = self.identity(pid, checking=True)
+            if current is None or current[0] != who[0]:
                 return "gone"
+            if current != who:
+                return "failed"
             if fd is not None:
                 signal.pidfd_send_signal(fd, sig)
             else:
@@ -113,7 +128,7 @@ class Processes:
             return "sent"
         except ProcessLookupError:
             return "gone"
-        except OSError:
+        except (OSError, ValueError, IndexError, struct.error):
             return "failed"
         finally:
             if fd is not None:
@@ -172,9 +187,15 @@ def snapshot(core):
 
 def tidy(core, procs, targets, preview, clock=time):
     rows = snapshot(core)
-    index = {item["terminal"]: n for n, item in enumerate(targets)}
-    required(len(index) == len(targets))
+    index = {}
     items, done, waiting, keep = [], set(), [], set()
+    for n, target in enumerate(targets):
+        if target.get("core") != core.id:
+            items.append([n, 0, "wrong_core"])
+            continue
+        address = target["terminal"]
+        required(address not in index)
+        index[address] = n
     tabs = {}
     for address, row in rows.items():
         tab = row["labels"].get("herdr.tab")
@@ -189,8 +210,8 @@ def tidy(core, procs, targets, preview, clock=time):
         return (row["state"] == "finished" and not row.get("recovering")
                 and not row.get("pid") and all(row["labels"].get(k) == v for k, v in expected.items()))
 
-    for n, target in enumerate(targets):
-        address = target["terminal"]
+    for address, n in index.items():
+        target = targets[n]
         if address not in rows:
             done.add(n)
             continue
@@ -207,7 +228,7 @@ def tidy(core, procs, targets, preview, clock=time):
         except (OSError, ValueError, KeyError):
             items.append([n, 0, "failed"])
 
-    candidates = any(t["closed"] and t["terminal"] not in rows for t in targets)
+    candidates = any(targets[n]["closed"] and address not in rows for address, n in index.items())
     for pid, who in procs.inventory() if candidates else ():
         _, address, path, agent, launch = who
         n = index.get(address)

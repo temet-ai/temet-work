@@ -5,6 +5,10 @@ use crate::{Event, Stream, World};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Book {
@@ -65,6 +69,8 @@ pub struct Branch {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Terminal {
+    #[serde(default)]
+    pub core: Option<String>,
     pub launch: String,
     pub group: String,
     pub issue: IssueId,
@@ -179,6 +185,7 @@ pub struct Machine {
 
 #[derive(Clone, Debug)]
 pub struct Request {
+    pub permit: Permit,
     pub id: u64,
     pub project: Option<ProjectId>,
     pub dry_run: bool,
@@ -210,10 +217,89 @@ impl Request {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Permit(Arc<AtomicBool>);
+
+impl Permit {
+    pub fn valid(&self) -> bool {
+        !self.0.load(Ordering::Acquire)
+    }
+
+    pub fn revoke(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+pub(crate) struct Watch {
+    pub permit: Permit,
+    pub id: u64,
+    pub project: Option<ProjectId>,
+    pub issues: BTreeSet<IssueId>,
+    pub names: BTreeSet<String>,
+}
+
+impl Request {
+    pub(crate) fn watch(&self) -> Watch {
+        let branches = self.machines.values().flat_map(|m| &m.branches);
+        Watch {
+            id: self.id,
+            project: self.project.clone(),
+            permit: self.permit.clone(),
+            issues: branches.clone().map(|b| b.issue.clone()).collect(),
+            names: branches.map(|b| b.name.clone()).collect(),
+        }
+    }
+
+    pub fn recheck(&self, current: &Request) {
+        if self.machines.iter().any(|(id, m)| {
+            m.branches.iter().any(|b| {
+                !current
+                    .machines
+                    .get(id)
+                    .is_some_and(|now| now.branches.contains(b))
+            })
+        }) {
+            self.permit.revoke();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Write(Arc<dyn Fn(&Permit) -> Action + Send + Sync>);
+
+impl Write {
+    pub fn once(write: impl Fn(&Permit) -> Action + Send + Sync + 'static) -> Self {
+        let result = OnceLock::new();
+        Self(Arc::new(move |permit| {
+            result.get_or_init(|| write(permit)).clone()
+        }))
+    }
+}
+
+impl std::fmt::Debug for Write {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("pending branch deletion")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Checked {
     pub action: Action,
     pub local_safe: bool,
+    pub write: Option<Write>,
+}
+
+impl Checked {
+    pub fn apply(&mut self, permit: &Permit) {
+        if let Some(write) = self.write.take() {
+            self.action = if permit.valid() {
+                (write.0)(permit)
+            } else {
+                Action::Keep("ownership changed".into())
+            };
+            self.local_safe = self.action == Action::Remove;
+        }
+    }
 }
 
 pub type Answers = BTreeMap<Source, Checked>;
@@ -630,6 +716,7 @@ impl World {
             }
         }
         Ok(Request {
+            permit: Default::default(),
             id,
             project: project.clone(),
             dry_run,

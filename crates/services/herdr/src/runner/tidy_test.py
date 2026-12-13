@@ -1,5 +1,5 @@
 labels = {"agent": "vimes", "launch": "a" * 64, "owner": "temet-work", "herdr.tab": "watch"}
-targets = [dict(terminal=t, closed=t == "t1", labels=labels) for t in ("t1", "t2", "t3")]
+targets = [dict(terminal=t, core="watch", closed=t == "t1", labels=labels) for t in ("t1", "t2", "t3")]
 finished = dict(address="t2", labels=labels, state="finished")
 identity = (12, "t1", "/watch", "vimes", labels["launch"])
 
@@ -97,3 +97,69 @@ for extra in (dict(finished, address="t4"), dict(finished, address="t3", state="
     fake.rows += [extra, dict(finished, address="t1", state="live", labels={})]
     run(fake)
     assert not (fake.closed or fake.signals or fake.waits), extra
+
+
+from io import BytesIO
+from unittest.mock import patch
+
+
+class Replacement:
+    def __init__(self):
+        self.methods = []
+
+    def settimeout(self, _):
+        pass
+
+    def connect(self, path):
+        assert path == "/watch"
+
+    def makefile(self, mode):
+        new = {"id": "replacement", "name": "lancre"}
+        replies = [{"core": new}, {"core": new, "terminals": [], "hidden_finished": 0}]
+        return BytesIO(b"".join(json.dumps(dict(id=n, result=reply)).encode() + b"\n"
+                                for n, reply in enumerate(replies, 1)))
+
+    def sendall(self, data):
+        self.methods.append(json.loads(data)["method"])
+
+
+replacement = Replacement()
+fake = Fake()
+with patch.object(socket, "socket", return_value=replacement):
+    core = Core("/watch", "lancre")
+    result = tidy(core, Inventory(fake), targets, False, fake)
+assert replacement.methods == ["hello", "terminal.list"]
+assert result["done"] == [] and all(item[2] == "wrong_core" for item in result["items"])
+assert not (fake.closed or fake.signals or fake.waits or fake.scans)
+
+
+class Survivor(Processes):
+    def __init__(self, clock):
+        self.clock = clock
+        self.mac = False
+        self.excluded = set()
+        self.reads = 0
+
+    def inventory(self):
+        return [(2, self.identity(2))]
+
+    def info(self, pid):
+        self.reads += 1
+        if self.clock.now:
+            raise PermissionError("denied")
+        return 1, 12, False, os.getuid()
+
+
+fake = Fake()
+fake.rows = []
+survivor = Survivor(fake)
+closed = dict(targets[0], labels=dict(labels, launch=environment(env)[3]))
+with patch.object(os, "pidfd_open", return_value=9, create=True), \
+     patch.object(signal, "pidfd_send_signal", create=True) as send, \
+     patch.object(os, "close"), patch.object(os, "kill") as kill, \
+     patch.object(Path, "read_bytes", return_value=b"\0".join(env)):
+    result = tidy(fake, survivor, [closed], False, fake)
+    send.assert_called_once_with(9, signal.SIGTERM)
+    kill.assert_not_called()
+assert fake.waits == [5] and survivor.reads == 3
+assert result == {"items": [[0, 2, "failed"]], "done": []}, result

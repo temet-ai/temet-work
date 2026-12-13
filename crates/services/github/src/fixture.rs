@@ -711,6 +711,17 @@ mod pulls {
                 ),
             );
             self.reply(
+                &format!("{base}/pulls?state=open&base=rota&per_page=1"),
+                Reply::Json(
+                    200,
+                    if case == "destination" {
+                        json!([{"base":{"ref":"rota"}}])
+                    } else {
+                        json!([])
+                    },
+                ),
+            );
+            self.reply(
                 &format!("{base}/git/ref/heads/rota"),
                 Reply::Json(
                     if case == "absent" { 404 } else { 200 },

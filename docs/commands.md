@@ -1731,21 +1731,27 @@ preview all projects.
 * A branch needs evidence that the daemon created it and merged its pull
   request in this round. A tracker close or a merge by someone else is
   insufficient. The worktree must be gone before the local branch goes.
-  A checkout using the branch, an open pull request, a changed origin or
-  a tip that differs from the merged pull's head protects the local ref.
-  This keeps an unpushed commit even if the worktree has gone.
+  A checkout using the branch, a changed origin or a tip that differs
+  from the merged pull's head protects the local ref. This keeps an
+  unpushed commit even if the worktree has gone. An open pull or merge
+  request protects both its source and destination branches, locally and
+  on the host.
 * GitHub and GitLab check the source repository, merge, open requests and
   current branch. A remote that deletes branches on merge handles its own
   cleanup. Otherwise a conditional push removes the verified head once
-  across machines. A new commit invalidates the push. Missing evidence
-  leaves the branch alone.
+  across machines. A new commit invalidates the push. The daemon checks
+  its claims and the issue round again before deletion. Reopening the
+  issue cancels pending deletions even if the commit is unchanged.
 * On machines running herdr, tidy removes finished terminals only when
   every member of the tab belongs to the selected finished agents.
   Active, mixed and recovering tabs stay open. A leftover process must
   match an agent whose terminal the daemon closed and which is absent
-  from a complete inventory. Tidy sends SIGTERM, waits five seconds
-  once for the machine, then sends SIGKILL only to the same surviving
-  processes after checking the inventory again.
+  from a complete inventory. The core ID must match the one recorded at
+  launch, even if the socket and machine name match. Tidy sends SIGTERM,
+  waits five seconds once for the machine, then sends SIGKILL only to
+  the same surviving processes after checking the inventory again. If the process identity
+  becomes unreadable, tidy reports a failure and keeps the launch record
+  for the next run.
 
 The reply names each machine, what went, what stayed and any failures.
 A shared remote appears once. For example, `lancre: nothing to clean`

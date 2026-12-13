@@ -1,7 +1,8 @@
 //! Conditional deletion of verified source branches. One batch per repository.
 use super::{Arc, BTreeMap, CodeHostError, CodeHosts, Mutex, Pull, PullState, World};
+pub use temet_work_core::tidy::Permit;
 pub use temet_work_core::tidy::{Action, Checked, Source};
-use temet_work_core::tidy::{Checks, Request, full_oid};
+use temet_work_core::tidy::{Checks, Request, Write, full_oid};
 
 #[derive(Clone, Default)]
 pub enum Lease {
@@ -18,10 +19,20 @@ pub struct Ref {
 
 impl Lease {
     pub fn remove(&self, url: &str, target: &Delete) -> Result<(), CodeHostError> {
+        self.remove_if(url, target, &Permit::default())
+    }
+
+    pub fn remove_if(
+        &self,
+        url: &str,
+        target: &Delete,
+        permit: &Permit,
+    ) -> Result<(), CodeHostError> {
         let refused = || CodeHostError::Other("source comparison failed".into());
         let disposable = std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty())
             && url.starts_with('/');
         if !target.valid()
+            || !permit.valid()
             || target.dry_run
             || target.retired
             || !(url.starts_with("https://") || disposable)
@@ -29,11 +40,13 @@ impl Lease {
             return Err(refused());
         }
         match self {
-            Self::Git => {
-                super::copy::delete_head(url, &target.branch, &target.head).map_err(|_| refused())
-            }
+            Self::Git => super::copy::delete_head(url, &target.branch, &target.head, permit)
+                .map_err(|_| refused()),
             Self::Fixture(state) => {
                 let mut state = state.lock().map_err(|_| refused())?;
+                if !permit.valid() {
+                    return Err(refused());
+                }
                 state.attempts += 1;
                 if state.tip.as_ref() != Some(&target.head) {
                     return Err(refused());
@@ -56,6 +69,7 @@ pub fn valid_repo(repo: &str) -> bool {
 
 #[derive(Clone, Debug)]
 pub struct Delete {
+    pub defer: bool,
     pub number: String,
     pub branch: String,
     pub head: String,
@@ -88,12 +102,14 @@ impl Delete {
 pub fn keep(why: &str) -> Checked {
     Checked {
         action: Action::Keep(why.into()),
+        write: None,
         local_safe: false,
     }
 }
 
 pub fn failed() -> Checked {
     Checked {
+        write: None,
         action: Action::Failed(
             "verify repository identity, access and source head before retrying".into(),
         ),
@@ -105,7 +121,7 @@ pub fn verified(
     target: &Delete,
     auto: bool,
     current: Option<&str>,
-    remove: impl FnOnce() -> Result<(), CodeHostError>,
+    remove: impl Fn(&Permit) -> Result<(), CodeHostError> + Send + Sync + 'static,
 ) -> Checked {
     let action = match current {
         None => Action::Absent,
@@ -114,13 +130,26 @@ pub fn verified(
         }
         Some(_) if auto => Action::Automatic,
         Some(_) if target.dry_run => Action::Remove,
-        Some(_) => match remove() {
+        Some(_) if target.defer => {
+            let write = Write::once(move |permit| match remove(permit) {
+                Ok(()) => Action::Remove,
+                Err(_) if !permit.valid() => Action::Keep("ownership changed".into()),
+                Err(_) => failed().action,
+            });
+            return Checked {
+                action: Action::Remove,
+                local_safe: true,
+                write: Some(write),
+            };
+        }
+        Some(_) => match remove(&Permit::default()) {
             Ok(()) => Action::Remove,
             Err(_) => return failed(),
         },
     };
     Checked {
         action,
+        write: None,
         local_safe: true,
     }
 }
@@ -131,6 +160,7 @@ impl CodeHosts {
         let mut answers = BTreeMap::new();
         for (source, retired) in request.sources() {
             let target = Delete {
+                defer: true,
                 number: source.number.clone(),
                 branch: source.branch.clone(),
                 head: source.head.clone(),
@@ -203,7 +233,7 @@ impl CodeHosts {
 #[derive(Clone, Debug, Default)]
 pub struct Fake {
     pub automatic: bool,
-    pub refs: BTreeMap<String, String>,
+    pub refs: Arc<Mutex<BTreeMap<String, String>>>,
     pub removed: Arc<Mutex<Vec<String>>>,
     pub batches: Arc<Mutex<usize>>,
 }
@@ -227,17 +257,24 @@ impl Fake {
                             && p.state == PullState::Merged
                             && p.head == t.head
                     })
-                    || pulls
-                        .iter()
-                        .filter(matches)
-                        .any(|(_, p)| p.state == PullState::Open)
+                    || pulls.iter().any(|(name, p)| {
+                        name == repo
+                            && p.state == PullState::Open
+                            && (p.branch == t.branch || p.base.as_ref() == Some(&t.branch))
+                    })
                 {
                     return keep("unverified or in use");
                 }
-                let current = self.refs.get(&t.branch).cloned();
-                verified(t, self.automatic, current.as_deref(), || {
-                    self.refs.remove(&t.branch);
-                    self.removed.lock().unwrap().push(t.branch.clone());
+                let current = self.refs.lock().unwrap().get(&t.branch).cloned();
+                let fake = self.clone();
+                let target = t.clone();
+                verified(t, self.automatic, current.as_deref(), move |permit| {
+                    let mut refs = fake.refs.lock().unwrap();
+                    if !permit.valid() || refs.get(&target.branch) != Some(&target.head) {
+                        return Err(CodeHostError::Other("changed".into()));
+                    }
+                    refs.remove(&target.branch);
+                    fake.removed.lock().unwrap().push(target.branch.clone());
                     Ok(())
                 })
             })

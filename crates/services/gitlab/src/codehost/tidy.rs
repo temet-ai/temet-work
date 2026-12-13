@@ -89,6 +89,12 @@ impl GitLab {
         if opened.as_array().is_none_or(|list| !list.is_empty()) {
             return Ok(keep("open merge request or incomplete listing"));
         }
+        let bases = self.read_source(&format!(
+            "projects/{project}/merge_requests?state=opened&target_branch={branch}&per_page=1"
+        ))?;
+        if bases.as_array().is_none_or(|list| !list.is_empty()) {
+            return Ok(keep("open merge request destination or incomplete listing"));
+        }
         let current =
             match self.read_source(&format!("projects/{project}/repository/branches/{branch}")) {
                 Ok(r)
@@ -106,7 +112,11 @@ impl GitLab {
             t,
             auto,
             current.as_ref().and_then(|r| r["commit"]["id"].as_str()),
-            || self.lease.remove(&url, t),
+            {
+                let lease = self.lease.clone();
+                let target = t.clone();
+                move |permit| lease.remove_if(&url, &target, permit)
+            },
         ))
     }
 }
@@ -116,8 +126,18 @@ fn tidy_checks_the_source_and_leases_the_write() {
     use ::codehost::tidy::{Action, Lease, Ref};
     use std::sync::{Arc, Mutex};
     for case in [
-        "preview", "auto", "absent", "open", "fork", "default", "invalid", "moved", "apply",
-        "request", "force",
+        "preview",
+        "auto",
+        "absent",
+        "open",
+        "fork",
+        "default",
+        "invalid",
+        "moved",
+        "apply",
+        "destination",
+        "request",
+        "force",
     ] {
         let head = "a".repeat(40);
         let state = Arc::new(Mutex::new(Ref {
@@ -138,6 +158,7 @@ fn tidy_checks_the_source_and_leases_the_write() {
             },
             dry_run: case == "preview",
             retired: false,
+            defer: false,
         };
         let seen = Arc::default();
         let mut host = GitLab::with(Box::new(crate::fixture::Tidy(case, Arc::clone(&seen))))
@@ -152,7 +173,8 @@ fn tidy_checks_the_source_and_leases_the_write() {
                 "default" => 1,
                 "fork" => 2,
                 "open" => 3,
-                _ => 4,
+                "destination" => 4,
+                _ => 5,
             },
             "{case}"
         );

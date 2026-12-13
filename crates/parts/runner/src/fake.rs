@@ -767,6 +767,11 @@ impl Fake {
 }
 
 impl Runner for FakeRunner {
+    fn start_with_core(&self, start: &Start) -> Result<(TerminalId, Option<String>), RunnerError> {
+        self.start(start)
+            .map(|terminal| (terminal, Some("watch".into())))
+    }
+
     fn tracks_terminals(&self) -> bool {
         self.fake().cleanup.is_some()
     }

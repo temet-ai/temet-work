@@ -21,10 +21,20 @@ fn answer(stream: UnixStream, runs: &Sender<String>) {
     for line in BufReader::new(stream).lines().map_while(Result::ok) {
         let request: Value = serde_json::from_str(&line).unwrap_or_default();
         let result = match request["method"].as_str() {
+            Some("hello") => json!({"core":{"id":"watch"}}),
             Some("events.subscribe") => json!({"terminals": []}),
             Some("terminal.run") => {
                 let _ = runs.send(line.clone());
-                json!({"address": "t7"})
+                if request["params"]["on"] == "lancre" {
+                    json!({"address":"lancre/t8"})
+                } else {
+                    json!({"address": "t7"})
+                }
+            }
+            Some("terminal.list") => {
+                let _ = runs.send(line.clone());
+                json!({"machines":[{"name":"lancre","state":"connected","id":"guild"}],
+                       "terminals":[{"address":"lancre/t8","labels":{"launch":"carrot"}}]})
             }
             _ => json!({}),
         };
@@ -59,6 +69,7 @@ fn an_agents_terminal_run_carries_its_herdr_space_tab_and_name() {
         ("issue", "ankh-morpork#12"),
         ("role", "author"),
         ("log", "5f3a"),
+        ("launch", "carrot"),
     ];
     let start = Start {
         program: Program {
@@ -69,11 +80,28 @@ fn an_agents_terminal_run_carries_its_herdr_space_tab_and_name() {
         labels: given.map(|(k, v)| (k.to_string(), v.to_string())).into(),
         machine: None,
     };
-    let started = Herdr::default().socket(&socket).start(&start);
+    let herdr = Herdr::default().socket(&socket);
+    let started = herdr.start_with_core(&start);
     let line = received.recv_timeout(Duration::from_secs(1));
+    let remote = herdr.start_with_core(&Start {
+        machine: Some("lancre".into()),
+        ..start
+    });
     let _ = std::fs::remove_dir_all(&folder);
 
-    assert_eq!(started, Ok(TerminalId("t7".into())));
+    assert_eq!(started, Ok((TerminalId("t7".into()), Some("watch".into()))));
+    assert_eq!(
+        remote,
+        Ok((TerminalId("lancre/t8".into()), Some("guild".into())))
+    );
+    let calls: Vec<Value> = received
+        .try_iter()
+        .map(|l| serde_json::from_str(&l).unwrap())
+        .collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0]["method"], "terminal.run");
+    assert_eq!(calls[1]["method"], "terminal.list");
+    assert_eq!(calls[1]["params"], json!({"labels":{"launch":"carrot"}}));
     let request: Value =
         serde_json::from_str(&line.expect("a terminal.run line")).expect("a line of JSON");
     let labels: BTreeMap<String, String> =

@@ -91,6 +91,13 @@ impl GitHub {
         if opened.as_array().is_none_or(|list| !list.is_empty()) {
             return Ok(keep("open pull request or incomplete listing"));
         }
+        let bases = api
+            .get_once(&format!("{base}/pulls?state=open&base={branch}&per_page=1"))
+            .await
+            .map_err(error)?;
+        if bases.as_array().is_none_or(|list| !list.is_empty()) {
+            return Ok(keep("open pull request destination or incomplete listing"));
+        }
         let current = match api
             .get_once(&format!("{base}/git/ref/heads/{branch}"))
             .await
@@ -111,7 +118,11 @@ impl GitHub {
             t,
             auto,
             current.as_ref().and_then(|r| r["object"]["sha"].as_str()),
-            || self.lease.remove(&url, t),
+            {
+                let lease = self.lease.clone();
+                let target = t.clone();
+                move |permit| lease.remove_if(&url, &target, permit)
+            },
         ))
     }
 }
@@ -121,7 +132,16 @@ fn tidy_checks_the_source_and_leases_the_write() {
     use ::codehost::tidy::{Action, Lease, Ref};
     use std::sync::{Arc, Mutex};
     for case in [
-        "preview", "auto", "absent", "open", "fork", "default", "invalid", "moved", "apply",
+        "preview",
+        "auto",
+        "absent",
+        "open",
+        "fork",
+        "default",
+        "invalid",
+        "moved",
+        "apply",
+        "destination",
     ] {
         let head = "a".repeat(40);
         let state = Arc::new(Mutex::new(Ref {
@@ -142,6 +162,7 @@ fn tidy_checks_the_source_and_leases_the_write() {
             },
             dry_run: case == "preview",
             retired: false,
+            defer: false,
         };
         let fake = crate::fixture::Pulls::new();
         fake.tidy(case);
@@ -158,7 +179,8 @@ fn tidy_checks_the_source_and_leases_the_write() {
                 "default" => 1,
                 "fork" => 2,
                 "open" => 3,
-                _ => 4,
+                "destination" => 4,
+                _ => 5,
             },
             "{case}"
         );

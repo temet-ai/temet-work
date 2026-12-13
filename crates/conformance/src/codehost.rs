@@ -89,6 +89,7 @@ pub fn check(host: &dyn CodeHost, harness: &dyn Harness) -> Result<(), String> {
         head: String::new(),
         dry_run: true,
         retired: false,
+        defer: false,
     };
     match block_on(host.delete_branch(&repo, &[invalid])) {
         Ok(result) if matches!(result.as_slice(), [item] if !item.local_safe && matches!(item.action, ::codehost::tidy::Action::Keep(_))) =>

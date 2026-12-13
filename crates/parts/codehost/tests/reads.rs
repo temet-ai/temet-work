@@ -2999,6 +2999,7 @@ fn tidy_delete_compares_the_head_on_the_receiving_side() {
         head: a,
         dry_run: false,
         retired: false,
+        defer: false,
     };
     assert!(Lease::Git.remove(url, &target).is_err());
     assert_eq!(git(&origin.bare, &["rev-parse", reference]), b);
