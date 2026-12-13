@@ -79,8 +79,14 @@ impl Codex {
         }
         argv.push("-c".into());
         argv.push(r#"tui.terminal_title=["thread-title","project-name","run-state"]"#.into());
-        argv.push(brief.task.clone());
         argv
+    }
+
+    fn fresh(brief: &Brief) -> Program {
+        Program {
+            argv: Self::argv(brief),
+            env: ::harness::passed_on_env(),
+        }
     }
 }
 
@@ -97,11 +103,14 @@ impl Harness for Codex {
         }
     }
 
+    fn interactive(&self, brief: &Brief) -> Option<Program> {
+        Some(Self::fresh(brief))
+    }
+
     fn program(&self, brief: &Brief) -> Program {
-        Program {
-            argv: Self::argv(brief),
-            env: ::harness::passed_on_env(),
-        }
+        let mut program = Self::fresh(brief);
+        program.argv.push(brief.task.clone());
+        program
     }
 
     /// The files Codex loads: its config folder (`CODEX_HOME` in the start's
@@ -139,12 +148,9 @@ impl Harness for Codex {
     /// The lost agent's session with the same launch options and the
     /// message as its next prompt.
     fn resume_program(&self, brief: &Brief, resume: &::harness::Resume) -> Option<Program> {
-        let mut argv = Self::argv(&Brief {
-            task: resume.message.clone(),
-            ..brief.clone()
-        });
+        let mut argv = Self::argv(brief);
         argv.insert(1, "resume".into());
-        argv.insert(argv.len() - 1, resume.session_id.clone());
+        argv.extend([resume.session_id.clone(), resume.message.clone()]);
         Some(Program {
             argv,
             env: ::harness::passed_on_env(),

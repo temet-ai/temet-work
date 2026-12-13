@@ -181,7 +181,7 @@ fn a_busy_agent_waits_without_failing_and_hears_the_message_after_its_turn() {
     assert!(part.send_failures.is_empty());
 }
 
-fn peer_question(w: &mut World) -> Effect {
+fn delivery_message(w: &mut World, peer: bool) -> Effect {
     w.apply(&Event::MessageSent {
         message: temet_work_core::model::Message {
             n: 1,
@@ -192,8 +192,14 @@ fn peer_question(w: &mut World) -> Effect {
             text: "Why does the clock skip Hogswatch?".into(),
             at: 0,
             heard_by: None,
+            change: (!peer).then_some(temet_work_core::model::ResultChange {
+                reader: AgentId::new("author-1"),
+                step: 2,
+                session: None,
+                edit: "clock".into(),
+            }),
             not_heard: None,
-            peer: Some(temet_work_core::model::PeerMessage::Question(1)),
+            peer: peer.then_some(temet_work_core::model::PeerMessage::Question(1)),
         },
     });
     Effect::Tell {
@@ -213,7 +219,7 @@ fn peer_question_delivery_counts_sends_and_failures() {
         assert_eq!(fake.send_attempts(), 0);
         fake.work(&terminal);
         due_applied(&mut part, &mut w, 1);
-        let tell = peer_question(&mut w);
+        let tell = delivery_message(&mut w, true);
         for now in [2, 3, 4] {
             carry_out_here(&mut part, &tell, &w, now);
             due_applied(&mut part, &mut w, now);
@@ -271,28 +277,30 @@ fn peer_question_delivery_counts_sends_and_failures() {
 
 #[test]
 fn an_ambiguous_delivery_error_is_recorded_on_the_message_and_not_typed_again() {
-    let mut w = world(false);
-    let (mut part, mut fake) = started(&mut w);
-    let tell = peer_question(&mut w);
-    fake.fail_sends(RunnerError::Other("the answer was lost after send".into()));
-    let outcome = carry_out_here(&mut part, &tell, &w, 0);
-    let Outcome::Done { events, .. } = outcome else {
-        panic!("not settled");
-    };
-    assert!(
-        matches!(events.as_slice(), [Event::MessageNotHeard { issue: i, message: 1, why }]
+    for peer in [false, true] {
+        let mut w = world(false);
+        let (mut part, mut fake) = started(&mut w);
+        let tell = delivery_message(&mut w, peer);
+        fake.fail_sends(RunnerError::Other("the answer was lost after send".into()));
+        let outcome = carry_out_here(&mut part, &tell, &w, 0);
+        let Outcome::Done { events, .. } = outcome else {
+            panic!("not settled");
+        };
+        assert!(
+            matches!(events.as_slice(), [Event::MessageNotHeard { issue: i, message: 1, why }]
         if *i == issue() && why.contains("the answer was lost after send"))
-    );
-    for event in events {
-        w.apply(&event);
+        );
+        for event in events {
+            w.apply(&event);
+        }
+        fake.unblock(&TerminalId(T1.into()));
+        due_here(&mut part, &w, 3_600_000);
+        assert_eq!(fake.send_attempts(), 1);
+        let problem = part.problem().expect("delivery remains paused");
+        assert!(problem.contains("failed 1 time(s)"), "{problem}");
+        assert!(problem.contains("automatic delivery paused"), "{problem}");
+        assert_eq!(sends(&fake), 0);
     }
-    fake.unblock(&TerminalId(T1.into()));
-    due_here(&mut part, &w, 3_600_000);
-    assert_eq!(fake.send_attempts(), 1);
-    let problem = part.problem().expect("delivery remains paused");
-    assert!(problem.contains("failed 1 time(s)"), "{problem}");
-    assert!(problem.contains("automatic delivery paused"), "{problem}");
-    assert_eq!(sends(&fake), 0);
 }
 
 #[test]

@@ -89,7 +89,10 @@ fn world() -> World {
 /// A fake runner whose every `exec` prints `done`, as the runner part's
 /// programs print once a worktree is made ready: an author starts in it.
 fn fake_runner() -> FakeRunner {
-    FakeRunner::default().prints("-c", "done\n")
+    FakeRunner::default()
+        .prints("-c", "done\n")
+        .composer("claude", "──────\n❯\n──────")
+        .composer("codex", "› Ask Codex to do anything")
 }
 
 /// [`CONFIG`] with the group's agent on Claude Code, running opus.
@@ -920,6 +923,7 @@ fn a_reviewer_whose_agent_runs_codex_starts_the_codex_program() {
         },
     );
     host.advance(1).expect("CI read: the reviewer starts");
+    host.advance(1).expect("submit the reviewer's first prompt");
     assert_eq!(host.problems().len(), 1, "{:?}", host.problems());
     assert!(
         host.problems()["change for ankh#1"].contains("gives no address to clone"),
@@ -1155,6 +1159,7 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
         },
     ));
     host.advance(0).expect("sync");
+    host.advance(0).expect("submit the refiner's first prompt");
     let issue = IssueId::new("ankh", "1");
     let plan = |settings: &[(&str, &str)]| Command::Plan {
         issue: issue.clone(),
@@ -1201,6 +1206,7 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
     );
 
     done(run(&mut host, Some("refiner-1"), plan(&[])));
+    host.advance(1).expect("submit the author's first prompt");
     let author = done(run(
         &mut host,
         None,
@@ -1745,6 +1751,8 @@ checkout = 'worktree'
                 },
             );
             assert_eq!(host.world().issues[&id].stage, Stage::InReview { round });
+            host.advance(1)
+                .expect("submit the reviewers' first prompts");
             assert!(host.problems().is_empty(), "{:?}", host.problems());
             let count = || starts.lock().unwrap().len();
             let before = count();
@@ -5658,6 +5666,10 @@ mod moves {
         let dir = run.path();
         let old = dir.join("old.jsonl");
         let (mut log, _) = jsonl::store::Log::open(&old).expect("a log");
+        let reader = temet_work_core::ids::AgentId::new("carrot");
+        let issue = IssueId::new("ankh", "2");
+        let key = temet_work_core::records::text_key("Plan A");
+        let note_id = |n| format!("0193a0c4-5b6e-7f00-8000-{n:012}");
         let synced = |key: &str, order| Event::IssueSynced {
             issue: IssueId::new("ankh", key),
             title: format!("Mend clock {key}"),
@@ -5698,6 +5710,65 @@ mod moves {
                 },
             },
             synced("2", 2),
+            Event::NoteWritten {
+                note: temet_work_core::model::Note {
+                    id: note_id(1),
+                    issue: issue.clone(),
+                    kind: temet_work_core::model::NoteKind::Result,
+                    by: None,
+                    stage: None,
+                    round: None,
+                    step: None,
+                    session: None,
+                    heads: Default::default(),
+                    replaces: None,
+                    at: 0,
+                    at_ms: 1,
+                    text: "Plan A".into(),
+                },
+            },
+            Event::AgentStarted {
+                agent: reader.clone(),
+                issue: Some(issue.clone()),
+                group: GroupId::new("watch"),
+                role: temet_work_core::model::Role::Author,
+                machine: temet_work_core::ids::MachineId::new("local"),
+                folder: None,
+                secret_digest: None,
+                fresh: None,
+                runtime: None,
+                model: None,
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
+                session_id: None,
+            },
+            Event::PromptRecorded {
+                agent: reader.clone(),
+                issue: issue.clone(),
+                receipt: Box::new(temet_work_core::prompt::Receipt {
+                    round: 1,
+                    heads: Default::default(),
+                    delivered: true,
+                    alternative: None,
+                    parts: vec![temet_work_core::prompt::Reference {
+                        key: key.clone(),
+                        source: "issue notes".into(),
+                        bytes: 6,
+                        results: vec![temet_work_core::prompt::ResultRead {
+                            note: note_id(1),
+                            producer: None,
+                            bytes: 0..6,
+                        }],
+                    }],
+                }),
+            },
+            Event::AgentChanged {
+                agent: reader,
+                state: temet_work_core::model::AgentState::Ended,
+                lost: false,
+            },
         ] {
             log.append(1, &event).expect("logged");
         }
@@ -5716,6 +5787,25 @@ mod moves {
 
         let mut first = daemon(&db, dir);
         let moved = cli(dir, &["move", "ankh#1", "new"]);
+        for (n, text) in [(2, "Plan B"), (3, "Plan C")] {
+            let file = dir.join("plan");
+            std::fs::write(&file, text).unwrap();
+            let reply = cli(
+                dir,
+                &[
+                    "note",
+                    "ankh#2",
+                    "--kind",
+                    "result",
+                    "--id",
+                    &note_id(n),
+                    "--replaces",
+                    &note_id(n - 1),
+                    file.to_str().unwrap(),
+                ],
+            );
+            assert!(reply.status.success(), "{reply:?}");
+        }
         let refused = cli(dir, &["move", "ankh#1", "sideways"]);
         first.kill().expect("stopped");
         first.wait().expect("ended");
@@ -5731,7 +5821,43 @@ mod moves {
             "{refused:?}"
         );
         assert_eq!(db.events_of("Moved"), 1);
-
+        {
+            use store::Store;
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let pg = postgres::store::PgStore::open(db.url(), "vimes").unwrap();
+                let mut batch = temet_work_core::Batch::default();
+                batch.changes.put.insert(
+                    temet_work_core::ObjectKey::Text(issue.project.clone(), key.clone()),
+                    temet_work_core::Object::Text(temet_work_core::records::Text {
+                        project: issue.project,
+                        key,
+                        version: 1,
+                        at_ms: 0,
+                        text: Some("Plan A".into()),
+                    }),
+                );
+                pg.commit(vec![batch]).await.unwrap();
+            });
+        }
+        std::fs::remove_file(dir.join("d.sock")).ok();
+        let mut second = daemon(&db, dir);
+        let original = cli(dir, &["notes", "ankh#2", "--step", "1", "--as-read"]);
+        let current = cli(dir, &["notes", "ankh#2"]);
+        second.kill().unwrap();
+        second.wait().unwrap();
+        assert!(original.status.success(), "{original:?}");
+        assert_eq!(String::from_utf8_lossy(&original.stdout).trim(), "Plan A");
+        let current = String::from_utf8_lossy(&current.stdout);
+        assert!(
+            current.contains("Plan C")
+                && !current.contains("Plan A")
+                && !current.contains("Plan B"),
+            "{current}"
+        );
         let world = db.world();
         let one = &world.issues[&IssueId::new("ankh", "1")];
         assert_eq!(

@@ -1550,6 +1550,14 @@ pub fn message_line(m: &crate::model::Message) -> String {
         (None, Some(why)) => format!("not heard: {why}"),
         (None, None) => "waiting".to_string(),
     };
+    if let Some(c) = &m.change {
+        return format!(
+            "{}. Result change for {}, {reached}:\n    {}",
+            m.n,
+            c.reader,
+            indented(&m.text, 4)
+        );
+    }
     format!(
         "{n}. {from} ({from_role}) to the {to}, {reached}:\n    {text}",
         n = m.n,

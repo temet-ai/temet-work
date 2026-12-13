@@ -19,7 +19,116 @@ pub fn is_uuid(id: &str) -> bool {
             .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+impl crate::model::IssueStep {
+    pub fn first_reads(&self) -> impl Iterator<Item = (&str, &crate::prompt::ResultRead)> {
+        let mut seen = std::collections::BTreeSet::new();
+        self.by_loop
+            .iter()
+            .flat_map(|l| &l.prompts)
+            .filter(|p| p.delivered)
+            .flat_map(|p| &p.parts)
+            .flat_map(|p| p.results.iter().map(|r| (p.key.as_str(), r)))
+            .filter(move |(_, r)| r.producer.is_none_or(|n| n < self.step) && seen.insert(&r.note))
+    }
+}
+
 impl World {
+    pub(crate) fn note_chain<'a>(&'a self, note: &'a Note) -> std::collections::BTreeSet<&'a str> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut current = Some(note);
+        while let Some(n) = current {
+            if n.issue != note.issue || !seen.insert(n.id.as_str()) {
+                break;
+            }
+            current = n.replaces.as_ref().and_then(|id| self.notes.get(id));
+        }
+        seen
+    }
+
+    pub(crate) fn result_edits(&self, note: &Note) -> Vec<crate::Event> {
+        use crate::Event;
+        use crate::model::{Message, ResultChange};
+        let mut out = vec![];
+        let Some(old) = note.replaces.as_ref().and_then(|id| self.notes.get(id)) else {
+            return out;
+        };
+        if old.text == note.text {
+            return out;
+        }
+        let chain = self.note_chain(old);
+        let issue = &note.issue;
+        let mut n = u32::try_from(self.messages_on(issue).len()).unwrap_or(u32::MAX);
+        let same = old
+            .text
+            .chars()
+            .zip(note.text.chars())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let excerpt = |s: &str| {
+            s.chars()
+                .skip(same.saturating_sub(60))
+                .take(240)
+                .collect::<String>()
+        };
+        for step in self.steps_on(issue) {
+            let Some(run) = &step.by_loop else { continue };
+            let (Some(reader), Some(to)) = (&run.agent, run.role) else {
+                continue;
+            };
+            let Some((_, read)) = step
+                .first_reads()
+                .find(|(_, r)| chain.contains(r.note.as_str()))
+            else {
+                continue;
+            };
+            if !run.stale {
+                let mut changed = step.clone();
+                changed.by_loop.as_mut().unwrap().stale = true;
+                changed.version += 1;
+                out.push(Event::StepChanged { step: changed });
+            }
+            n = n.saturating_add(1);
+            let from = note
+                .by
+                .clone()
+                .unwrap_or_else(|| AgentId::new("person/client"));
+            let text = format!(
+                "{from} changed note {} on {issue}, first read as {} by step {}. New note {}.\nBefore: {}\nAfter: {}\nRead the current notes with temet-work notes {issue}. No reply is needed.",
+                old.id,
+                read.note,
+                step.step,
+                note.id,
+                excerpt(&old.text),
+                excerpt(&note.text)
+            );
+            let message = Message {
+                n,
+                issue: issue.clone(),
+                from_role: self.agents.get(&from).map_or(to, |a| a.role),
+                from,
+                to,
+                text,
+                at: 0,
+                heard_by: None,
+                not_heard: None,
+                peer: None,
+                change: Some(ResultChange {
+                    reader: reader.clone(),
+                    step: step.step,
+                    session: step
+                        .session
+                        .clone()
+                        .or_else(|| self.agents.get(reader)?.session_id.clone()),
+                    edit: note.id.clone(),
+                }),
+            };
+            let failure = self.change_failure(&message);
+            out.push(Event::MessageSent { message });
+            out.extend(failure);
+        }
+        out
+    }
+
     /// The note a `note` command from `by` records: `Ok(None)` when a note with
     /// its id is on record already, or why it is refused. An agent may note only
     /// on the open issue it works on; a person or an outside client on any issue.

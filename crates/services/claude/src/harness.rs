@@ -34,24 +34,8 @@ pub const PERMISSIONS: [&str; 6] = [
 #[derive(Default)]
 pub struct Claude;
 
-impl Harness for Claude {
-    fn id(&self) -> &'static str {
-        "claude"
-    }
-
-    fn is_default(&self) -> bool {
-        true
-    }
-
-    fn takes(&self) -> Takes {
-        Takes {
-            models: MODELS.map(String::from).to_vec(),
-            efforts: EFFORTS.map(String::from).to_vec(),
-            permissions: PERMISSIONS.map(String::from).to_vec(),
-        }
-    }
-
-    fn program(&self, brief: &Brief) -> Program {
+impl Claude {
+    fn fresh(brief: &Brief) -> Program {
         let mut argv = vec![
             "claude".to_string(),
             "--permission-mode".to_string(),
@@ -71,10 +55,37 @@ impl Harness for Claude {
         }
         argv.push("--settings".into());
         argv.push(settings_arg(brief, brief.session_id.as_deref()));
-        argv.push(brief.task.clone());
         let mut env = ::harness::passed_on_env();
         env.extend(own_env(brief));
         Program { argv, env }
+    }
+}
+
+impl Harness for Claude {
+    fn id(&self) -> &'static str {
+        "claude"
+    }
+
+    fn is_default(&self) -> bool {
+        true
+    }
+
+    fn takes(&self) -> Takes {
+        Takes {
+            models: MODELS.map(String::from).to_vec(),
+            efforts: EFFORTS.map(String::from).to_vec(),
+            permissions: PERMISSIONS.map(String::from).to_vec(),
+        }
+    }
+
+    fn interactive(&self, brief: &Brief) -> Option<Program> {
+        Some(Self::fresh(brief))
+    }
+
+    fn program(&self, brief: &Brief) -> Program {
+        let mut program = Self::fresh(brief);
+        program.argv.push(brief.task.clone());
+        program
     }
 
     fn takes_session_id(&self) -> bool {
@@ -151,6 +162,11 @@ impl Harness for Claude {
     /// `--agent NAME`: Claude Code starts the session as that agent file.
     fn agent_args(&self, agent: &str) -> Option<Vec<String>> {
         Some(vec!["--agent".into(), agent.into()])
+    }
+
+    fn agent_directory(&self, file: &Path) -> Option<&'static str> {
+        (file.parent()? == Path::new(".claude/agents") && file.extension()? == "md")
+            .then_some("--add-dir")
     }
 
     /// The status line keeps each session's cost ([`statusline::keep_cost`]).
@@ -554,6 +570,7 @@ fn origin(brief: &Brief, session: &str) -> Option<String> {
 /// The settings for starting or resuming the session.
 fn settings_arg(brief: &Brief, session: Option<&str>) -> String {
     let mut settings = statusline::settings();
+    settings["promptCacheTtl"] = "5m".into();
     if let Some(origin) = session.and_then(|id| origin(brief, id)) {
         settings["env"] = serde_json::json!({ ORIGIN_ENV: format!("{ORIGIN_HEADER}: {origin}") });
     }
@@ -900,7 +917,7 @@ mod tests {
     }
 
     /// The `--settings` an author starts with: temet-work's hook, its denied tool and status line.
-    const STATUS_LINE: &str = r#"{"hooks":{"PostToolBatch":[{"hooks":[{"command":"\"${TEMET_WORK_BIN:-temet-work}\" hook claude","timeout":5,"type":"command"}]}]},"permissions":{"deny":["AskUserQuestion"]},"statusLine":{"command":"\"${TEMET_WORK_BIN:-temet-work}\" statusline claude","type":"command"}}"#;
+    const STATUS_LINE: &str = r#"{"hooks":{"PostToolBatch":[{"hooks":[{"command":"\"${TEMET_WORK_BIN:-temet-work}\" hook claude","timeout":5,"type":"command"}]}]},"permissions":{"deny":["AskUserQuestion"]},"promptCacheTtl":"5m","statusLine":{"command":"\"${TEMET_WORK_BIN:-temet-work}\" statusline claude","type":"command"}}"#;
 
     /// [`STATUS_LINE`] with `header` as the one request header Claude Code is told to send.
     fn with_header(header: &str) -> String {
@@ -919,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn no_role_may_ask_a_person_and_only_a_reader_is_denied_every_command_that_checks_code_out() {
+    fn launch_settings_keep_the_five_minute_cache() {
         use ::harness::Role;
         let resume = resume();
         for role in [
@@ -930,14 +947,25 @@ mod tests {
             Role::Investigator,
             Role::Analyst,
         ] {
-            let brief = Brief { role, ..brief() };
-            let started = Claude.program(&brief).argv;
+            let brief = Brief {
+                role,
+                session_id: Some(SESSION.into()),
+                ..brief()
+            };
+            let started = Claude.interactive(&brief).unwrap().argv;
             let resumed = Claude
                 .resume_program(&brief, &resume)
                 .expect("claude resumes")
                 .argv;
             for argv in [started, resumed] {
                 let settings = settings_of(&argv);
+                assert_eq!(settings["promptCacheTtl"], "5m", "{role:?}");
+                assert!(
+                    settings["env"][ORIGIN_ENV]
+                        .as_str()
+                        .unwrap()
+                        .contains(SESSION)
+                );
                 assert!(settings.get("sandbox").is_none(), "{role:?}: {settings}");
                 assert_eq!(settings["statusLine"], statusline::settings()["statusLine"]);
                 if HEARERS.contains(&role) {

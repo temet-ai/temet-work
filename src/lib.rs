@@ -125,8 +125,13 @@ pub fn parts_with_listener(
     }
     #[cfg(feature = "runner")]
     {
+        let dir = log
+            .map(|p| p.with_added_extension("prompts"))
+            .unwrap_or_else(|| state_dir().join("prompts"));
         #[allow(unused_mut)]
-        let mut part = runner::Runners::default().local_socket(listener);
+        let mut part = runner::Runners::default()
+            .local_socket(listener)
+            .prompt_dir(dir);
         #[cfg(feature = "runner-herdr")]
         part.add(Box::new(herdr::runner::Herdr::default().build(BUILD)));
         #[cfg(feature = "runner-tmux")]

@@ -1374,6 +1374,11 @@ impl Host {
             )?;
         }
         self.investigations(now_ms, true)?;
+        for failure in self.world.failed_changes() {
+            if !self.parks(&failure) {
+                self.handle(now_ms, failure)?;
+            }
+        }
         let missing = self.world.missing();
         let issues = &self.world.issues;
         self.world.gathered.retain(|(id, _), _| {

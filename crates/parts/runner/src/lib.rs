@@ -37,9 +37,11 @@ pub mod fake;
 mod merge_check;
 pub mod prepare;
 mod project_of;
+mod prompt;
 pub mod rebase;
 pub mod stage_check;
 mod stage_run;
+mod startup;
 pub mod unpushed;
 pub mod wire;
 
@@ -567,6 +569,7 @@ enum Sending {
 
 /// What a runner call brought back, for [`Part::settled`].
 enum Called {
+    First(String, TerminalId, startup::Attempt),
     StageRun {
         key: stage_run::Key,
         result: Result<String, RunnerError>,
@@ -602,13 +605,16 @@ enum Called {
         result: Result<String, RunnerError>,
     },
     /// A try to open the runner's feed has ended.
-    Followed { runner: usize },
+    Followed {
+        runner: usize,
+    },
     /// An agent's terminal started, or why not.
     Started {
         agent: String,
         runner: usize,
         machine: Option<String>,
         result: Result<TerminalId, NotUp>,
+        prompt: Option<prompt::Prompt>,
         /// For a start that was to resume a session: whether it did, or why
         /// the fresh program started instead.
         resumed: Option<Result<(), String>>,
@@ -838,6 +844,8 @@ impl Next {
 /// updates into agent events, and delivers text to an agent between its turns.
 #[derive(Default)]
 pub struct Runners {
+    prompt_dir: Option<PathBuf>,
+    first: BTreeMap<String, startup::Pending>,
     adapters: Vec<Adapter>,
     /// Each agent's terminal: the runner that holds it and its id there.
     terminals: BTreeMap<String, (usize, TerminalId)>,
@@ -1179,12 +1187,14 @@ impl Runners {
     /// Work that stops `agent`'s terminal, which `runner` holds, as `stop`
     /// says; the agent is marked as stopping until it comes back.
     fn stop_work(&mut self, agent: &str, runner: usize, terminal: TerminalId, stop: Stop) -> Work {
+        let pending = self.first.remove(agent);
         self.stopping.insert(agent.to_string());
         let held = Arc::clone(&self.adapters[runner].runner);
         let agent = agent.to_string();
         let lost = (agent.clone(), terminal.clone());
         Work::blocking_or(
             move || {
+                drop(pending);
                 let result = held.stop(&terminal);
                 Called::Stopped(Stopped {
                     agent,
@@ -1253,7 +1263,8 @@ impl Runners {
     /// screen is being read, or its last send failed and neither its terminal has
     /// reported since nor [`SEND_AGAIN_MS`] has passed.
     fn cannot_send(&self, agent: &str, now_ms: u64) -> bool {
-        self.sending.contains(agent)
+        self.starting.contains_key(agent)
+            || self.sending.contains(agent)
             || self.stopping.contains(agent)
             || self.reading.contains_key(agent)
             || self.send_again.get(agent).is_some_and(|at| now_ms < *at)
@@ -1311,7 +1322,10 @@ impl Runners {
     ) -> Option<Work> {
         let issue = a.issue.as_ref();
         let agent = &a.id.0;
-        if self.unpushed.contains_key(agent) || self.stopping.contains(agent) {
+        if self.starting.contains_key(agent)
+            || self.unpushed.contains_key(agent)
+            || self.stopping.contains(agent)
+        {
             if let Some(count) = before {
                 self.counts.insert(agent.clone(), count);
             }
@@ -1836,7 +1850,7 @@ impl Runners {
             if let (Some(n), Some(issue)) = (m.hears, &m.issue)
                 && world
                     .message(issue, n)
-                    .is_some_and(|told| told.heard_by.is_some() || told.not_heard.is_some())
+                    .is_some_and(|told| !world.may_deliver(told, &AgentId::new(&m.agent)))
             {
                 continue;
             }
@@ -2563,6 +2577,23 @@ impl Runners {
         self.starting.insert(agent.clone(), seat);
         self.started_here.insert(agent.clone());
         let held = Arc::clone(&self.adapters[chosen].runner);
+        let request = launch.initial.clone().map(|input| {
+            let identity = secret_digest.0.clone();
+            self.first.insert(
+                agent.clone(),
+                startup::Pending::new(chosen, machine.clone(), input.check, identity.clone()),
+            );
+            prompt::Request {
+                dir: self
+                    .prompt_dir
+                    .clone()
+                    .unwrap_or_else(|| startup::directory(world.log.as_deref())),
+                identity,
+                task: brief.task.clone(),
+                role: brief.role.name(),
+                input,
+            }
+        });
         let lost = (agent.clone(), machine.clone());
         let work = Work::blocking_or(
             move || {
@@ -2584,15 +2615,26 @@ impl Runners {
                         }
                     }
                 }
+                let mut prompt = None;
                 let (result, resumed) = start_terminal(
                     &held,
                     &agent,
-                    &start,
+                    start,
                     before.as_ref(),
                     resume.as_ref(),
                     fresh,
+                    |start| {
+                        if let Some(request) = request {
+                            prompt = Some(request.prepare(&held, start)?);
+                        }
+                        Ok(())
+                    },
                 );
+                if result.is_err() {
+                    drop(prompt.take());
+                }
                 Called::Started {
+                    prompt,
                     agent,
                     runner: chosen,
                     machine,
@@ -2609,6 +2651,7 @@ impl Runners {
                     runner: chosen,
                     machine,
                     result: Err(NotUp { why, sent: true }),
+                    prompt: None,
                     resumed: None,
                     readers_ready: None,
                     old_readers: None,
@@ -2670,6 +2713,12 @@ impl Runners {
     /// Stops `agent`'s terminal for the loop ([`Effect::StopAgent`]). One whose
     /// terminal is still starting keeps its slot until that terminal is stopped.
     fn stop_asked(&mut self, world: &World, agent: &AgentId, now_ms: u64) -> Outcome {
+        if let Some(first) = self.first.get(&agent.0) {
+            first.cancel();
+            if first.terminal.is_some() {
+                return self.fail_first(&agent.0, "first prompt cancelled", now_ms);
+            }
+        }
         if self.starting.contains_key(&agent.0) {
             self.cancelled_starts.insert(agent.0.clone());
             return Outcome::done();
@@ -4005,10 +4054,11 @@ fn not_heard(issue: &IssueId, hears: &[u32], why: &str) -> Vec<Event> {
 fn start_terminal(
     held: &Held,
     agent: &str,
-    start: &Start,
+    mut start: Start,
     before: Option<&Program>,
     resume: Option<&(Program, Program)>,
     fresh: bool,
+    prepare: impl FnOnce(&mut Start) -> Result<(), NotUp>,
 ) -> (Result<TerminalId, NotUp>, Option<Result<(), String>>) {
     let place = start.machine.as_deref().unwrap_or("this machine");
     if let Some(before) = before {
@@ -4046,6 +4096,12 @@ fn start_terminal(
             Some(Err(why)),
         );
     }
+    if resumed_start.is_none()
+        && let Err(error) = prepare(&mut start)
+    {
+        return (Err(error), resumed);
+    }
+    let place = start.machine.as_deref().unwrap_or("this machine");
     let how = if resumed_start.is_some() {
         ", resumed"
     } else {
@@ -4055,7 +4111,7 @@ fn start_terminal(
         start_now(
             held,
             agent,
-            resumed_start.as_ref().unwrap_or(start),
+            resumed_start.as_ref().unwrap_or(&start),
             place,
             how,
         ),
@@ -4384,6 +4440,37 @@ impl Part for Runners {
                 if other_log || !world.agents.contains_key(&id) {
                     continue;
                 }
+                if let Some(identity) = u.labels.get("first") {
+                    if let Some(first) = self.first.get_mut(&agent) {
+                        if first.observe(i, &u, identity) {
+                            self.terminals
+                                .insert(agent.clone(), (i, u.terminal.clone()));
+                        } else {
+                            continue;
+                        }
+                    }
+                    if world.launch_pending(&id)
+                        && !self.starting.contains_key(&agent)
+                        && world.agents[&id].state != AgentState::Ended
+                    {
+                        if world.looks_after(&id)
+                            && !self.stopping.contains(&agent)
+                            && world.agents[&id]
+                                .secret_digest
+                                .as_ref()
+                                .is_some_and(|d| d.0 == *identity)
+                            && !stops.contains_key(&agent)
+                        {
+                            events.push(Event::AgentNotStarted {
+                                agent: id.clone(),
+                                why: "interrupted during first prompt delivery".into(),
+                            });
+                            seen.insert(id, AgentState::Ended);
+                            stops.insert(agent, (i, u.terminal.clone()));
+                        }
+                        continue;
+                    }
+                }
                 *self.heard.entry(agent.clone()).or_default() += 1;
                 if matches!(u.status, Status::Between | Status::Error { .. }) {
                     self.send_again.remove(&agent);
@@ -4617,6 +4704,7 @@ impl Part for Runners {
         for (agent, (i, terminal)) in stops {
             work.push(self.stop_work(&agent, i, terminal, Stop::Ended));
         }
+        self.first_due(world, &mut next, &mut events, &mut work);
         work.extend(self.stop_again(now_ms, &mut next));
         work.extend(self.stop_refused_again(world, &seen, now_ms, &mut next));
         work.extend(self.continue_after_wait(world, &seen, now_ms, &mut next));
@@ -4871,6 +4959,7 @@ impl Part for Runners {
                 checkout,
                 why,
             } => {
+                self.first.remove(&agent);
                 self.starting.remove(&agent);
                 self.started_here.remove(&agent);
                 self.resuming.remove(&agent);
@@ -4894,7 +4983,11 @@ impl Part for Runners {
                     effects: Vec::new(),
                 }
             }
+            Called::First(agent, terminal, attempt) => {
+                self.after_first(agent, terminal, attempt, world, now_ms)
+            }
             Called::Started {
+                prompt,
                 agent,
                 runner,
                 machine,
@@ -4922,8 +5015,28 @@ impl Part for Runners {
                     .agents
                     .get(&AgentId::new(agent.clone()))
                     .is_some_and(|a| a.state == AgentState::Ended);
-                let outcome =
-                    self.after_start(agent.clone(), runner, machine, result, world, now_ms);
+                let outcome = if result.is_err()
+                    && let Some(first) = self.first.get_mut(&agent)
+                    && let Some(terminal) = first.observed.clone()
+                {
+                    first.terminal = Some(terminal);
+                    self.fail_first(&agent, "first prompt start was not confirmed", now_ms)
+                } else if let Some(file) = prompt
+                    && let Ok(terminal) = &result
+                    && let Some(first) = self.first.get_mut(&agent)
+                {
+                    first.ready(terminal.clone(), file, now_ms);
+                    self.terminals
+                        .insert(agent.clone(), (runner, terminal.clone()));
+                    if ended || self.cancelled_starts.contains(&agent) {
+                        self.fail_first(&agent, "first prompt cancelled", now_ms)
+                    } else {
+                        Outcome::done()
+                    }
+                } else {
+                    self.first.remove(&agent);
+                    self.after_start(agent.clone(), runner, machine, result, world, now_ms)
+                };
                 let issue = world
                     .agents
                     .get(&AgentId::new(agent.clone()))
@@ -5454,7 +5567,7 @@ impl Part for Runners {
                 else {
                     return Outcome::done();
                 };
-                if self.resuming.contains_key(&agent.0) {
+                if !world.may_deliver(m, agent) || self.resuming.contains_key(&agent.0) {
                     return Outcome::done();
                 }
                 self.queue(Message {
@@ -5913,6 +6026,12 @@ mod tests {
                 text: "Why does the clock skip Hogswatch night?".into(),
                 at: 0,
                 heard_by: None,
+                change: Some(temet_work_core::model::ResultChange {
+                    reader: author.clone(),
+                    step: 2,
+                    session: None,
+                    edit: "clock".into(),
+                }),
                 not_heard: None,
                 peer: None,
             },
@@ -5936,6 +6055,7 @@ mod tests {
                 text: "Mind the Patrician's clock".into(),
                 at: 0,
                 heard_by: None,
+                change: None,
                 not_heard: None,
                 peer: None,
             },
@@ -5979,11 +6099,13 @@ mod tests {
             }),
             "{polled:?}"
         );
+        carry(&mut part, &tell, &w);
+        assert_eq!(part.waiting(), 0);
         let screen = screen_of(&terminals);
         assert!(
-            screen.contains("Message 1 on ankh#1 from reviewer-9, its reviewer:")
+            screen.matches("Result change 1 on ankh#1").count() == 1
                 && screen.contains("Why does the clock skip Hogswatch night?")
-                && screen.contains("temet-work tell ankh#1 reviewer -"),
+                && !screen.contains("temet-work tell ankh#1 reviewer -"),
             "{screen}"
         );
     }
@@ -8043,6 +8165,7 @@ mod tests {
                 text: "Why does the clock skip Hogswatch night?".into(),
                 at: 0,
                 heard_by: None,
+                change: None,
                 not_heard: None,
                 peer: Some(temet_work_core::model::PeerMessage::Question(1)),
             },
@@ -12465,6 +12588,10 @@ mod tests {
             }
             self.fake.send(t, text, only_if_idle)
         }
+        fn enter(&self, t: &TerminalId) -> Result<(), RunnerError> {
+            self.called();
+            self.fake.enter(t)
+        }
         fn screen(&self, t: &TerminalId) -> Result<String, RunnerError> {
             self.called();
             self.fake.screen(t)
@@ -12523,6 +12650,8 @@ mod tests {
             }
         }
     }
+
+    include!("startup_tests.rs");
 
     #[test]
     fn due_makes_no_runner_call_and_the_work_it_hands_out_makes_every_one() {

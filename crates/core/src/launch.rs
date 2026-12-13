@@ -73,6 +73,30 @@ impl std::fmt::Debug for Program {
     }
 }
 
+impl Program {
+    /// Inserts runtime options immediately after the executable.
+    pub fn insert_options(&mut self, args: Vec<String>) {
+        let at = 1.min(self.argv.len());
+        self.argv.splice(at..at, args);
+    }
+}
+
+/// The checks and options for a fresh interactive start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InitialInput {
+    pub check: InputCheck,
+    pub definition: Option<AgentFile>,
+}
+
+/// A repository role file and its runtime's discovery options.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentFile {
+    pub path: PathBuf,
+    pub checkout: Option<PathBuf>,
+    pub options: Vec<String>,
+    pub add_dir: String,
+}
+
 /// What an agent is started with.
 #[derive(
     Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
@@ -251,6 +275,9 @@ pub enum Fresh {
 /// makes one from its decision to start an agent ([`crate::World::launch`]).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Launch {
+    /// How to deliver the fresh brief separately from the program.
+    #[serde(skip)]
+    pub initial: Option<InitialInput>,
     /// Its id.
     pub agent: crate::ids::AgentId,
     /// Its group.
@@ -355,6 +382,8 @@ pub enum ResumeRun {
 /// check reads the screen's text ([`InputCheck`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputBox {
+    /// A turn is in progress.
+    Working,
     /// The box is empty, or holds only the runtime's placeholder: text typed
     /// now goes in on its own.
     Empty,

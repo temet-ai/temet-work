@@ -267,6 +267,7 @@ fn ok_done_and_a_ruling_ask_no_answer_and_any_other_message_does() {
         text: "Is the lamp lit at dusk?".into(),
         at: 0,
         heard_by: None,
+        change: None,
         not_heard: None,
         peer: None,
     };

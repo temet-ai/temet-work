@@ -1074,6 +1074,10 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
             json: false,
             issue: holdout.clone(),
         },
+        crate::Command::NotesAsRead {
+            issue: holdout.clone(),
+            step: 1,
+        },
         crate::Command::Notes {
             issue: Some(holdout.clone()),
             kind: None,

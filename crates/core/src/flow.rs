@@ -1161,17 +1161,7 @@ impl Flow {
         seat: Option<&str>,
         agents: &BTreeMap<String, String>,
     ) -> Vec<(String, String)> {
-        let step = match role {
-            Role::Refiner => Step::Refine,
-            Role::Author => Step::Author,
-            Role::Reviewer => Step::Review,
-            Role::Arbiter => Step::Arbitrate,
-            Role::Investigator | Role::Analyst => return Vec::new(),
-        };
-        let stage = stage_name
-            .and_then(|name| self.stage_by_name(name))
-            .or_else(|| self.stage_of(step));
-        let Some(stage) = stage else {
+        let Some(stage) = self.role_stage(stage_name, role) else {
             return Vec::new();
         };
         let file = |name: &str| {
@@ -1185,27 +1175,32 @@ impl Flow {
                 .as_ref()
                 .map(|b| (format!("{FILE} stage {}", stage.name), b.trim().to_string()))
         };
-        let parts: Vec<(String, String)> = match role {
-            Role::Arbiter => stage
-                .arbiter
-                .as_deref()
-                .and_then(file)
-                .into_iter()
-                .collect(),
-            Role::Reviewer => seat
-                .or_else(|| stage.reviewers.first().map(String::as_str))
-                .and_then(file)
-                .into_iter()
-                .chain(brief())
-                .collect(),
-            _ => stage
-                .agent()
-                .and_then(file)
-                .into_iter()
-                .chain(brief())
-                .collect(),
+        Self::role_name(stage, role, seat)
+            .and_then(file)
+            .into_iter()
+            .chain((role != Role::Arbiter).then(brief).flatten())
+            .filter(|(_, text)| !text.is_empty())
+            .collect()
+    }
+
+    fn role_stage(&self, name: Option<&str>, role: Role) -> Option<&Stage> {
+        let step = match role {
+            Role::Refiner => Step::Refine,
+            Role::Author => Step::Author,
+            Role::Reviewer => Step::Review,
+            Role::Arbiter => Step::Arbitrate,
+            Role::Investigator | Role::Analyst => return None,
         };
-        parts.into_iter().filter(|(_, p)| !p.is_empty()).collect()
+        name.and_then(|name| self.stage_by_name(name))
+            .or_else(|| self.stage_of(step))
+    }
+
+    fn role_name<'a>(stage: &'a Stage, role: Role, seat: Option<&'a str>) -> Option<&'a str> {
+        match role {
+            Role::Arbiter => stage.arbiter.as_deref(),
+            Role::Reviewer => seat.or_else(|| stage.reviewers.first().map(String::as_str)),
+            _ => stage.agent(),
+        }
     }
 }
 
@@ -1373,15 +1368,13 @@ impl World {
         self.stage_text_for(issue, project, role, None, None)
     }
 
-    /// What a session of `role` in a named stage and reviewer seat is told.
-    pub fn stage_text_for(
+    fn stage_source(
         &self,
         issue: &IssueId,
         project: &ProjectId,
         role: Role,
         stage: Option<&str>,
-        seat: Option<&str>,
-    ) -> String {
+    ) -> (Flow, BTreeMap<String, String>, bool, Option<String>) {
         let node = self.instruction_stage(issue, role, stage);
         let (flow, agents, default) = if let Some(node) = node
             && let Some(input) = node.inputs.get(project)
@@ -1395,6 +1388,58 @@ impl World {
             self.issue_instructions(issue, project)
         };
         let stage = node.map(|s| s.stage.name.as_str()).or(stage);
+        (flow, agents, default, stage.map(str::to_owned))
+    }
+
+    /// The project definition and source checkout on this launch's machine.
+    pub fn stage_agent(
+        &self,
+        launch: &crate::launch::Launch,
+    ) -> Option<(PathBuf, Option<PathBuf>)> {
+        launch.brief.folder.as_ref()?;
+        let issue = launch.brief.issue.as_ref()?;
+        let held = launch.folder.as_ref().and_then(|id| self.folders.get(id));
+        let reader = self.readers_checkout(launch);
+        let project = held
+            .map(|f| &f.project)
+            .or_else(|| reader.as_ref().map(|r| &r.project))
+            .unwrap_or(&issue.project);
+        let role = launch.brief.role;
+        let (flow, agents, default, stage) =
+            self.stage_source(issue, project, role, launch.stage.as_deref());
+        if default {
+            return None;
+        }
+        let selected = flow.role_stage(stage.as_deref(), role)?;
+        let name = Flow::role_name(selected, role, launch.seat.as_deref())?;
+        if DEFAULT_AGENTS
+            .iter()
+            .any(|(n, text)| *n == name && agents.get(name).is_some_and(|t| t == text))
+            && self.own_flow(project).is_none()
+        {
+            return None;
+        }
+        let checkout = match held {
+            Some(f) if f.machine == launch.machine => match &f.kind {
+                crate::model::FolderKind::Worktree { checkout } => Some(PathBuf::from(checkout)),
+                _ => None,
+            },
+            _ => reader.map(|r| PathBuf::from(r.checkout.path)),
+        };
+        Some((flow.facts.agent_path(name).into(), checkout))
+    }
+
+    /// What a session of `role` in a named stage and reviewer seat is told.
+    pub fn stage_text_for(
+        &self,
+        issue: &IssueId,
+        project: &ProjectId,
+        role: Role,
+        stage: Option<&str>,
+        seat: Option<&str>,
+    ) -> String {
+        let (flow, agents, default, selected) = self.stage_source(issue, project, role, stage);
+        let stage = selected.as_deref();
         let mut parts = Vec::new();
         if default {
             parts.push(ON_DEFAULT.to_string());

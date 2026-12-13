@@ -76,6 +76,16 @@ pub trait Harness: Send {
     /// names, where this runtime takes them ([`Harness::takes`]).
     fn program(&self, brief: &Brief) -> Program;
 
+    /// A fresh terminal whose task arrives through its input box.
+    fn interactive(&self, _brief: &Brief) -> Option<Program> {
+        None
+    }
+
+    /// The option for adding a checkout that contains this discoverable role file.
+    fn agent_directory(&self, _file: &Path) -> Option<&'static str> {
+        None
+    }
+
     /// What an agent of this runtime may name: model patterns where `*` is any run
     /// of characters, efforts (with none, a brief's effort is not passed on) and
     /// `permission` values. The default takes any model and permission, no effort.
@@ -868,8 +878,7 @@ impl Harnesses {
             .agent_args(agent)
             .ok_or_else(|| format!("{id} takes no agent file, so it cannot start as {agent}"))?;
         let mut program = runtime.program(brief);
-        let at = 1.min(program.argv.len());
-        program.argv.splice(at..at, args);
+        program.insert_options(args);
         Ok(program)
     }
 
@@ -1381,7 +1390,25 @@ impl Part for Harnesses {
         let Some(runtime) = self.adapters.iter().find(|a| a.id() == id) else {
             return Outcome::Failed(format!("no runtime \"{id}\" in this build"));
         };
-        let program = runtime.program(&launch.brief);
+        let program = if let Some(program) = runtime.interactive(&launch.brief) {
+            let Some(check) = runtime.input_check() else {
+                return Outcome::Failed(format!("{id} has no input box check"));
+            };
+            let definition = runtime.agent_args("").and_then(|options| {
+                let (path, checkout) = world.stage_agent(&launch)?;
+                let add_dir = runtime.agent_directory(&path)?.into();
+                Some(temet_work_core::launch::AgentFile {
+                    path,
+                    checkout,
+                    options,
+                    add_dir,
+                })
+            });
+            launch.initial = Some(temet_work_core::launch::InitialInput { check, definition });
+            program
+        } else {
+            runtime.program(&launch.brief)
+        };
         Outcome::Done {
             events: Vec::new(),
             effects: vec![run(runtime.as_ref(), self.corpus(id), program, launch)],

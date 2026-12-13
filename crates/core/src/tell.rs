@@ -190,6 +190,95 @@ impl Issue {
 }
 
 impl World {
+    pub(crate) fn for_reader(&self, m: &Message, a: &Agent) -> bool {
+        let Some(c) = &m.change else { return true };
+        let original = self.agents.get(&c.reader);
+        let session = c.session.as_ref().or_else(|| original?.session_id.as_ref());
+        a.issue.as_ref() == Some(&m.issue)
+            && a.role == m.to
+            && (if a.id == c.reader {
+                session.is_none() || a.session_id.as_ref() == session
+            } else {
+                session.is_some()
+                    && session == a.session_id.as_ref()
+                    && original.is_some_and(|o| o.machine == a.machine && o.runtime == a.runtime)
+                    && a.resumed_from.is_some()
+            })
+    }
+
+    fn live_reader(&self, m: &Message) -> Option<&Agent> {
+        let i = self.issues.get(&m.issue)?;
+        let c = m.change.as_ref()?;
+        self.agents
+            .get(&c.reader)
+            .into_iter()
+            .chain(self.running(&m.issue, m.to))
+            .find(|a| {
+                a.works_on(&m.issue)
+                    && self.for_reader(m, a)
+                    && !self.before_move(a)
+                    && self.agent_is_active_for_stage(a, i)
+            })
+    }
+
+    pub fn may_deliver(&self, m: &Message, id: &AgentId) -> bool {
+        m.heard_by.is_none()
+            && m.not_heard.is_none()
+            && (m.change.is_none()
+                || self.live_reader(m).is_some_and(|a| {
+                    &a.id == id
+                        && !a.awaits_brief()
+                        && !self.person_stops.contains_key(id)
+                        && !self.stopped_issues.contains_key(&m.issue)
+                        && self
+                            .issues
+                            .get(&m.issue)
+                            .is_some_and(|i| i.stage != Stage::Done && !self.paused(i))
+                }))
+    }
+
+    pub(crate) fn change_failure(&self, m: &Message) -> Option<crate::Event> {
+        let c = m.change.as_ref()?;
+        if m.heard_by.is_some() || m.not_heard.is_some() {
+            return None;
+        }
+        let i = self.issues.get(&m.issue)?;
+        let why = if i.stage == Stage::Done {
+            "the issue is done".to_string()
+        } else if self.stopped_issues.contains_key(&m.issue)
+            || self.person_stops.contains_key(&c.reader)
+        {
+            "a person stopped the issue or reader".into()
+        } else if self.paused(i) || self.live_reader(m).is_some() {
+            return None;
+        } else if self.running(&m.issue, m.to).is_some() {
+            format!("{}'s session was replaced", c.reader)
+        } else {
+            match self.call_of(&m.issue, m.to) {
+                Ok(last) if self.for_reader(m, last) => return None,
+                Ok(_) => format!(
+                    "{}'s session is no longer the one that can resume",
+                    c.reader
+                ),
+                Err(why) => why,
+            }
+        };
+        Some(crate::Event::MessageNotHeard {
+            issue: m.issue.clone(),
+            message: m.n,
+            why,
+        })
+    }
+
+    pub(crate) fn failed_changes(&self) -> Vec<crate::Event> {
+        self.issues
+            .values()
+            .filter(|i| !i.messages.is_empty() && self.decides(&crate::Stream::Issue(i.id.clone())))
+            .flat_map(|i| &i.messages)
+            .filter_map(|m| self.change_failure(m))
+            .collect()
+    }
+
     /// The messages sent on `issue`, oldest first.
     pub fn messages_on(&self, issue: &IssueId) -> &[Message] {
         self.issues
@@ -247,6 +336,9 @@ impl World {
         let mut used = 0;
         let mut taken = Vec::new();
         for m in self.unheard(issue, agent.role) {
+            if m.change.is_some() {
+                continue;
+            }
             used += crate::brief::told_on(i, m).len() + SEPARATOR.len();
             if used > HEAR_BYTES {
                 break;
@@ -423,6 +515,7 @@ impl World {
             text,
             at: 0,
             heard_by: None,
+            change: None,
             not_heard: None,
             peer,
         })
@@ -559,12 +652,13 @@ impl World {
         if self.needs(i, role) || self.running(issue, role).is_some() {
             return None;
         }
+        let last = self.call_of(issue, role).ok()?;
         let mut unheard = self.unheard(issue, role);
+        unheard.retain(|m| self.for_reader(m, last) && self.change_failure(m).is_none());
         unheard.truncate(1);
         if unheard.is_empty() {
             return None;
         }
-        let last = self.call_of(issue, role).ok()?;
         if &last.machine != machine || last.folder.as_ref() != folder {
             return None;
         }
@@ -594,7 +688,23 @@ impl World {
             return;
         }
         for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
-            let unheard = self.unheard(issue, role);
+            let mut unheard = self.unheard(issue, role);
+            unheard.retain(|m| {
+                if m.change.is_none() {
+                    return true;
+                }
+                if let Some(a) = self.live_reader(m) {
+                    if self.may_deliver(m, &a.id) {
+                        out.start.push(Effect::Tell {
+                            agent: a.id.clone(),
+                            issue: issue.clone(),
+                            message: m.n,
+                        });
+                    }
+                    return false;
+                }
+                self.change_failure(m).is_none()
+            });
             if unheard.is_empty() {
                 continue;
             }
@@ -609,9 +719,9 @@ impl World {
                 Some(_) => {}
                 None if self.needs(i, role)
                     || self.stopped_issues.contains_key(issue)
-                    || !unheard
-                        .iter()
-                        .any(|m| m.peer.is_some() || crate::brief::asks_answer(&m.text)) => {}
+                    || !unheard.iter().any(|m| {
+                        m.peer.is_some() || m.change.is_some() || crate::brief::asks_answer(&m.text)
+                    }) => {}
                 None => match self.call_of(issue, role) {
                     Ok(last) => out.start.push(Effect::StartAgent {
                         group: last.group.clone(),
@@ -658,18 +768,21 @@ impl World {
         let Some(i) = self.issues.get(issue) else {
             return false;
         };
-        i.plain_messages().filter(|q| q.from == agent.id).any(|q| {
-            let answered = i.plain_messages().any(|r| {
-                r.n > q.n
-                    && r.from_role == q.to
-                    && r.to == agent.role
-                    && r.heard_by.as_ref() == Some(&agent.id)
-            });
-            !answered
-                && self
-                    .running(issue, q.to)
-                    .is_some_and(|b| matches!(b.state, AgentState::Working { .. }))
-        })
+        i.plain_messages()
+            .filter(|q| q.change.is_none() && q.from == agent.id)
+            .any(|q| {
+                let answered = i.plain_messages().any(|r| {
+                    r.change.is_none()
+                        && r.n > q.n
+                        && r.from_role == q.to
+                        && r.to == agent.role
+                        && r.heard_by.as_ref() == Some(&agent.id)
+                });
+                !answered
+                    && self
+                        .running(issue, q.to)
+                        .is_some_and(|b| matches!(b.state, AgentState::Working { .. }))
+            })
     }
 
     /// Reminders pause while another agent works on the answer. The issue

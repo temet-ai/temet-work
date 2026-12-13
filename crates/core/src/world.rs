@@ -4574,6 +4574,7 @@ impl World {
         }
         Some(Launch {
             prompts,
+            initial: None,
             agent,
             group: group.clone(),
             machine,

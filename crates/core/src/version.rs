@@ -292,6 +292,7 @@ impl Command {
             | Self::Choose { .. }
             | Self::Note { .. }
             | Self::Notes { .. }
+            | Self::NotesAsRead { .. }
             | Self::Workflow { .. }
             | Self::StartStep { .. }
             | Self::ChangeStep { .. }

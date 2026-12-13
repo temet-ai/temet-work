@@ -306,6 +306,7 @@ impl Shared {
                 | Command::Change { .. }
                 | Command::Notes { .. }
                 | Command::Questions { .. }
+                | Command::NotesAsRead { .. }
                 | Command::Changes { .. }
                 | Command::Timeline { .. }
                 | Command::Runs { .. }

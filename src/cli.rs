@@ -19,6 +19,7 @@ temet-work list PROJECT                     open milestones and issues as JSON
 temet-work issue ISSUE [--json]             one issue in full, with its text from the last sync
 temet-work note ISSUE --kind KIND -         records a note on an open issue, its text on standard input:
                                             KIND is result, finding, tried or handoff
+temet-work notes ISSUE --step N --as-read     the results as step N received them
 temet-work notes ISSUE [--kind K] [--stage S]  the notes on an issue, done or open
 temet-work ask ISSUE ROLE -                 ask the refiner, author or reviewer for a numbered reply
 temet-work answer ISSUE N -                 reply to peer question N with text on standard input
@@ -1228,12 +1229,34 @@ pub fn request_in_session(
                 "the message: give - and send it on standard input, or a FILE",
             )?))?,
         },
+        "notes" if args.iter().any(|s| s == "--step" || s == "--as-read") => {
+            let usage = "use notes ISSUE --step N --as-read without other flags";
+            let (rest, step) = take(args, "--step")?;
+            let step = step
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+                .ok_or(usage)?;
+            if args.len() != 5
+                || rest.len() != 3
+                || rest.iter().filter(|s| *s == "--as-read").count() != 1
+            {
+                return Err(usage.into());
+            }
+            let issue = rest[1..]
+                .iter()
+                .find_map(|s| IssueId::parse(s))
+                .ok_or(usage)?;
+            Command::NotesAsRead { issue, step }
+        }
         "notes" => {
             let (rest, kind) = take(args, "--kind")?;
             let (rest, stage) = take(&rest, "--stage")?;
             let (rest, search) = take(&rest, "--search")?;
             let (rest, project) = take(&rest, "--project")?;
             let (rest, after) = take(&rest, "--after")?;
+            if rest.len() > 2 {
+                return Err("unexpected notes argument".into());
+            }
             let issue = match rest.get(1) {
                 Some(s) => Some(IssueId::parse(s).ok_or_else(|| {
                     format!("{s} is not an issue; write project#key, such as radar#44")
@@ -2987,6 +3010,30 @@ pub(crate) mod tests {
     }
 
     fn the_analysts_commands_and_the_step_and_text_reads_become_their_commands() {
+        let parse = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
+        assert_eq!(
+            parse("notes watch#12 --step 2 --as-read"),
+            Ok(Command::NotesAsRead {
+                issue: IssueId::new("watch", "12"),
+                step: 2
+            })
+        );
+        for flags in [
+            "--step 2",
+            "--as-read",
+            "--as-read --step 0",
+            "--step x --as-read",
+            "--step 2 --as-read --after 1",
+            "--step 2 --as-read --search lamp",
+            "--step 2 --as-read --kind finding",
+            "--step 2 --as-read --as-read",
+            "--unknown",
+        ] {
+            assert!(
+                parse(&format!("notes watch#12 {flags}")).is_err(),
+                "{flags}"
+            );
+        }
         use temet_work_core::offering::{Change, Gate, Offer};
         let offer = r#"{"project": "ankh", "role": "author", "pattern": "authors miss the rota's edge cases",
             "change": {"kind": "agent", "model": "opus"}, "expects_fix": ["7"]}"#;

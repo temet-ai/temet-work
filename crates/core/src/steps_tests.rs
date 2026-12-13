@@ -1764,7 +1764,7 @@ fn started_on(host: &mut Host, command: &Command) -> IssueStep {
 }
 
 /// The texts a batch puts, by key.
-fn texts_put(host: &mut Host) -> std::collections::BTreeMap<String, String> {
+pub(crate) fn texts_put(host: &mut Host) -> std::collections::BTreeMap<String, String> {
     host.take_batch()
         .changes
         .put

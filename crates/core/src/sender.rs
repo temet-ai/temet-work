@@ -223,7 +223,7 @@ impl Command {
             Self::Hear => "hear",
             Self::Heard { .. } => "heard",
             Self::Note { .. } => "note",
-            Self::Notes { .. } => "notes",
+            Self::Notes { .. } | Self::NotesAsRead { .. } => "notes",
             Self::SetWorkflow { .. } => "set_workflow",
             Self::Workflow { .. } => "workflow",
             Self::StartStep { .. } => "start_step",
@@ -314,6 +314,7 @@ impl Command {
                 | Self::Version { .. }
                 | Self::Hear
                 | Self::Notes { .. }
+                | Self::NotesAsRead { .. }
                 | Self::Workflow { .. }
                 | Self::Steps { .. }
                 | Self::Records { .. }

@@ -1071,8 +1071,17 @@ impl World {
     pub(crate) fn keep_step(&mut self, step: &IssueStep) {
         let key = (step.issue.clone(), step.step);
         let mut step = step.clone();
-        if let Some(kept) = self.steps.get(&key) {
-            if kept.by_loop.is_some() {
+        if let Some(kept) = self.steps.get_mut(&key) {
+            if let Some(run) = &mut kept.by_loop {
+                if !run.stale
+                    && step
+                        .by_loop
+                        .as_ref()
+                        .is_some_and(|s| s.stale && s.agent == run.agent)
+                {
+                    run.stale = true;
+                    kept.version += 1;
+                }
                 return;
             }
             if step.feedback.is_none() {
@@ -1266,4 +1275,4 @@ impl crate::Host {
 
 #[cfg(test)]
 #[path = "steps_tests.rs"]
-mod tests;
+pub(crate) mod tests;

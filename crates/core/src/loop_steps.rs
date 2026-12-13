@@ -112,6 +112,7 @@ impl World {
     ) {
         let a = agent.as_ref().and_then(|id| self.agents.get(id));
         let record = LoopStep {
+            stale: false,
             prompts: Vec::new(),
             checks: None,
             role: a.map(|a| a.role),

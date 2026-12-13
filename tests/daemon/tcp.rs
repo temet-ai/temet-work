@@ -749,11 +749,13 @@ fn variant(command: &Command) -> usize {
         Command::Answer { .. } => 98,
         Command::Questions { .. } => 99,
         Command::Preview { .. } => 100,
+        Command::NotesAsRead { .. } => 101,
+
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 101;
+const VARIANTS: usize = 102;
 
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
@@ -1270,6 +1272,11 @@ fn one_of_each() -> Vec<Command> {
             issue: "#1".into(),
             stage: "review".into(),
             json: true,
+        },
+
+        Command::NotesAsRead {
+            issue: IssueId::new("ankh", "1"),
+            step: 2,
         },
 
     ];

@@ -731,7 +731,11 @@ impl MessageLine {
         Self {
             n: m.n,
             from: m.from.clone(),
-            from_role: m.from_role.name().to_string(),
+            from_role: if m.change.is_some() && m.from.0 == "person/client" {
+                "person/client".into()
+            } else {
+                m.from_role.name().into()
+            },
             to: m.to.name().to_string(),
             heard_by: m.heard_by.clone(),
             not_heard: m.not_heard.clone(),
