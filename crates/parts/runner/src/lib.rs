@@ -3160,12 +3160,20 @@ impl Runners {
                                 });
                             }
                         } else if let (Some(n), Some(issue)) = (m.hears, m.issue) {
-                            events.push(Event::MessageHeard {
-                                issue,
-                                message: n,
-                                agent: id.clone(),
-                                resumed: false,
-                            });
+                            if how == deliver::How::Stuck {
+                                events.push(Event::MessageNotHeard {
+                                    issue,
+                                    message: n,
+                                    why: "the message remains in the input box after delivery".into(),
+                                });
+                            } else {
+                                events.push(Event::MessageHeard {
+                                    issue,
+                                    message: n,
+                                    agent: id.clone(),
+                                    resumed: false,
+                                });
+                            }
                         }
                     }
                 }
