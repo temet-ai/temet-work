@@ -121,6 +121,7 @@ impl World {
             | Effect::Close { issue: i }
             | Effect::Brief { issue: i, .. }
             | Effect::Tell { issue: i, .. }
+            | Effect::ReadIssueBranches { issue: i, .. }
             | Effect::Prepare { issue: i, .. } => issue(i),
             Effect::RequestVerdict { read } => issue(&read.issue),
             Effect::CheckWorkflow(read) => issue(&read.issue),

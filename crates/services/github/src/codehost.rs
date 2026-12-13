@@ -6,8 +6,9 @@ use crate::actions::{actions_job, failed_steps};
 use crate::rest::{GITHUB, Kind, web_host};
 use crate::{Api, Channels};
 use ::codehost::{
-    Call, Channel, CheckRun, Checks, Closer, CodeHost, CodeHostError, Heard, MergedPull, Observed,
-    ObservedRun, Pull, PullComment, PullOfCommit, PullState, RangeRead, RunState, Wake, feed,
+    Call, Channel, CheckRun, Checks, Closer, CodeHost, CodeHostError, Heard, IssueBranches,
+    MergedPull, Observed, ObservedRun, Pull, PullComment, PullOfCommit, PullState, RangeRead,
+    RunState, Wake, feed,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -304,7 +305,7 @@ fn rollup(runs: &[Value], statuses: &[Value]) -> Vec<Value> {
 
 /// A pull request as GitHub's REST API gives it, with `checks`, what its head's
 /// checks say when they were read.
-fn pull_of(p: &Value, checks: Option<Checks>) -> Result<Pull, CodeHostError> {
+fn pull_of(p: &Value, repo: &str, checks: Option<Checks>) -> Result<Pull, CodeHostError> {
     let number = p
         .get("number")
         .and_then(Value::as_u64)
@@ -327,6 +328,9 @@ fn pull_of(p: &Value, checks: Option<Checks>) -> Result<Pull, CodeHostError> {
         checks,
         conflicting: p.get("mergeable_state").and_then(Value::as_str) == Some("dirty"),
         draft: p.get("draft").and_then(Value::as_bool) == Some(true),
+        from_fork: p
+            .pointer("/head/repo")
+            .is_some_and(|head| !same_repo(head, repo)),
         branch: p
             .pointer("/head/ref")
             .and_then(Value::as_str)
@@ -339,6 +343,74 @@ fn pull_of(p: &Value, checks: Option<Checks>) -> Result<Pull, CodeHostError> {
             .to_string(),
         runs: None,
     })
+}
+
+fn same_repo(repository: &Value, repo: &str) -> bool {
+    repository["nameWithOwner"]
+        .as_str()
+        .or_else(|| repository["full_name"].as_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(repo))
+}
+
+const ISSUE_BRANCHES_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      closedByPullRequestsReferences(first: 20, includeClosedPrs: false) {
+        nodes { state headRefName isCrossRepository headRepository { nameWithOwner } }
+      }
+      linkedBranches(first: 10) { nodes { ref { name repository { nameWithOwner } } } }
+    }
+  }
+}";
+
+fn issue_branches_of(answer: &Value, repo: &str) -> Result<IssueBranches, CodeHostError> {
+    let repository = &answer["data"]["repository"];
+    if repository.is_null() {
+        return Err(CodeHostError::Other(
+            answer["errors"][0]["message"]
+                .as_str()
+                .unwrap_or("GitHub's answer has no repository")
+                .into(),
+        ));
+    }
+    let issue = &repository["issue"];
+    let mut out = IssueBranches::default();
+    if issue.is_null() {
+        return Ok(out);
+    }
+    if let Some(error) = answer["errors"][0]["message"].as_str() {
+        return Err(CodeHostError::Other(error.into()));
+    }
+    let add = |names: &mut Vec<String>, name: &Value| {
+        if let Some(name) = name.as_str().filter(|s| !s.is_empty())
+            && !names.iter().any(|n| n == name)
+        {
+            names.push(name.into());
+        }
+    };
+    for pull in issue["closedByPullRequestsReferences"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if pull["state"] == "OPEN"
+            && pull["isCrossRepository"] == false
+            && same_repo(&pull["headRepository"], repo)
+        {
+            add(&mut out.pulls, &pull["headRefName"]);
+        }
+    }
+    for link in issue["linkedBranches"]["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let branch = &link["ref"];
+        if same_repo(&branch["repository"], repo) {
+            add(&mut out.linked, &branch["name"]);
+        }
+    }
+    Ok(out)
 }
 
 /// The most pages of closed issues [`CodeHost::merged_closers`] reads, 100
@@ -797,10 +869,10 @@ impl CodeHost for GitHub {
             let api = self.api()?;
             let p = api.get(&format!("/repos/{repo}/pulls/{number}")).await?;
             if !ci {
-                return pull_of(&p, None).map(Observed::from);
+                return pull_of(&p, repo, None).map(Observed::from);
             }
             let (runs, statuses) = api.checks_at(repo, head_of(&p)?).await?;
-            let mut pull = pull_of(&p, Some(checks_of(&rollup(&runs, &statuses))))?;
+            let mut pull = pull_of(&p, repo, Some(checks_of(&rollup(&runs, &statuses))))?;
             pull.runs = Some(check_runs(&runs, &statuses));
             Ok(Observed {
                 checks: observed_runs(&runs, Some(&pull.branch)),
@@ -914,6 +986,29 @@ impl CodeHost for GitHub {
 
     fn logs<'a>(&'a self, repo: &'a str, runs: Vec<CheckRun>) -> Call<'a, Vec<CheckRun>> {
         Box::pin(self.with_logs(repo, runs))
+    }
+
+    fn linked_branches<'a>(&'a self, repo: &'a str, issue: &'a str) -> Call<'a, IssueBranches> {
+        Box::pin(async move {
+            let Some((owner, name)) = repo.split_once('/').filter(|(owner, name)| {
+                !owner.is_empty() && !name.is_empty() && !name.contains('/')
+            }) else {
+                return Err(CodeHostError::NotFound(format!(
+                    "{repo} is not a repository as owner/name"
+                )));
+            };
+            let Ok(number) = issue.parse::<u64>() else {
+                return Ok(IssueBranches::default());
+            };
+            let answer = self
+                .api()?
+                .graphql(
+                    ISSUE_BRANCHES_QUERY,
+                    &json!({"owner": owner, "name": name, "number": number}),
+                )
+                .await?;
+            issue_branches_of(&answer, repo)
+        })
     }
 
     fn merged_closers<'a>(&'a self, repo: &'a str, since_ms: Option<u64>) -> Call<'a, Vec<Closer>> {
@@ -1123,7 +1218,7 @@ mod tests {
         ] {
             let p = json!({ "number": 1, "state": "open", "mergeable_state": state });
             assert_eq!(
-                pull_of(&p, None).expect("reads").conflicting,
+                pull_of(&p, WATCH, None).expect("reads").conflicting,
                 want,
                 "{state}"
             );
@@ -1137,15 +1232,32 @@ mod tests {
             if let Some(draft) = draft {
                 p["draft"] = draft.into();
             }
-            assert_eq!(pull_of(&p, None).expect("reads").draft, want, "{draft:?}");
+            assert_eq!(
+                pull_of(&p, WATCH, None).expect("reads").draft,
+                want,
+                "{draft:?}"
+            );
         }
         let p = json!({ "number": 1, "state": "open", "head": { "ref": "watch-12-night-shift" } });
         assert_eq!(
-            pull_of(&p, None).expect("reads").branch,
+            pull_of(&p, WATCH, None).expect("reads").branch,
             "watch-12-night-shift"
         );
+        for (head, fork) in [
+            (Value::Null, true),
+            (json!({"full_name":"Ankh-Morpork/Watch"}), false),
+            (json!({"full_name":"vimes/watch"}), true),
+        ] {
+            let mut pull = p.clone();
+            pull["head"]["repo"] = head;
+            assert_eq!(
+                pull_of(&pull, WATCH, None).unwrap().from_fork,
+                fork,
+                "{pull}"
+            );
+        }
         let none = json!({ "number": 1, "state": "open" });
-        assert_eq!(pull_of(&none, None).expect("reads").branch, "");
+        assert_eq!(pull_of(&none, WATCH, None).expect("reads").branch, "");
         let fake = Fake::new();
         let pull = wait(fake.github().pull("temet-ai/radar", "46", true)).expect("recorded");
         assert_eq!(pull.branch, "docs/installation-and-guide-audit");
@@ -1159,7 +1271,7 @@ mod tests {
         assert_eq!(pull.checks, Some(Checks::Passed));
         let closed = json!({ "number": 1, "state": "closed", "merged": false });
         assert_eq!(
-            pull_of(&closed, None).expect("reads").state,
+            pull_of(&closed, WATCH, None).expect("reads").state,
             PullState::Closed
         );
     }

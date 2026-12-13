@@ -1469,16 +1469,18 @@ impl World {
             role,
             Role::Refiner | Role::Author | Role::Reviewer | Role::Arbiter
         ) {
-            let facts = if default {
+            let mut facts = if default {
                 Facts::default()
             } else {
                 flow.facts.clone()
             };
+            let template = facts.branch(&issue.key);
+            let selected = self.issue_branch(issue, project, template.clone());
+            if selected != template {
+                facts.branch = Some(selected.clone());
+            }
             if role == Role::Author {
-                parts.push(format!(
-                    "This issue's branch is {}.",
-                    facts.branch(&issue.key)
-                ));
+                parts.push(format!("This issue's branch is {}.", selected));
             }
             parts.extend(facts.commands_line());
             parts.extend(facts.defaults_line(&issue.key, false));

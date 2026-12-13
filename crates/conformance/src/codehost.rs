@@ -17,8 +17,25 @@ pub struct Closed {
 }
 use temet_work_core::work::block_on;
 
+pub struct Linked {
+    pub repo: String,
+    pub issue: String,
+    pub pulls: Vec<String>,
+    pub linked: Vec<String>,
+}
+
+pub enum LinkedCheck {
+    Expect(Linked),
+    NotOffered,
+    Any,
+}
+
 /// What a code host's tests supply.
 pub trait Harness {
+    fn linked(&self) -> LinkedCheck {
+        LinkedCheck::Any
+    }
+
     /// A repository with at least one pull request.
     fn repo(&self) -> String;
 
@@ -66,6 +83,20 @@ pub fn check_blocking(
 /// first step that failed, in words.
 pub fn check(host: &dyn CodeHost, harness: &dyn Harness) -> Result<(), String> {
     let repo = harness.repo();
+    let expected = harness.linked();
+    let (at, key) = match &expected {
+        LinkedCheck::Expect(case) => (case.repo.as_str(), case.issue.as_str()),
+        _ => (repo.as_str(), "1"),
+    };
+    match (&expected, block_on(host.linked_branches(at, key))) {
+        (LinkedCheck::Any, Ok(_)) => (),
+        (LinkedCheck::NotOffered | LinkedCheck::Any, Err(e)) if ::codehost::is_not_offered(&e) => {}
+        (LinkedCheck::Expect(case), Ok(got)) => ensure(
+            got.pulls == case.pulls && got.linked == case.linked,
+            "an issue lists its open pull request heads and linked branches in its repository",
+        )?,
+        (_, got) => return Err(format!("unexpected linked branches: {got:?}")),
+    }
     let number = harness.pull();
     ensure(
         host.address(&repo)

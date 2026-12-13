@@ -154,6 +154,12 @@ pub struct ReviewMeter {
     pub requested: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchHold {
+    pub branch: String,
+    pub holder: String,
+}
+
 /// An issue as the loop sees it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Issue {
@@ -201,6 +207,14 @@ pub struct Issue {
     /// reported it; none for one whose branch was never read, and in older logs.
     #[serde(default)]
     pub branches: std::collections::BTreeMap<ProjectId, String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub fork_pulls: std::collections::BTreeSet<ProjectId>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub branches_checked: std::collections::BTreeSet<ProjectId>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub open_pull_branches: std::collections::BTreeMap<ProjectId, Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub linked_branches: std::collections::BTreeMap<ProjectId, Vec<String>>,
     /// The commit at the head of its pull request in each repository when the
     /// code host last reported one; none for one never read.
     #[serde(default)]
@@ -992,6 +1006,9 @@ impl Issue {
 
     /// Takes every work folder the issue holds, the first one first.
     pub fn take_folders(&mut self) -> Vec<FolderId> {
+        self.branches_checked.clear();
+        self.open_pull_branches.clear();
+        self.linked_branches.clear();
         self.folder
             .take()
             .into_iter()

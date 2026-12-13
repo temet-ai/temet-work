@@ -9,7 +9,9 @@ use ::codehost::{ObservedRun, feed};
 use github::fixture::{Pulls, WATCH, WATCH_CLOSERS, WATCH_UNMERGED};
 use gitlab::codehost::GitLab;
 use gitlab::fixture::{REPO, Recorded};
-use temet_work_conformance::codehost::{Closed, Harness, NO_COMMIT, check, check_blocking};
+use temet_work_conformance::codehost::{
+    Closed, Harness, Linked, LinkedCheck, NO_COMMIT, check, check_blocking,
+};
 
 /// A repository, a pull request to read, one the contract may merge, and the
 /// commit the first one's merge made.
@@ -26,6 +28,7 @@ fn outcome(branch: &str, head: &str, run: &str, name: &str, passed: bool) -> Obs
 }
 
 struct On {
+    branches: fn() -> LinkedCheck,
     expected: fn() -> Vec<ObservedRun>,
     repo: &'static str,
     pull: &'static str,
@@ -33,7 +36,19 @@ struct On {
     merge_commit: Option<&'static str>,
 }
 
+fn lamps() -> LinkedCheck {
+    LinkedCheck::Expect(Linked {
+        repo: WATCH.into(),
+        issue: "12".into(),
+        pulls: vec!["vimes/fix-lamps".into()],
+        linked: vec!["vimes/linked-lamps".into()],
+    })
+}
+
 impl Harness for On {
+    fn linked(&self) -> LinkedCheck {
+        (self.branches)()
+    }
     fn expected_checks(&self) -> Option<Vec<ObservedRun>> {
         Some((self.expected)())
     }
@@ -52,6 +67,7 @@ impl Harness for On {
 }
 
 const WRITABLE: On = On {
+    branches: || LinkedCheck::NotOffered,
     expected: Vec::new,
     repo: "city/ankh",
     pull: "58",
@@ -68,6 +84,7 @@ fn pull(number: &str, checks: Checks) -> Pull {
         checks: Some(checks),
         conflicting: false,
         draft: false,
+        from_fork: false,
         branch: String::new(),
         head: String::new(),
         runs: None,
@@ -145,6 +162,13 @@ fn the_fake_passes_the_code_host_contract_and_a_lacking_one_fails_it() {
         ..WRITABLE
     };
     assert_eq!(check_blocking(&mut host, &observed), Ok(()));
+    host.linked.lock().unwrap().insert(
+        (WATCH.into(), "12".into()),
+        Ok(::codehost::IssueBranches {
+            pulls: vec!["vimes/fix-lamps".into()],
+            linked: vec!["vimes/linked-lamps".into()],
+        }),
+    );
     host.run_ids.get_mut(&key).unwrap().pop();
     assert_eq!(
         check_blocking(&mut host, &observed),
@@ -164,6 +188,7 @@ fn the_fake_passes_the_code_host_contract_and_a_lacking_one_fails_it() {
         Err("the repository has a clone address that holds its name".into())
     );
     let merged = On {
+        branches: lamps,
         mergeable: None,
         merge_commit: Some("c0ffee"),
         ..observed
@@ -207,6 +232,9 @@ fn the_fake_passes_the_code_host_contract_and_a_lacking_one_fails_it() {
 struct WithClosed(On, Closed);
 
 impl Harness for WithClosed {
+    fn linked(&self) -> LinkedCheck {
+        self.0.linked()
+    }
     fn expected_checks(&self) -> Option<Vec<ObservedRun>> {
         self.0.expected_checks()
     }
@@ -252,6 +280,7 @@ fn github_passes_the_code_host_contract_on_recorded_answers() {
         Ok(())
     );
     let radar = On {
+        branches: lamps,
         expected: || {
             [
                 ("119754241871", "secrets"),
@@ -360,6 +389,7 @@ fn gitlab_passes_the_code_host_contract_on_recorded_output() {
         Ok(())
     );
     let project = On {
+        branches: || LinkedCheck::NotOffered,
         expected: Vec::new,
         repo: REPO,
         pull: "7",
@@ -403,6 +433,7 @@ fn local_passes_the_code_host_contract_and_counts_the_merge_it_refuses() {
         Ok(())
     );
     let reads = On {
+        branches: || LinkedCheck::NotOffered,
         expected: Vec::new,
         repo: local::fixture::PROJECT,
         pull: local::fixture::PULL,

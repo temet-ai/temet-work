@@ -74,6 +74,7 @@ struct Fake {
     limits: Vec<std::time::Duration>,
     exec_error: Option<RunnerError>,
     /// What an `exec` prints, by the program's second argument (its command).
+    next_outputs: std::collections::VecDeque<String>,
     prints: BTreeMap<String, String>,
     /// What the next stops fail with, in order, changing nothing.
     stop_errors: std::collections::VecDeque<RunnerError>,
@@ -184,6 +185,7 @@ impl FakeRunner {
                 #[cfg(test)]
                 limits: Vec::new(),
                 exec_error: None,
+                next_outputs: Default::default(),
                 prints: BTreeMap::new(),
                 stop_errors: std::collections::VecDeque::new(),
                 start_errors: std::collections::VecDeque::new(),
@@ -246,6 +248,10 @@ impl FakeRunner {
     pub fn prints(self, command: &str, output: &str) -> Self {
         self.fake().prints.insert(command.into(), output.into());
         self
+    }
+
+    pub fn print_next(&self, output: &str) {
+        self.fake().next_outputs.push_back(output.into());
     }
 
     /// Makes the next `stop` fail with `error` and change nothing. Each call
@@ -573,6 +579,9 @@ impl Fake {
             Some(crate::unpushed::SCRIPT_NAME) => crate::unpushed::SCRIPT_NAME,
             _ => program.argv.get(1).map_or("", String::as_str),
         };
+        if let Some(out) = self.next_outputs.pop_front() {
+            return Ok(out);
+        }
         let output = self.prints.get(command).cloned().unwrap_or_default();
         if output.trim() == "done"
             && program

@@ -447,6 +447,7 @@ pub enum WaitKind {
     Stopped,
     Slot,
     Disk,
+    BranchInUse,
     BugTest,
     MainRed,
     PersonMerge,

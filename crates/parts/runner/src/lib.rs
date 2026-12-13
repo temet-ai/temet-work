@@ -12,7 +12,9 @@ use temet_work_core::brief;
 use temet_work_core::corpus::{Dir, Rule, Subject};
 use temet_work_core::ids::{AgentId, FolderId, IssueId, MachineId, ProjectId};
 use temet_work_core::launch::{AGENT_VAR, InputCheck, Launch, PERSON_VAR, ResumeRun, SECRET_VAR};
-use temet_work_core::model::{Account, AgentState, DiskReading, FolderKind, Reading, Role};
+use temet_work_core::model::{
+    Account, AgentState, BranchHold, DiskReading, FolderKind, Reading, Role,
+};
 use temet_work_core::records::TEXT_BYTES;
 use temet_work_core::review_requests::ReviewRead;
 use temet_work_core::sender::Digest;
@@ -70,6 +72,19 @@ pub const START_AGAIN_MS: u64 = 60_000;
 /// issue failed, or found a main folder not clean, before it prepares that
 /// folder for that issue again, doubling after each failure up to thirty minutes.
 pub const PREPARE_AGAIN_MS: u64 = 60_000;
+
+const FETCH_LOCK_RETRIES: usize = 3;
+const FETCH_LOCK_WAITS: [Duration; FETCH_LOCK_RETRIES] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
+struct HeldBranch {
+    machine: MachineId,
+    hold: BranchHold,
+    next_ms: u64,
+}
 
 /// The initial wait before sending again. Busy input waits until a new idle
 /// report or this delay; unreachable delivery doubles it and stops after
@@ -971,6 +986,8 @@ pub struct Runners {
     /// The last preparation of each folder for each issue that failed, or found a
     /// main folder not clean on its default branch.
     unprepared: BTreeMap<(FolderId, IssueId), Failure>,
+    branch_holds: BTreeMap<(FolderId, IssueId), HeldBranch>,
+    fetch_lock_waits: Option<[Duration; FETCH_LOCK_RETRIES]>,
     /// The last failed preparation of the readers' folder of each checkout on
     /// each machine; that folder's readers start no sooner than its retry delay.
     readers_unprepared: BTreeMap<(MachineId, String), Failure>,
@@ -1089,6 +1106,20 @@ impl Runners {
     pub fn zone(mut self, zone: jiff::tz::TimeZone) -> Self {
         self.zone = Zone(zone);
         self
+    }
+
+    #[must_use]
+    pub fn fetch_lock_waits(mut self, waits: [Duration; FETCH_LOCK_RETRIES]) -> Self {
+        self.fetch_lock_waits = Some(waits);
+        self
+    }
+
+    fn released_branch(&mut self, machine: &MachineId, path: &str) {
+        for held in self.branch_holds.values_mut() {
+            if &held.machine == machine && held.hold.holder == path.trim_end_matches('/') {
+                held.next_ms = 0;
+            }
+        }
     }
 
     /// Gives each run of a plan's bug test, and of an eval case's tests,
@@ -3355,6 +3386,14 @@ impl Runners {
         folder: &FolderId,
         now_ms: u64,
     ) -> Outcome {
+        if self
+            .branch_holds
+            .get(&(folder.clone(), issue.clone()))
+            .is_some_and(|hold| now_ms < hold.next_ms)
+        {
+            return Outcome::done();
+        }
+        let waits = self.fetch_lock_waits.unwrap_or(FETCH_LOCK_WAITS);
         let last = self.unprepared.get(&(folder.clone(), issue.clone()));
         if self.preparing.contains(folder) {
             return last.map_or_else(Outcome::done, |f| Outcome::Failed(f.why.clone()));
@@ -3444,9 +3483,21 @@ impl Runners {
                     None => Ok(Some(prepare::Said::Done { commit: None })),
                 };
                 let git = match cloned {
-                    Ok(Some(prepare::Said::Done { .. })) => held
-                        .exec_within(on, &git, prepare::WITHIN)
-                        .map(|out| prepare::said(&out)),
+                    Ok(Some(prepare::Said::Done { .. })) => {
+                        let mut delays = waits.into_iter();
+                        loop {
+                            let result = held
+                                .exec_within(on, &git, prepare::WITHIN)
+                                .map(|out| prepare::said(&out));
+                            let Ok(Some(prepare::Said::RefLock { .. })) = result else {
+                                break result;
+                            };
+                            let Some(wait) = delays.next() else {
+                                break result;
+                            };
+                            std::thread::sleep(wait);
+                        }
+                    }
                     other => other,
                 };
                 let result = match git {
@@ -3714,6 +3765,8 @@ impl Runners {
             path,
             result,
         } = prepared;
+        let key = (folder.clone(), issue.clone());
+        self.branch_holds.remove(&key);
         self.preparing.remove(&folder);
         let place = place(&machine);
         let why = match result {
@@ -3742,6 +3795,18 @@ impl Runners {
                     effects: Vec::new(),
                 };
             }
+            Ok(Some(prepare::Said::Held { branch, holder })) => {
+                self.unprepared.remove(&key);
+                self.branch_holds.insert(
+                    key,
+                    HeldBranch {
+                        machine,
+                        hold: BranchHold { branch, holder },
+                        next_ms: now_ms.saturating_add(PREPARE_AGAIN_MS),
+                    },
+                );
+                return Outcome::done();
+            }
             Ok(Some(prepare::Said::Waits {
                 default,
                 branch,
@@ -3755,9 +3820,9 @@ impl Runners {
                     prepare::waits_why(&path, &place, &default, branch.as_deref(), uncommitted)
                 )
             }
-            Ok(Some(prepare::Said::Failed { what, last })) => {
-                prepare::failed_why(&what, &place, &last)
-            }
+            Ok(Some(
+                prepare::Said::Failed { what, last } | prepare::Said::RefLock { what, last },
+            )) => prepare::failed_why(&what, &place, &last),
             Ok(None) => format!("cannot prepare {path}{place}: its program printed no verdict"),
             Err(e) => format!("cannot prepare {path}{place}: {e}"),
         };
@@ -3841,6 +3906,7 @@ impl Runners {
         };
         let why = match result.map(|out| prepare::said(&out)) {
             Ok(Some(prepare::Said::Done { .. })) => {
+                self.released_branch(&machine, &path);
                 eprintln!("switched back: {path}{place}");
                 self.not_switched.remove(&key);
                 self.unswitched.remove(&key);
@@ -3865,10 +3931,10 @@ impl Runners {
                 self.unswitched.remove(&key);
                 return finished;
             }
-            Ok(Some(prepare::Said::Failed { what, last })) => {
-                not(prepare::failed_why(&what, &place, &last))
-            }
-            Ok(None) => not("its program printed no verdict".into()),
+            Ok(Some(
+                prepare::Said::Failed { what, last } | prepare::Said::RefLock { what, last },
+            )) => not(prepare::failed_why(&what, &place, &last)),
+            Ok(_) => not("its program printed no verdict".into()),
             Err(e) => not(e.to_string()),
         };
         eprintln!("not switched back: {why}");
@@ -3984,6 +4050,7 @@ impl Runners {
         let place = place(machine);
         let why = match result.map(|out| prepare::said(&out)) {
             Ok(Some(prepare::Said::Done { .. })) => {
+                self.released_branch(machine, path);
                 eprintln!("removed: the worktree {path}{place}");
                 self.unremoved.remove(&folder);
                 return Outcome::Done {
@@ -3991,9 +4058,9 @@ impl Runners {
                     effects: Vec::new(),
                 };
             }
-            Ok(Some(prepare::Said::Failed { what, last })) => {
-                prepare::failed_why(&what, &place, &last)
-            }
+            Ok(Some(
+                prepare::Said::Failed { what, last } | prepare::Said::RefLock { what, last },
+            )) => prepare::failed_why(&what, &place, &last),
             Ok(_) => format!("cannot remove {path}{place}: its program printed no verdict"),
             Err(e) => format!("cannot remove {path}{place}: {e}"),
         };
@@ -4277,10 +4344,10 @@ impl ReadersPrep {
                 .map(|out| prepare::said(&out))
             {
                 Ok(Some(prepare::Said::Done { .. })) => continue,
-                Ok(Some(prepare::Said::Failed { what, last })) => {
-                    prepare::failed_why(&what, "", &last)
-                }
-                Ok(Some(prepare::Said::Waits { .. }) | None) => "it printed no verdict".into(),
+                Ok(Some(
+                    prepare::Said::Failed { what, last } | prepare::Said::RefLock { what, last },
+                )) => prepare::failed_why(&what, "", &last),
+                Ok(_) => "it printed no verdict".into(),
                 Err(e) => e.to_string(),
             };
             return Err(format!(
@@ -4296,10 +4363,10 @@ impl ReadersPrep {
             .map(|out| prepare::said(&out))
         {
             Ok(Some(prepare::Said::Done { .. })) => Ok(()),
-            Ok(Some(prepare::Said::Failed { what, last })) => {
-                Err(prepare::failed_why(&what, "", &last))
-            }
-            Ok(Some(prepare::Said::Waits { .. }) | None) => Err("it printed no verdict".into()),
+            Ok(Some(
+                prepare::Said::Failed { what, last } | prepare::Said::RefLock { what, last },
+            )) => Err(prepare::failed_why(&what, "", &last)),
+            Ok(_) => Err("it printed no verdict".into()),
             Err(e) => Err(e.to_string()),
         };
         Ok(Some(cleaned))
@@ -4763,6 +4830,16 @@ impl Part for Runners {
                     false
                 }
             });
+        self.branch_holds.retain(|(folder, issue), held| {
+            let waiting = world
+                .folders
+                .get(folder)
+                .is_some_and(|f| f.holder.as_ref() == Some(issue) && !f.ready_for(issue));
+            if waiting {
+                next.at(held.next_ms);
+            }
+            waiting
+        });
         self.unprepared.retain(|(f, i), fail| {
             now_ms < fail.next(PREPARE_AGAIN_MS)
                 || world
@@ -5283,9 +5360,10 @@ impl Part for Runners {
                         eprintln!("removed: the readers' worktree {path}{place}");
                         Outcome::done()
                     }
-                    Ok(Some(prepare::Said::Failed { what, last })) => {
-                        Outcome::Failed(prepare::failed_why(&what, &place, &last))
-                    }
+                    Ok(Some(
+                        prepare::Said::Failed { what, last }
+                        | prepare::Said::RefLock { what, last },
+                    )) => Outcome::Failed(prepare::failed_why(&what, &place, &last)),
                     Ok(_) => Outcome::Failed(format!(
                         "cannot remove {path}{place}: its program printed no verdict"
                     )),
@@ -5304,6 +5382,13 @@ impl Part for Runners {
 
     fn tree_sizes(&self) -> BTreeMap<FolderId, TreeSample> {
         self.trees.clone()
+    }
+
+    fn branch_holds(&self) -> BTreeMap<(FolderId, IssueId), BranchHold> {
+        self.branch_holds
+            .iter()
+            .map(|(key, held)| (key.clone(), held.hold.clone()))
+            .collect()
     }
 
     fn disk_free(&self) -> BTreeMap<MachineId, DiskReading> {
@@ -9339,7 +9424,8 @@ mod tests {
         assert!(cleanup.contains("worktree remove --force"), "{cleanup}");
         for step in [
             r#"git -C "$checkout" worktree add --detach "$path""#,
-            r#"git -C "$path" fetch --quiet origin"#,
+            r#"fetch_origin "$path""#,
+            r#"git -C "$1" fetch --quiet origin"#,
             r#"git -C "$path" reset --quiet --hard "origin/$default""#,
             r#"git -C "$path" clean -fdq"#,
             r#"copy_instructions "$checkout" "$path""#,

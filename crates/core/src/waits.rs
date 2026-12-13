@@ -16,6 +16,19 @@ impl World {
         }
         let mut waits = self.stage_waits(issue);
         let mut add = |kind, words| waits.push(Wait { kind, words });
+        for id in issue.folder.iter().chain(&issue.other_folders) {
+            if let Some(hold) = self.branch_holds.get(&(id.clone(), issue.id.clone()))
+                && self
+                    .folders
+                    .get(id)
+                    .is_some_and(|f| !f.ready_for(&issue.id))
+            {
+                add(
+                    WaitKind::BranchInUse,
+                    format!("branch {} is checked out in {}", hold.branch, hold.holder),
+                );
+            }
+        }
         if self.held && issue.merged.is_empty() {
             add(WaitKind::Held, "daemon is held".into());
         }

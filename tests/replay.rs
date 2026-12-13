@@ -988,6 +988,7 @@ fn nothing_reaches_the_fake_code_hosts_write_side() {
                 checks: None,
                 conflicting: false,
                 draft: false,
+                from_fork: false,
                 branch: "b".into(),
                 head: String::new(),
                 runs: None,

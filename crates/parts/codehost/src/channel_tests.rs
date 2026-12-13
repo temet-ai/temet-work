@@ -20,6 +20,7 @@ fn pull(number: &str) -> (String, Pull) {
             checks: Some(Checks::Pending),
             conflicting: false,
             draft: false,
+            from_fork: false,
             branch: String::new(),
             head: String::new(),
             runs: None,
