@@ -450,7 +450,21 @@ fn an_issue_gets_its_own_worktree_on_its_branch_where_the_project_says_set_up_ke
     git(&wt, &["commit", "--quiet", "-am", "Carrot was here"]);
     put(&wt, "notes.txt", "the dragon\n");
     r.push_to_origin("The Night Watch, at Pseudopolis Yard\n");
-    assert_eq!(prepare(&mut part, &w, 1), prepared());
+    let old = add_worktree(&r, 1);
+    put(&old, "notes.txt", "The Watch");
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    assert_eq!(part.observations().len(), 2);
+    assert_eq!(prepare_raw(&mut part, &w, 1), prepared_at(Some(head)));
+    assert_eq!(read(&old, "notes.txt").as_deref(), Some("The Watch"));
+    let seen = part.observations();
+    assert_eq!(seen.len(), 2);
+    for (observation, expected) in seen.iter().zip([&old, &wt]) {
+        assert!(
+            matches!(observation, temet_work_core::unheld::Observation::Worktree { path, dirty: true, .. }
+            if Path::new(path) == expected),
+            "{observation:?}"
+        );
+    }
     assert_eq!(read(&wt, "README").as_deref(), Some("Carrot was here\n"));
     assert!(
         wt.join("notes.txt").exists(),
@@ -501,7 +515,25 @@ fn an_issue_gets_its_own_worktree_on_its_branch_where_the_project_says_set_up_ke
 
     put(&wt, "notes.txt", "the dragon\n");
     let removal = remove("mac", &r.watch, &wt);
+    let left = || Outcome::Done {
+        events: vec![Event::WorktreeLeft { folder: folder() }],
+        effects: vec![],
+    };
+    let before = local.runs();
+    assert_eq!(carry_out_here(&mut part, &removal, &w, 4), left());
+    assert_eq!(read(&wt, "notes.txt").as_deref(), Some("the dragon\n"));
+    assert!(listed(&r.watch, &wt));
+    std::fs::remove_file(wt.join("notes.txt")).unwrap();
+    put(&wt, "README", "Carrot's changes\n");
+    assert_eq!(carry_out_here(&mut part, &removal, &w, 4), left());
+    assert_eq!(read(&wt, "README").as_deref(), Some("Carrot's changes\n"));
+    git(&wt, &["restore", "README"]);
+    let exclude = r.watch.join(".git/info/exclude");
+    let rules = std::fs::read_to_string(&exclude).unwrap();
+    std::fs::write(&exclude, format!("{rules}\nnotes.txt\n")).unwrap();
+    put(&wt, "notes.txt", "ignored");
     assert_eq!(carry_out_here(&mut part, &removal, &w, 4), removed());
+    assert_eq!(local.runs(), before + 3);
     assert!(!wt.exists());
     assert!(!listed(&r.watch, &wt));
     assert_eq!(
@@ -986,11 +1018,19 @@ fn a_folder_on_another_machine_is_prepared_switched_back_and_removed_there() {
         r#"fetch_origin "$checkout""#,
         r#"git -C "$1" fetch --quiet origin"#,
         "git -C \"$1\" remote set-head origin --auto",
-        r#"git -C "$checkout" worktree remove --force "$legacy""#,
+        r#"remove_tree "$legacy""#,
+        r#"LC_ALL=C git -C "$checkout" worktree remove "$1""#,
+        r#"git --no-optional-locks -C "$path" status --porcelain=v2 --branch"#,
     ] {
         assert!(git.contains(command), "{command} in {git}");
     }
-    for never in ["reset --quiet --hard", "clean -fdq"] {
+    assert_eq!(git.matches("status --porcelain=v2").count(), 1);
+    for never in [
+        "reset --quiet --hard",
+        "clean -fdq",
+        "worktree remove --force",
+        r#"git -C "$path" rev-parse HEAD"#,
+    ] {
         assert!(!git.contains(never), "{never} in {git}");
     }
     assert_eq!(args2, [ISSUE_WORKTREE, "uv sync"]);
@@ -1041,7 +1081,7 @@ fn a_folder_on_another_machine_is_prepared_switched_back_and_removed_there() {
     );
     assert_eq!(args2, [CHECKOUT, WORKTREE, WORKTREES]);
     for command in [
-        r#"git -C "$checkout" worktree remove --force "$path""#,
+        r#"LC_ALL=C git -C "$checkout" worktree remove "$1""#,
         r#"git -C "$checkout" worktree prune"#,
     ] {
         assert!(removal.contains(command), "{command} in {removal}");
@@ -1056,6 +1096,92 @@ fn a_folder_on_another_machine_is_prepared_switched_back_and_removed_there() {
     let sent = execs(&fake);
     assert_eq!(sent.len(), 1, "one removal");
     assert_eq!(sent[0].2, [CHECKOUT, ISSUE_WORKTREE, ISSUE_WORKTREES]);
+    unheld_worktrees_on_two_machines();
+}
+
+fn unheld_worktrees_on_two_machines() {
+    use temet_work_core::host::{Host, Performed};
+    let (fake, part) = done_on_mac();
+    let mut w = worktree_on_mac(None);
+    set_stage_file(&mut w, "[project]\nbranch='issue-{n}'\n");
+    let far = FolderId::new("watch-2");
+    let mut other = w.folders[&folder()].clone();
+    other.id = far.clone();
+    other.machine = MachineId::new("far");
+    w.folders.insert(far.clone(), other);
+    for f in w.folders.values_mut() {
+        f.holder = Some(issue());
+    }
+    let mut h = Host::new(w, vec![Box::new(part)]);
+    h.advance(0).unwrap();
+    let baseline = execs(&fake).len();
+    let run = |h: &mut Host, at, effect: Effect, printed: &str| {
+        fake.print_next(printed);
+        let before = execs(&fake).len();
+        assert!(matches!(
+            h.perform(at, &effect).unwrap(),
+            Performed::Now(Ok(_))
+        ));
+        h.advance(at).unwrap();
+        assert_eq!(execs(&fake).len(), before + 1, "{effect:?}");
+        h.advance(at + 1).unwrap();
+        assert_eq!(execs(&fake).len(), before + 1, "idle");
+        let view = h.view();
+        assert!(!format!("{:?}", view.problems).contains("/Users/"));
+        temet_work_core::text::text(h.world(), h.problems())
+            .split_once("Problems\n")
+            .unwrap()
+            .1
+            .to_string()
+    };
+    let prepare = |folder| Effect::Prepare {
+        issue: issue(),
+        folder,
+    };
+    let dirty = "legacy dirty\ntarget dirty\ndone\n";
+    let first = run(&mut h, 1, prepare(folder()), dirty);
+    assert_eq!(first.matches(WORKTREE).count(), 1, "{first}");
+    assert!(
+        first.contains("watch-1 on mac") && !first.contains(ISSUE_WORKTREE),
+        "{first}"
+    );
+    assert_eq!(
+        h.view()
+            .problems
+            .keys()
+            .filter(|k| k.starts_with("unheld worktree "))
+            .count(),
+        1
+    );
+    let both = run(&mut h, 3, prepare(far.clone()), dirty);
+    assert_eq!(both.matches(WORKTREE).count(), 2, "{both}");
+    assert!(both.contains("watch-2 on far"));
+    let one = run(
+        &mut h,
+        5,
+        prepare(folder()),
+        "legacy clean\ntarget clean\ndone\n",
+    );
+    assert_eq!(one.matches(WORKTREE).count(), 1);
+    assert!(!one.contains("watch-1 on mac"));
+    let mut removal = remove("far", Path::new(CHECKOUT), Path::new(WORKTREE));
+    if let Effect::RemoveWorktree { folder, .. } = &mut removal {
+        *folder = far;
+    }
+    assert!(!run(&mut h, 7, removal, "done\n").contains(WORKTREE));
+    let calls = execs(&fake);
+    assert_eq!(calls.len(), baseline + 4);
+    assert_eq!(calls[baseline].0.as_deref(), Some("mac"));
+    assert_eq!(calls[baseline + 1].0.as_deref(), Some("far"));
+
+    let (fake, mut part) = done_on_mac();
+    fake.print_next(dirty);
+    fake.print_next("failed setup exited 1\n");
+    let w = worktree_on_mac(Some("uv sync"));
+    failed(prepare_raw(&mut part, &w, 0));
+    assert_eq!(part.observations().len(), 2);
+    assert!(part.observations().is_empty());
+    assert_eq!(execs(&fake).len(), 2);
 }
 
 #[test]

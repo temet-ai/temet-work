@@ -20,6 +20,7 @@ use temet_work_core::review_requests::ReviewRead;
 use temet_work_core::sender::Digest;
 use temet_work_core::settings::{Choice, Scope};
 use temet_work_core::tests_changed::BugRun;
+use temet_work_core::unheld::Observation;
 use temet_work_core::work_health::{TreeSample, Worktree};
 use temet_work_core::world::LOCAL;
 use temet_work_core::{Answer, Due, Effect, Event, Note, Outcome, Part, Work, World};
@@ -748,6 +749,7 @@ enum Called {
     },
     /// A worktree's removal: what its program printed, or why it could not run.
     Removed {
+        project: ProjectId,
         folder: FolderId,
         machine: MachineId,
         path: String,
@@ -815,6 +817,7 @@ fn sign_in_found(result: Result<String, RunnerError>) -> Result<Option<Vec<Strin
 struct Prepared {
     revision: u64,
     created: Option<String>,
+    seen: Vec<Observation>,
     folder: FolderId,
     issue: IssueId,
     machine: MachineId,
@@ -925,6 +928,7 @@ impl Terminals {
 /// updates into agent events, and delivers text to an agent between its turns.
 #[derive(Default)]
 pub struct Runners {
+    observations: Vec<Observation>,
     schedules: schedule::Schedules,
     tidying: Option<u64>,
     prompt_dir: Option<PathBuf>,
@@ -3754,9 +3758,12 @@ impl Runners {
         };
         self.preparing.insert(folder.clone());
         let machine = f.machine.clone();
+        let project = f.project.clone();
+        let legacy = f.path.clone();
         let done = Prepared {
             revision: world.updated.revision(issue),
             created: None,
+            seen: Vec::new(),
             folder: folder.clone(),
             issue: issue.clone(),
             machine: machine.clone(),
@@ -3776,13 +3783,28 @@ impl Runners {
                     None => Ok(Some(prepare::Said::Done { commit: None })),
                 };
                 let mut created = None;
+                let mut seen = Vec::new();
                 let git = match cloned {
                     Ok(Some(prepare::Said::Done { .. })) => {
                         let mut delays = waits.into_iter();
                         loop {
                             let result = held.exec_within(on, &git, prepare::WITHIN).map(|out| {
-                                created = prepare::created(&out);
-                                prepare::said(&out)
+                                let (trees, verdict) = prepare::inspected(&out);
+                                for (path, state) in
+                                    [(&legacy, trees.legacy), (&done.path, trees.target)]
+                                {
+                                    if let Some(dirty) = state {
+                                        seen.push(Observation::Worktree {
+                                            project: project.clone(),
+                                            folder: done.folder.clone(),
+                                            machine: done.machine.clone(),
+                                            path: path.clone(),
+                                            dirty,
+                                        });
+                                    }
+                                }
+                                created = prepare::created(verdict);
+                                prepare::said(verdict)
                             });
                             let Ok(Some(prepare::Said::RefLock { .. })) = result else {
                                 break result;
@@ -3812,6 +3834,7 @@ impl Runners {
                 };
                 Called::Prepared(Prepared {
                     created,
+                    seen,
                     result,
                     ..done
                 })
@@ -4060,12 +4083,14 @@ impl Runners {
         let Prepared {
             revision,
             created,
+            seen,
             folder,
             issue,
             machine,
             path,
             result,
         } = prepared;
+        self.observations.extend(seen);
         let key = (folder.clone(), issue.clone());
         self.branch_holds.remove(&key);
         self.preparing.remove(&folder);
@@ -4252,7 +4277,7 @@ impl Runners {
     }
 
     /// Removes the worktree of `folder` at `path` of the checkout at `checkout` on
-    /// `machine` ([`Effect::RemoveWorktree`]), in work, whatever it holds, and
+    /// `machine` ([`Effect::RemoveWorktree`]), keeping uncommitted changes, and
     /// prunes the checkout's list of worktrees.
     #[allow(clippy::too_many_arguments)]
     fn remove_worktree(
@@ -4285,7 +4310,9 @@ impl Runners {
         } else {
             world.worktrees_root(project, checkout)
         };
-        let program = prepare::remove_worktree(checkout, path, &root);
+        let program = prepare::remove_author(checkout, path, &root);
+        let project = project.clone();
+        let lost_project = project.clone();
         let (f, m, p) = (folder.clone(), machine.clone(), path.to_string());
         let (lost_f, lost_m, lost_p) = (folder.clone(), machine.clone(), path.to_string());
         Outcome::later(self.git_work(
@@ -4293,12 +4320,14 @@ impl Runners {
             machine,
             Some(checkout),
             move |held, on| Called::Removed {
+                project,
                 folder: f,
                 machine: m,
                 path: p,
                 result: held.exec_within(on, &program, prepare::WITHIN),
             },
             move |e| Called::Removed {
+                project: lost_project,
                 folder: lost_f,
                 machine: lost_m,
                 path: lost_p,
@@ -4346,9 +4375,11 @@ impl Runners {
     /// Takes in a removal that came back: the worktree is reported removed
     /// ([`Event::WorktreeRemoved`]), or the effect fails with the reason, or, with no
     /// work folder left on its machine, it is reported given up ([`Event::WorktreeLeft`]).
+    #[allow(clippy::too_many_arguments)]
     fn after_remove(
         &mut self,
         world: &World,
+        project: ProjectId,
         folder: FolderId,
         machine: &MachineId,
         path: &str,
@@ -4356,9 +4387,25 @@ impl Runners {
         now_ms: u64,
     ) -> Outcome {
         self.removing.remove(&folder);
+        let report = |dirty| Observation::Worktree {
+            project,
+            machine: machine.clone(),
+            folder: folder.clone(),
+            path: path.to_string(),
+            dirty,
+        };
+        if result.as_ref().is_ok_and(|out| out.trim() == "dirty") {
+            self.observations.push(report(true));
+            self.unremoved.remove(&folder);
+            return Outcome::Done {
+                events: vec![Event::WorktreeLeft { folder }],
+                effects: Vec::new(),
+            };
+        }
         let place = place(machine);
         let why = match result.map(|out| prepare::said(&out)) {
             Ok(Some(prepare::Said::Done { .. })) => {
+                self.observations.push(report(false));
                 self.released_branch(machine, path);
                 eprintln!("removed: the worktree {path}{place}");
                 self.unremoved.remove(&folder);
@@ -4776,6 +4823,10 @@ fn state_of(status: &Status, doing: Option<&str>) -> Option<AgentState> {
 }
 
 impl Part for Runners {
+    fn observations(&mut self) -> Vec<Observation> {
+        std::mem::take(&mut self.observations)
+    }
+
     fn set_schedule_builders(&mut self, builders: &temet_work_core::launch::Builders) {
         self.schedules.builders = builders.clone();
     }
@@ -5844,11 +5895,12 @@ impl Part for Runners {
                 result,
             } => self.after_switch_back(machine, path, result, now_ms),
             Called::Removed {
+                project,
                 folder,
                 machine,
                 path,
                 result,
-            } => self.after_remove(world, folder, &machine, &path, result, now_ms),
+            } => self.after_remove(world, project, folder, &machine, &path, result, now_ms),
             Called::ReadersRemoved {
                 machine,
                 path,

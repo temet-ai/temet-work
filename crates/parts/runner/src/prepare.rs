@@ -224,10 +224,21 @@ pub(super) const IDENTITY: &str = r#"identity() {
 }
 "#;
 
+const REMOVE_AUTHOR: &str = r#"remove_tree() {
+    state=clean
+    message=$(LC_ALL=C git -C "$checkout" worktree remove "$1" 2>&1) && return 0
+    rc=$?
+    case $message in
+    "fatal: '"*"' contains modified or untracked files, use --force to delete it") state=dirty ;;
+    *) fail "git -C $checkout worktree remove $1 exited $rc" "$message" ;;
+    esac
+}
+"#;
+
 /// Makes `$2` a worktree of checkout `$1` on branch `$3` (from the remote's copy of it, else
-/// the default branch), keeps `$4` out of `git status`, removes the old pool worktree `$5`
+/// the default branch), keeps `$4` out of `git status`, removes a clean pool worktree `$5`
 /// under `$6`, and copies in the instruction files; a worktree already there stays as it is.
-const ISSUE_WORKTREE: &str = r#"checkout=$1
+const ISSUE_WORKTREE: &str = r##"checkout=$1
 path=$2
 branch=$3
 worktrees=$4
@@ -265,7 +276,10 @@ if [ -n "$legacy" ] && [ -n "$pool" ] && [ "$legacy" != "$path" ]; then
 	case $legacy in
 	"$pool"/?*)
 		if worktree_of "$legacy" "$checkout"; then
-			run "git -C $checkout worktree remove --force $legacy" git -C "$checkout" worktree remove --force "$legacy"
+			remove_tree "$legacy"
+			echo "legacy $state"
+		elif [ ! -e "$legacy" ] && [ ! -L "$legacy" ]; then
+			echo "legacy clean"
 		fi
 		;;
 	esac
@@ -277,8 +291,22 @@ if [ "$created" = yes ] && digest=$(identity "$checkout" "$branch" "$url"); then
 else
 	created=
 fi
-echo "done $(git -C "$path" rev-parse HEAD 2>/dev/null)$created"
-"#;
+status=$(git --no-optional-locks -C "$path" status --porcelain=v2 --branch --no-ahead-behind --untracked-files=normal 2>/dev/null) ||
+    fail "git status in $path exited $?"
+head=
+state=clean
+while IFS= read -r line; do
+    case $line in
+    "# branch.oid "*) head=${line#\# branch.oid } ;;
+    "# "*|"") ;;
+    *) state=dirty ;;
+    esac
+done <<EOF
+$status
+EOF
+echo "target $state"
+echo "done $head$created"
+"##;
 
 /// Clones the repository at `$4` into the checkout `$1` when nothing is there,
 /// through the working folder `$3` in `$2`, and runs the project's setup `$5`
@@ -351,15 +379,23 @@ run "git switch $default in $path" git -C "$path" switch --quiet "$default"
 echo done
 "#;
 
-/// Removes the worktree at `$2` of the checkout at `$1`, whatever it holds,
-/// then prunes the checkout's list of worktrees. Anything else at the path is
-/// removed as a folder, only within the worktrees folder `$3`.
+const REMOVE_TEMPORARY: &str = r#"remove_tree() {
+    state=clean
+    run "git -C $checkout worktree remove --force $path" git -C "$checkout" worktree remove --force "$path"
+}
+"#;
+
+/// Removes a worktree and prunes the checkout's list, keeping dirty author folders.
 const REMOVE: &str = r#"checkout=$1
 path=$2
 worktrees=$3
 echo "removing the worktree $path of $checkout" >&2
 if worktree_of "$path" "$checkout"; then
-	run "git -C $checkout worktree remove --force $path" git -C "$checkout" worktree remove --force "$path"
+	remove_tree "$path"
+	if [ "$state" = dirty ]; then
+		echo dirty
+		exit 0
+	fi
 else
 	remove_folder "$path" "$worktrees"
 fi
@@ -421,7 +457,7 @@ pub struct IssueWorktree<'a> {
 /// The program that makes an issue's own worktree ([`IssueWorktree`]).
 pub fn issue_worktree(w: IssueWorktree) -> Program {
     script(
-        &format!("{COPY_INSTRUCTIONS}{IDENTITY}{ISSUE_WORKTREE}"),
+        &format!("{COPY_INSTRUCTIONS}{IDENTITY}{REMOVE_AUTHOR}{ISSUE_WORKTREE}"),
         &[w.checkout, w.path, w.branch, w.worktrees, w.legacy, w.pool],
         true,
     )
@@ -527,7 +563,40 @@ pub fn switch_back(path: &str) -> Program {
 /// `checkout`, or anything else at `path` as a folder, only within the
 /// worktrees folder `worktrees` (empty: nothing is removed as a folder).
 pub fn remove_worktree(checkout: &str, path: &str, worktrees: &str) -> Program {
-    script(REMOVE, &[checkout, path, worktrees], true)
+    script(
+        &format!("{REMOVE_TEMPORARY}{REMOVE}"),
+        &[checkout, path, worktrees],
+        true,
+    )
+}
+
+pub(crate) fn remove_author(checkout: &str, path: &str, worktrees: &str) -> Program {
+    script(
+        &format!("{REMOVE_AUTHOR}{REMOVE}"),
+        &[checkout, path, worktrees],
+        true,
+    )
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Inspection {
+    pub legacy: Option<bool>,
+    pub target: Option<bool>,
+}
+
+pub(crate) fn inspected(mut stdout: &str) -> (Inspection, &str) {
+    let mut seen = Inspection::default();
+    while let Some((line, rest)) = stdout.split_once('\n') {
+        match line {
+            "legacy dirty" => seen.legacy = Some(true),
+            "legacy clean" => seen.legacy = Some(false),
+            "target dirty" => seen.target = Some(true),
+            "target clean" => seen.target = Some(false),
+            _ => break,
+        }
+        stdout = rest;
+    }
+    (seen, stdout)
 }
 
 /// What one of these programs printed.
@@ -582,7 +651,10 @@ pub fn created(stdout: &str) -> Option<String> {
 /// Reads a verdict from what a program printed on standard output; `None`
 /// when it printed none.
 pub fn said(stdout: &str) -> Option<Said> {
-    let mut lines = stdout.lines().skip_while(|l| l.trim().is_empty());
+    let mut lines = inspected(stdout)
+        .1
+        .lines()
+        .skip_while(|l| l.trim().is_empty());
     let first = lines.next()?.trim();
     let (word, rest) = first.split_once(' ').unwrap_or((first, ""));
     match word {

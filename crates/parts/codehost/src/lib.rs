@@ -18,6 +18,7 @@ use temet_work_core::{Answer, At, Command, Due, Effect, Event, Note, Outcome, Pa
 
 mod changes;
 pub mod channel;
+mod observations;
 pub use changes::{Observed, ObservedRun, RangeRead};
 pub mod copy;
 mod functions;
@@ -1503,6 +1504,7 @@ fn merge_retry_delay(failures: u32) -> u64 {
 /// in plan order, reads each project's file, and refuses `.temet-work/` changes at ready and merge.
 #[derive(Default)]
 pub struct CodeHosts {
+    seen: observations::Pulls,
     reading_branches: BTreeSet<(IssueId, ProjectId)>,
     branches_failed: BTreeMap<(IssueId, ProjectId), (String, u64)>,
     omitted_paths: BTreeSet<ProjectId>,
@@ -2268,6 +2270,7 @@ struct MergeTried {
 /// judged ([`Issue::heads`]), when the daemon has read one.
 #[derive(Clone)]
 struct Merge {
+    seen: observations::Pulls,
     issue: IssueId,
     repo: ProjectId,
     number: String,
@@ -2314,10 +2317,11 @@ impl Merge {
             self.number.clone(),
             self.execution,
         );
+        let reading = self.seen.start(self.route.1, &self.route.2, &self.number);
         Outcome::later(work(
             self.route.0.blocks(),
             async move {
-                let tried = try_merge(&self, checked).await;
+                let tried = try_merge(&self, checked, reading).await;
                 MergeTried {
                     execution: self.execution,
                     issue: self.issue,
@@ -2428,6 +2432,7 @@ fn millis(d: Duration) -> u64 {
 async fn try_merge(
     merge: &Merge,
     checked: Option<Result<Touched, String>>,
+    reading: observations::Reading,
 ) -> Result<Tried, String> {
     let (host, _, name) = &merge.route;
     let number = &merge.number;
@@ -2438,6 +2443,7 @@ async fn try_merge(
         .pull(name, number, false)
         .await
         .map_err(|e| e.to_string())?;
+    reading.read(&pull);
     if pull.state == PullState::Open
         && !pull.head.is_empty()
         && judged.is_some_and(|j| j != pull.head)
@@ -2489,6 +2495,7 @@ async fn try_merge(
         )),
         PullState::Open => match host.merge(name, number, &merge.how, expected).await {
             Ok(()) => {
+                reading.accept(PullState::Merged, "");
                 let source = (observed.is_some()
                     && observed == expected
                     && !pull.from_fork
@@ -2620,6 +2627,9 @@ impl CodeHosts {
                 .entry((host, repo))
                 .or_insert_with(|| {
                     let mut h = channel.take(repo);
+                    for (number, (state, branch)) in std::mem::take(&mut h.sources) {
+                        self.seen.start(host, repo, &number).accept(state, &branch);
+                    }
                     self.inbox.hear(host, repo, &h.changes);
                     h.changes.clear();
                     h
@@ -2936,6 +2946,7 @@ impl CodeHosts {
                 let blocks = asked.iter().any(|((host, ..), ..)| host.blocks());
                 let asks = Arc::clone(&self.ci_asks);
                 let pull_asks = Arc::clone(&self.pull_asks);
+                let seen = self.seen.clone();
                 let json = *json;
                 let answer = async move {
                     let (mut parts, mut failed) = (Vec::new(), Vec::new());
@@ -2947,9 +2958,13 @@ impl CodeHosts {
                             Some(
                                 pull_asks
                                     .ask(key.clone(), || async {
-                                        host.pull(&name, &number, false)
+                                        let reading = seen.start(id, &name, &number);
+                                        let pull = host
+                                            .pull(&name, &number, false)
                                             .await
-                                            .map_err(|e| e.to_string())
+                                            .map_err(|e| e.to_string())?;
+                                        reading.read(&pull);
+                                        Ok(pull)
                                     })
                                     .await?,
                             )
@@ -3611,6 +3626,7 @@ impl CodeHosts {
             .filter(|check| check.issue == *issue)
             .and_then(|check| check.main.clone());
         let merge = Merge {
+            seen: self.seen.clone(),
             checked_main,
             issue: issue.clone(),
             repo,
@@ -4449,6 +4465,11 @@ impl Part for CodeHosts {
     ) -> Option<temet_work_core::tidy::Checks> {
         Some(self.check_sources(world, request))
     }
+
+    fn observations(&mut self) -> Vec<temet_work_core::unheld::Observation> {
+        self.seen.take()
+    }
+
     fn id(&self) -> &'static str {
         "codehost"
     }
@@ -4598,6 +4619,10 @@ impl Part for CodeHosts {
                 })
                 .map(|(repo, ..)| repo.clone())
                 .collect();
+            let tickets: Vec<_> = reads
+                .iter()
+                .map(|(_, number, (_, host, name), _)| self.seen.start(host, name, number))
+                .collect();
             let mut observations = changes::Reads::start(world, asked.iter().map(|(repo, _)| repo));
             let lost_issue = issue.clone();
             let blocks = reads.iter().any(|(_, _, (host, ..), _)| host.blocks());
@@ -4607,11 +4632,16 @@ impl Part for CodeHosts {
                 async move {
                     let (mut pulls, mut main) = (Vec::new(), BTreeMap::new());
                     let mut merged = Vec::new();
-                    for (repo, number, (host, id, name), ci) in reads {
+                    for ((repo, number, (host, id, name), ci), ticket) in
+                        reads.into_iter().zip(tickets)
+                    {
                         let mut pull = host
                             .pull_observed(&name, &number, ci)
                             .await
-                            .map(|read| observations.pull(&repo, host.changes(), read))
+                            .map(|read| {
+                                ticket.read(&read.value);
+                                observations.pull(&repo, host.changes(), read)
+                            })
                             .map_err(|e| e.to_string());
                         if pull.as_ref().is_ok_and(|p| p.state == PullState::Merged)
                             && run_repos.contains(&repo)
@@ -5744,6 +5774,9 @@ mod tests {
             merged,
             "already merged"
         );
+        assert!(matches!(part.observations().as_slice(),
+            [temet_work_core::unheld::Observation::Pull { id, branch: None }]
+            if id.repo == "city/ankh" && id.number == "57"));
     }
 
     /// Takes the reads the fake was asked for since the last call, as (pull
