@@ -32,8 +32,8 @@ struct Fix {
     head: String,
 }
 
-fn fix(case: &str) -> Fix {
-    let r = Repos::new("bug-test", case);
+fn fix() -> Fix {
+    let r = Repos::new("bug-test", "watch-12");
     let base = git(&r.watch, &["rev-parse", "HEAD"]);
     git(&r.watch, &["switch", "--quiet", "-c", "watch-12"]);
     put(&r.watch, "src/watch.txt", "fixed\n");
@@ -147,9 +147,12 @@ fn bug_run_asked_twice(part: &mut Runners, w: &World) -> BugRun {
 fn back_on_its_branch(f: &Fix) -> bool {
     let watch = &f.r.watch;
     let git_dir = watch.join(".git");
-    git(watch, &["symbolic-ref", "--short", "HEAD"]) == "watch-12"
-        && git(watch, &["rev-parse", "HEAD"]) == f.head
-        && git(watch, &["status", "--porcelain"]).is_empty()
+    let status = git(watch, &["status", "--porcelain=v2", "--branch"]);
+    let oid = format!("# branch.oid {}", f.head);
+    let lines: Vec<_> = status.lines().collect();
+    lines.len() == 2
+        && lines.contains(&oid.as_str())
+        && lines.contains(&"# branch.head watch-12")
         && !git_dir.join("temet-work-bug-test").exists()
         && !git_dir.join("temet-work-bug-test.lock").exists()
 }
@@ -169,8 +172,13 @@ struct Row {
 }
 
 #[test]
-fn a_run_in_a_clean_folder_reports_each_commits_outcome_and_puts_the_folder_back() {
-    let f = fix("outcomes");
+fn bug_runs_report_both_commits_and_preserve_the_work_folder() {
+    let f = fix();
+    clean_folder_outcomes(&f);
+    busy_and_interrupted_folders(&f);
+}
+
+fn clean_folder_outcomes(f: &Fix) {
     let rows = [
         Row {
             case: "fails at the merge base and passes at the head, its output kept",
@@ -220,7 +228,7 @@ fn a_run_in_a_clean_folder_reports_each_commits_outcome_and_puts_the_folder_back
     for (n, row) in rows.iter().enumerate() {
         let case = row.case;
         let base = row.base_recorded.then_some(f.base.as_str());
-        let w = world(&f, FolderKind::Clone, row.command, base, &f.head);
+        let w = world(f, FolderKind::Clone, row.command, base, &f.head);
         let mut part = part(Local::new(&f.r.root));
         let run = if n == 0 {
             bug_run_asked_twice(&mut part, &w)
@@ -243,18 +251,18 @@ fn a_run_in_a_clean_folder_reports_each_commits_outcome_and_puts_the_folder_back
             assert_eq!(run.at_head.tail, tail, "{case}");
         }
         assert!(run.at_head.tail.contains(row.head_says), "{case}: {run:?}");
-        assert!(back_on_its_branch(&f), "{case}");
+        assert!(back_on_its_branch(f), "{case}");
     }
 
-    let w = world(&f, FolderKind::Clone, SHOWS_THE_BUG, Some(&f.base), &f.base);
+    let w = world(f, FolderKind::Clone, SHOWS_THE_BUG, Some(&f.base), &f.base);
     let run = bug_run(&mut part(Local::new(&f.r.root)), &w);
     assert_eq!(run.at_base.outcome, RunOutcome::NotRun);
     assert!(run.at_base.tail.contains("not at the head"), "{run:?}");
-    assert!(back_on_its_branch(&f));
+    assert!(back_on_its_branch(f));
 
     let local = Local::new(&f.r.root);
     let mut part = part(local.clone());
-    let w = world(&f, FolderKind::Main, SHOWS_THE_BUG, Some(&f.base), &f.head);
+    let w = world(f, FolderKind::Main, SHOWS_THE_BUG, Some(&f.base), &f.head);
     let run = bug_run(&mut part, &w);
     assert_eq!(run.at_base.outcome, RunOutcome::NotRun);
     assert_eq!(
@@ -263,17 +271,15 @@ fn a_run_in_a_clean_folder_reports_each_commits_outcome_and_puts_the_folder_back
          and clones",
         "{run:?}"
     );
-    let mut w = clone_world(&f, SHOWS_THE_BUG);
+    let mut w = clone_world(f, SHOWS_THE_BUG);
     w.issues.get_mut(&issue()).expect("issue").folder = None;
     let run = bug_run(&mut part, &w);
     assert_eq!(run.at_head.tail, "the issue holds no work folder");
     assert_eq!(local.runs(), 0, "nothing ran");
-    assert!(back_on_its_branch(&f));
+    assert!(back_on_its_branch(f));
 }
 
-#[test]
-fn a_folder_in_use_is_left_alone_and_one_a_run_left_behind_is_put_back() {
-    let f = fix("folder-states");
+fn busy_and_interrupted_folders(f: &Fix) {
     let watch = &f.r.watch;
     let git_dir = watch.join(".git");
     let lock = git_dir.join("temet-work-bug-test.lock");
@@ -281,7 +287,7 @@ fn a_folder_in_use_is_left_alone_and_one_a_run_left_behind_is_put_back() {
     let run_in = |runner: Box<dyn Runner>| {
         let mut part = Runners::default();
         part.add(runner);
-        bug_run(&mut part, &clone_world(&f, SHOWS_THE_BUG))
+        bug_run(&mut part, &clone_world(f, SHOWS_THE_BUG))
     };
     let local = || Box::new(Local::new(&f.r.root));
 
@@ -306,7 +312,7 @@ fn a_folder_in_use_is_left_alone_and_one_a_run_left_behind_is_put_back() {
     );
     assert_eq!(git(watch, &["symbolic-ref", "--short", "HEAD"]), "watch-12");
     put(watch, "src/watch.txt", "fixed\n");
-    assert!(back_on_its_branch(&f), "uncommitted");
+    assert!(back_on_its_branch(f), "uncommitted");
 
     std::fs::create_dir(&lock).expect("lock");
     put(&lock, "pid", std::process::id().to_string());
@@ -327,17 +333,17 @@ fn a_folder_in_use_is_left_alone_and_one_a_run_left_behind_is_put_back() {
     put(&lock, "pid", "999999999");
     let run = run_in(local());
     assert!(run.shows_bug(), "left by a killed run: {run:?}");
-    assert!(back_on_its_branch(&f), "left by a killed run");
+    assert!(back_on_its_branch(f), "left by a killed run");
 
     let run = {
         let mut part = part(Local::new(&f.r.root)).bug_test_limit(Duration::from_millis(300));
         let late = "grep -q fixed src/watch.txt || sleep 5";
-        bug_run(&mut part, &clone_world(&f, late))
+        bug_run(&mut part, &clone_world(f, late))
     };
     assert_eq!(run.at_base.outcome, RunOutcome::NotRun, "late: {run:?}");
     assert!(run.at_base.tail.contains("over its limit"), "{run:?}");
     assert_eq!(run.at_head.outcome, RunOutcome::Passed, "late: {run:?}");
-    assert!(back_on_its_branch(&f), "late");
+    assert!(back_on_its_branch(f), "late");
 
     let cut = Cut(Local::new(&f.r.root), watch.clone(), f.base.clone());
     let run = run_in(Box::new(cut));
@@ -352,7 +358,7 @@ fn a_folder_in_use_is_left_alone_and_one_a_run_left_behind_is_put_back() {
                 .ends_with("the work folder is back on its branch"),
         "{run:?}"
     );
-    assert!(back_on_its_branch(&f), "cut off");
+    assert!(back_on_its_branch(f), "cut off");
 }
 
 /// A runner whose bug test program ends as a lost connection would end it:

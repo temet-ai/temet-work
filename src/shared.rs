@@ -320,12 +320,14 @@ impl Shared {
                 | Command::BriefParts { .. }
                 | Command::Workflow { .. }
                 | Command::Steps { .. }
+                | Command::Called { .. }
+                | Command::Points { .. }
         );
         if reads {
             return None;
         }
         let stopped = match command {
-            Command::ResumeAgent { agent } | Command::Stop { agent } => {
+            Command::ResumeAgent { agent, .. } | Command::Stop { agent } => {
                 world.agents.get(agent).and_then(|a| a.issue.as_ref())
             }
             _ => None,

@@ -44,6 +44,7 @@ impl Checks {
             let previous = &old.launch;
             if old.runtime == runtime
                 && old.runner == runner
+                && previous.cut == launch.cut
                 && previous.same_target(launch)
                 && previous.check.as_ref().map(|c| &c.session)
                     == launch.check.as_ref().map(|c| &c.session)
@@ -145,6 +146,7 @@ impl Checks {
 }
 
 pub(super) struct Attempt {
+    pub cutting: bool,
     pub request: Option<prompt::Request>,
     pub held: Held,
     pub agent: String,
@@ -173,6 +175,12 @@ pub(super) struct Ready {
 impl Attempt {
     pub fn run(self, check: &Readiness) -> ResultOfCheck {
         let machine = self.start.machine.as_deref();
+        if self.cutting
+            && (self.readers.is_some() || self.before.is_some())
+            && let Err(why) = original_folder(&self.held, &self.start)
+        {
+            return ResultOfCheck::CannotResume(why);
+        }
         let mut old = None;
         if let Some(r) = &self.readers {
             match r.run(&self.held, machine, machine.unwrap_or("this machine")) {
@@ -188,6 +196,7 @@ impl Attempt {
             self.before.as_ref(),
             self.resume.as_ref(),
             self.fresh,
+            self.cutting,
         );
         let start = match chosen {
             Ok(s) => s,
@@ -354,6 +363,10 @@ impl Runners {
             });
         }
         match result {
+            ResultOfCheck::Failed(why) if launch.cut.is_some() => {
+                self.resuming.remove(&agent);
+                Outcome::Failed(why)
+            }
             ResultOfCheck::Failed(why) => {
                 self.resuming.remove(&agent);
                 remember_failure(&mut self.checks.failures, key.clone(), now, &why);

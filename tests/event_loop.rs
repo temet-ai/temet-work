@@ -1287,6 +1287,7 @@ fn an_archived_agents_issue_is_read_once_before_resume_is_validated() {
         let (reply, _) = timed(
             &at,
             Command::ResumeAgent {
+                at: None,
                 agent: AgentId::new(id),
             },
         );
@@ -1684,4 +1685,244 @@ fn a_follower_hears_what_another_client_changed() {
         a_follower_hears_a_record_another_client_set,
         a_follower_hears_a_lease_that_was_not_renewed_lapse,
     );
+}
+
+#[cfg(all(
+    feature = "store",
+    feature = "runner",
+    feature = "harness-codex",
+    feature = "harness-gemini",
+    feature = "harness-opencode"
+))]
+#[test]
+fn step_session_read_rates_and_point_resume() {
+    use runner::fake::{Call, FakeRunner};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use store::contract::{Cursor, Page};
+    use store::{Store, StoreError};
+    use temet_work_core::ids::{AgentId, IssueId, MachineId};
+    use temet_work_core::model::{AgentState, Stage, StepKind, StepRef, StepResult};
+    use temet_work_core::transcript::Row;
+    use temet_work_core::{Effect, Loaded};
+    struct Archive {
+        rows: Loaded,
+        reads: Arc<AtomicUsize>,
+        fake: store::Fake,
+    }
+    impl Store for Archive {
+        fn load(&self) -> store::Call<'_, Result<Loaded, StoreError>> {
+            self.fake.load()
+        }
+        fn issue(&self, id: IssueId) -> store::Call<'_, Result<Loaded, StoreError>> {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(id, IssueId::new("ankh", "12"));
+            Box::pin(async { Ok(self.rows.clone()) })
+        }
+        fn commit(&self, batches: Vec<store::Batch>) -> store::Call<'_, Result<(), StoreError>> {
+            self.fake.commit(batches)
+        }
+        fn events_after(
+            &self,
+            after: Cursor,
+            kinds: Vec<String>,
+            limit: usize,
+        ) -> store::Call<'_, Result<Page, StoreError>> {
+            self.fake.events_after(after, kinds, limit)
+        }
+    }
+    let issue = IssueId::new("ankh", "12");
+    let agent = AgentId::new("author-1");
+    let machine = MachineId::new("pseudopolis");
+    let session = "019ad3c2-5b3c-7d10-9a1e-3f0c2b7a6d55";
+    let mut events = store::tests::batches();
+    events.truncate(3);
+    for event in events.iter_mut().flatten() {
+        match event {
+            Event::AgentStarted {
+                agent: id,
+                machine: m,
+                runtime,
+                session_id,
+                ..
+            } if id == &agent => {
+                *m = machine.clone();
+                *runtime = Some("codex".into());
+                *session_id = Some(session.into());
+            }
+            Event::FolderAdded { machine: m, .. } => *m = machine.clone(),
+            _ => {}
+        }
+    }
+    let mut world = World::replay(events.iter().flatten()).0;
+    world.apply(&Event::AgentAccount {
+        agent: agent.clone(),
+        account: harness::AgentAccount {
+            name: "watch".into(),
+            folder: "/srv/watch-login".into(),
+        },
+    });
+    world.apply(&Event::AgentChanged {
+        agent: agent.clone(),
+        state: AgentState::Ended,
+        lost: false,
+    });
+    let source = world
+        .steps
+        .values()
+        .find(|s| s.by_loop.as_ref().and_then(|l| l.agent.as_ref()) == Some(&agent))
+        .unwrap()
+        .clone();
+    let step = StepRef {
+        issue: issue.clone(),
+        step: source.step,
+    };
+    let mut harnesses = harness::Harnesses::default();
+    harnesses.add(Box::new(codex::harness::Codex));
+    harnesses.add(Box::new(gemini::harness::Gemini));
+    harnesses.add(Box::new(opencode::harness::Opencode));
+    let at = format!("{}-{}", step.step, "a".repeat(64));
+    let effect = Effect::ResumeAgent {
+        agent: agent.clone(),
+        at: Some(at),
+    };
+    let result = harnesses.carry_out(&effect, &world, 1);
+    let Outcome::Done { effects, .. } = &result else {
+        panic!("{result:?}")
+    };
+    let Effect::Run {
+        resume: Some(run),
+        launch,
+        ..
+    } = &effects[0]
+    else {
+        panic!("no run")
+    };
+    let harness::ResumeRun::Try {
+        check,
+        program,
+        session_id,
+        from,
+    } = run.as_ref()
+    else {
+        panic!("no cut")
+    };
+    assert_eq!(from, &agent);
+    assert_ne!(launch.agent, agent);
+    assert_eq!(launch.machine, machine);
+    assert_ne!(session_id, session);
+    assert!(program.argv.contains(session_id));
+    assert_eq!(check.argv[1], "step-session");
+    assert!(check.argv[2].contains(session) && check.argv[2].contains(session_id));
+    assert!(
+        check
+            .env
+            .contains(&("CODEX_HOME".into(), "/srv/watch-login".into()))
+    );
+    for (n, runtime) in [
+        (10, "gemini"),
+        (11, "opencode"),
+        (12, "codex"),
+        (13, "codex"),
+    ] {
+        let mut s = source.clone();
+        s.step = n;
+        s.by_loop = None;
+        s.runtime = Some(runtime.into());
+        s.body.insert("folder".into(), "/srv/watch".into());
+        if n == 12 {
+            s.session = None;
+        }
+        if n == 13 {
+            s.kind = StepKind::Command;
+            s.result = Some(StepResult::Failed("\n Bell stopped\nMore".into()));
+        }
+        world.steps.insert((issue.clone(), n), s);
+    }
+    world.held = true;
+    for archived in [false, true] {
+        let mut w = world.clone();
+        if archived {
+            w.issues.get_mut(&issue).unwrap().stage = Stage::Done;
+        }
+        let rows = w.objects();
+        if archived {
+            w = World::from_loaded(rows.clone().without_done_plans(), Default::default());
+        }
+        assert_eq!(w.agents.contains_key(&agent), !archived);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let keep = temet_work::Keep::store(Arc::new(Archive {
+            rows,
+            reads: reads.clone(),
+            fake: Default::default(),
+        }));
+        let fake = FakeRunner::default().prints("step-session", "[]");
+        let calls = fake.calls();
+        let count = || {
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|call| {
+                    let Call::Exec { machine, program } = call else {
+                        return false;
+                    };
+                    if program.argv.get(1).is_none_or(|s| s != "step-session") {
+                        return false;
+                    }
+                    assert_eq!(machine.as_deref(), Some("pseudopolis"));
+                    true
+                })
+                .count()
+        };
+        let mut runners = runner::Runners::default();
+        runners.add(Box::new(fake));
+        let mut part = harness::Harnesses::default();
+        part.add(Box::new(codex::harness::Codex));
+        part.add(Box::new(gemini::harness::Gemini));
+        part.add(Box::new(opencode::harness::Opencode));
+        let socket = path("step-session");
+        start_kept(&socket, w, vec![Box::new(part), Box::new(runners)], keep);
+        let _ = timed(&socket, Command::Status);
+        let called = |step| Command::Called {
+            step: StepRef {
+                issue: issue.clone(),
+                step,
+            },
+        };
+        let mut denied = request(called(step.step));
+        denied.person = None;
+        assert!(
+            matches!(socket::send(&socket,&denied).unwrap(),Reply::Refused{why,..} if why.contains("person token"))
+        );
+        for n in [0, 10, 11, 12, 99] {
+            assert!(
+                matches!(timed(&socket, called(n)).0, Reply::Refused { .. }),
+                "{n}"
+            );
+        }
+        assert_eq!(
+            timed(&socket, called(13)).0,
+            Reply::StepSession {
+                rows: vec![Row::Result {
+                    text: "Bell stopped".into()
+                }]
+            }
+        );
+        assert!(
+            matches!(timed(&socket,Command::Points{step:StepRef{issue:issue.clone(),step:13}}).0,Reply::Refused{why,..} if why.contains("command step"))
+        );
+        assert_eq!((count(), reads.load(Ordering::Relaxed)), (0, 0));
+        for (i, c) in [called(step.step), Command::Points { step: step.clone() }]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(timed(&socket, c).0, Reply::StepSession { rows: vec![] });
+            let _ = timed(&socket, Command::View);
+            assert_eq!(count(), i + 1);
+            assert_eq!(
+                reads.load(Ordering::Relaxed),
+                if archived { i + 1 } else { 0 }
+            );
+        }
+    }
 }

@@ -539,6 +539,25 @@ impl World {
         role: Role,
         by_person: bool,
     ) -> Result<&Agent, String> {
+        let last = self
+            .agents
+            .values()
+            .filter(|a| {
+                a.issue.as_ref() == Some(issue)
+                    && a.role == role
+                    && (!a.not_started || a.resumed_from.is_some())
+            })
+            .max_by_key(|a| a.started);
+        self.check_source(issue, role, by_person, last)
+    }
+
+    pub(crate) fn check_source<'a>(
+        &self,
+        issue: &IssueId,
+        role: Role,
+        by_person: bool,
+        last: Option<&'a Agent>,
+    ) -> Result<&'a Agent, String> {
         let refused = |why: String| {
             if by_person {
                 return Err(why);
@@ -552,17 +571,7 @@ impl World {
         let Some(i) = self.issues.get(issue) else {
             return Err(format!("there is no issue {issue}"));
         };
-        let mut of_role: Vec<&Agent> = self
-            .agents
-            .values()
-            .filter(|a| a.issue.as_ref() == Some(issue) && a.role == role)
-            .collect();
-        of_role.sort_by_key(|a| a.started);
-        let Some(last) = of_role
-            .into_iter()
-            .rev()
-            .find(|a| !a.not_started || a.resumed_from.is_some())
-        else {
+        let Some(last) = last else {
             return refused("none has worked on it".to_string());
         };
         if last.unassigned {

@@ -33,6 +33,7 @@ pub use temet_work_core::launch::{
 pub mod input;
 mod probe;
 pub mod session;
+pub mod transcript;
 pub use temet_work_core::launch::SignIn;
 pub use temet_work_core::model::{Account, AgentAccount, Reading, Role, SessionRequests};
 pub use temet_work_core::settings::Takes;
@@ -74,6 +75,10 @@ pub trait Harness: Send + Sync {
 
     fn one_shot(&self, _model: &str, _prompt: &str, _run: &dyn Execute) -> Result<String, Failure> {
         Err(Failure::NotOffered)
+    }
+
+    fn transcript(&self) -> Option<transcript::Adapter> {
+        None
     }
 
     /// A short, stable id: the name of the service that adds it (`claude`).
@@ -1224,6 +1229,22 @@ impl Part for Harnesses {
             .collect()
     }
 
+    fn session_program(
+        &self,
+        source: &transcript::Source,
+        points: bool,
+    ) -> Option<Result<Program, String>> {
+        let action = if points {
+            transcript::Action::Points
+        } else {
+            transcript::Action::Called
+        };
+        Some(
+            self.runtime(&source.runtime)
+                .and_then(|runtime| transcript::program(runtime, source, action)),
+        )
+    }
+
     /// The program that reads each live agent's session on its machine, from its
     /// runtime's reader, in the folder of the account it started under. An agent
     /// with no runtime recorded, or whose runtime is missing or has no reader, gets none.
@@ -1284,8 +1305,16 @@ impl Part for Harnesses {
             return self.read_corpus(ask);
         }
         let manual = match effect {
-            Effect::ResumeAgent { agent } => match world.launch_resume(agent) {
-                Ok(launch) => Some(launch),
+            Effect::ResumeAgent { agent, at } => match world.launch_resume(agent) {
+                Ok(mut launch) => {
+                    if let Some(at) = at {
+                        match world.point_source(agent, at) {
+                            Ok(source) => launch.cut = Some(Box::new((source, at.clone()))),
+                            Err(why) => return Outcome::Failed(why),
+                        }
+                    }
+                    Some(launch)
+                }
                 Err(why) => return Outcome::Failed(why),
             },
             _ => None,
@@ -1464,7 +1493,10 @@ impl Part for Harnesses {
         } else {
             None
         };
-        let takes_id = runtime.takes_session_id();
+        if launch.cut.is_some() && runtime.transcript().is_none() {
+            return Outcome::Failed(format!("point resume is not offered by {}", runtime.id()));
+        }
+        let takes_id = runtime.takes_session_id() || launch.cut.is_some();
         let id = runtime.id();
         let away = self.blocking.iter().find(|b| b.id() == id).cloned();
         let key = starting_key(&launch);
@@ -1629,7 +1661,7 @@ pub fn run(
     runtime: &dyn Harness,
     corpus: Option<&dyn Corpus>,
     mut program: Program,
-    launch: Launch,
+    mut launch: Launch,
 ) -> Effect {
     let account = launch.account.as_ref();
     put_account(runtime, account, &mut program);
@@ -1656,6 +1688,14 @@ pub fn run(
     if let Some(c) = &building {
         put_corpus(runtime, c, &mut program);
     }
+    launch.config_home = runtime.account_var().and_then(|var| {
+        program
+            .env
+            .iter()
+            .rev()
+            .find(|(k, v)| *k == var && !v.is_empty())
+            .map(|(_, v)| PathBuf::from(v))
+    });
     let readers = launch.folder.is_none();
     let before = match &launch.brief.folder {
         Some(dir) => {
@@ -1697,9 +1737,11 @@ pub fn run(
         }),
     };
     let resume = launch.resume.as_ref().map(|r| {
-        let mut run = resume_run(runtime, &launch.brief, r);
+        let mut run = resume_run(runtime, &launch, r);
         if let ResumeRun::Try { check, program, .. } = &mut run {
-            put_account(runtime, account, check);
+            if launch.cut.is_none() {
+                put_account(runtime, account, check);
+            }
             put_account(runtime, account, program);
             if let Some(c) = &building {
                 put_corpus(runtime, c, program);
@@ -1749,7 +1791,8 @@ fn put_account(runtime: &dyn Harness, account: Option<&AgentAccount>, program: &
 /// How `runtime` resumes the session `resume` names for an agent with `brief`:
 /// the check that its file is there and the program that resumes it, or why it
 /// cannot, as for an agent with no folder.
-fn resume_run(runtime: &dyn Harness, brief: &Brief, resume: &Resume) -> ResumeRun {
+fn resume_run(runtime: &dyn Harness, launch: &Launch, resume: &Resume) -> ResumeRun {
+    let brief = &launch.brief;
     let skipped = |why: String| ResumeRun::Skipped {
         from: resume.from.clone(),
         why,
@@ -1757,10 +1800,25 @@ fn resume_run(runtime: &dyn Harness, brief: &Brief, resume: &Resume) -> ResumeRu
     let Some(folder) = &brief.folder else {
         return skipped(format!("{} ran in no folder", resume.from));
     };
-    match (
-        runtime.resume_program(brief, resume),
-        runtime.has_session_program(folder, &resume.session_id),
-    ) {
+    let mut resume = resume.clone();
+    let check = if let Some(cut) = &launch.cut {
+        let Some(id) = brief.session_id.clone() else {
+            return skipped("cannot allocate a session id".into());
+        };
+        resume.session_id = id.clone();
+        let action = transcript::Action::Cut {
+            at: cut.1.clone(),
+            id,
+            home: launch.config_home.clone(),
+        };
+        match transcript::program(runtime, &cut.0, action) {
+            Ok(p) => Some(p),
+            Err(why) => return skipped(why),
+        }
+    } else {
+        runtime.has_session_program(folder, &resume.session_id)
+    };
+    match (runtime.resume_program(brief, &resume), check) {
         (Some(program), Some(check)) => ResumeRun::Try {
             from: resume.from.clone(),
             session_id: resume.session_id.clone(),
@@ -2242,6 +2300,7 @@ mod tests {
         assert_eq!(&program.argv[..3], ["resumes-agent", "--resume", SESSION]);
         let Outcome::Done { effects, .. } = part.carry_out(
             &Effect::ResumeAgent {
+                at: None,
                 agent: AgentId::new("author-1"),
             },
             &world,

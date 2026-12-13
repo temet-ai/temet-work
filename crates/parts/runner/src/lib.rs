@@ -869,6 +869,34 @@ impl Next {
     }
 }
 
+#[derive(Default)]
+struct Terminals {
+    held: BTreeMap<String, (usize, TerminalId)>,
+    changes: BTreeMap<AgentId, Option<String>>,
+}
+
+impl std::ops::Deref for Terminals {
+    type Target = BTreeMap<String, (usize, TerminalId)>;
+    fn deref(&self) -> &Self::Target {
+        &self.held
+    }
+}
+
+impl Terminals {
+    fn insert(&mut self, agent: String, entry: (usize, TerminalId)) {
+        if self.held.get(&agent) != Some(&entry) {
+            self.changes
+                .insert(AgentId::new(&agent), Some(entry.1.0.clone()));
+            self.held.insert(agent, entry);
+        }
+    }
+    fn remove(&mut self, agent: &str) {
+        if self.held.remove(agent).is_some() {
+            self.changes.insert(AgentId::new(agent), None);
+        }
+    }
+}
+
 /// The runner part: the runners compiled into this build, in the order they
 /// were added. It starts agents' programs in labelled terminals, turns runner
 /// updates into agent events, and delivers text to an agent between its turns.
@@ -879,7 +907,7 @@ pub struct Runners {
     checks: readiness::Checks,
     adapters: Vec<Adapter>,
     /// Each agent's terminal: the runner that holds it and its id there.
-    terminals: BTreeMap<String, (usize, TerminalId)>,
+    terminals: Terminals,
     /// Text waiting for its agent to finish a turn.
     outbox: Vec<Message>,
     /// Agents started since the runner last listed its terminals: a list taken
@@ -2222,7 +2250,7 @@ impl Runners {
                 resume: launch
                     .resume
                     .as_ref()
-                    .filter(|r| r.by_person)
+                    .filter(|r| r.by_person && launch.cut.is_none())
                     .map(|r| r.from.clone()),
             },
         );
@@ -2496,6 +2524,11 @@ impl Runners {
             return Outcome::Failed(wait.reason);
         }
         if self.plugins_missing(world, launch, runtime) {
+            if launch.cut.is_some() {
+                let key = temet_work_core::admission::Key::for_launch(launch);
+                let wait = self.plugin_waits.remove(&key).expect("missing plugins");
+                return Outcome::Failed(wait.reason);
+            }
             return Outcome::done();
         }
         let brief = &launch.brief;
@@ -2744,6 +2777,7 @@ impl Runners {
                 input,
             }
         });
+        let cutting = launch.cut.is_some();
         let started = Event::AgentStarted {
             agent: launch.agent.clone(),
             group: launch.group.clone(),
@@ -2770,6 +2804,10 @@ impl Runners {
             .as_ref()
             .zip(launch.execution)
             .map(|(stage, execution)| Event::AgentStage {
+                location: Some(temet_work_core::transcript::Location {
+                    cwd: start.cwd.clone(),
+                    home: launch.config_home.clone(),
+                }),
                 agent: launch.agent.clone(),
                 stage: stage.clone(),
                 execution,
@@ -2802,6 +2840,7 @@ impl Runners {
             return Outcome::later(Work::blocking_or(
                 move || {
                     let result = readiness::Attempt {
+                        cutting,
                         request,
                         held,
                         agent,
@@ -2829,6 +2868,24 @@ impl Runners {
         let lost = (agent.clone(), machine.clone());
         let work = Work::blocking_or(
             move || {
+                if cutting
+                    && (readers.is_some() || before.is_some())
+                    && let Err(why) = original_folder(&held, &start)
+                {
+                    return Called::Started {
+                        agent,
+                        runner: chosen,
+                        machine,
+                        result: Err(NotUp {
+                            why: why.clone(),
+                            sent: false,
+                        }),
+                        prompt: None,
+                        resumed: Some(Err(why)),
+                        readers_ready: None,
+                        old_readers: None,
+                    };
+                }
                 let mut old_readers = None;
                 if let Some(r) = &readers {
                     let place = start.machine.as_deref().unwrap_or("this machine");
@@ -2854,6 +2911,7 @@ impl Runners {
                     before.as_ref(),
                     resume.as_ref(),
                     fresh,
+                    cutting,
                 );
                 let (result, prompt) = start_selected(
                     &held,
@@ -4294,6 +4352,20 @@ fn start_selected(
     (result, prompt)
 }
 
+fn original_folder(held: &Held, start: &Start) -> Result<(), String> {
+    let program = Program {
+        argv: vec![
+            "test".into(),
+            "-d".into(),
+            start.cwd.to_string_lossy().into_owned(),
+        ],
+        env: Vec::new(),
+    };
+    held.exec_within(start.machine.as_deref(), &program, Duration::from_secs(10))
+        .map(|_| ())
+        .map_err(|e| format!("original folder unavailable: {e}"))
+}
+
 fn select_start(
     held: &Held,
     agent: &str,
@@ -4301,6 +4373,7 @@ fn select_start(
     before: Option<&Program>,
     resume: Option<&(Program, Program)>,
     fresh: bool,
+    cutting: bool,
 ) -> (Result<Start, NotUp>, Option<Result<(), String>>) {
     let place = start.machine.as_deref().unwrap_or("this machine");
     if let Some(before) = before {
@@ -4312,22 +4385,31 @@ fn select_start(
         eprintln!("trusted: {} on {place}, for {agent}", start.cwd.display());
     }
     let mut resumed_start = None;
-    let resumed = resume.map(
-        |(check, program)| match held.exec(start.machine.as_deref(), check) {
-            Ok(_) => {
-                resumed_start = Some(Start {
-                    program: program.clone(),
-                    ..start.clone()
-                });
-                Ok(())
-            }
-            Err(e) => {
-                let why = e.to_string();
-                eprintln!("not resumed: {agent}: {why}");
-                Err(why)
-            }
-        },
-    );
+    let verify = |check: &Program| {
+        let on = start.machine.as_deref();
+        if !cutting {
+            return held.exec(on, check);
+        }
+        let output = held.exec_within(on, check, Duration::from_secs(30))?;
+        if output.trim() != "[]" {
+            return Err(RunnerError::Other("invalid session copy reply".into()));
+        }
+        Ok(output)
+    };
+    let resumed = resume.map(|(check, program)| match verify(check) {
+        Ok(_) => {
+            resumed_start = Some(Start {
+                program: program.clone(),
+                ..start.clone()
+            });
+            Ok(())
+        }
+        Err(e) => {
+            let why = e.to_string();
+            eprintln!("not resumed: {agent}: {why}");
+            Err(why)
+        }
+    });
     if let (Some(Err(why)), false) = (&resumed, fresh) {
         let why = format!("cannot resume its session: {why}");
         return (
@@ -4578,6 +4660,37 @@ impl Part for Runners {
             a.feed.wake_with(wake.clone());
         }
         self.wake = wake;
+    }
+
+    fn terminal_changes(&mut self) -> BTreeMap<AgentId, Option<String>> {
+        std::mem::take(&mut self.terminals.changes)
+    }
+
+    fn read_session(
+        &self,
+        world: &World,
+        source: &temet_work_core::transcript::Source,
+        program: &Program,
+    ) -> Option<Result<Answer, String>> {
+        Some(
+            self.pick(world, &Scope::Task(source.step.issue.clone()), source.role)
+                .map(|index| {
+                    let runner = Arc::clone(&self.adapters[index].runner);
+                    let program = program.clone();
+                    let machine = (source.machine.0 != LOCAL).then(|| source.machine.0.clone());
+                    Answer::Later(Box::new(move || {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            runner.exec_within(
+                                machine.as_deref(),
+                                &program,
+                                Duration::from_secs(10),
+                            )
+                        }))
+                        .map_err(|_| "session read interrupted")?
+                        .map_err(|e| e.to_string())
+                    }))
+                }),
+        )
     }
 
     fn read(
@@ -6716,6 +6829,7 @@ mod tests {
     struct Shared {
         fake: std::sync::Arc<std::sync::Mutex<FakeRunner>>,
         updates: Arc<Mutex<Vec<Update>>>,
+        lists: Arc<std::sync::atomic::AtomicUsize>,
         list: std::sync::Arc<std::sync::Mutex<Option<Vec<Update>>>>,
         problem: std::sync::Arc<std::sync::Mutex<Option<String>>>,
         /// A terminal whose program is lost to a shell once the next call to
@@ -6779,6 +6893,8 @@ mod tests {
             updates
         }
         fn listed(&self) -> Option<Vec<Update>> {
+            self.lists
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.list.lock().expect("list").take()
         }
         fn latest(&self, t: &TerminalId) -> Option<Status> {
@@ -6993,6 +7109,50 @@ mod tests {
             .screen(&t2)
             .expect("screen");
         assert_eq!(screen.matches(&text).count(), 1, "the first only: {screen}");
+    }
+
+    #[test]
+    fn terminal_address_follows_runner_feed() {
+        use temet_work_core::follow::Snapshot;
+        let mut w = world();
+        let agent = run(&mut runners(), &mut w, &["cat"]);
+        w.apply(&Event::AgentByPerson {
+            agent: agent.clone(),
+        });
+        let (part, handle) = shared();
+        let calls = handle.fake.lock().unwrap().calls();
+        let mut host = temet_work_core::Host::new(w, vec![Box::new(part)]);
+        let mut mirror = Snapshot::of(&host.view(), 0);
+        assert!(mirror.view().agents[0].terminal.is_none());
+        for (i, expected) in [Some("t9"), Some("t10"), None].into_iter().enumerate() {
+            handle.updates.lock().unwrap().push(Update {
+                terminal: TerminalId(expected.unwrap_or("t10").into()),
+                labels: [("agent".into(), agent.0.clone())].into(),
+                status: if expected.is_some() {
+                    Status::Between
+                } else {
+                    Status::Gone
+                },
+                doing: None,
+                turns: None,
+            });
+            host.advance(i as u64).unwrap();
+            let count = || {
+                (
+                    handle.lists.load(std::sync::atomic::Ordering::Relaxed),
+                    screens_read(&handle),
+                    calls.lock().unwrap().len(),
+                )
+            };
+            let before = count();
+            let view = host.view();
+            assert_eq!(view.agents[0].terminal.as_deref(), expected);
+            let snapshot = Snapshot::for_followers(&view, host.world(), i as u64 + 1);
+            mirror.apply(&mirror.diff(&snapshot));
+            assert_eq!(mirror.view().agents[0].terminal.as_deref(), expected);
+            assert_eq!(count(), before);
+            assert_eq!(before.0, i + 1);
+        }
     }
 
     #[test]
@@ -8479,6 +8639,112 @@ mod tests {
     }
 
     #[test]
+    fn point_resume_cuts_once_on_the_source_machine_and_never_falls_back() {
+        use temet_work_core::transcript::{Location, Source};
+        let copy = "1b4e28ba-2fa1-41d2-883f-0016d3cca429";
+        for fails in [true, false] {
+            let mut w = world();
+            w.daemon_host = Some("ankh".into());
+            let machine = MachineId::new("pseudopolis");
+            w.folders.get_mut(&FolderId::new("f1")).unwrap().machine = machine.clone();
+            let mut effect = message_run(&mut w);
+            let Effect::Run {
+                launch,
+                resume: Some(run),
+                ..
+            } = &mut effect
+            else {
+                panic!()
+            };
+            launch.agent = AgentId::new("author-2");
+            launch.machine = machine.clone();
+            let old = launch.resume.as_mut().unwrap();
+            old.by_person = true;
+            old.messages.clear();
+            launch.cut = Some(Box::new((
+                Source {
+                    step: "ankh#1:2".parse().unwrap(),
+                    machine,
+                    role: Role::Author,
+                    runtime: "fake".into(),
+                    session: LOST_SESSION.into(),
+                    location: Location {
+                        cwd: ".".into(),
+                        home: None,
+                    },
+                    alternatives: vec![],
+                    started_ms: 1,
+                    ended_ms: Some(2),
+                },
+                "point".into(),
+            )));
+            let ResumeRun::Try {
+                check,
+                session_id,
+                program,
+                ..
+            } = run.as_mut()
+            else {
+                panic!()
+            };
+            check.argv = vec!["temet-work".into(), "step-session".into(), copy.into()];
+            *session_id = copy.into();
+            program.argv[1] = copy.into();
+            let fake = FakeRunner::default().prints("step-session", "[]");
+            if fails {
+                check.argv[0] = fake::FAIL_PROGRAM.into();
+            }
+            let calls = fake.calls();
+            let starts = fake.starts();
+            let mut part = Runners::default();
+            part.add(Box::new(fake));
+            let mut missing = w.clone();
+            require_watch_plugin(&mut missing);
+            assert!(
+                matches!(part.carry_out(&effect, &missing, 0), Outcome::Failed(why) if why.contains("guild@watch"))
+            );
+            assert!(part.readiness_waits().is_empty());
+            assert!(calls.lock().unwrap().is_empty());
+            assert!(starts.lock().unwrap().is_empty());
+            let Outcome::Later { events, work } = part.carry_out(&effect, &w, 0) else {
+                panic!("start")
+            };
+            assert!(matches!(part.carry_out(&effect, &w, 0), Outcome::Failed(_)));
+            apply(&mut w, &events);
+            let Outcome::Done { events, .. } = part.settled(work.wait(), &w, 1) else {
+                panic!("settlement")
+            };
+            apply(&mut w, &events);
+            if !fails {
+                let a = &w.agents[&AgentId::new("author-2")];
+                assert_eq!(a.session_id.as_deref(), Some(copy));
+                assert_eq!(a.resumed_from, Some(AgentId::new("author-1")));
+            }
+            let _ = due_here(&mut part, &w, 2);
+            let calls = calls.lock().unwrap();
+            let cuts: Vec<_> = calls
+                .iter()
+                .filter_map(|c| match c {
+                    fake::Call::Exec { machine, program }
+                        if program.argv.get(1).is_some_and(|a| a == "step-session") =>
+                    {
+                        Some(machine.as_deref())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(cuts, [Some("pseudopolis")]);
+            let starts = starts.lock().unwrap();
+            assert_eq!(starts.len(), usize::from(!fails));
+            if !fails {
+                assert_eq!(starts[0].program.argv, ["resumed-agent", copy]);
+                assert_eq!(starts[0].labels["agent"], "author-2");
+                assert_eq!(starts[0].machine.as_deref(), Some("pseudopolis"));
+            }
+        }
+    }
+
+    #[test]
     fn peer_question_delivery_counts_sends_and_failures_on_resume() {
         for check_fails in [true, false] {
             let why = "the octarine fuse blew";
@@ -9348,6 +9614,26 @@ mod tests {
             .count()
     }
 
+    fn require_watch_plugin(w: &mut World) {
+        w.apply(&Event::ProjectAdded {
+            project: ProjectId::new("ankh"),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        });
+        w.apply(&Event::ProjectFileRead {
+            project: ProjectId::new("ankh"),
+            commit: "c0ffee".into(),
+            text: None,
+            briefs: [(
+                temet_work_core::flow::FILE.into(),
+                "[[stage]]\nname='build'\ncheckout='worktree'\nplugins=['guild@watch']".into(),
+            )]
+            .into(),
+        });
+    }
+
     #[test]
     fn an_account_not_signed_in_is_a_problem_until_a_check_finds_it_signed_in_and_a_failed_check_never_says_so()
      {
@@ -9389,23 +9675,7 @@ mod tests {
         let mut part = Runners::default();
         part.add(Box::new(fake.clone()));
         let mut w = world();
-        w.apply(&Event::ProjectAdded {
-            project: ProjectId::new("ankh"),
-            tracker: "fake".into(),
-            name: "ankh-morpork/watch".into(),
-            code_host: None,
-            repo: None,
-        });
-        w.apply(&Event::ProjectFileRead {
-            project: ProjectId::new("ankh"),
-            commit: "c0ffee".into(),
-            text: None,
-            briefs: [(
-                temet_work_core::flow::FILE.into(),
-                "[[stage]]\nname='build'\ncheckout='worktree'\nplugins=['guild@watch']".into(),
-            )]
-            .into(),
-        });
+        require_watch_plugin(&mut w);
         let stage = w.flow_of(&ProjectId::new("ankh")).0;
         assert_eq!(stage.stages[0].plugins(), ["guild@watch"]);
         assert!(run_events(&mut part, &mut w, &["cat"]).is_empty());

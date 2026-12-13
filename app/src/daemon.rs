@@ -415,6 +415,7 @@ pub async fn send_with(
         | Reply::Pull { .. }
         | Reply::Workflow { .. }
         | Reply::Steps { .. }
+        | Reply::StepSession { .. }
         | Reply::Notes { .. }
         | Reply::Runs { .. }
         | Reply::Text { .. }
@@ -639,6 +640,7 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
                 | Reply::Write { .. }
                 | Reply::Workflow { .. }
                 | Reply::Steps { .. }
+                | Reply::StepSession { .. }
                 | Reply::Notes { .. }
                 | Reply::Runs { .. }
                 | Reply::Records { .. }

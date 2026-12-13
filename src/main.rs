@@ -30,6 +30,15 @@ fn main() -> ExitCode {
         Some("project") if args.get(1).is_some_and(|a| a == "add") => {
             return onboard("add", &args[2..]);
         }
+        Some("step-session") if args.len() == 2 => {
+            return match temet_work::step_session(&args[1]) {
+                Ok(json) => output(&json),
+                Err(why) => {
+                    eprintln!("{why}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Some("agent-usage") => return agent_usage(&args[1..]),
         Some("statusline") => return statusline(&args[1..]),
         Some("hook") => return hook(&args[1..]),
@@ -138,6 +147,7 @@ fn main() -> ExitCode {
             }
             ExitCode::from(1)
         }
+        Ok(Reply::StepSession { rows }) => output(&temet_work_core::transcript::display(&rows)),
         Ok(Reply::View { view }) => match serde_json::to_string_pretty(&view) {
             Ok(json) => output(&json),
             Err(e) => {

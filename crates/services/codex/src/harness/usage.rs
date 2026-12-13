@@ -135,7 +135,7 @@ fn rollouts(home: &Path, started_ms: u64) -> Vec<PathBuf> {
 }
 
 /// The entries of the folder `dir`, sorted; none when it cannot be read.
-fn entries(dir: &Path) -> Vec<PathBuf> {
+pub(super) fn entries(dir: &Path) -> Vec<PathBuf> {
     let mut all: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect())
         .unwrap_or_default();

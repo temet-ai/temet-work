@@ -1073,6 +1073,12 @@ fn no_refusals(n: &u32) -> bool {
 /// One agent session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
+    #[serde(default)]
+    pub may_resume: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_reason: Option<String>,
     #[serde(default, skip_serializing_if = "no_refusals")]
     pub refusals: u32,
     /// Its id.
@@ -1278,6 +1284,7 @@ impl View {
             .map(|id| (id, world.project_flow(id)))
             .collect();
         let mut work = world.work_health();
+        let roles = world.candidates();
         Self {
             machines: machines(world),
             accounts: accounts(world),
@@ -1309,7 +1316,7 @@ impl View {
                 .agents
                 .values()
                 .filter(|a| world.open_agent(a))
-                .map(|a| agent(world, a))
+                .map(|a| agent(world, a, world.may_resume(&a.id, &roles).err()))
                 .collect(),
             decisions: world
                 .decisions
@@ -1845,8 +1852,11 @@ fn stage_state(
     }
 }
 
-fn agent(world: &World, a: &model::Agent) -> Agent {
+fn agent(world: &World, a: &model::Agent, resume_reason: Option<String>) -> Agent {
     Agent {
+        terminal: world.terminals.get(&a.id).cloned(),
+        may_resume: resume_reason.is_none(),
+        resume_reason,
         refusals: a.refusals,
         id: a.id.clone(),
         group: a.group.clone(),

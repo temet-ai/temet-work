@@ -310,6 +310,8 @@ impl Command {
             | Self::EndStep { .. }
             | Self::RenewSteps { .. }
             | Self::Steps { .. }
+            | Self::Called { .. }
+            | Self::Points { .. }
             | Self::ImportSteps { .. }
             | Self::SetRecord { .. }
             | Self::RemoveRecord { .. }

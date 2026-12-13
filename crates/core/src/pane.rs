@@ -110,7 +110,7 @@ impl Entry {
             | Event::AgentNotStarted { agent, .. }
             | Event::AgentStoppedByPerson { agent }
             | Event::StoppedAfterReminders { agent }
-            | Event::AgentResumeAsked { agent }
+            | Event::AgentResumeAsked { agent, .. }
             | Event::SessionFound { agent, .. }
             | Event::SessionResumed { agent, .. }
             | Event::SessionNotResumed { agent, .. }

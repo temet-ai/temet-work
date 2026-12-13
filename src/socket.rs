@@ -1900,9 +1900,33 @@ pub fn answer_or_defer(
         }
         command => host.read(command),
     };
-    let repo = matches!(request.command, temet_work_core::Command::Repo { .. });
-    let pull = matches!(request.command, temet_work_core::Command::Pull { .. });
+    Ok(read_answer(&request.command, answer))
+}
+
+pub(crate) fn read_answer(
+    command: &temet_work_core::Command,
+    answer: Result<temet_work_core::Answer, String>,
+) -> Answered {
+    let session = command.transcript().map(|(_, p)| p);
+    let repo = matches!(command, temet_work_core::Command::Repo { .. });
+    let pull = matches!(command, temet_work_core::Command::Pull { .. });
     let reply = move |read: Result<String, String>| match read {
+        Ok(text) if session.is_some() => {
+            use temet_work_core::transcript::Row;
+            match serde_json::from_str::<Vec<Row>>(&text) {
+                Ok(rows)
+                    if rows
+                        .iter()
+                        .all(|r| matches!(r, Row::Point { .. }) == session.unwrap()) =>
+                {
+                    Reply::StepSession { rows }
+                }
+                _ => Reply::Refused {
+                    conflict: None,
+                    why: "invalid session helper reply".into(),
+                },
+            }
+        }
         Ok(text) if repo => match serde_json::from_str(&text) {
             Ok(state) => Reply::Repo { state },
             Err(e) => Reply::Refused {
@@ -1923,7 +1947,7 @@ pub fn answer_or_defer(
             why,
         },
     };
-    Ok(match answer {
+    match answer {
         Ok(temet_work_core::Answer::Now(text)) => Answered::now(reply(Ok(text))),
         Ok(temet_work_core::Answer::Later(work)) => {
             Answered::Later(Box::new(move || reply(work())))
@@ -1935,7 +1959,7 @@ pub fn answer_or_defer(
             conflict: None,
             why,
         }),
-    })
+    }
 }
 
 /// Where the write `id` is, as the `write` command answers.
@@ -2435,8 +2459,9 @@ fn answer_here(
                         temet_work_core::text::moved(host.world(), issue, &dropped),
                     ));
                 }
-                temet_work_core::Command::ResumeAgent { agent } => {
+                temet_work_core::Command::ResumeAgent { agent, .. } => {
                     let key = temet_work_core::Effect::ResumeAgent {
+                        at: None,
                         agent: agent.clone(),
                     }
                     .describe();
@@ -2829,6 +2854,7 @@ pub fn request_line(request: &Request, reply: &Reply) -> Option<String> {
         | Reply::Pull { .. }
         | Reply::Workflow { .. }
         | Reply::Steps { .. }
+        | Reply::StepSession { .. }
         | Reply::Runs { .. }
         | Reply::Notes { .. }
         | Reply::Records { .. }
@@ -3557,6 +3583,24 @@ mod tests {
         crate::token::make_person(&file, false).expect("made");
         let token = crate::token::read_as(&file, crate::token::Kind::Person).expect("read");
         let hold = |person: Option<&str>| peer_of(&carrying(person, Command::Hold), &file);
+        for command in [
+            Command::Called {
+                step: "watch#12:3".parse().unwrap(),
+            },
+            Command::Points {
+                step: "watch#12:3".parse().unwrap(),
+            },
+        ] {
+            assert_eq!(peer_of(&carrying(None, command.clone()), &file), Peer::NONE);
+            assert_eq!(
+                peer_of(&carrying(Some(&token), command.clone()), &file),
+                Peer::Person
+            );
+            assert!(matches!(
+                read_answer(&command, Ok(temet_work_core::Answer::Now("invalid".into()))).wait(),
+                Reply::Refused { .. }
+            ));
+        }
         assert_eq!(hold(Some(&token)), Peer::Person);
         assert_eq!(hold(None), Peer::NONE);
         assert_eq!(hold(Some("")), Peer::NONE);

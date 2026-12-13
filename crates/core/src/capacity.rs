@@ -79,7 +79,7 @@ impl World {
                     Role::Analyst
                 }),
             ),
-            ResumeAgent { agent } => {
+            ResumeAgent { agent, .. } => {
                 let a = self.agents.get(agent)?;
                 (Stream::Issue(a.issue.clone()?), Some(a.role))
             }

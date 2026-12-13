@@ -595,6 +595,21 @@ impl Host {
         }
     }
 
+    fn put_terminals(&mut self) {
+        for part in &mut self.parts {
+            for (id, address) in part.terminal_changes() {
+                match address {
+                    Some(value) => {
+                        self.world.terminals.insert(id, value);
+                    }
+                    None => {
+                        self.world.terminals.remove(&id);
+                    }
+                }
+            }
+        }
+    }
+
     /// Puts in the world what the parts give that no event carries, the first part to give one
     /// winning: the web addresses of each project and area, each live agent's session reader and
     /// latest reading, and each machine's free disk space. A live agent's reading is not logged.
@@ -641,6 +656,7 @@ impl Host {
         }
         let machines = self.world.disk_machines();
         disks.retain(|m, _| machines.contains(m));
+        self.put_terminals();
         self.world.addresses = all;
         self.world.clone_addresses = clones;
         self.world.usage_programs = programs;
@@ -1157,9 +1173,53 @@ impl Host {
             .unwrap_or_else(|| Err(format!("this build cannot follow lists for {project}")))
     }
 
+    pub fn archived_step(&self, step: &crate::model::StepRef) -> bool {
+        use crate::model::StepResult;
+        if !self.world.done(Some(&step.issue)) {
+            return false;
+        }
+        let Some(s) = self.world.steps.get(&(step.issue.clone(), step.step)) else {
+            return false;
+        };
+        let own = s.by_loop.as_ref();
+        own.and_then(|l| l.agent.as_ref())
+            .is_some_and(|id| !self.world.agents.contains_key(id))
+            || own
+                .and_then(|l| l.note.as_ref())
+                .or(match &s.result {
+                    Some(StepResult::Note(id)) => Some(id),
+                    _ => None,
+                })
+                .is_some_and(|id| !self.world.notes.contains_key(id))
+    }
+
+    pub fn read_step(
+        &self,
+        world: &World,
+        step: &crate::model::StepRef,
+        points: bool,
+    ) -> Result<crate::Answer, String> {
+        if let Some(rows) = world.step_result_line(step, points)? {
+            return Ok(crate::Answer::Now(serde_json::to_string(&rows).unwrap()));
+        }
+        let source = world.session_source(step)?;
+        let program = self
+            .parts
+            .iter()
+            .find_map(|p| p.session_program(&source, points))
+            .ok_or("session reads are not offered")??;
+        self.parts
+            .iter()
+            .find_map(|p| p.read_session(world, &source, &program))
+            .ok_or("no runner for the session")?
+    }
+
     /// The answer to a command that reads code or CI, from the part that reads
     /// it ([`crate::Part::read`]), or why there is none.
     pub fn read(&mut self, command: &crate::Command) -> Result<crate::Answer, String> {
+        if let Some((step, points)) = command.transcript() {
+            return self.read_step(&self.world, step, points);
+        }
         if let crate::Command::Preview { issue, stage, json } = command {
             return self.preview(issue, stage, *json);
         }
@@ -1507,6 +1567,7 @@ impl Host {
                 let ticket = origin.ticket;
                 let outcome = p.settled(note, &self.world, now_ms);
                 self.finish_work(&mut stack, part, origin, outcome, now_ms);
+                self.put_terminals();
                 if let (Some(why), Some(ticket)) = (lost, ticket) {
                     for (t, result) in &mut self.answered {
                         if *t == ticket {
@@ -1596,7 +1657,7 @@ impl Host {
             .iter()
             .filter(|wait| wait.until_ms <= now_ms)
             .filter_map(|wait| wait.resume.clone())
-            .map(|agent| Step::Effect(Effect::ResumeAgent { agent }))
+            .map(|agent| Step::Effect(Effect::ResumeAgent { agent, at: None }))
             .collect();
         self.run(now_ms, retries)?;
         let missing = self.world.missing();
@@ -1819,8 +1880,14 @@ impl Host {
                             continue;
                         }
                     }
-                    let Ok(slot) = self.place(now_ms, &effect) else {
-                        continue;
+                    let slot = match self.place(now_ms, &effect) {
+                        Ok(slot) => slot,
+                        Err(why) => {
+                            if matches!(effect, Effect::ResumeAgent { .. }) {
+                                self.problems.insert(effect.describe(), why);
+                            }
+                            continue;
+                        }
                     };
                     let (part, mut outcome) = self.offer(&effect, now_ms);
                     let reads = self.stamp_start(&effect, &mut outcome, now_ms);
@@ -2189,6 +2256,7 @@ impl Host {
         self.report_blocked();
         self.report_parts();
         self.tell_problems(now_ms)?;
+        self.put_terminals();
         Ok(n + self.from_due - before)
     }
 
@@ -2403,6 +2471,7 @@ impl Host {
         world.branch_holds.clone_from(&now.branch_holds);
         world.takes_stage_checks = now.takes_stage_checks;
         world.addresses = now.addresses.clone();
+        world.terminals = now.terminals.clone();
         world.readers = now.readers.clone();
         world.worktrees = now.worktrees.clone();
         world.daemon_host = now.daemon_host.clone();

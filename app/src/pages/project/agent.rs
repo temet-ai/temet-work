@@ -96,6 +96,7 @@ impl Project {
     pub fn resume_agent(&mut self, id: &str, cx: &mut Context<Self>) {
         self.send(
             Command::ResumeAgent {
+                at: None,
                 agent: AgentId::new(id),
             },
             None,

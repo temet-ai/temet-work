@@ -752,11 +752,13 @@ fn variant(command: &Command) -> usize {
         Command::NotesAsRead { .. } => 101,
         Command::Refusal => 102,
         Command::Merged { .. } => 103,
+        Command::Called { .. } => 104,
+        Command::Points { .. } => 105,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 104;
+const VARIANTS: usize = 106;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -902,7 +904,7 @@ fn one_of_each() -> Vec<Command> {
             agent: refiner.clone(),
         },
         Command::Unassign {
-            issue: ankh_1,
+            issue: ankh_1.clone(),
             agent: refiner,
         },
         Command::Repo {
@@ -1191,6 +1193,7 @@ fn one_of_each() -> Vec<Command> {
             issue: IssueId::new("ankh", "1"),
         },
         Command::ResumeAgent {
+            at: None,
             agent: AgentId::new("carrot"),
         },
         Command::Code {
@@ -1282,6 +1285,18 @@ fn one_of_each() -> Vec<Command> {
             project: ProjectId::new("ankh"),
             label: None,
             file: None,
+        },
+        Command::Called {
+            step: temet_work_core::model::StepRef {
+                issue: ankh_1.clone(),
+                step: 1,
+            },
+        },
+        Command::Points {
+            step: temet_work_core::model::StepRef {
+                issue: ankh_1.clone(),
+                step: 1,
+            },
         },
     ];
     assert_eq!(

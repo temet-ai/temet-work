@@ -426,6 +426,8 @@ fn index(c: &Command) -> usize {
         Command::NotesAsRead { .. } => 102,
         Command::Refusal => 103,
         Command::Merged { .. } => 104,
+        Command::Called { .. } => 105,
+        Command::Points { .. } => 106,
     }
 }
 
@@ -634,6 +636,7 @@ fn commands() -> Vec<Command> {
         },
         Command::Runs { issue: issue() },
         Command::ResumeAgent {
+            at: None,
             agent: AgentId::new("carrot"),
         },
         Command::Decisions {
@@ -686,6 +689,18 @@ fn commands() -> Vec<Command> {
         Command::RenewSteps {
             machine: temet_work_core::ids::MachineId::new("morpork"),
             steps: Vec::new(),
+        },
+        Command::Called {
+            step: temet_work_core::model::StepRef {
+                issue: issue(),
+                step: 1,
+            },
+        },
+        Command::Points {
+            step: temet_work_core::model::StepRef {
+                issue: issue(),
+                step: 1,
+            },
         },
         Command::Steps {
             before: None,

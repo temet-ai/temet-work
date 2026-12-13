@@ -545,6 +545,7 @@ fn a_person_resumes_carrots_session_with_the_loops_launch() {
         .events(
             None,
             &crate::Command::ResumeAgent {
+                at: None,
                 agent: agent("carrot"),
             },
         )
@@ -552,12 +553,14 @@ fn a_person_resumes_carrots_session_with_the_loops_launch() {
     assert_eq!(
         events,
         vec![Event::AgentResumeAsked {
+            at: None,
             agent: agent("carrot")
         }]
     );
     assert_eq!(
         w.apply(&events[0]),
         vec![Effect::ResumeAgent {
+            at: None,
             agent: agent("carrot")
         }]
     );
@@ -589,6 +592,7 @@ fn a_person_resumes_carrots_session_with_the_loops_launch() {
     );
     let project = rota12().project;
     let resume = Effect::ResumeAgent {
+        at: None,
         agent: agent("carrot"),
     };
     let stop = Effect::StopAgent {
@@ -678,7 +682,7 @@ fn manual_resume_refuses_each_unavailable_session_with_a_reason() {
                 });
             }
             "machine" => {
-                w.folders.clear();
+                w.agents.get_mut(&agent("carrot")).unwrap().machine = MachineId::new("lancre");
             }
             "held" => {
                 w.held = true;
@@ -706,10 +710,103 @@ fn manual_resume_refuses_each_unavailable_session_with_a_reason() {
             .events(
                 by.as_ref(),
                 &crate::Command::ResumeAgent {
+                    at: None,
                     agent: agent("carrot"),
                 },
             )
             .expect_err(case);
         assert!(why.contains(expected), "{case}: {why}");
     }
+}
+
+#[test]
+fn agent_resume_view_and_point_resume_share_the_guard() {
+    let mut w = planned();
+    let id = agent("carrot");
+    w.apply_at(1, &author("carrot", None, Some(SESSION)));
+    let view = |w: &World| {
+        crate::View::new(w, &Default::default())
+            .agents
+            .into_iter()
+            .find(|a| a.id == id)
+            .unwrap()
+    };
+    assert!(!view(&w).may_resume);
+    w.apply_at(9, &ended("carrot"));
+    assert!(view(&w).may_resume);
+    let step = w
+        .steps
+        .values()
+        .find(|s| s.by_loop.as_ref().and_then(|l| l.agent.as_ref()) == Some(&id))
+        .unwrap()
+        .step;
+    let point = format!("{step}-{}", "a".repeat(64));
+    let cmd = crate::Command::ResumeAgent {
+        agent: id.clone(),
+        at: Some(point.clone()),
+    };
+    let machine = w.agents[&id].machine.clone();
+    w.slots
+        .insert(machine.clone(), crate::machine::Limits::sessions(Some(0)));
+    let blocked = view(&w);
+    assert!(!blocked.may_resume);
+    assert_eq!(
+        blocked.resume_reason,
+        Some(w.events(None, &cmd).unwrap_err())
+    );
+    assert!(
+        blocked
+            .resume_reason
+            .unwrap()
+            .contains("no free session slot")
+    );
+    w.slots.remove(&machine);
+    let events = w.events(None, &cmd).unwrap();
+    assert_eq!(
+        w.apply(&events[0]),
+        [Effect::ResumeAgent {
+            agent: id.clone(),
+            at: Some(point)
+        }]
+    );
+    let bare = crate::Command::ResumeAgent {
+        agent: id.clone(),
+        at: None,
+    };
+    let json = serde_json::to_value(&bare).unwrap();
+    assert!(json.get("at").is_none());
+    assert_eq!(
+        serde_json::from_value::<crate::Command>(json).unwrap(),
+        bare
+    );
+    w.held = true;
+    assert!(!view(&w).may_resume);
+    w.held = false;
+    w.apply(&Event::FolderRemoved {
+        folder: FolderId::new("w1"),
+    });
+    let a = view(&w);
+    assert_eq!(w.events(None, &cmd).unwrap_err(), "its folder is gone");
+    let mut json = serde_json::to_value(&a).unwrap();
+    let mut snapshot = json.clone();
+    snapshot.as_object_mut().unwrap().retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "id" | "state" | "may_resume" | "resume_reason" | "terminal"
+        )
+    });
+    assert_eq!(
+        snapshot,
+        serde_json::json!({
+            "id": "carrot",
+            "state": "ended",
+            "may_resume": false,
+            "resume_reason": "its folder is gone"
+        })
+    );
+    for key in ["may_resume", "resume_reason", "terminal"] {
+        json.as_object_mut().unwrap().remove(key);
+    }
+    let old: crate::view::Agent = serde_json::from_value(json).unwrap();
+    assert!(!old.may_resume && old.resume_reason.is_none() && old.terminal.is_none());
 }

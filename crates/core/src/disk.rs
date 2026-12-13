@@ -186,7 +186,7 @@ impl World {
             Effect::StartReview { issue, .. } if self.running(issue, Role::Reviewer).is_none() => {
                 Some(self.reader_place(self.issues.get(issue)?, Role::Reviewer).0)
             }
-            Effect::ResumeAgent { agent } => Some(self.agents.get(agent)?.machine.clone()),
+            Effect::ResumeAgent { agent, .. } => Some(self.agents.get(agent)?.machine.clone()),
             Effect::Run { launch, .. } => Some(launch.machine.clone()),
             Effect::RunSchedule { run, .. }
                 if matches!(

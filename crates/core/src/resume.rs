@@ -1,13 +1,43 @@
 //! Resuming an ended session at a person's request.
 
-use crate::ids::AgentId;
+use crate::ids::{AgentId, IssueId};
 use crate::launch::{Launch, Resume};
-use crate::model::AgentState;
+use crate::model::{Agent, AgentState, Role};
 use crate::world::World;
 
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(crate) struct Candidates<'a> {
+    last: Option<&'a Agent>,
+    live: Vec<&'a Agent>,
+}
+
 impl World {
-    /// The launch of an ended agent's session on its original machine, or why it cannot resume.
-    pub fn launch_resume(&self, id: &AgentId) -> Result<Launch, String> {
+    pub(crate) fn candidates(&self) -> BTreeMap<(&IssueId, Role), Candidates<'_>> {
+        let mut roles = BTreeMap::new();
+        for a in self.agents.values() {
+            let Some(issue) = &a.issue else { continue };
+            let group = roles
+                .entry((issue, a.role))
+                .or_insert_with(Candidates::default);
+            if (!a.not_started || a.resumed_from.is_some())
+                && group.last.is_none_or(|last| last.started <= a.started)
+            {
+                group.last = Some(a);
+            }
+            if a.works_on(issue) && !self.before_move(a) {
+                group.live.push(a)
+            }
+        }
+        roles
+    }
+
+    pub(crate) fn may_resume(
+        &self,
+        id: &AgentId,
+        roles: &BTreeMap<(&IssueId, Role), Candidates<'_>>,
+    ) -> Result<(), String> {
         if self.held {
             return Err("the daemon is held; resume the loop first".into());
         }
@@ -22,7 +52,11 @@ impl World {
             .issue
             .as_ref()
             .ok_or_else(|| format!("{id} has no issue"))?;
-        if !self.acts_on(&crate::Effect::ResumeAgent { agent: id.clone() }) {
+        let resume = crate::Effect::ResumeAgent {
+            agent: id.clone(),
+            at: None,
+        };
+        if !self.acts_on(&resume) {
             return Err(format!(
                 "this daemon holds no active claim for resuming {id} on {issue}"
             ));
@@ -32,9 +66,20 @@ impl World {
                 "a person stopped {stopped} on {issue}; run temet-work start {issue} first"
             ));
         }
-        if let Some(live) =
-            self.running_for(issue, old.role, old.stage.as_deref(), old.seat.as_deref())
-        {
+        let candidates = &roles[&(issue, old.role)];
+        let current = self.issues.get(issue);
+        if let Some(live) = candidates.live.iter().find(|live| {
+            if old.stage.is_none() && old.seat.is_none() {
+                return current.is_none_or(|i| self.agent_is_active_for_stage(live, i));
+            }
+            let generation = current
+                .and_then(|i| i.flow.as_ref())
+                .and_then(|f| f.execution(old.stage.as_ref().unwrap_or(&f.stage)));
+            (old.stage.is_none() || live.stage == old.stage)
+                && (old.seat.is_none() || live.seat == old.seat)
+                && generation.is_some()
+                && live.execution == generation
+        }) {
             return Err(format!(
                 "{} is still live on {issue} as {}",
                 live.id,
@@ -52,10 +97,24 @@ impl World {
         {
             return Err(format!("{runtime} resumes no session"));
         }
-        let session = old
-            .session_id
-            .clone()
-            .ok_or_else(|| format!("{id}'s session id is unknown"))?;
+        if old.session_id.is_none() {
+            return Err(format!("{id}'s session id is unknown"));
+        }
+        let cwd = self.folder_of(old);
+        if old.folder.as_ref().is_some_and(|id| {
+            self.folders.get(id).is_none_or(|f| {
+                f.leaving
+                    || f.removing.is_some()
+                    || (f.work.is_none()
+                        && matches!(f.kind, crate::model::FolderKind::Worktree { .. }))
+            })
+        }) || old
+            .location
+            .as_ref()
+            .is_some_and(|loc| Some(&loc.cwd) != cwd.as_ref())
+        {
+            return Err("its folder is gone".into());
+        }
         if !self.machine_listed(&old.machine) {
             return Err(format!(
                 "the runner cannot place {}: the machine is no longer listed",
@@ -74,7 +133,15 @@ impl World {
                 return Err(format!("{id}'s folder {folder} is unavailable"));
             }
         }
-        let last = self.resume_source(issue, old.role, true)?;
+        if let Some(slot) = self.slot_for(&resume) {
+            if !self.eligible(&resume, &slot) {
+                return Err(format!("{id} cannot run on {}", old.machine));
+            }
+            if !self.room_for(&slot) {
+                return Err(format!("no free session slot on {}", old.machine));
+            }
+        }
+        let last = self.check_source(issue, old.role, true, candidates.last)?;
         if last.id != *id {
             return Err(format!(
                 "{} ran later as {}; only its session can be resumed",
@@ -82,6 +149,23 @@ impl World {
                 old.role.name()
             ));
         }
+        let variant = self.variant_of(&crate::settings::Scope::Task(issue.clone()), old.role);
+        if !Self::same_variant(old.variant.as_ref(), variant.as_ref()) {
+            return Err(format!(
+                "{id}'s corpus variant changed; its session cannot be resumed"
+            ));
+        }
+        if cwd.is_none() {
+            return Err(format!("{id}'s session folder is unknown"));
+        }
+        Ok(())
+    }
+
+    pub fn launch_resume(&self, id: &AgentId) -> Result<Launch, String> {
+        self.may_resume(id, &self.candidates())?;
+        let old = &self.agents[id];
+        let issue = old.issue.as_ref().unwrap();
+        let session = old.session_id.clone().unwrap();
         let mut launch = self
             .launch_for(
                 &old.group,
@@ -96,22 +180,8 @@ impl World {
         launch.stage.clone_from(&old.stage);
         launch.execution = old.execution;
         launch.seat.clone_from(&old.seat);
-        if !Self::same_variant(old.variant.as_ref(), launch.variant.as_ref()) {
-            return Err(format!(
-                "{id}'s corpus variant changed; its session cannot be resumed"
-            ));
-        }
-        if old.folder.is_none() && launch.machine != old.machine {
-            return Err(format!(
-                "the runner cannot place {} in its original readers folder",
-                old.machine
-            ));
-        }
         launch.machine = old.machine.clone();
         launch.brief.folder = self.folder_of(old);
-        if launch.brief.folder.is_none() {
-            return Err(format!("{id}'s session folder is unknown"));
-        }
         launch.brief.runtime = old.runtime.clone();
         launch.brief.model = old.model.clone();
         launch.brief.effort = old.effort.clone();

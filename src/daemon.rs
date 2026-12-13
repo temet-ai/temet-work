@@ -27,6 +27,10 @@ pub enum Input {
     ListClosed,
     /// A request from the socket, with where its reply goes.
     Request(Box<Pending>),
+    StepLoaded {
+        pending: Box<Pending>,
+        rows: Result<Option<temet_work_core::Loaded>, String>,
+    },
     /// The stored issue needed to resume an archived agent, read away from the loop.
     ResumeLoaded {
         pending: Box<Pending>,
@@ -243,6 +247,7 @@ type Viewed = (
     u64,
     BTreeMap<String, String>,
     BTreeMap<temet_work_core::ids::ProjectId, temet_work_core::model::Addresses>,
+    BTreeMap<temet_work_core::ids::AgentId, String>,
     BTreeMap<temet_work_core::ids::AgentId, temet_work_core::model::Reading>,
     BTreeMap<temet_work_core::ids::FolderId, temet_work_core::work_health::TreeSample>,
     BTreeMap<temet_work_core::ids::ProjectId, temet_work_core::view::TrackerState>,
@@ -1323,7 +1328,25 @@ impl Daemon {
                 if pending.peer == temet_work_core::Peer::Person {
                     self.host.set_problem(PERSON_TOKEN_PROBLEM, None);
                 }
-                if let temet_work_core::Command::ResumeAgent { agent } = &pending.request.command
+                if let Some((step, _)) = pending.request.command.transcript()
+                    && socket::admitted(&self.host, &pending.request, &pending.peer).is_ok()
+                    && step.validate().is_ok()
+                    && self.host.archived_step(step)
+                {
+                    let read = self.keep.issue(step.issue.clone());
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        let _ = tx
+                            .send(Input::StepLoaded {
+                                pending: Box::new(pending),
+                                rows: read.await,
+                            })
+                            .await;
+                    });
+                    return Ok(());
+                }
+                if let temet_work_core::Command::ResumeAgent { agent, .. } =
+                    &pending.request.command
                     && !self.host.world().agents.contains_key(agent)
                     && socket::admitted(&self.host, &pending.request, &pending.peer).is_ok()
                 {
@@ -1451,8 +1474,22 @@ impl Daemon {
                     );
                 }
             }
+            Input::StepLoaded { pending, rows } => {
+                let command = &pending.request.command;
+                let (step, points) = command.transcript().expect("step request");
+                let answer = rows.and_then(|rows| {
+                    let mut world = self.host.world().clone();
+                    if let Some(rows) = rows {
+                        world.with_held_out(&step.issue, rows);
+                    }
+                    self.host.read_step(&world, step, points)
+                });
+                let answered = socket::read_answer(command, answer);
+                self.answered(*pending, answered, replies);
+            }
             Input::ResumeLoaded { pending, rows } => {
-                if let temet_work_core::Command::ResumeAgent { agent } = &pending.request.command
+                if let temet_work_core::Command::ResumeAgent { agent, .. } =
+                    &pending.request.command
                     && self.host.world().agents.contains_key(agent)
                 {
                     return self.take(now_ms, Input::Request(pending), replies);
@@ -1460,7 +1497,7 @@ impl Daemon {
                 match rows {
                     Ok(Some((issue, rows))) => {
                         self.host.rows_read(now_ms, &issue, Some(rows))?;
-                        if let temet_work_core::Command::ResumeAgent { agent } =
+                        if let temet_work_core::Command::ResumeAgent { agent, .. } =
                             &pending.request.command
                             && self.host.world().agents.contains_key(agent)
                         {
@@ -1872,10 +1909,22 @@ impl Daemon {
     fn current(&self, last: Option<&Viewed>) -> bool {
         let world = self.host.world();
         last.is_some_and(
-            |(shown, problems, addresses, readings, trees, trackers, disks, limits, when)| {
+            |(
+                shown,
+                problems,
+                addresses,
+                terminals,
+                readings,
+                trees,
+                trackers,
+                disks,
+                limits,
+                when,
+            )| {
                 *shown == self.host.shown()
                     && problems == self.host.problems()
                     && addresses == &world.addresses
+                    && terminals == &world.terminals
                     && readings == &world.readings
                     && trees == &world.tree_sizes
                     && trackers == self.host.tracker_reads()
@@ -1896,6 +1945,7 @@ impl Daemon {
             self.host.shown(),
             self.host.problems().clone(),
             world.addresses.clone(),
+            world.terminals.clone(),
             world.readings.clone(),
             world.tree_sizes.clone(),
             self.host.tracker_reads().clone(),

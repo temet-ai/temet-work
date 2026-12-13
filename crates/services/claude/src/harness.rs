@@ -10,6 +10,7 @@ pub mod hook;
 pub mod input;
 mod session;
 pub mod statusline;
+mod transcript;
 pub mod usage;
 
 /// The models Claude Code takes: its aliases, and full model names.
@@ -166,6 +167,10 @@ impl Harness for Claude {
         let mut env = ::harness::passed_on_env();
         env.extend(own_env(brief));
         Some(Program { argv, env })
+    }
+
+    fn transcript(&self) -> Option<::harness::transcript::Adapter> {
+        Some(transcript::adapter())
     }
 
     /// The id is a UUID, and its transcript is in `folder`'s own project under
