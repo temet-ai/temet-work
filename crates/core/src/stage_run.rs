@@ -546,6 +546,50 @@ mod tests {
         busy.issues.insert(peer.clone(), other);
         assert!(busy.apply(&request).is_empty());
         assert!(busy.issues[&id].selection.start.is_some());
+        let integration = format!("{RUN}on='morpork'\n");
+        let (mut inherited, _) = watch(&integration, "", false);
+        inherited.apply(&Event::IssueFlowsEnabled);
+        let mut waiting = change(false, 1);
+        if let Event::WorkflowSet { workflow } = &mut waiting {
+            workflow.stages = None;
+        }
+        inherited.apply(&waiting);
+        assert!(ready(&mut inherited, &id, "cafe").is_empty());
+        inherited
+            .issues
+            .insert(peer.clone(), busy.issues[&peer].clone());
+        let start = |w: &mut World, name: &str| {
+            compare_start(w, &id, name, "");
+            let events = w.events(None, &named(w, &id, name)).unwrap();
+            w.apply(&events[0])
+        };
+        assert!(start(&mut inherited, "integration").is_empty());
+        assert!(inherited.issues[&id].selection.start.is_some());
+        let text = format!(
+            "[[stage]]\nname='plan'\n[[stage]]\nname='implement'\ncheckout='worktree'\n[[stage]]\nname='build'\nrun='make build'\non='morpork'\n{integration}\n[[stage]]\nname='review'\nreviewers=['vimes']\n"
+        );
+        assert!(
+            inherited
+                .apply(&Event::ProjectFileRead {
+                    project: id.project.clone(),
+                    commit: "fade".into(),
+                    text: None,
+                    briefs: [(crate::flow::FILE.into(), text)].into(),
+                })
+                .is_empty()
+        );
+        assert!(inherited.issues[&id].selection.start.is_none());
+        inherited.issues.remove(&peer);
+        assert!(inherited.apply(&Event::Resumed).is_empty());
+        compare_start(&inherited, &id, "integration", "not due");
+        let build = started(&start(&mut inherited, "build"));
+        assert_eq!(
+            inherited.issues[&id].pending_command().unwrap().stage,
+            "build"
+        );
+        assert!(inherited.apply(&done(&id, build, "cafe", 0)).is_empty());
+        started(&start(&mut inherited, "integration"));
+        assert!(!inherited.workflows[&id].runs);
         let mut edited = busy.clone();
         let mut edit = change(false, 4);
         if let Event::WorkflowSet { workflow } = &mut edit {

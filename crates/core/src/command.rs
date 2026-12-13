@@ -3528,7 +3528,11 @@ impl World {
                     .get(issue)
                     .ok_or_else(|| format!("there is no issue {issue}"))?;
                 let flow = self.issue_flow(issue);
-                let target = flow.stage_by_name(stage).ok_or("unknown workflow stage")?;
+                let extra = self.repository_stages(item, &flow);
+                let target = flow
+                    .stage_by_name(stage)
+                    .or_else(|| extra.iter().find(|s| &s.name == stage))
+                    .ok_or("unknown workflow stage")?;
                 Event::StageStartRequested {
                     issue: issue.clone(),
                     request: self.stage_start(item, &flow, target)?,

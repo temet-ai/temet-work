@@ -233,7 +233,8 @@ impl World {
         if !self.command_dependencies_met(i) {
             return Err("waiting on a dependency".into());
         }
-        let command = if flow.before_merge(&stage.name) {
+        let command = if flow.stage_by_name(&stage.name).is_some() && flow.before_merge(&stage.name)
+        {
             self.before_merge_start(i, flow, stage)?
         } else {
             self.after_merge_start(i, &stage.name)?
@@ -544,13 +545,21 @@ impl World {
             if let Some(request) = &i.selection.start
                 && let Some(target) = &request.command
                 && target.project == *project
-                && self
-                    .latest_flow(&i.id, project)
-                    .stage_by_name(&request.stage)
-                    .and_then(|stage| stage.run.as_ref())
-                    != Some(&target.run)
             {
-                changed.push(i.id.clone());
+                let due = match &target.input {
+                    CommandInput::Merged(_) => self.after_merge_start(i, &request.stage).ok(),
+                    _ => {
+                        let flow = self.latest_flow(&i.id, project);
+                        flow.stage_by_name(&request.stage)
+                            .filter(|_| flow.before_merge(&request.stage))
+                            .and_then(|stage| self.before_merge_start(i, &flow, stage).ok())
+                    }
+                };
+                if due.is_none_or(|c| {
+                    c.project != target.project || c.run != target.run || c.input != target.input
+                }) {
+                    changed.push(i.id.clone());
+                }
             }
         }
         for id in changed {
