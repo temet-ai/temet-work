@@ -1577,7 +1577,10 @@ impl Daemon {
     fn client_records(&self, pending: &Pending) -> Option<Answered> {
         use temet_work_core::Command;
         let command = &pending.request.command;
-        let read = matches!(command, Command::Records { .. } | Command::Text { .. });
+        let read = matches!(
+            command,
+            Command::NotesAsRead { .. } | Command::Records { .. } | Command::Text { .. }
+        );
         let write = matches!(
             command,
             Command::Order { .. }
@@ -1606,7 +1609,40 @@ impl Daemon {
         if !self.keep.has_store() {
             return refused(socket::NO_RECORD_STORE.into());
         }
-        let reading = self.keep.records(command);
+        let reading = if let Command::NotesAsRead { issue, step } = command {
+            let Some(saved) = world.steps.get(&(issue.clone(), step)) else {
+                return refused(format!("there is no step {step} on {issue}"));
+            };
+            let mut reads = vec![];
+            for (key, result) in saved.first_reads() {
+                if let Err(why) = world.hidden_from(
+                    sender.by.as_ref(),
+                    &Command::Text {
+                        project: issue.project.clone(),
+                        key: key.into(),
+                    },
+                ) {
+                    return refused(why);
+                }
+                reads.push((key.to_string(), result.bytes.clone()));
+            }
+            if reads.is_empty() {
+                return refused(format!("step {step} on {issue} has no captured results"));
+            }
+            let keep = self.keep.clone();
+            Box::pin(async move {
+                crate::writer::as_read(reads, |key| {
+                    keep.records(Command::Text {
+                        project: issue.project.clone(),
+                        key,
+                    })
+                })
+                .await
+                .map(|text| Some(Reply::Done { text }))
+            }) as crate::writer::Kept<Option<Reply>>
+        } else {
+            self.keep.records(command)
+        };
         Some(Answered::Future(Box::pin(async move {
             match reading.await {
                 Ok(Some(reply)) => reply,

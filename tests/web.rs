@@ -423,6 +423,7 @@ fn index(c: &Command) -> usize {
         Command::PlanStages { .. } => 96,
         Command::Order { .. } => 97,
         Command::Preview { .. } => 98,
+        Command::NotesAsRead { .. } => 99,
     }
 }
 
@@ -921,6 +922,10 @@ fn commands() -> Vec<Command> {
             issue: "#12".into(),
             stage: "review".into(),
             json: true,
+        },
+        Command::NotesAsRead {
+            issue: issue(),
+            step: 1,
         },
     ]
 }

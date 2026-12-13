@@ -72,6 +72,8 @@ pub(crate) struct List {
 
 /// One part of a text, in the order it is printed.
 pub(crate) enum Part {
+    /// Result ranges in the following list's rows or cut text.
+    Sources(Vec<Option<crate::prompt::ResultRead>>),
     /// Printed whole, unless the parts that fit leave the text over [`LIMIT`].
     Whole(String),
     /// The command its reader reports with: never cut.
@@ -144,7 +146,11 @@ impl Part {
 
     fn rank(&self) -> Option<Rank> {
         match self {
-            Self::Whole(_) | Self::Command(_) | Self::Opens(_) | Self::Closes(_) => None,
+            Self::Sources(_)
+            | Self::Whole(_)
+            | Self::Command(_)
+            | Self::Opens(_)
+            | Self::Closes(_) => None,
             Self::List(rank, _) | Self::Cut(rank, ..) => Some(*rank),
         }
     }
@@ -153,7 +159,11 @@ impl Part {
     /// every entry left out, and up to [`LEAST_CUT`] of a cut text.
     fn least(&self) -> usize {
         match self {
-            Self::Whole(_) | Self::Command(_) | Self::Opens(_) | Self::Closes(_) => 0,
+            Self::Sources(_)
+            | Self::Whole(_)
+            | Self::Command(_)
+            | Self::Opens(_)
+            | Self::Closes(_) => 0,
             Self::List(_, l) if l.entries.is_empty() => 0,
             Self::List(_, l) => (l.left_out)(0..l.entries.len()).len(),
             Self::Cut(Rank::Patch | Rank::Evidence, _, line) => line.len() + 1,
@@ -252,10 +262,11 @@ pub(crate) fn layout(mut parts: Vec<Part>, limit: usize) -> crate::prompt::Promp
         .iter()
         .map(|p| match p {
             Part::Whole(t) | Part::Command(t) => Some(t.clone()),
-            Part::Opens(_) | Part::Closes(_) => Some(String::new()),
+            Part::Sources(_) | Part::Opens(_) | Part::Closes(_) => Some(String::new()),
             Part::List(..) | Part::Cut(..) => None,
         })
         .collect();
+    let mut counts = vec![0; parts.len()];
     let fixed: usize = texts.iter().flatten().map(String::len).sum();
     let mut left = limit.saturating_sub(fixed);
     let mut ranks: Vec<Rank> = parts.iter().filter_map(Part::rank).collect();
@@ -287,7 +298,8 @@ pub(crate) fn layout(mut parts: Vec<Part>, limit: usize) -> crate::prompt::Promp
         let mut used = 0;
         for &i in &here {
             if let Part::List(..) = parts[i] {
-                let text = fitted.next().unwrap_or_default();
+                let (text, count) = fitted.next().unwrap_or_default();
+                counts[i] = count;
                 used += text.len();
                 texts[i] = Some(text);
             }
@@ -306,8 +318,9 @@ pub(crate) fn layout(mut parts: Vec<Part>, limit: usize) -> crate::prompt::Promp
     let mut prompt = crate::prompt::Prompt::default();
     let mut open: Vec<(&str, usize)> = Vec::new();
     let mut spans = Vec::new();
-    for (part, t) in parts.iter().zip(texts) {
+    for (i, (part, t)) in parts.iter().zip(texts).enumerate() {
         match part {
+            Part::Sources(_) => {}
             Part::Opens(name) => open.push((name, prompt.bytes)),
             Part::Closes(name) => {
                 if let Some(i) = open.iter().rposition(|(o, _)| o == name) {
@@ -334,7 +347,55 @@ pub(crate) fn layout(mut parts: Vec<Part>, limit: usize) -> crate::prompt::Promp
                             | Part::Cut(Rank::LatestRound, ..) => "review rounds",
                             _ => "stage instructions",
                         });
-                prompt.push(source, &t.unwrap_or_default());
+                let text = t.unwrap_or_default();
+                let start = prompt.bytes;
+                prompt.push(source, &text);
+                if i > 0
+                    && let Part::Sources(rows) = &parts[i - 1]
+                    && let Some(piece) = prompt.parts.last_mut()
+                    && prompt.bytes - start == text.len()
+                    && !text.is_empty()
+                {
+                    let base = piece.bytes - text.len();
+                    match part {
+                        Part::List(_, list) => {
+                            let first = list.entries.len() - counts[i];
+                            let mut offset = if first == 0 {
+                                0
+                            } else {
+                                (list.left_out)(0..first).len()
+                            };
+                            for (row, entry) in rows[first..].iter().zip(&list.entries[first..]) {
+                                if let Some(mut read) = row.clone() {
+                                    read.bytes = base + offset + read.bytes.start
+                                        ..base + offset + read.bytes.end;
+                                    piece.results.push(read);
+                                }
+                                offset += entry(usize::MAX).len();
+                            }
+                        }
+                        Part::Cut(_, whole, line) => {
+                            let end = if text == *whole {
+                                text.len()
+                            } else {
+                                let prefix = &text[..text.len().saturating_sub(line.len())];
+                                if whole.starts_with(prefix) {
+                                    prefix.len()
+                                } else {
+                                    prefix.len().saturating_sub(1)
+                                }
+                            };
+                            for mut read in rows.iter().flatten().cloned() {
+                                read.bytes =
+                                    base + read.bytes.start..base + read.bytes.end.min(end);
+                                if !read.bytes.is_empty() {
+                                    piece.results.push(read);
+                                }
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
+                }
             }
         }
     }
@@ -387,11 +448,11 @@ fn guard(parts: &[Part], texts: &mut [Option<String>], limit: usize) {
 /// `lists`, which share one rank, as printed in `room` bytes: whole when they
 /// fit; else with each text cut, but not below [`LEAST_TEXT`]; else with
 /// entries left out of the list that keeps the most, one at a time.
-fn fit(lists: &[&List], room: usize) -> Vec<String> {
+fn fit(lists: &[&List], room: usize) -> Vec<(String, usize)> {
     let all: Vec<usize> = lists.iter().map(|l| l.entries.len()).collect();
     let full = render(lists, usize::MAX, &all);
     if size(&full) <= room {
-        return full;
+        return full.into_iter().zip(all).collect();
     }
     if lists.iter().any(|l| l.shrinks) && size(&render(lists, LEAST_TEXT, &all)) <= room {
         let mut low = LEAST_TEXT;
@@ -408,7 +469,7 @@ fn fit(lists: &[&List], room: usize) -> Vec<String> {
                 high = mid - 1;
             }
         }
-        return render(lists, low, &all);
+        return render(lists, low, &all).into_iter().zip(all).collect();
     }
     let lens: Vec<Vec<usize>> = lists
         .iter()
@@ -446,6 +507,9 @@ fn fit(lists: &[&List], room: usize) -> Vec<String> {
         lines[i] = line(lists[i], kept[i]);
     }
     render(lists, LEAST_TEXT, &kept)
+        .into_iter()
+        .zip(kept)
+        .collect()
 }
 
 /// Each of `lists` with `kept` of its entries, each text cut to `cap` bytes in a

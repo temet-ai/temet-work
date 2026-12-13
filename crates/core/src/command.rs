@@ -434,6 +434,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         step: Option<u32>,
     },
+    /// The original result texts delivered to a step.
+    NotesAsRead { issue: IssueId, step: u32 },
     /// The notes on an issue, oldest first, or with `search` the notes across
     /// issues whose words match, newest first. A page at a time: `after` is
     /// where the last page ended.
@@ -1320,6 +1322,7 @@ impl Command {
             | Self::Workflow { issue, .. }
             | Self::Steps { issue, .. } => issue.as_ref(),
             Self::Issue { issue, .. }
+            | Self::NotesAsRead { issue, .. }
             | Self::Change { issue, .. }
             | Self::Ci { issue, .. }
             | Self::Note { issue, .. }
@@ -1462,7 +1465,7 @@ impl World {
             return Ok(self
                 .unheard(issue, agent.role)
                 .into_iter()
-                .filter(|m| messages.contains(&m.n))
+                .filter(|m| messages.contains(&m.n) && self.for_reader(m, agent))
                 .map(|m| Event::MessageHeard {
                     issue: m.issue.clone(),
                     message: m.n,
@@ -1577,6 +1580,9 @@ impl World {
             } => self.propose(*decision, *to, reason, by),
             _ => None,
         };
+        if let Event::NoteWritten { note } = &event {
+            ruled.extend(self.result_edits(note));
+        }
         out.push(event);
         out.extend(ruled);
         out.extend(rule.map(|rule| Event::RuleProposed { rule }));
@@ -1705,6 +1711,7 @@ impl World {
                     ),
                     at: 0,
                     heard_by: None,
+                    change: None,
                     not_heard: None,
                 },
             })
@@ -2688,6 +2695,10 @@ impl World {
                 Event::CasesAsked {
                     project: project.clone(),
                 }
+            }
+            Command::NotesAsRead { issue, .. } => {
+                at(issue)?;
+                return Ok(None);
             }
             Command::Notes {
                 issue,

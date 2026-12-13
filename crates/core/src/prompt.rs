@@ -20,6 +20,8 @@ pub struct Prompt {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Piece {
+    #[serde(skip)]
+    pub(crate) results: Vec<ResultRead>,
     pub source: String,
     pub text: String,
     pub bytes: usize,
@@ -34,7 +36,16 @@ pub struct Modes {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultRead {
+    pub note: String,
+    pub producer: Option<u32>,
+    pub bytes: std::ops::Range<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reference {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub results: Vec<ResultRead>,
     pub source: String,
     pub key: String,
     pub bytes: usize,
@@ -72,6 +83,7 @@ impl Prompt {
             last.tokens = last.bytes.div_ceil(4);
         } else {
             self.parts.push(Piece {
+                results: vec![],
                 source: source.into_owned(),
                 bytes: text.len(),
                 tokens: text.len().div_ceil(4),
@@ -92,6 +104,7 @@ impl Prompt {
                 let key = crate::records::text_key(&p.text);
                 texts.push((key.clone(), p.text.clone()));
                 Reference {
+                    results: p.results.clone(),
                     source: p.source.clone(),
                     key,
                     bytes: p.bytes,
@@ -201,6 +214,13 @@ impl World {
     ) -> Vec<Part> {
         let mut parts = Vec::new();
         let mut history = Vec::new();
+        let mut sources = Vec::new();
+        let mut revisions = BTreeMap::new();
+        for note in self.notes_on(&i.id) {
+            for previous in self.note_chain(note) {
+                revisions.insert(previous, note);
+            }
+        }
         let mut recent = None;
         for step in self.steps_on(&i.id).filter(|s| s.ended_ms.is_some()) {
             let run = step.by_loop.as_ref();
@@ -225,12 +245,20 @@ impl World {
                 Some(failed) => format!("failed {failed:?}"),
                 None => "unavailable".into(),
             };
+            let mut input = None;
             let result = match &step.result {
                 Some(StepResult::Note(id)) => {
+                    let note = revisions
+                        .get(id.as_str())
+                        .copied()
+                        .or_else(|| self.notes.get(id));
+                    let id = note.map_or(id, |n| &n.id);
                     if heard.iter().any(|n| n.id == *id) {
                         format!("note {id}")
-                    } else if let Some(note) = self.notes.get(id) {
-                        format!("note {id} — {}", redact::text(&note.text))
+                    } else if let Some(note) = note {
+                        let text = redact::text(&note.text);
+                        input = Some((id.clone(), text.len()));
+                        format!("note {id} — {text}")
                     } else {
                         format!("note {id} unavailable")
                     }
@@ -247,7 +275,7 @@ impl World {
             if run.is_some_and(|l| l.verdict.is_some()) {
                 recent = Some(history.len());
             }
-            history.push(format!(
+            let line = format!(
                 "Step {} — {}{}, round {round}, {word} {verdict}, checks {checks}, {result}\n",
                 step.step,
                 step.stage,
@@ -255,17 +283,38 @@ impl World {
                     .as_ref()
                     .map(|s| format!(" ({s})"))
                     .unwrap_or_default()
-            ));
+            );
+            let line = redact::text(&line).into_owned();
+            sources.push(input.map(|(note, len)| ResultRead {
+                note,
+                producer: Some(step.step),
+                bytes: line.len() - 1 - len..line.len() - 1,
+            }));
+            history.push(line);
         }
         if !history.is_empty() {
             let latest = history.split_off(recent.unwrap_or(history.len() - 1));
-            entries(&mut parts, "earlier steps", Rank::History, history);
+            let latest_sources = sources.split_off(history.len());
+            if !history.is_empty() {
+                entries(&mut parts, "earlier steps", Rank::History, history);
+                parts.insert(parts.len() - 2, Part::Sources(sources));
+            }
+            let mut offset = "\nrecent steps:\n".len();
+            let mut ranges = vec![];
+            for (line, source) in latest.iter().zip(latest_sources) {
+                if let Some(mut read) = source {
+                    read.bytes = read.bytes.start + offset..read.bytes.end + offset;
+                    ranges.push(Some(read));
+                }
+                offset += line.len();
+            }
             section(
                 &mut parts,
                 "recent steps",
                 Rank::Evidence,
                 Ok(latest.concat()),
             );
+            parts.insert(parts.len() - 2, Part::Sources(ranges));
         }
         if !matches!(role, Role::Reviewer | Role::Arbiter) {
             return parts;

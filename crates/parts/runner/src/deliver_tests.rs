@@ -195,6 +195,12 @@ fn an_ambiguous_delivery_error_is_recorded_on_the_message_and_not_typed_again() 
             text: "Why does the clock skip Hogswatch?".into(),
             at: 0,
             heard_by: None,
+            change: Some(temet_work_core::model::ResultChange {
+                reader: AgentId::new("author-1"),
+                step: 2,
+                session: None,
+                edit: "clock".into(),
+            }),
             not_heard: None,
         },
     });
