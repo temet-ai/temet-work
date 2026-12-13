@@ -758,6 +758,8 @@ fn result_edits_reach_each_reader_once() {
         );
         let mut texts = vec![];
         let receipt = w.receipt(&issue, None, &prompt, None, true, &mut texts);
+        let mut host = crate::Host::new(w, vec![]);
+        host.put_texts(&issue.project, texts, 0);
         for e in [
             started("carrot", Role::Author),
             Event::PromptRecorded {
@@ -766,11 +768,9 @@ fn result_edits_reach_each_reader_once() {
                 receipt: Box::new(receipt),
             },
         ] {
-            w.apply(&e);
+            host.handle(0, e.clone()).unwrap();
             log.push(e);
         }
-        let mut host = crate::Host::new(w, vec![]);
-        host.put_texts(&issue.project, texts, 0);
         let stored = texts_put(&mut host);
         let step = host.world().steps_on(&issue).next_back().unwrap();
         let (key, read) = step.first_reads().next().unwrap();
