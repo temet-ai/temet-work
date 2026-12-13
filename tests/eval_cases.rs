@@ -43,8 +43,9 @@ const BETWEEN: Duration = Duration::from_millis(20);
 const ANKH: &str = "ankh";
 const CITY_ANKH: &str = "city/ankh";
 
-/// When the first pull request merged; each later one a second after.
-const MERGED_MS: u64 = 1_795_168_800_000;
+#[path = "common/git_history.rs"]
+mod git_history;
+use git_history::{MERGED_MS, commit};
 
 /// The test command every case of a project with one runs.
 const CASE_TEST: &str = "sh tests/check.sh";
@@ -109,41 +110,11 @@ struct Repo {
     changes: BTreeMap<String, Commits>,
 }
 
-/// One commit of a `git fast-import` stream: `mark` on `branch`, after
-/// `from`'s mark when it has one, writing `files` with `message`.
-fn commit(
-    stream: &mut String,
-    mark: usize,
-    branch: &str,
-    from: Option<usize>,
-    message: &str,
-    files: &[(&str, &str)],
-) {
-    let at = MERGED_MS / 1_000 + mark as u64;
-    stream.push_str(&format!(
-        "commit {branch}\nmark :{mark}\n\
-         committer Sam Vimes <vimes@example.com> {at} +0000\n\
-         data {}\n{message}\n",
-        message.len() + 1
-    ));
-    if let Some(from) = from {
-        stream.push_str(&format!("from :{from}\n"));
-    }
-    for (path, text) in files {
-        stream.push_str(&format!(
-            "M 100644 inline {path}\ndata {}\n{text}\n",
-            text.len()
-        ));
-    }
-}
-
 /// A repository whose main starts with [`LIB`], then takes each of `changes` in turn:
 /// its head is a commit on main's tip, kept as `refs/pull/KEY/head`, and main moves on
 /// by a squash of it. One `git fast-import` writes the history into the bare origin.
 fn repo(dir: &Path, changes: &[Change]) -> Repo {
     let origin = dir.join("origin.git");
-    let to = origin.to_string_lossy().into_owned();
-    git(dir, &["init", "--quiet", "--bare", "-b", "main", &to]);
     let mut stream = String::new();
     commit(
         &mut stream,
@@ -172,29 +143,7 @@ fn repo(dir: &Path, changes: &[Change]) -> Repo {
         marks.push((change.key, tip, head, merge));
         tip = merge;
     }
-    let exported = dir.join("marks");
-    let mut import = Process::new("git")
-        .arg("-C")
-        .arg(&origin)
-        .args(["fast-import", "--quiet"])
-        .arg(format!("--export-marks={}", exported.display()))
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .expect("git fast-import runs");
-    std::io::Write::write_all(
-        &mut import.stdin.take().expect("its input"),
-        stream.as_bytes(),
-    )
-    .expect("the stream");
-    assert!(import.wait().expect("it ends").success(), "git fast-import");
-    let ids: BTreeMap<usize, String> = std::fs::read_to_string(&exported)
-        .expect("the marks")
-        .lines()
-        .filter_map(|l| {
-            let (mark, id) = l.split_once(' ')?;
-            Some((mark.trim_start_matches(':').parse().ok()?, id.to_string()))
-        })
-        .collect();
+    let ids = git_history::bare(&origin, &stream);
     let out = marks
         .into_iter()
         .enumerate()
@@ -212,7 +161,7 @@ fn repo(dir: &Path, changes: &[Change]) -> Repo {
         .collect();
     let checkout = dir.join("checkout");
     let into = checkout.to_string_lossy();
-    git(dir, &["clone", "--quiet", &to, &into]);
+    git(dir, &["clone", "--quiet", &origin.to_string_lossy(), &into]);
     Repo {
         origin,
         checkout,

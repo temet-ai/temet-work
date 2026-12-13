@@ -15,6 +15,10 @@ pub(crate) struct Control {
 }
 
 impl Control {
+    pub(crate) fn request(&mut self, name: &str) {
+        self.requested = Some(name.to_owned());
+    }
+
     pub(crate) fn until(&self) -> Option<&str> {
         self.stop.as_ref().map(|(name, _)| name.as_str())
     }
@@ -30,7 +34,7 @@ impl Control {
             && (self.requested.as_deref() == Some(stage) || (!self.manual && !self.outside(stage)))
     }
 
-    pub(super) fn beyond_milestone(&self, stage: &str) -> bool {
+    pub(crate) fn beyond_milestone(&self, stage: &str) -> bool {
         self.milestone
             .as_ref()
             .is_some_and(|stages| !stages.contains(stage))
@@ -113,6 +117,15 @@ impl World {
                 .get(id)
                 .and_then(|i| i.selection.start.as_ref())
                 .filter(|s| s.discussion.is_none())
+                .filter(|s| {
+                    s.command.as_ref().is_none_or(|c| {
+                        !matches!(c.input, crate::selection::CommandInput::Merged(_))
+                            && flow
+                                .stage_by_name(&s.stage)
+                                .and_then(|stage| stage.run.as_ref())
+                                == Some(&c.run)
+                    })
+                })
                 .map(|s| s.stage.clone()),
             milestone: None,
             manual: !w.runs,

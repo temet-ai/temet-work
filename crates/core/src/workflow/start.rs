@@ -3,7 +3,7 @@ use crate::admission::{Key, Phase};
 use crate::flow::{Flow, Kind};
 use crate::ids::IssueId;
 use crate::model::{Group, Issue, Role, Stage, Step};
-use crate::selection::{Deferred, StageStart};
+use crate::selection::{CommandInput, CommandStart, Deferred, StageStart};
 use crate::{Effect, Event, Stream, World};
 
 pub const START_CLAIM: &str = "this daemon does not hold the active issue claim";
@@ -21,10 +21,10 @@ impl World {
         if i.stage == Stage::Done && stage.kind != Kind::Session {
             return Err("only a session stage can start a discussion".into());
         }
-        if !matches!(stage.kind, Kind::Session | Kind::Review) {
-            return Err("only a session stage or review can be started here".into());
+        if !matches!(stage.kind, Kind::Session | Kind::Review | Kind::Run) {
+            return Err("only a session, review or run stage can be started here".into());
         }
-        if i.stage != Stage::Done && stage.kind != Kind::Review && !i.merged.is_empty() {
+        if i.stage != Stage::Done && stage.kind == Kind::Session && !i.merged.is_empty() {
             return Err("the issue is closed or merged".into());
         }
         if self.held {
@@ -38,6 +38,9 @@ impl World {
         }
         if stage.kind == Kind::Review {
             return self.review_start(i, flow, stage);
+        }
+        if stage.kind == Kind::Run {
+            return self.start_command(i, flow, stage);
         }
         let role = if stage.is_worktree() {
             Role::Author
@@ -63,7 +66,8 @@ impl World {
                 seats: vec![],
                 inputs: Default::default(),
                 stage: stage.name.clone(),
-                role,
+                role: Some(role),
+                command: None,
                 recipient: None,
                 round: i.round,
                 execution: 0,
@@ -150,7 +154,8 @@ impl World {
         Ok(StageStart {
             discussion: None,
             stage: stage.name.clone(),
-            role,
+            role: Some(role),
+            command: None,
             recipient,
             seats: Vec::new(),
             inputs: Default::default(),
@@ -211,6 +216,138 @@ impl World {
             return Err("the machine is low on disk space".into());
         }
         Ok(group)
+    }
+
+    fn start_command(
+        &self,
+        i: &Issue,
+        flow: &Flow,
+        stage: &crate::flow::Stage,
+    ) -> Result<StageStart, String> {
+        if self.milestone_blocks(i) || flow.control.beyond_milestone(&stage.name) {
+            return Err("the milestone blocks this command".into());
+        }
+        if self.out_of_scope(i) || i.open_question().is_some() || !i.pieces.is_empty() {
+            return Err("other work on this issue must finish first".into());
+        }
+        if !self.command_dependencies_met(i) {
+            return Err("waiting on a dependency".into());
+        }
+        let command = if flow.stage_by_name(&stage.name).is_some() && flow.before_merge(&stage.name)
+        {
+            self.before_merge_start(i, flow, stage)?
+        } else {
+            self.after_merge_start(i, &stage.name)?
+        };
+        let machine = &command.run.on;
+        if !self.machine_listed(machine) || !self.accepts(machine, &command.project) {
+            return Err(format!(
+                "machine {machine} is unavailable for {}",
+                command.project
+            ));
+        }
+        if self
+            .checkout_on(&command.project, machine)
+            .is_none_or(|c| c.path.trim().is_empty())
+        {
+            return Err(format!("no checkout for {} on {machine}", command.project));
+        }
+        if self.disk_short(machine).is_some() {
+            return Err(format!("{machine} is low on disk space"));
+        }
+        if self
+            .slots
+            .get(machine)
+            .and_then(|l| l.commands)
+            .is_some_and(|limit| {
+                self.held_slots()
+                    .filter(|s| s.command && s.machine == *machine)
+                    .count()
+                    >= limit
+            })
+        {
+            return Err(format!("no free command slot on {machine}"));
+        }
+        Ok(StageStart {
+            stage: stage.name.clone(),
+            discussion: None,
+            command: Some(Box::new(command)),
+            seats: Vec::new(),
+            inputs: Default::default(),
+            role: None,
+            recipient: None,
+            round: i.round,
+            execution: i.flow.as_ref().map_or(0, |f| f.generation),
+            fix: i.selection.fixes,
+        })
+    }
+
+    pub(crate) fn command_dependencies_met(&self, i: &Issue) -> bool {
+        i.group
+            .as_ref()
+            .and_then(|g| self.groups.get(g))
+            .map_or_else(
+                || {
+                    i.depends_on
+                        .iter()
+                        .all(|id| self.issues.get(id).is_some_and(|d| d.stage == Stage::Done))
+                },
+                |g| self.start_waits(g, i).is_empty(),
+            )
+    }
+
+    fn before_merge_start(
+        &self,
+        i: &Issue,
+        flow: &Flow,
+        stage: &crate::flow::Stage,
+    ) -> Result<CommandStart, String> {
+        if !i.merged.is_empty() || i.preparation.pending() {
+            return Err("the command input is not ready".into());
+        }
+        let due = if let Some(job) = i.pending_command() {
+            if job.step.is_some() || job.problem.is_some() {
+                return Err("a command is already running or failed".into());
+            }
+            job.stage == stage.name && stage.run.as_ref() == Some(&job.run)
+        } else if i.stage == Stage::New {
+            self.start_group(i, Role::Refiner)?;
+            !i.from_outside && i.group.is_none() && flow.stages.first() == Some(stage)
+        } else {
+            i.flow.is_some()
+                && (matches!(
+                    i.selection.deferred.as_deref(),
+                    Some(Deferred::Advance { .. } | Deferred::Submit { .. })
+                ) || matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. }))
+        } && i
+            .flow
+            .as_ref()
+            .is_none_or(|f| flow.due_after(&f.completed).any(|s| s == stage));
+        if !due {
+            return Err("this command is not due".into());
+        }
+        let input = if flow.stage_of(Step::Author).is_none() || flow.is_pre_worktree(&stage.name) {
+            CommandInput::DefaultBranch
+        } else {
+            let head = i
+                .command_head()
+                .filter(|h| !h.trim().is_empty())
+                .ok_or("the pull request head is missing")?;
+            if i.flow
+                .as_ref()
+                .and_then(|f| f.passed_commands.get(&stage.name))
+                == Some(head)
+            {
+                return Err("this command already passed at this head".into());
+            }
+            CommandInput::Head(head.clone())
+        };
+        Ok(CommandStart {
+            request: i.selection.requests + 1,
+            project: i.id.project.clone(),
+            run: stage.run.clone().ok_or("missing command")?,
+            input,
+        })
     }
 
     pub(super) fn start_group(&self, i: &Issue, role: Role) -> Result<&Group, String> {
@@ -336,6 +473,7 @@ impl World {
             self.offer_review_request(i, out);
             return;
         }
+        let Some(role) = request.role else { return };
         let Some(group) = &i.group else { return };
         if matches!(i.stage, Stage::New | Stage::Ready) {
             return;
@@ -354,13 +492,13 @@ impl World {
                 issue: id.clone(),
                 points: i.fix.clone(),
             });
-        } else if request.role == Role::Author {
+        } else if role == Role::Author {
             out.extend(self.author_start(group, id));
         } else {
             out.push(Effect::StartAgent {
                 group: group.clone(),
                 issue: id.clone(),
-                role: request.role,
+                role,
                 folder: None,
             });
         }
@@ -373,26 +511,65 @@ impl World {
         if r.review() {
             return self.review_permits(i, r, e);
         }
+        let Some(target) = r.role else { return true };
         let matches = match e {
             Effect::RequestFix { points, .. } => {
                 r.recipient.is_some()
-                    && i.to_tell() == Some(r.role)
+                    && i.to_tell() == Some(target)
                     && !i.told
                     && *points == i.fix
-                    && self.running(&i.id, r.role).map(|a| &a.id) == r.recipient.as_ref()
+                    && self.running(&i.id, target).map(|a| &a.id) == r.recipient.as_ref()
             }
-            Effect::StartAgent { role, .. } if *role == r.role => {
-                r.recipient.is_none() && self.running(&i.id, r.role).is_none()
+            Effect::StartAgent { role, .. } if *role == target => {
+                r.recipient.is_none() && self.running(&i.id, target).is_none()
             }
             Effect::Prepare { .. } | Effect::ReadIssueBranches { .. } => {
-                r.recipient.is_none() && r.role == Role::Author
+                r.recipient.is_none() && target == Role::Author
             }
             _ => return true,
         };
         matches
             && !self.paused(i)
             && self.stopped_by(&i.id).is_none()
-            && self.start_group(i, r.role).is_ok()
+            && self.start_group(i, target).is_ok()
+    }
+
+    pub(crate) fn expire_changed_commands(
+        &mut self,
+        project: &crate::ids::ProjectId,
+        out: &mut Vec<Effect>,
+        pass: &mut Pass,
+    ) {
+        let mut changed = Vec::new();
+        for i in self.issues.values() {
+            if let Some(request) = &i.selection.start
+                && let Some(target) = &request.command
+                && target.project == *project
+            {
+                let due = match &target.input {
+                    CommandInput::Merged(_) => self.after_merge_start(i, &request.stage).ok(),
+                    _ => {
+                        let flow = self.latest_flow(&i.id, project);
+                        flow.stage_by_name(&request.stage)
+                            .filter(|_| flow.before_merge(&request.stage))
+                            .and_then(|stage| self.before_merge_start(i, &flow, stage).ok())
+                    }
+                };
+                if due.is_none_or(|c| {
+                    c.project != target.project || c.run != target.run || c.input != target.input
+                }) {
+                    changed.push(i.id.clone());
+                }
+            }
+        }
+        for id in changed {
+            let i = self.issues.get_mut(&id).unwrap();
+            i.selection.start = None;
+            if i.pending_command().is_some_and(|c| c.step.is_none()) {
+                pass.reopened(&id);
+                self.refresh_pending(&id, out, pass);
+            }
+        }
     }
 
     pub(crate) fn update_requests(&mut self, event: &Event, effects: &[Effect], pass: &mut Pass) {
@@ -430,6 +607,15 @@ impl World {
             return;
         }
         let expired = i.selection.start.as_ref().is_some_and(|r| {
+            if let Some(command) = &r.command {
+                return i.round != r.round
+                    || i.flow.as_ref().map_or(0, |f| f.generation) != r.execution
+                    || self.stopped_by(&id).is_some()
+                    || i.stage == Stage::Done
+                    || matches!(event, Event::Moved { .. })
+                    || !i.command_matches(command, &r.stage);
+            }
+            let Some(role) = r.role else { return true };
             i.round != r.round
                 || i.flow.as_ref().map_or(0, |f| f.generation) != r.execution
                 || i.selection.fixes != r.fix
@@ -442,12 +628,14 @@ impl World {
                 || match &r.recipient {
                     Some(a) => {
                         i.told
-                            || i.to_tell() != Some(r.role)
+                            || i.to_tell() != Some(role)
                             || self
-                                .running(&id, r.role)
+                                .running(&id, role)
                                 .is_none_or(|live| live.id != *a || self.replaced(live))
                     }
-                    None => matches!(event,Event::AgentStarted{role,..} if *role == r.role),
+                    None => {
+                        matches!(event,Event::AgentStarted{role: started,..} if *started == role)
+                    }
                 }
         });
         if replaced || expired {

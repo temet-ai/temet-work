@@ -1190,7 +1190,6 @@ fn a_folder_being_prepared_switched_back_or_removed_is_not_worked_on_twice_at_on
     }
 }
 
-#[test]
 fn a_preparation_that_fails_holds_back_no_start_on_its_machine() {
     let fake =
         FakeRunner::default().exec_fails(RunnerError::Other("sh exited 1 on this machine".into()));
@@ -1235,7 +1234,6 @@ fn a_preparation_that_fails_holds_back_no_start_on_its_machine() {
     assert_eq!(fake.starts().lock().expect("lock").len(), 1);
 }
 
-#[test]
 fn a_removal_that_fails_on_a_machine_the_configuration_no_longer_lists_is_given_up() {
     let fake = FakeRunner::default().exec_fails(RunnerError::Other("mac is not known".into()));
     let mut part = local::part(fake.clone());
@@ -1255,6 +1253,8 @@ fn a_removal_that_fails_on_a_machine_the_configuration_no_longer_lists_is_given_
 
 #[test]
 fn folder_failures_report_nothing_back_off_to_thirty_minutes_and_reset_after_success() {
+    a_preparation_that_fails_holds_back_no_start_on_its_machine();
+    a_removal_that_fails_on_a_machine_the_configuration_no_longer_lists_is_given_up();
     let unreached = "mac cannot be reached";
     for (operation, effect, w, why, done) in [
         (
@@ -1899,6 +1899,32 @@ run = "make verify"
     assert_eq!(calls.lock().unwrap().len(), 2);
 }
 
+fn wait_for_person(w: &mut World, issue: &IssueId) {
+    w.apply(&Event::WorkflowSet {
+        workflow: temet_work_core::model::IssueWorkflow {
+            issue: issue.clone(),
+            stages: None,
+            agents: Default::default(),
+            agents_commit: None,
+            planned: false,
+            runs: false,
+            until: None,
+            at_ms: 1,
+        },
+    });
+}
+
+fn start_command(w: &mut World, issue: IssueId, stage: &str) -> Vec<Effect> {
+    let command = temet_work_core::Command::StartStage {
+        issue,
+        stage: stage.into(),
+        guard: temet_work_core::version::Guard::FORCE,
+    };
+    let events = w.events(None, &command).unwrap();
+    assert_eq!(events.len(), 1);
+    w.apply(&events[0])
+}
+
 fn named_results(r: &Repos, commit: &str, metadata: &Path) {
     let mut w = worktree_world(r, 1, LOCAL, None);
     let p = ProjectId::new("watch");
@@ -1940,18 +1966,27 @@ check = "{check}"
             from_outside: false,
             closed: false,
         });
+        if key == "20" {
+            wait_for_person(w, &issue);
+        }
         let i = w.issues.get_mut(&issue).unwrap();
         i.stage = temet_work_core::model::Stage::Merging;
         i.pulls.insert(p.clone(), key.to_owned());
-        assert_eq!(
-            w.apply(&Event::Merged {
-                snapshot: None,
-                issue,
-                repo: Some(p.clone()),
-                commit: Some(commit.to_string())
-            }),
-            std::slice::from_ref(&dispatch)
-        );
+        let effects = w.apply(&Event::Merged {
+            snapshot: None,
+            issue: issue.clone(),
+            repo: Some(p.clone()),
+            commit: Some(commit.to_string()),
+        });
+        if key == "20" {
+            assert!(effects.is_empty());
+            assert_eq!(
+                start_command(w, issue, "deploy"),
+                std::slice::from_ref(&dispatch)
+            );
+        } else {
+            assert_eq!(effects, std::slice::from_ref(&dispatch));
+        }
     };
     let invoke = |w: &World, expected| {
         let out = carry_out_here(&mut part(Local::new(&r.root)), &dispatch, w, 0);
@@ -1980,7 +2015,12 @@ check = "{check}"
         .unwrap()
         .to_owned();
     assert_ne!(key, commit);
-    assert_eq!(w.apply(&first), std::slice::from_ref(&dispatch));
+    assert!(w.apply(&first).is_empty());
+    assert!(w.projects[&p].after_merge.running.is_none());
+    assert_eq!(
+        start_command(&mut w, IssueId::new("watch", "20"), "verify"),
+        std::slice::from_ref(&dispatch)
+    );
     let second = invoke(&w, true);
     assert_ne!(first, second);
     assert!(
@@ -2014,6 +2054,7 @@ check = "{check}"
     set_stage_file(&mut w, &flow("echo failed; exit 42", &check));
     merge(&mut w, "22");
     let failed = invoke(&w, false);
+    assert!(matches!(&failed,Event::AfterMergeRan{tail,..} if tail.contains("Exit: 42")));
     w.apply(&failed);
     assert_eq!(
         read(&r.root, "stage-calls").unwrap(),
@@ -2022,7 +2063,9 @@ check = "{check}"
     set_stage_file(&mut w, &flow(&command, "echo failed-check; exit 17"));
     merge(&mut w, "23");
     let checked = invoke(&w, false);
-    assert!(matches!(&checked,Event::AfterMergeRan{tail,..} if tail.contains("failed-check")));
+    assert!(
+        matches!(&checked,Event::AfterMergeRan{tail,..} if tail.contains("failed-check") && tail.contains("Exit: 17"))
+    );
     assert!(!w.apply(&checked).contains(&dispatch));
     assert_eq!(
         read(&r.root, "stage-calls").unwrap(),
@@ -2114,7 +2157,7 @@ fn after_merge_uses_the_merged_worktree_and_keeps_results_across_restarts() {
     run.commands[0].timeout_minutes = 0;
     let outcome = carry_out_here(&mut runner, &effect, &w, 0);
     assert!(
-        matches!(&outcome, Outcome::Done { events, .. } if matches!(events.as_slice(), [Event::AfterMergeRan { passed: false, tail, .. }] if tail.contains("timed out"))),
+        matches!(&outcome, Outcome::Done { events, .. } if matches!(events.as_slice(), [Event::AfterMergeRan { passed: false, tail, .. }] if tail.contains("timed out") && tail.contains("Exit: 124"))),
         "{outcome:?}"
     );
     assert_eq!(git(&r.watch, &["rev-parse", "HEAD"]), commit);
@@ -2319,6 +2362,9 @@ check='test -f calls && test "$TEMET_WORK_ISSUE" = "watch#12" && echo "$TEMET_WO
 timeout_minutes=15
 {on}
 [[stage]]
+name="publish"
+run='touch successor'
+[[stage]]
 name="review"
 reviewers=["vimes"]
 "#
@@ -2329,6 +2375,8 @@ reviewers=["vimes"]
             text: None,
             briefs: [(temet_work_core::flow::FILE.to_string(), file)].into(),
         });
+        w.apply(&Event::IssueFlowsEnabled);
+        wait_for_person(&mut w, &issue());
         let i = w.issues.get_mut(&issue()).unwrap();
         i.stage = Stage::Working;
         i.folder = Some(folder());
@@ -2346,6 +2394,8 @@ reviewers=["vimes"]
                 changes: vec![],
             }),
         });
+        assert!(!out.iter().any(|e| matches!(e, Effect::RunStage { .. })));
+        let out = start_command(&mut w, issue(), "integration");
         let effect = out
             .iter()
             .find(|e| matches!(e, Effect::RunStage { .. }))
@@ -2367,6 +2417,15 @@ reviewers=["vimes"]
         let mut restarted = part(local.clone());
         assert_eq!(carry_out_here(&mut restarted, effect, &w, 3), outcome);
         assert_eq!(read(&path, "keep").as_deref(), Some("marker"));
+        assert_eq!(read(&path, "calls").as_deref(), Some("ran\n"));
+        assert_eq!(read(&path, "verified").as_deref(), Some("integration\n"));
+        let mut recovered = World::from_loaded(w.objects(), Default::default());
+        let Outcome::Done { events, .. } = &outcome else {
+            unreachable!()
+        };
+        assert!(recovered.apply(&events[0]).is_empty());
+        assert!(recovered.issues[&issue()].pending_command().is_none());
+        assert!(!path.join("successor").exists());
         if machine == LOCAL {
             assert_eq!(git(&path, &["rev-parse", "HEAD"]), commit);
             let run = |command: &str, check: &str, minutes: u64| {

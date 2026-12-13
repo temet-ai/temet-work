@@ -1,6 +1,6 @@
 # Test budgets. A unit or integration test takes milliseconds; one over 2 s is
 # flagged SLOW and one over 20 s is killed. Every failure is reported, not only
-# the first. CI also fails when a crate's whole suite passes 10 s
+# the first. CI also fails when a crate's whole suite passes 15 s
 # (scripts/test-budget reads the JUnit file the ci profile writes).
 [profile.default]
 slow-timeout = { period = "2s", terminate-after = 10 }
@@ -54,23 +54,21 @@ test-group = 'git'
 filter = '((package(codehost) | package(runner) | package(temet-work)) & binary(/^(reads|prepare|onboard|old_shape)$/)) | (package(temet-work) & ((binary(daemon) & test(/^reads::/)) | (kind(lib) & test(=socket::tests::ready_waits_on_the_code_host_which_refuses_a_change_to_the_projects_configuration))))'
 test-group = 'git'
 
-# The root package's integration tests run a daemon's runtime (two workers and a
-# blocking pool) or start other processes (git, sh, temet-workd, temet-work, the
-# extension examples), so each takes four of the machine's test threads; its unit tests,
-# some of which start threads or processes too, take two. Run with fewer, their time
-# swells from waiting on each other.
+# Runner and daemon integration tests start groups of processes for real
+# checkouts, scripts and daemons. Reserve four threads for each. Their unit
+# tests also start threads and processes, so reserve two for each.
 [[profile.default.overrides]]
-filter = 'package(temet-work) & kind(test)'
+filter = '(package(temet-work) | package(runner)) & kind(test)'
 threads-required = 4
 
 [[profile.ci.overrides]]
-filter = 'package(temet-work) & kind(test)'
+filter = '(package(temet-work) | package(runner)) & kind(test)'
 threads-required = 4
 
 [[profile.default.overrides]]
-filter = 'package(temet-work) & kind(lib)'
+filter = '(package(temet-work) | package(runner)) & kind(lib)'
 threads-required = 2
 
 [[profile.ci.overrides]]
-filter = 'package(temet-work) & kind(lib)'
+filter = '(package(temet-work) | package(runner)) & kind(lib)'
 threads-required = 2

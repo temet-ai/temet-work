@@ -319,7 +319,7 @@ impl World {
             if !by_person
                 && matches!(launch.brief.role, Role::Reviewer | Role::Arbiter)
                 && let Some(r) = i.review_request()
-                && (r.role != launch.brief.role
+                && (r.role != Some(launch.brief.role)
                     || !r.targets(
                         launch.stage.as_deref().unwrap_or_default(),
                         launch.execution.unwrap_or_default(),
@@ -329,7 +329,7 @@ impl World {
                 return Some("this review seat was not requested".into());
             }
             if let Some(request) = &i.selection.start
-                && request.role == launch.brief.role
+                && request.role == Some(launch.brief.role)
                 && !by_person
                 && (request.recipient.is_some()
                     || launch.stage.as_ref().is_some_and(|s| *s != request.stage)
@@ -338,7 +338,7 @@ impl World {
                         &crate::Effect::StartAgent {
                             issue: issue.clone(),
                             group: launch.group.clone(),
-                            role: request.role,
+                            role: launch.brief.role,
                             folder: launch.folder.clone(),
                         },
                     )

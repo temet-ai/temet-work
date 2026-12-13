@@ -76,7 +76,10 @@ pub struct StageStart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discussion: Option<crate::ids::AgentId>,
     pub stage: String,
-    pub role: Role,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Box<CommandStart>>,
     pub round: u8,
     pub execution: u32,
     pub fix: u64,
@@ -85,6 +88,21 @@ pub struct StageStart {
     pub seats: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<ProjectId, (String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandStart {
+    pub request: u64,
+    pub project: ProjectId,
+    pub run: Run,
+    pub input: CommandInput,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommandInput {
+    DefaultBranch,
+    Head(String),
+    Merged(String),
 }
 
 impl Selection {
