@@ -524,6 +524,23 @@ fn the_workflows_are_kept_as_objects_and_their_wire_forms_are_the_contracts() {
         .split("## An issue's workflow")
         .nth(1)
         .unwrap();
+    let (mut example, edit) = chain();
+    run(&mut example, &set(&watch("7"), None, false, 5)).unwrap();
+    let mut examples = docs
+        .lines()
+        .filter(|line| line.starts_with(r#"{"by":null"#));
+    for command in [
+        Command::PreviewWorkflow { edit: edit.clone() },
+        apply(&edit, &preview(&example, &edit), false),
+    ] {
+        let line = examples.next().unwrap();
+        let req: Request = serde_json::from_str(line).unwrap();
+        assert_eq!(req.command, command);
+        assert_eq!(
+            serde_json::to_value(req).unwrap(),
+            serde_json::from_str::<serde_json::Value>(line).unwrap()
+        );
+    }
     let line = docs
         .lines()
         .find(|line| line.starts_with(r#"{"by":null,"command":{"command":"set_workflow""#))
@@ -1282,4 +1299,371 @@ fn workflow_controls_default_to_automatic_and_only_a_saved_false_waits() {
     assert!(!w.workflows[&on].runs);
     run(&mut w, &expecting(set(&on, None, true, 3), 2)).unwrap();
     assert!(w.issue_flow(&on).control.allows(flow.first_name()));
+}
+
+use super::{Edit, Member, Stop};
+
+fn watch(key: &str) -> IssueId {
+    issue("watch", key)
+}
+
+fn chain() -> (World, Edit) {
+    let mut w = project_world(
+        &watch("12"),
+        "[[stage]]\nname='plan'\n[[stage]]\nname='plan-review'\n[[stage]]\nname='build'\ncheckout='worktree'",
+    );
+    w.apply(&Event::IssueFlowsEnabled);
+    for (key, links) in [
+        ("12", vec!["7"]),
+        ("7", vec![]),
+        ("8", vec!["9"]),
+        ("9", vec!["12"]),
+        ("10", vec!["11"]),
+        ("11", vec![]),
+        ("13", vec![]),
+    ] {
+        w.apply(&Event::IssueSynced {
+            labels: None,
+            issue: watch(key),
+            title: "Light the lamps".into(),
+            milestone: None,
+            depends_on: links.into_iter().map(watch).collect(),
+            order: 1,
+            from_outside: false,
+            closed: false,
+        });
+    }
+    w.issues.get_mut(&watch("10")).unwrap().stage = crate::model::Stage::Done;
+    (
+        w,
+        Edit {
+            issue: watch("12"),
+            runs: true,
+            chain: true,
+            stop: Stop::Stage("plan-review".into()),
+        },
+    )
+}
+
+fn preview(w: &World, edit: &Edit) -> Vec<IssueWorkflow> {
+    let plan = w
+        .workflow_plan(None, &Command::PreviewWorkflow { edit: edit.clone() })
+        .unwrap();
+    assert!(plan.events.is_empty());
+    plan.workflows
+}
+
+fn apply(edit: &Edit, rows: &[IssueWorkflow], force: bool) -> Command {
+    Command::ApplyWorkflow {
+        edit: edit.clone(),
+        members: rows
+            .iter()
+            .map(|w| Member {
+                issue: w.issue.clone(),
+                expect: (!force).then_some(w.at_ms),
+            })
+            .collect(),
+        force,
+    }
+}
+
+#[test]
+fn workflow_preview_and_apply_walk_each_open_branch_once() {
+    for (case, keys, edges) in [
+        ("single", vec!["12"], 0),
+        ("direct", vec!["12", "7"], 1),
+        ("diamond", vec!["12", "7", "8", "9"], 6),
+    ] {
+        let (mut w, mut edit) = chain();
+        edit.chain = case != "single";
+        if case == "diamond" {
+            w.issues
+                .get_mut(&edit.issue)
+                .unwrap()
+                .depends_on
+                .extend([watch("8"), watch("10")]);
+            w.issues
+                .get_mut(&watch("7"))
+                .unwrap()
+                .depends_on
+                .push(watch("9"));
+        }
+        let expected: Vec<_> = keys.into_iter().map(watch).collect();
+        if edit.chain {
+            let mut visited = Vec::new();
+            let mut links = 0;
+            w.walk(
+                &w.issues[&edit.issue],
+                |i| {
+                    visited.push(i.id.clone());
+                    links += i.depends_on.len();
+                    &i.depends_on
+                },
+                |_, _, _| {},
+            );
+            assert_eq!(visited, expected, "{case}");
+            assert_eq!(links, edges, "{case}");
+        }
+        let before = crate::selection::RESOLUTIONS.get();
+        let mut rows = preview(&w, &edit);
+        assert!(w.workflows.is_empty(), "{case}");
+        assert_eq!(
+            rows.iter().map(|r| r.issue.clone()).collect::<Vec<_>>(),
+            expected,
+            "{case}"
+        );
+        assert!(rows.iter().all(|r| r.runs
+            && r.until.as_deref() == Some("plan-review")
+            && r.at_ms == 0
+            && !r.planned
+            && r.stages.is_none()));
+        let mut command = apply(&edit, &rows, false);
+        if let Command::ApplyWorkflow { members, .. } = &mut command {
+            members.reverse();
+        }
+        let plan = w.workflow_plan(None, &command).unwrap();
+        assert_eq!(
+            crate::selection::RESOLUTIONS.get() - before,
+            2 * rows.len(),
+            "{case}"
+        );
+        assert_eq!(plan.events.len(), rows.len(), "{case}");
+        for (row, event) in rows.iter_mut().zip(plan.events) {
+            row.at_ms = 1;
+            assert_eq!(
+                event,
+                Event::WorkflowSet {
+                    workflow: row.clone()
+                }
+            );
+            w.apply(&event);
+        }
+        assert_eq!(plan.workflows, rows, "{case}");
+        assert_eq!(w.workflows.len(), rows.len());
+        assert!(
+            w.workflow_plan(None, &apply(&edit, &rows, false))
+                .unwrap()
+                .events
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn workflow_batch_refusals_leave_every_record_untouched() {
+    for (case, reason) in [
+        ("stale", "changed"),
+        ("added", "added watch#8"),
+        ("removed", "removed watch#7"),
+        ("duplicate", "duplicate"),
+        ("missing version", "expect"),
+        ("mixed", "force"),
+        ("foreign", "carrot"),
+        ("missing stage", "plan-review"),
+        ("passed", "passed plan-review"),
+        ("unsynced", "watch#99"),
+        ("closed", "closed"),
+        ("missing root", "watch#12"),
+        ("agent", "agent"),
+        ("overflow", "exhausted"),
+    ] {
+        for force in [false, true] {
+            if force && matches!(case, "stale" | "missing version") || !force && case == "mixed" {
+                continue;
+            }
+            let (mut w, edit) = chain();
+            let second = watch("7");
+            for id in [&edit.issue, &second] {
+                run(&mut w, &set(id, None, false, 5)).unwrap();
+            }
+            if case == "overflow" {
+                w.workflows.get_mut(&second).unwrap().at_ms = u64::MAX;
+            }
+            let mut cmd = apply(&edit, &preview(&w, &edit), force);
+            let Command::ApplyWorkflow { members, .. } = &mut cmd else {
+                unreachable!()
+            };
+            let mut by = None;
+            match case {
+                "stale" => {
+                    run(&mut w, &set(&second, None, true, 6)).unwrap();
+                }
+                "added" => w
+                    .issues
+                    .get_mut(&second)
+                    .unwrap()
+                    .depends_on
+                    .push(watch("8")),
+                "removed" => w.issues.get_mut(&edit.issue).unwrap().depends_on.clear(),
+                "duplicate" => members.push(members[1].clone()),
+                "missing version" => members[1].expect = None,
+                "mixed" => members[1].expect = Some(5),
+                "foreign" => {
+                    w.claims = Some(crate::Claims {
+                        global: true,
+                        others: [(crate::Stream::Issue(second.clone()), "carrot".into())].into(),
+                        ..Default::default()
+                    })
+                }
+                "missing stage" => {
+                    w.workflows.get_mut(&second).unwrap().stages =
+                        Some(WorkflowStages::from_values(vec![json!({"name":"patrol"})]))
+                }
+                "passed" => {
+                    w.issues
+                        .get_mut(&second)
+                        .unwrap()
+                        .flow
+                        .get_or_insert_default()
+                        .completed
+                        .insert("build".into());
+                }
+                "unsynced" => w
+                    .issues
+                    .get_mut(&second)
+                    .unwrap()
+                    .depends_on
+                    .push(watch("99")),
+                "closed" => {
+                    w.issues.get_mut(&edit.issue).unwrap().stage = crate::model::Stage::Done
+                }
+                "missing root" => {
+                    w.issues.remove(&edit.issue);
+                }
+                "agent" => {
+                    by = Some(AgentId::new("author-1"));
+                    let sender = Sender {
+                        by: by.clone(),
+                        proof: None,
+                        peer: Peer::Person,
+                    };
+                    for c in [&cmd, &Command::PreviewWorkflow { edit: edit.clone() }] {
+                        assert!(w.admit(&sender, c).is_err());
+                    }
+                }
+                "overflow" => {}
+                _ => unreachable!(),
+            }
+            let original = w.workflows.clone();
+            let mut host = crate::Host::new(w, vec![]);
+            let reply = host.workflow_command(5, &Request::new(by, cmd)).unwrap();
+            let Reply::Refused { why, conflict } = reply else {
+                panic!("{case} force={force}: {reply:?}")
+            };
+            assert!(why.contains(reason), "{case} force={force}: {why}");
+            if case == "stale" {
+                assert_eq!(conflict.unwrap().current, Version::Revision(6));
+            }
+            assert_eq!(host.world().workflows, original, "{case}");
+            assert!(host.logged().is_empty(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn workflow_mode_changes_keep_inherited_stages_and_saved_overrides() {
+    use crate::experiment::{Better, ExperimentResult, Judge, Origin, Start, Variant};
+    let (mut w, mut edit) = chain();
+    let trial = vec![json!({"name":"patrol"})];
+    let start = w
+        .experiment_start(&Start {
+            project: edit.issue.project.clone(),
+            variant: Variant::Stages {
+                stages: trial.clone(),
+            },
+            share: 99,
+            judge: Judge {
+                score: "rounds".into(),
+                better: Better::Lower,
+            },
+            size: 5,
+            budget: Default::default(),
+            origin: Origin::Person("Sam Vimes".into()),
+            replay: vec![],
+        })
+        .unwrap();
+    w.apply(&start);
+    let experiment = *w.experiments.keys().next().unwrap();
+    let second = watch("7");
+    let third = watch("13");
+    w.issues
+        .get_mut(&edit.issue)
+        .unwrap()
+        .depends_on
+        .push(third.clone());
+    run(&mut w, &until(set(&second, None, true, 5), "retired")).unwrap();
+    let mut owned = w.workflows[&second].clone();
+    owned.issue = third.clone();
+    owned.planned = true;
+    owned.stages = Some(WorkflowStages::from_values(stages()));
+    owned.agents.insert("vimes".into(), "Plan the rota".into());
+    owned.agents_commit = Some("cafe".into());
+    owned.until = Some("build".into());
+    w.apply(&Event::WorkflowSet {
+        workflow: owned.clone(),
+    });
+    edit.runs = false;
+    edit.stop = Stop::Keep;
+    let rows = preview(&w, &edit);
+    for row in &rows[..2] {
+        assert_eq!(row.stages.as_ref().unwrap().to_values(), trial);
+    }
+    assert_eq!((rows[0].at_ms, rows[1].at_ms), (0, 5));
+    let planned = w.workflow_plan(None, &apply(&edit, &rows, false)).unwrap();
+    for e in &planned.events {
+        w.apply(e);
+    }
+    owned.runs = false;
+    owned.at_ms = 6;
+    assert_eq!(w.workflows[&third], owned);
+    for row in &planned.workflows[..2] {
+        assert_eq!(read(&w, &row.issue), std::slice::from_ref(row));
+        assert!(w.workflows[&row.issue].stages.is_none());
+    }
+    w.apply(&Event::ExperimentEnded {
+        experiment,
+        result: Box::new(ExperimentResult {
+            control: Default::default(),
+            variant: Default::default(),
+            difference: None,
+            interval: None,
+            spent_cents: 0,
+            kept: false,
+            why: "No improvement".into(),
+        }),
+    });
+    let after = preview(&w, &edit);
+    for row in &after[..2] {
+        assert!(row.stages.is_none());
+        assert_eq!(read(&w, &row.issue), std::slice::from_ref(row));
+        assert_eq!(w.issue_flow(&row.issue).first_name(), "plan");
+    }
+    edit.runs = true;
+    run(&mut w, &until(set(&second, None, false, 9), "retired")).unwrap();
+    let forced = w.workflow_plan(None, &apply(&edit, &after, true)).unwrap();
+    assert_eq!(forced.workflows[1].at_ms, 10);
+    assert_eq!(forced.workflows[1].until.as_deref(), Some("retired"));
+    assert_eq!(forced.workflows[2].until.as_deref(), Some("build"));
+    for e in &forced.events {
+        w.apply(e);
+    }
+    edit.stop = Stop::Clear;
+    let clear = w
+        .workflow_plan(None, &apply(&edit, &forced.workflows, false))
+        .unwrap();
+    assert_eq!(clear.events.len(), 2);
+    assert!(clear.workflows.iter().all(|r| r.until.is_none() && r.runs));
+    for e in &clear.events {
+        w.apply(e);
+    }
+    edit.chain = false;
+    edit.stop = Stop::Stage("plan-review".into());
+    w.issues
+        .get_mut(&edit.issue)
+        .unwrap()
+        .flow
+        .get_or_insert_default()
+        .completed
+        .insert("plan-review".into());
+    assert_eq!(preview(&w, &edit)[0].until.as_deref(), Some("plan-review"));
 }

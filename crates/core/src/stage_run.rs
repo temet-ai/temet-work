@@ -472,7 +472,22 @@ mod tests {
         assert_still(&w, "integration");
         assert_eq!(w.steps.len(), before);
         let mut w = World::from_loaded(w.objects(), Default::default());
-        let first = started(&w.apply(&change(true, 2)));
+        let release = crate::Command::ApplyWorkflow {
+            edit: crate::workflow::Edit {
+                issue: id.clone(),
+                runs: true,
+                chain: false,
+                stop: Default::default(),
+            },
+            members: vec![crate::workflow::Member {
+                issue: id.clone(),
+                expect: Some(1),
+            }],
+            force: false,
+        };
+        let events = w.versioned_events(None, &release).unwrap();
+        assert_eq!(events.len(), 1);
+        let first = started(&w.apply(&events[0]));
         assert!(w.apply(&change(false, 3)).is_empty());
         assert_eq!(started(&w.missing().start), first);
         let finish = done(&id, first, "cafe", 0);

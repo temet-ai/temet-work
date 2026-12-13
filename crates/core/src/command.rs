@@ -485,6 +485,17 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
     },
+    PreviewWorkflow {
+        #[serde(flatten)]
+        edit: crate::workflow::Edit,
+    },
+    ApplyWorkflow {
+        #[serde(flatten)]
+        edit: crate::workflow::Edit,
+        members: Vec<crate::workflow::Member>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        force: bool,
+    },
     /// Sets an issue's workflow ([`crate::model::IssueWorkflow`]), replacing the whole record. Only a
     /// person or an outside client may; a set older than the one kept changes nothing, and with
     /// `expect` it is refused unless the kept workflow is the one the client read.
@@ -1363,6 +1374,7 @@ impl Command {
             | Self::Cases { .. }
             | Self::ResumeAgent { .. }
             | Self::Stop { .. } => None,
+            Self::PreviewWorkflow { edit } | Self::ApplyWorkflow { edit, .. } => Some(&edit.issue),
             Self::File { part_of, .. } => part_of.as_ref(),
             Self::Notes { issue, .. }
             | Self::Workflow { issue, .. }
@@ -1483,6 +1495,12 @@ impl World {
         by: Option<&AgentId>,
         command: &Command,
     ) -> Result<Vec<Event>, crate::version::Refusal> {
+        if matches!(
+            command,
+            Command::PreviewWorkflow { .. } | Command::ApplyWorkflow { .. }
+        ) {
+            return Ok(self.workflow_plan(by, command)?.events);
+        }
         self.check_version(by, command)?;
         let events = self.events_before_workflow(by, command)?;
         if matches!(command, Command::PlanStages { .. }) {
@@ -2822,6 +2840,9 @@ impl World {
                 Some(note) => Event::NoteWritten { note },
                 None => return Ok(None),
             },
+            Command::PreviewWorkflow { .. } | Command::ApplyWorkflow { .. } => {
+                return Err("workflow controls require a batch".into());
+            }
             Command::SetWorkflow { issue, .. } => {
                 at(issue)?;
                 self.checked_workflow(command)?

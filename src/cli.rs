@@ -170,6 +170,8 @@ temet-work milestone run|pause|resume|stop PROJECT MILESTONE [--until STAGE] [--
 temet-work milestone PROJECT MILESTONE --cancel run|pause|resume|stop
                                             a person's: take back the time set for that action
                                             milestone changes take --expect VERSION or --force
+temet-work workflow ISSUE run|wait [--until STAGE|end] [--chain] [--dry-run] [--force]
+                                            keep the saved stop unless --until is given
 temet-work move ISSUE STAGE [--expect VERSION|--force]
                                             a person's: move back to the planning or author stage
                                             by its flow name (plan or implement by default).
@@ -479,6 +481,68 @@ fn order(args: &[String]) -> Result<Command, String> {
         edit,
         expect: None,
     })
+}
+
+fn workflow(args: &[String]) -> Result<Command, String> {
+    use temet_work_core::workflow::{Edit, Stop};
+    let [issue, mode, flags @ ..] = args else {
+        return Err("workflow needs ISSUE and run or wait".into());
+    };
+    let mut edit = Edit {
+        issue: parsed_issue(issue)?,
+        runs: match mode.as_str() {
+            "run" => true,
+            "wait" => false,
+            _ => return Err("workflow needs run or wait".into()),
+        },
+        chain: false,
+        stop: Stop::Keep,
+    };
+    let mut dry = false;
+    let mut force = false;
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        match flag.as_str() {
+            "--chain" if !edit.chain => edit.chain = true,
+            "--dry-run" if !dry => dry = true,
+            "--force" if !force => force = true,
+            "--until" if edit.stop == Stop::Keep => {
+                let stage = flags
+                    .next()
+                    .filter(|s| !s.starts_with('-') && !s.trim().is_empty())
+                    .ok_or("--until needs STAGE or end")?;
+                edit.stop = if stage == "end" {
+                    Stop::Clear
+                } else {
+                    Stop::Stage(stage.clone())
+                };
+            }
+            _ => return Err(format!("unexpected workflow argument {flag}")),
+        }
+    }
+    Ok(if dry {
+        Command::PreviewWorkflow { edit }
+    } else {
+        Command::ApplyWorkflow {
+            edit,
+            members: Vec::new(),
+            force,
+        }
+    })
+}
+
+pub fn workflow_text(rows: &[temet_work_core::model::IssueWorkflow]) -> String {
+    rows.iter()
+        .map(|row| {
+            let mode = if row.runs { "run" } else { "wait" };
+            format!(
+                "{} {mode} until {}",
+                row.issue,
+                row.until.as_deref().unwrap_or("end")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Takes `flag VALUE` out of `args`, wherever it is.
@@ -1071,6 +1135,9 @@ pub fn request(
             )),
             _ => Err(format!("list takes PROJECT\n\n{USAGE}")),
         };
+    }
+    if args.first().is_some_and(|a| a == "workflow") {
+        return Ok(Request::new(by, workflow(&args[1..])?));
     }
     if args.first().is_some_and(|a| a == "order") {
         return Ok(Request::new(by, order(&args[1..])?));
@@ -1801,6 +1868,36 @@ pub(crate) mod tests {
 
     fn args(s: &str) -> Vec<String> {
         s.split(' ').map(String::from).collect()
+    }
+
+    #[test]
+    fn workflow_arguments() {
+        use temet_work_core::workflow::Stop;
+        let parse = |line| request(&args(line), None, |_| panic!("file read")).map(|r| r.command);
+        assert!(
+            matches!(parse("workflow watch#12 run --until plan-review --chain --dry-run"),
+            Ok(Command::PreviewWorkflow {edit}) if edit.runs && edit.chain && edit.issue == IssueId::new("watch","12") && edit.stop == Stop::Stage("plan-review".into()))
+        );
+        assert!(
+            matches!(parse("workflow watch#12 wait --until end --force"),
+            Ok(Command::ApplyWorkflow { edit, force: true, .. }) if !edit.runs && !edit.chain && edit.stop == Stop::Clear)
+        );
+        assert!(matches!(parse("workflow watch#12 run"),
+            Ok(Command::ApplyWorkflow { edit, force: false, .. }) if edit.stop == Stop::Keep));
+        for line in [
+            "workflow",
+            "workflow watch#12",
+            "workflow watch wait",
+            "workflow watch#12 start",
+            "workflow watch#12 run --until",
+            "workflow watch#12 run --until --chain",
+            "workflow watch#12 run --chain --chain",
+            "workflow watch#12 run --until plan --until end",
+            "workflow watch#12 run --expect 1",
+            "workflow watch#12 run --role refiner",
+        ] {
+            assert!(parse(line).is_err(), "{line}");
+        }
     }
 
     #[test]

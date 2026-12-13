@@ -84,6 +84,7 @@ impl Part for Watcher {
 
 /// A daemon over `fake`, running on a thread of its own, and what its part saw.
 struct Running {
+    news: tokio::sync::broadcast::Receiver<Arc<str>>,
     progress: tokio::sync::broadcast::Receiver<Option<Arc<str>>>,
     inbox: tokio::sync::mpsc::Sender<Input>,
     seen: Receiver<bool>,
@@ -128,6 +129,7 @@ impl Running {
         );
         let daemon = Daemon::new(host, Keep::store(Arc::new(fake.clone())), clock);
         let inbox = daemon.inbox();
+        let news = daemon.views().news();
         let progress = daemon.views().progress();
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -138,6 +140,7 @@ impl Running {
             let _ = runtime.block_on(daemon.run());
         });
         let running = Self {
+            news,
             progress,
             inbox,
             seen,
@@ -763,6 +766,7 @@ fn an_analysts_store_reads_leave_out_the_holdouts_notes_and_a_cases_hidden_test(
 #[test]
 fn the_writer_commits_in_batches_and_answers_after_the_commit() {
     each::cases!(
+        workflow_news_waits_for_the_whole_commit,
         a_reply_waits_for_its_commit,
         ordering_waits_for_the_commit_and_does_not_lose_a_winning_move,
         the_loop_applies_while_a_commit_is_out,
@@ -978,4 +982,107 @@ fn ordering_waits_for_the_commit_and_does_not_lose_a_winning_move() {
             .count(),
         1
     );
+}
+
+fn workflow_news_waits_for_the_whole_commit() {
+    use store::Store;
+    use temet_work_core::follow::CommandState;
+    use temet_work_core::ids::IssueId;
+    use temet_work_core::workflow::{Edit, Member};
+    let root = IssueId::new("watch", "12");
+    let blocker = IssueId::new("watch", "7");
+    for fail in [false, true] {
+        let fake = Fake::default();
+        let issues = [&root, &blocker].map(|id| Event::IssueSynced {
+            issue: id.clone(),
+            title: "Patrol the gate".into(),
+            labels: None,
+            milestone: None,
+            depends_on: if id == &root {
+                vec![blocker.clone()]
+            } else {
+                vec![]
+            },
+            order: 1,
+            from_outside: false,
+            closed: false,
+        });
+        let (initial, world) = store::tests::made(vec![issues.into()]);
+        store::block_on(fake.commit(initial)).unwrap();
+        let mut daemon = Running::on(&fake, world);
+        let edit = Edit {
+            issue: root.clone(),
+            runs: false,
+            chain: true,
+            stop: Default::default(),
+        };
+        let preview = daemon
+            .send(Command::PreviewWorkflow { edit: edit.clone() })
+            .recv_timeout(AT_ONCE)
+            .unwrap();
+        let Reply::Workflow { workflows } = preview else {
+            panic!("{preview:?}")
+        };
+        assert_eq!(workflows.len(), 2);
+        assert_eq!(fake.commits(), [1]);
+        assert!(daemon.news.try_recv().is_err() && daemon.progress.try_recv().is_err());
+        fake.hold();
+        let reply = daemon.send(Command::ApplyWorkflow {
+            edit,
+            members: workflows
+                .into_iter()
+                .map(|w| Member {
+                    issue: w.issue,
+                    expect: Some(w.at_ms),
+                })
+                .collect(),
+            force: false,
+        });
+        called(&fake, 2);
+        assert_eq!(daemon.transition("apply_workflow"), CommandState::Pending);
+        assert!(reply.try_recv().is_err());
+        assert!(daemon.news.try_recv().is_err() && daemon.progress.try_recv().is_err());
+        if fail {
+            fake.fail_next("the disk is full");
+        }
+        fake.release();
+        if fail {
+            assert!(refused(&reply).contains("disk is full"));
+            assert!(matches!(
+                daemon.transition("apply_workflow"),
+                CommandState::Refused { .. }
+            ));
+            let read = daemon.send(Command::Workflow {
+                issue: None,
+                project: Some(root.project.clone()),
+            });
+            assert!(
+                matches!(read.recv_timeout(AT_ONCE), Ok(Reply::Workflow {workflows}) if workflows.is_empty())
+            );
+        } else {
+            let Reply::Workflow { workflows } = reply.recv_timeout(AT_ONCE).unwrap() else {
+                panic!("apply")
+            };
+            assert_eq!(daemon.transition("apply_workflow"), CommandState::Done);
+            assert_eq!(workflows.len(), 2);
+            for row in workflows {
+                let line = daemon.news.try_recv().unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Reply>(&line).unwrap(),
+                    Reply::Workflow {
+                        workflows: vec![row]
+                    }
+                );
+            }
+        }
+        assert_eq!(fake.commits(), [1, 1]);
+        assert_eq!(
+            fake.events()
+                .iter()
+                .filter(|(_, e)| matches!(e, Event::WorkflowSet { .. }))
+                .count(),
+            if fail { 0 } else { 2 }
+        );
+        assert!(daemon.news.try_recv().is_err() && daemon.progress.try_recv().is_err());
+    }
 }

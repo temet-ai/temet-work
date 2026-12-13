@@ -183,6 +183,12 @@ impl World {
     }
 
     pub(crate) fn issue_flow(&self, id: &IssueId) -> Flow {
+        let mut flow = self.selected_flow(id);
+        flow.control = self.workflow_control(id, &flow);
+        flow
+    }
+
+    pub(crate) fn selected_flow(&self, id: &IssueId) -> Flow {
         #[cfg(test)]
         RESOLUTIONS.set(RESOLUTIONS.get() + 1);
         let mut flow = self.latest_flow(id, &id.project);
@@ -190,7 +196,6 @@ impl World {
             item.selection
                 .overlay(&mut flow, self.after_merge_stages_enabled());
         }
-        flow.control = self.workflow_control(id, &flow);
         flow
     }
 

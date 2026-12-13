@@ -1777,6 +1777,7 @@ fn two_daemons_on_one_store_hold_and_hand_over_claims() {
         a_start_refused_for_its_machine_file_leaves_no_claim,
         a_command_without_the_person_token_is_refused_for_that_before_the_claim,
         a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_holder,
+        unchanged_workflows_still_guard_the_commit,
         a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload,
     );
 }
@@ -1881,4 +1882,124 @@ fn the_project_holder_uses_the_global_schedule_until_it_loses_the_claim() {
     }
     assert_eq!(bells.0.lock().unwrap().len(), 1);
     assert!(next.flush(10_800_000).unwrap().jobs.is_empty());
+}
+
+fn unchanged_workflows_still_guard_the_commit() {
+    use temet_work::socket::{answer, sender_of};
+    use temet_work_core::workflow::{Edit, Member};
+    use temet_work_core::{Command, Peer, Reply, Request};
+    for case in ["noop", "foreign", "stale", "stale noop"] {
+        let fake = store();
+        let mut owner = Daemon::start(fake.daemon("vimes"), Wants::of);
+        let later = Stream::Issue(issue("2"));
+        let mut sync = setup().remove(2);
+        if let Event::IssueSynced { depends_on, .. } = &mut sync {
+            depends_on.push(issue("2"));
+        }
+        owner.host.handle(NOW, sync).unwrap();
+        let edit = Edit {
+            issue: issue("1"),
+            runs: false,
+            chain: true,
+            stop: Default::default(),
+        };
+        let noop = case.ends_with("noop");
+        let change = |id, at_ms| Event::WorkflowSet {
+            workflow: temet_work_core::model::IssueWorkflow {
+                issue: id,
+                agents: Default::default(),
+                agents_commit: None,
+                stages: None,
+                planned: false,
+                runs: false,
+                until: None,
+                at_ms,
+            },
+        };
+        owner.host.handle(NOW, change(issue("2"), 5)).unwrap();
+        if noop {
+            owner.host.handle(NOW, change(issue("1"), 5)).unwrap();
+        }
+        owner.commit().unwrap();
+        let original = owner.host.world().workflows.clone();
+        let req = Request::new(
+            None,
+            Command::ApplyWorkflow {
+                edit,
+                force: false,
+                members: vec![
+                    Member {
+                        issue: issue("1"),
+                        expect: Some(if noop { 5 } else { 0 }),
+                    },
+                    Member {
+                        issue: issue("2"),
+                        expect: Some(5),
+                    },
+                ],
+            },
+        );
+        let sender = sender_of(&req, &Peer::Person);
+        assert_eq!(
+            owner
+                .shared
+                .refusal(owner.host.world(), &sender, &req.command),
+            None
+        );
+        let result = answer(&mut owner.host, NOW, &req, &Peer::Person).unwrap();
+        assert!(
+            matches!(result, Reply::Workflow {ref workflows} if workflows.len()==2),
+            "{case}: {result:?}"
+        );
+        let mut batch = owner.host.take_batch();
+        owner.shared.mark(&mut batch);
+        assert!(!batch.is_empty(), "{case}");
+        assert!(batch.owners.contains(&later) && batch.applied.contains_key(&later));
+        assert_eq!(batch.events.len(), usize::from(!noop), "{case}");
+        if noop {
+            assert!(batch.changes.is_empty());
+        }
+        let mut expected = original;
+        if case == "foreign" {
+            fake.expire(&later);
+            let other = fake.daemon("carrot");
+            let claim = block_on(other.claims())
+                .unwrap()
+                .held
+                .into_iter()
+                .find(|h| h.claim.on == later)
+                .unwrap()
+                .claim;
+            assert!(block_on(other.take_over(claim)).unwrap().is_some());
+            owner.turn();
+            let why = owner
+                .shared
+                .refusal(owner.host.world(), &sender, &req.command)
+                .unwrap();
+            assert!(why.contains("watch#2") && why.contains("carrot"), "{why}");
+        } else if case.starts_with("stale") {
+            let unseen = fake.daemon("vimes");
+            let mut other = Host::new(store::tests::loaded(&unseen).unwrap(), vec![]);
+            other.handle(NOW, change(issue("2"), 6)).unwrap();
+            block_on(unseen.commit(vec![other.take_batch()])).unwrap();
+            expected.get_mut(&issue("2")).unwrap().at_ms = 6;
+        }
+        let before = fake.events().len();
+        let result = block_on(owner.store.commit(vec![batch]));
+        if case == "noop" {
+            result.unwrap();
+        } else {
+            let why = result.unwrap_err().0;
+            assert!(
+                why.contains(if case == "foreign" { "carrot" } else { "stale" }),
+                "{case}: {why}"
+            );
+        }
+        assert_eq!(fake.events().len(), before);
+        assert_eq!(
+            store::tests::loaded(&fake).unwrap().workflows,
+            expected,
+            "{case}"
+        );
+    }
 }

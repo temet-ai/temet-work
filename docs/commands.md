@@ -769,7 +769,7 @@ field beside `id` and `write`. Copy the JSON value as returned by the read.
 | `set`, `unset` | `version` for the exact setting scope, role and key, including keys with no local value. The settings text lists local versions for its displayed keys. A followed issue's `choices[].set[KEY].version` gives the local version of a stage-role setting. A plain `model` version is bound to the runtime that role runs. |
 | `move` | The issue’s `stage_version` in `list`, or its `version` in `view`, `issue` or a followed issue line or detail. |
 | `run_milestone`, `pause_milestone`, `resume_milestone`, `stop_milestone`, `cancel_milestone_at` | The milestone's `run.version` in `view` or the project summary. Setting a time, taking it back and running its scheduled action each advances it. |
-| `set_workflow`, `plan_stages` | The workflow's `at_ms`, or `0` when the read found none. |
+| `set_workflow`, `plan_stages`, each member of `apply_workflow` | The workflow's `at_ms`, or `0` when the read found none. |
 | `write` of kind `labels`, `move`, `issue_edit` | The matching issue's `version` in `list` or `repo`. |
 | `write` of kind `milestone_edit` | The milestone's `version` in `list` or `repo`. |
 | `write` of kind `label` with action `rename`, `recolour` or `delete` | The label's `version` in the `repo` answer, matched by numeric id. |
@@ -2561,6 +2561,8 @@ not overturned: withdraw the offering instead.
 
 ## An issue's workflow
 
+### Proposing stages with a plan
+
 The refiner can propose an issue's stages with its checks in one document.
 
 ```sh
@@ -2591,6 +2593,57 @@ controls keeps ownership. To return to the project and allow the refiner to
 propose stages again, send `set_workflow` with `stages: null` and the run controls
 to keep. Until then, even a staged plan with the current version is refused.
 Submit a plain plan to keep the person's stages.
+
+### Previewing and changing run controls
+
+```text
+temet-work workflow ISSUE run|wait [--until STAGE|end] [--chain] [--dry-run] [--force]
+```
+
+For example, preview which issues will run through plan review, then make the change.
+
+```sh
+temet-work workflow watch#12 run --until plan-review --chain --dry-run
+temet-work workflow watch#12 run --until plan-review --chain
+```
+
+Each invocation prints one line per issue, such as `watch#12 run until plan-review`.
+Only a person can preview or apply. Use `wait` to pause new stage starts. Work already
+under way can finish. Without `--until`, each issue keeps its own stop, even if the
+stage no longer exists. Use `--until end` to clear it. Either mode accepts both options.
+
+Without `--chain`, only the named issue changes. With it, the daemon lists that issue
+first, then its open blockers, nearest first in link order. It visits each once, skipping
+closed branches. It uses the last sync it has applied. A missing or closed root, an
+unsynced blocker, or a newly named stop that is missing or already passed refuses the
+request. A completed stop is valid if no execution went beyond it.
+
+The CLI sends one preview. A dry run ends there. Otherwise it sends the same daemon
+one apply with the IDs and workflow versions from that preview. Each invocation gets
+its own preview. For example, with credentials omitted, the two requests are
+
+```json
+{"by":null,"command":{"command":"preview_workflow","issue":{"project":"watch","key":"12"},"runs":true,"chain":true,"stop":{"stage":"plan-review"}}}
+{"by":null,"client_id":"rota-1","command":{"command":"apply_workflow","issue":{"project":"watch","key":"12"},"runs":true,"chain":true,"stop":{"stage":"plan-review"},"members":[{"issue":{"project":"watch","key":"12"},"expect":0},{"issue":{"project":"watch","key":"7"},"expect":5}]}}
+```
+
+`stop` also accepts `"keep"` (the default) and `"clear"`. Both replies use `workflow`
+with every resulting row, including unchanged rows. Preview gives each version read
+in `at_ms` (zero for an absent row). Apply gives the saved versions. A first set
+inherits stages with `planned` false. Changing controls keeps saved stages, role
+files and planner ownership. Experiment stages shown in the reply remain inherited.
+
+The daemon checks membership by ID, the stop and every issue claim again on apply.
+Use a daemon that can write every member. Duplicate IDs, a missing version or
+a conflict refuse the whole batch. A conflict names the issue and returns its current
+version. `--force` sends `"force":true` and omits every `expect`. It skips only the
+version comparison. The commit checks the claim and stream sequence even for
+unchanged issues. Each changed row advances its version and produces one
+`WorkflowSet`. A submitted apply with a client ID reports pending then done or
+refused. Full-view followers receive workflow news only after commit. On a lost
+reply the CLI reports the error without resubmitting. Preview again to check the result.
+
+### Reading and replacing a workflow
 
 An issue's workflow is its stages, whether it runs and the stage it stops after. An outside
 client such as a terminal front end keeps it in the daemon, so every machine that reaches the

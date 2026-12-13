@@ -238,9 +238,7 @@ pub struct Batch {
     pub streams: Vec<crate::Stream>,
     /// The objects the events changed, as they are after the last one.
     pub changes: Changes,
-    /// The streams whose rows `changes` writes ([`World::owner`]), which a
-    /// commit checks the claims on as it does its events' streams. Empty for
-    /// a lone daemon's batch.
+    /// Streams checked at commit for changed rows and every member of a workflow edit.
     pub owners: BTreeSet<crate::Stream>,
     /// The parts' kept answers that changed since the last batch
     /// ([`crate::Part::kept`]), for a daemon that shares its store.
@@ -252,7 +250,10 @@ pub struct Batch {
 impl Batch {
     /// Whether it holds nothing to keep.
     pub fn is_empty(&self) -> bool {
-        self.events.is_empty() && self.changes.is_empty() && self.facts.is_empty()
+        self.events.is_empty()
+            && self.changes.is_empty()
+            && self.facts.is_empty()
+            && self.owners.is_empty()
     }
 
     /// The stream of its `n`th event; global for one the batch has no stream
@@ -396,6 +397,7 @@ pub struct Host {
     /// batch, with the bodies the world does not keep, and each record removed
     /// since: the next batch puts and removes them in the store.
     record_changes: crate::objects::Changes,
+    workflow_owners: BTreeSet<crate::Stream>,
     /// The events that reopen one of those issues, and the events on its
     /// stream after them, set aside in order until [`Host::rows_read`].
     parked: Vec<Event>,
@@ -561,6 +563,7 @@ impl Host {
             told_problems: None,
             rows_out: BTreeSet::new(),
             rows_asked: BTreeSet::new(),
+            workflow_owners: BTreeSet::new(),
             record_changes: crate::objects::Changes::default(),
             parked: Vec::new(),
             disk_samples: BTreeMap::new(),
@@ -898,6 +901,7 @@ impl Host {
     pub fn settled(&self) -> bool {
         self.logged.is_empty()
             && self.queued.is_empty()
+            && self.workflow_owners.is_empty()
             && self.record_changes.is_empty()
             && self.parked.is_empty()
             && self.followed_parked.is_empty()
@@ -1806,6 +1810,61 @@ impl Host {
         }
     }
 
+    pub fn workflow_command(
+        &mut self,
+        now_ms: u64,
+        request: &crate::Request,
+    ) -> Result<crate::Reply, String> {
+        let plan = match self
+            .world
+            .workflow_plan(request.by.as_ref(), &request.command)
+        {
+            Ok(plan) => plan,
+            Err(refusal) => return Ok(crate::Reply::version_refused(refusal)),
+        };
+        if self.world.claims.is_some() && request.command.changes() {
+            self.workflow_owners.extend(
+                plan.workflows
+                    .iter()
+                    .map(|w| crate::Stream::Issue(w.issue.clone())),
+            );
+        }
+        if !plan.events.is_empty() {
+            let mut releases = Vec::with_capacity(plan.events.len());
+            for mut event in plan.events {
+                crate::redact::in_place(&mut event);
+                let mut steps = Vec::new();
+                self.log_event(now_ms, &event, &mut steps);
+                releases.push(steps);
+            }
+            for steps in releases {
+                self.run(now_ms, steps)?;
+            }
+            self.investigations(now_ms, false)?;
+        }
+        Ok(crate::Reply::Workflow {
+            workflows: plan.workflows,
+        })
+    }
+
+    fn log_event(&mut self, now_ms: u64, e: &Event, stack: &mut Vec<Step>) {
+        self.logged.push((now_ms, e.clone()));
+        let before = self.stages();
+        self.note_applied(e);
+        let effects = self.world.apply_redacted_at(now_ms, e);
+        self.invalidate_held_schedules(e, stack);
+        self.lists.applied(&self.world, e, now_ms);
+        self.streams.push(self.world.stream(e));
+        let notices = self.notices_of(e, before);
+        stack.extend(effects.into_iter().rev().map(Step::Effect));
+        stack.extend(
+            notices
+                .into_iter()
+                .rev()
+                .map(|notice| Step::Effect(Effect::Notify { notice })),
+        );
+    }
+
     fn run(&mut self, now_ms: u64, mut stack: Vec<Step>) -> Result<(), String> {
         let mut steps = 0;
         while let Some(mut step) = stack.pop() {
@@ -1853,21 +1912,7 @@ impl Host {
                         stack.push(Step::Event(used));
                         continue;
                     }
-                    self.logged.push((now_ms, e.clone()));
-                    let before = self.stages();
-                    self.note_applied(&e);
-                    let effects = self.world.apply_redacted_at(now_ms, &e);
-                    self.invalidate_held_schedules(&e, &mut stack);
-                    self.lists.applied(&self.world, &e, now_ms);
-                    self.streams.push(self.world.stream(&e));
-                    let notices = self.notices_of(&e, before);
-                    stack.extend(effects.into_iter().rev().map(Step::Effect));
-                    stack.extend(
-                        notices
-                            .into_iter()
-                            .rev()
-                            .map(|notice| Step::Effect(Effect::Notify { notice })),
-                    );
+                    self.log_event(now_ms, &e, &mut stack);
                     if let Event::RepositoryChanged { change } = &e {
                         stack.extend(
                             self.world
@@ -2554,7 +2599,7 @@ impl Host {
         let records = std::mem::take(&mut self.record_changes);
         changes.put.extend(records.put);
         changes.removed.extend(records.removed);
-        let mut owners = BTreeSet::new();
+        let mut owners = std::mem::take(&mut self.workflow_owners);
         if self.world.claims.is_some() {
             let w = &self.world;
             changes
@@ -2649,6 +2694,7 @@ impl Host {
         self.recover_pieces = true;
         self.rows_out.clear();
         self.rows_asked.clear();
+        self.workflow_owners.clear();
         self.record_changes = crate::objects::Changes::default();
         self.record_bodies.clear();
         self.wide = true;

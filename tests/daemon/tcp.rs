@@ -754,11 +754,13 @@ fn variant(command: &Command) -> usize {
         Command::Merged { .. } => 103,
         Command::Called { .. } => 104,
         Command::Points { .. } => 105,
+        Command::PreviewWorkflow { .. } => 106,
+        Command::ApplyWorkflow { .. } => 107,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 106;
+const VARIANTS: usize = 108;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -767,6 +769,12 @@ fn one_of_each() -> Vec<Command> {
     let ankh = ProjectId::new("ankh");
     let watch = GroupId::new("watch");
     let refiner = AgentId::new("refiner-1");
+    let edit = temet_work_core::workflow::Edit {
+        issue: IssueId::new("watch", "12"),
+        runs: true,
+        chain: true,
+        stop: Default::default(),
+    };
     let all = vec![
         Command::ReadRepo {
             source: "fake:city/ankh".into(),
@@ -1297,6 +1305,12 @@ fn one_of_each() -> Vec<Command> {
                 issue: ankh_1.clone(),
                 step: 1,
             },
+        },
+        Command::PreviewWorkflow { edit: edit.clone() },
+        Command::ApplyWorkflow {
+            edit,
+            members: Vec::new(),
+            force: false,
         },
     ];
     assert_eq!(

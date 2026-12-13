@@ -427,6 +427,10 @@ fn staged_plan_uses_the_workflow_version_and_starts_the_saved_stage() {
         fn send(&self, r: &Request) -> Result<Reply, String> {
             self.sent.borrow_mut().push(r.clone());
             let mut host = self.host.borrow_mut();
+            if self.case == "workflow" {
+                assert_eq!(r.person.as_deref(), Some(PERSON));
+                return socket::answer(&mut host, 9, r, &Peer::Person);
+            }
             if matches!(r.command, Command::Version { .. }) {
                 if self.case == "lost read" {
                     return Err("connection closed".into());
@@ -440,6 +444,29 @@ fn staged_plan_uses_the_workflow_version_and_starts_the_saved_stage() {
             }
             socket::answer(&mut host, 1, r, &Peer::NONE)
         }
+    }
+    {
+        let (mut host, _) = host();
+        host.advance(0).unwrap();
+        socket::answer(&mut host, 8, &persons_stages(), &Peer::Person).unwrap();
+        let wire = Wire {
+            host: RefCell::new(host),
+            sent: RefCell::default(),
+            case: "workflow",
+        };
+        let args = ["workflow", "ankh#1", "wait"].map(String::from);
+        let mut req = temet_work::cli::request(&args, None, |_| unreachable!()).unwrap();
+        req.person = Some(PERSON.into());
+        let reply = socket::send_request(&wire, &req).unwrap();
+        assert!(
+            matches!(reply, Reply::Workflow {ref workflows} if workflows.len()==1 && !workflows[0].runs && workflows[0].at_ms==9 && workflows[0].stages.is_some()),
+            "{reply:?}"
+        );
+        let sent = wire.sent.into_inner();
+        assert_eq!(sent.len(), 2);
+        assert!(
+            matches!(&sent[1].command, Command::ApplyWorkflow {members,..} if members[0].expect == Some(8))
+        );
     }
     for case in ["staged", "changed", "lost read", "malformed", "plain"] {
         eprintln!("case: {case}");

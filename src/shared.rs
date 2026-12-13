@@ -318,6 +318,7 @@ impl Shared {
                 | Command::Offerings
                 | Command::Preview { .. }
                 | Command::BriefParts { .. }
+                | Command::PreviewWorkflow { .. }
                 | Command::Workflow { .. }
                 | Command::Steps { .. }
                 | Command::Called { .. }
@@ -325,6 +326,11 @@ impl Shared {
         );
         if reads {
             return None;
+        }
+        if let Command::ApplyWorkflow { members, .. } = command {
+            return members
+                .iter()
+                .find_map(|m| world.workflow_claim_refusal(&m.issue));
         }
         let stopped = match command {
             Command::ResumeAgent { agent, .. } | Command::Stop { agent } => {

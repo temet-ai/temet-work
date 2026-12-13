@@ -93,6 +93,14 @@ impl World {
                         "only a person can preview a stage prompt: {by} is an agent"
                     ));
                 }
+                if matches!(
+                    command,
+                    Command::PreviewWorkflow { .. } | Command::ApplyWorkflow { .. }
+                ) {
+                    return Err(format!(
+                        "only a person can change workflow controls: {by} is an agent"
+                    ));
+                }
                 if matches!(command, Command::Emit { .. }) {
                     return Err(format!("only a person can emit a change: {by} is an agent"));
                 }
@@ -231,6 +239,8 @@ impl Command {
             Self::Heard { .. } => "heard",
             Self::Note { .. } => "note",
             Self::Notes { .. } | Self::NotesAsRead { .. } => "notes",
+            Self::PreviewWorkflow { .. } => "preview_workflow",
+            Self::ApplyWorkflow { .. } => "apply_workflow",
             Self::SetWorkflow { .. } => "set_workflow",
             Self::Workflow { .. } => "workflow",
             Self::StartStep { .. } => "start_step",
@@ -325,6 +335,7 @@ impl Command {
                 | Self::Hear
                 | Self::Notes { .. }
                 | Self::NotesAsRead { .. }
+                | Self::PreviewWorkflow { .. }
                 | Self::Workflow { .. }
                 | Self::Steps { .. }
                 | Self::Records { .. }
@@ -355,6 +366,8 @@ impl Command {
                 | Self::Called { .. }
                 | Self::Points { .. }
                 | Self::ResumeAgent { .. }
+                | Self::PreviewWorkflow { .. }
+                | Self::ApplyWorkflow { .. }
                 | Self::Cases { .. }
                 | Self::BuildCases { .. }
                 | Self::Emit { .. }

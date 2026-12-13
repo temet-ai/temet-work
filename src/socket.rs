@@ -1476,7 +1476,51 @@ pub fn send_prepared(
     mut send: impl FnMut(&Request) -> Result<Reply, String>,
 ) -> Result<Reply, String> {
     use temet_work_core::version::Guard;
+    use temet_work_core::{Command, workflow::Member};
     let mut request = request.clone();
+    if matches!(request.command, Command::PreviewWorkflow { .. }) {
+        return send(&request);
+    }
+    if let Command::ApplyWorkflow {
+        edit,
+        members,
+        force,
+    } = &request.command
+        && members.is_empty()
+    {
+        let preview = Request {
+            command: Command::PreviewWorkflow { edit: edit.clone() },
+            client_id: None,
+            ..request.clone()
+        };
+        let workflows = match send(&preview)? {
+            Reply::Workflow { workflows } => workflows,
+            refused @ Reply::Refused { .. } => return Ok(refused),
+            _ => return Err("the daemon did not give a workflow preview".into()),
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        if workflows.first().is_none_or(|row| row.issue != edit.issue)
+            || (!edit.chain && workflows.len() != 1)
+            || workflows.iter().any(|row| !seen.insert(&row.issue))
+        {
+            return Err("the daemon returned invalid workflow members".into());
+        }
+        request.command = Command::ApplyWorkflow {
+            edit: edit.clone(),
+            members: workflows
+                .into_iter()
+                .map(|row| Member {
+                    issue: row.issue,
+                    expect: (!*force).then_some(row.at_ms),
+                })
+                .collect(),
+            force: *force,
+        };
+        if request.client_id.is_none() {
+            request.client_id = Some(crate::cli::fresh_id()?);
+        }
+        return send(&request);
+    }
     if request.command.version_target().is_some() && request.client_id.is_none() {
         request.client_id = Some(crate::cli::fresh_id()?);
     }
@@ -2011,6 +2055,13 @@ fn answer_here(
     let hidden = host.world().scores_hidden(request.by.as_ref());
     let analyst = host.world().is_analyst(request.by.as_ref());
     host.set_clock(now_ms);
+    if matches!(
+        request.command,
+        temet_work_core::Command::PreviewWorkflow { .. }
+            | temet_work_core::Command::ApplyWorkflow { .. }
+    ) {
+        return host.workflow_command(now_ms, request);
+    }
     if let Some(reply) = host.step_command(now_ms, request.by.as_ref(), &request.command) {
         return reply.map(|reply| match reply {
             Reply::Steps { mut steps } => {
@@ -3186,6 +3237,149 @@ mod tests {
         transport_for(value, PathBuf::from("/s")).map(|t| t.describe())
     }
 
+    fn workflow_transport() {
+        use temet_work_core::ids::IssueId;
+        use temet_work_core::workflow::Member;
+        use temet_work_core::{Command, Effect, Event, Outcome, Part, World};
+        #[derive(Default, Clone)]
+        struct Reads(Arc<Mutex<usize>>);
+        impl Part for Reads {
+            fn id(&self) -> &'static str {
+                "reads"
+            }
+            fn carry_out(&mut self, e: &Effect, _: &World, _: u64) -> Outcome {
+                if matches!(e, Effect::ReadIssue { .. } | Effect::CheckWorkflow(_)) {
+                    *self.0.lock().unwrap() += 1;
+                }
+                Outcome::NotMine
+            }
+        }
+        for case in [
+            "dry",
+            "apply",
+            "force",
+            "missing",
+            "lost preview",
+            "bad preview",
+            "lost apply",
+            "refused apply",
+        ] {
+            let seven = IssueId::new("watch", "7");
+            let mut world = working();
+            world
+                .issues
+                .get_mut(&watch_12())
+                .unwrap()
+                .depends_on
+                .push(seven.clone());
+            if case != "missing" {
+                world.apply(&Event::IssueSynced {
+                    issue: seven.clone(),
+                    labels: None,
+                    title: "Set the rota".into(),
+                    milestone: None,
+                    depends_on: vec![],
+                    order: 2,
+                    from_outside: false,
+                    closed: false,
+                });
+                let workflow = serde_json::from_value(
+                    serde_json::json!({"issue":seven,"stages":null,"runs":true,"at_ms":11}),
+                )
+                .unwrap();
+                world.apply(&Event::WorkflowSet { workflow });
+            }
+            let reads = Reads::default();
+            let mut host = Host::new(world, vec![Box::new(reads.clone())]);
+            let flags = match case {
+                "dry" => " --dry-run",
+                "force" => " --force",
+                _ => "",
+            };
+            let args = format!("workflow watch#12 wait --chain{flags}")
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+            let mut req = crate::cli::request(&args, None, |_| unreachable!()).unwrap();
+            req.person = Some("vimes".into());
+            req.relayed = true;
+            let mut calls = 0;
+            let result = send_prepared(&req, |r| {
+                calls += 1;
+                assert_eq!(r.person, req.person);
+                assert!(r.relayed && r.by.is_none());
+                let wire: Request =
+                    serde_json::from_str(&serde_json::to_string(r).unwrap()).unwrap();
+                assert_eq!(&wire, r);
+                if calls == 1 {
+                    assert!(matches!(r.command, Command::PreviewWorkflow { .. }));
+                    assert!(r.client_id.is_none());
+                    if case == "lost preview" {
+                        return Err(ANSWER_LOST.into());
+                    }
+                    if case == "bad preview" {
+                        return Ok(Reply::Workflow { workflows: vec![] });
+                    }
+                    return answer(&mut host, 7, r, &Peer::Person);
+                }
+                assert_eq!(calls, 2);
+                assert!(r.client_id.is_some());
+                let Command::ApplyWorkflow { members, force, .. } = &r.command else {
+                    panic!("{r:?}")
+                };
+                assert_eq!(*force, case == "force");
+                assert_eq!(
+                    members,
+                    &[
+                        Member {
+                            issue: watch_12(),
+                            expect: (!*force).then_some(0)
+                        },
+                        Member {
+                            issue: seven.clone(),
+                            expect: (!*force).then_some(11)
+                        }
+                    ]
+                );
+                if case == "lost apply" {
+                    return Err(ANSWER_LOST.into());
+                }
+                if case == "refused apply" {
+                    let mut workflow = host.world().workflows[&seven].clone();
+                    workflow.at_ms += 1;
+                    host.handle(12, Event::WorkflowSet { workflow })?;
+                }
+                answer(&mut host, 12, r, &Peer::Person)
+            });
+            assert_eq!(*reads.0.lock().unwrap(), 0, "{case}");
+            assert_eq!(
+                calls,
+                if matches!(case, "dry" | "missing" | "lost preview" | "bad preview") {
+                    1
+                } else {
+                    2
+                },
+                "{case}"
+            );
+            match case {
+                "lost apply" | "lost preview" => assert_eq!(result.unwrap_err(), ANSWER_LOST),
+                "bad preview" => assert!(result.is_err()),
+                "missing" | "refused apply" => {
+                    assert!(matches!(result, Ok(Reply::Refused{why,..}) if why.contains("watch#7")))
+                }
+                _ => {
+                    let Reply::Workflow { workflows } = result.unwrap() else {
+                        panic!("{case}")
+                    };
+                    assert_eq!(
+                        crate::cli::workflow_text(&workflows),
+                        "watch#12 wait until end\nwatch#7 wait until end"
+                    );
+                }
+            }
+        }
+    }
+
     fn the_plan_writer_sends_the_version_it_read_or_stops_without_a_write() {
         use temet_work_core::Command;
         use temet_work_core::version::{Target, Version};
@@ -3245,6 +3439,7 @@ mod tests {
 
     #[test]
     fn a_versioned_cli_request_reads_once_or_uses_the_supplied_guard() {
+        workflow_transport();
         the_plan_writer_sends_the_version_it_read_or_stops_without_a_write();
         use temet_work_core::version::{Guard, Version};
         let seen = Version::Token("v1-watch".into());

@@ -428,11 +428,19 @@ fn index(c: &Command) -> usize {
         Command::Merged { .. } => 104,
         Command::Called { .. } => 105,
         Command::Points { .. } => 106,
+        Command::PreviewWorkflow { .. } => 107,
+        Command::ApplyWorkflow { .. } => 108,
     }
 }
 
 /// One of every command, `hold` and `move` among them.
 fn commands() -> Vec<Command> {
+    let edit = temet_work_core::workflow::Edit {
+        issue: IssueId::new("watch", "12"),
+        runs: true,
+        chain: true,
+        stop: Default::default(),
+    };
     let issue = || IssueId::new("watch", "2");
     let watch = || ProjectId::new("watch");
     vec![
@@ -963,6 +971,12 @@ fn commands() -> Vec<Command> {
             project: ProjectId::new("watch"),
             label: None,
             file: None,
+        },
+        Command::PreviewWorkflow { edit: edit.clone() },
+        Command::ApplyWorkflow {
+            edit,
+            members: Vec::new(),
+            force: false,
         },
     ]
 }
