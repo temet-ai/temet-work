@@ -39,6 +39,18 @@ impl Database {
         &self.url
     }
 
+    pub fn claim_global(&self, daemon: &str) {
+        use store::Store;
+        self.rt.block_on(async {
+            let store = postgres::store::PgStore::open(&self.url, daemon).expect("open");
+            store
+                .claim(temet_work_core::Stream::Global)
+                .await
+                .expect("claim")
+                .expect("global is free");
+        });
+    }
+
     /// Takes its migrations off the ledger, as a database never migrated.
     pub fn forget_migrations(&self) {
         let db = self.db.as_ref().expect("a database");
@@ -138,7 +150,8 @@ impl Database {
         std::fs::write(&file, &text).expect("a config");
         let options: postgres::store::PgConnectOptions =
             self.url.parse().map_err(|e| format!("{e}"))?;
-        let store = runtime.block_on(temet_work::database::open(&options, "test"))?;
+        let daemon = temet_work::database::daemon_id(&temet_work::config::Config::parse(&text)?);
+        let store = runtime.block_on(temet_work::database::open(&options, &daemon))?;
         let keep = temet_work::Keep::store(std::sync::Arc::new(store));
         let parts = temet_work::parts_with(Some(&log));
         let starting = temet_work::starting(&keep, &log, parts, &file, Some(&text))?;

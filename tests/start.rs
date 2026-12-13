@@ -75,6 +75,7 @@ fn hold_is_logged_before_the_configuration_places_work() {
 fn hold_starts_the_daemon_held_and_its_store_keeps_one_hold_and_the_new_review_rules_once_through_restarts()
  {
     let db = Database::new();
+    db.claim_global(&temet_work::database::daemon_id(&Default::default()));
     #[cfg(target_os = "linux")]
     the_first_command_on_a_service_managers_socket_starts_the_daemon_and_is_answered(&db);
     let dir = dir("start-hold");
