@@ -1173,24 +1173,43 @@ impl Host {
             .unwrap_or_else(|| Err(format!("this build cannot follow lists for {project}")))
     }
 
-    pub fn archived_step(&self, step: &crate::model::StepRef) -> bool {
-        use crate::model::StepResult;
-        if !self.world.done(Some(&step.issue)) {
-            return false;
-        }
-        let Some(s) = self.world.steps.get(&(step.issue.clone(), step.step)) else {
-            return false;
-        };
+    pub fn step_archive(&self, step: &crate::model::StepRef) -> Option<crate::ids::IssueId> {
+        use crate::model::{StepKind, StepResult, StepStart};
+        let s = self.world.steps.get(&(step.issue.clone(), step.step))?;
         let own = s.by_loop.as_ref();
-        own.and_then(|l| l.agent.as_ref())
-            .is_some_and(|id| !self.world.agents.contains_key(id))
-            || own
-                .and_then(|l| l.note.as_ref())
-                .or(match &s.result {
-                    Some(StepResult::Note(id)) => Some(id),
-                    _ => None,
+        if s.kind == StepKind::Session {
+            let agent = own?.agent.as_ref()?;
+            if self.world.agents.contains_key(agent) {
+                return None;
+            }
+            let last = self
+                .world
+                .steps
+                .values()
+                .filter(|other| {
+                    other.by_loop.as_ref().and_then(|l| l.agent.as_ref()) == Some(agent)
                 })
-                .is_some_and(|id| !self.world.notes.contains_key(id))
+                .max_by_key(|other| {
+                    (
+                        other.started_ms,
+                        other.ended_ms.unwrap_or(u64::MAX),
+                        matches!(
+                            other.by_loop.as_ref().map(|l| &l.start),
+                            Some(StepStart::Continued)
+                        ),
+                    )
+                })?;
+            return self
+                .world
+                .done(Some(&last.issue))
+                .then(|| last.issue.clone());
+        }
+        let note = own.and_then(|l| l.note.as_ref()).or(match &s.result {
+            Some(StepResult::Note(id)) => Some(id),
+            _ => None,
+        })?;
+        (self.world.done(Some(&step.issue)) && !self.world.notes.contains_key(note))
+            .then(|| step.issue.clone())
     }
 
     pub fn read_step(

@@ -1119,6 +1119,10 @@ flag, alongside the existing start and session-resume events and `resumed_from` 
 Only a person token can request `called`, `points` or `resume-agent`, including through
 MCP. The daemon checks the token before reading archived records or contacting the
 runner. Command steps use the result note or failure already stored with the issue.
+After a reader moves, the original step still identifies its session and time range.
+If the reader has ended on an archived issue, the daemon uses its linked steps to
+load that issue's records for this request. The caller receives only the requested
+step's rows.
 
 For a session read the daemon sends the step reference, time range, machine, role,
 runtime, session id, work folder and applicable account or configuration paths to a

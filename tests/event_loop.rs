@@ -1707,6 +1707,7 @@ fn step_session_read_rates_and_point_resume() {
     struct Archive {
         rows: Loaded,
         reads: Arc<AtomicUsize>,
+        owners: std::sync::Mutex<Vec<IssueId>>,
         fake: store::Fake,
     }
     impl Store for Archive {
@@ -1715,7 +1716,7 @@ fn step_session_read_rates_and_point_resume() {
         }
         fn issue(&self, id: IssueId) -> store::Call<'_, Result<Loaded, StoreError>> {
             self.reads.fetch_add(1, Ordering::Relaxed);
-            assert_eq!(id, IssueId::new("ankh", "12"));
+            assert_eq!(Some(id), self.owners.lock().unwrap().pop());
             Box::pin(async { Ok(self.rows.clone()) })
         }
         fn commit(&self, batches: Vec<store::Batch>) -> store::Call<'_, Result<(), StoreError>> {
@@ -1838,20 +1839,104 @@ fn step_session_read_rates_and_point_resume() {
         }
         world.steps.insert((issue.clone(), n), s);
     }
+    let reader = AgentId::new("refiner-2");
+    let next = IssueId::new("ankh", "14");
+    let reader_session = "019ad3c2-5b3c-7d10-9a1e-3f0c2b7a6d56";
+    let mut sync = events[1][0].clone();
+    let Event::IssueSynced { issue: target, .. } = &mut sync else {
+        panic!()
+    };
+    *target = next.clone();
+    world.apply_at(10, &sync);
+    let mut started = events[1][1].clone();
+    let Event::AgentStarted {
+        agent: id,
+        machine: m,
+        runtime,
+        session_id,
+        ..
+    } = &mut started
+    else {
+        panic!()
+    };
+    *id = reader.clone();
+    *m = machine.clone();
+    *runtime = Some("codex".into());
+    *session_id = Some(reader_session.into());
+    world.apply_at(20, &started);
+    world.apply_at(
+        20,
+        &Event::AgentStage {
+            agent: reader.clone(),
+            location: Some(temet_work_core::transcript::Location {
+                cwd: "/srv/readers/watch".into(),
+                home: Some("/srv/reader-login".into()),
+            }),
+            stage: "plan".into(),
+            execution: 1,
+            seat: None,
+        },
+    );
+    world.apply_at(
+        30,
+        &Event::Assigned {
+            agent: reader.clone(),
+            from: issue.clone(),
+            issue: next.clone(),
+        },
+    );
+    assert_eq!(world.agents[&reader].issue.as_ref(), Some(&next));
+    let original = world
+        .steps
+        .values()
+        .find(|s| {
+            s.issue == issue && s.by_loop.as_ref().and_then(|l| l.agent.as_ref()) == Some(&reader)
+        })
+        .unwrap();
+    let previous = StepRef {
+        issue: issue.clone(),
+        step: original.step,
+    };
+    assert_eq!((original.started_ms, original.ended_ms), (20, Some(30)));
+    assert!(
+        world
+            .point_source(&reader, &format!("{}-{}", previous.step, "b".repeat(64)))
+            .is_err()
+    );
     world.held = true;
-    for archived in [false, true] {
+    for (archived, moved_archived) in [(true, false), (false, true), (true, true)] {
         let mut w = world.clone();
         if archived {
             w.issues.get_mut(&issue).unwrap().stage = Stage::Done;
         }
+        if moved_archived {
+            w.apply_at(
+                40,
+                &Event::AgentChanged {
+                    agent: reader.clone(),
+                    state: AgentState::Ended,
+                    lost: false,
+                },
+            );
+            w.issues.get_mut(&next).unwrap().stage = Stage::Done;
+        }
         let rows = w.objects();
-        if archived {
+        if archived || moved_archived {
             w = World::from_loaded(rows.clone().without_done_plans(), Default::default());
         }
         assert_eq!(w.agents.contains_key(&agent), !archived);
+        assert_eq!(w.agents.contains_key(&reader), !moved_archived);
         let reads = Arc::new(AtomicUsize::new(0));
         let keep = temet_work::Keep::store(Arc::new(Archive {
             rows,
+            owners: std::sync::Mutex::new(
+                std::iter::repeat_n(next.clone(), 2 * usize::from(moved_archived))
+                    .chain(std::iter::repeat_n(
+                        issue.clone(),
+                        2 * usize::from(archived),
+                    ))
+                    .collect(),
+            ),
             reads: reads.clone(),
             fake: Default::default(),
         }));
@@ -1870,6 +1955,23 @@ fn step_session_read_rates_and_point_resume() {
                         return false;
                     }
                     assert_eq!(machine.as_deref(), Some("pseudopolis"));
+                    let request: serde_json::Value =
+                        serde_json::from_str(&program.argv[2]).unwrap();
+                    let record = &request["source"];
+                    if record["step"]["step"] == previous.step {
+                        assert_eq!(record["step"], serde_json::to_value(&previous).unwrap());
+                        assert_eq!(record["session"], reader_session);
+                        assert_eq!(record["started_ms"], 20);
+                        assert_eq!(record["ended_ms"], 30);
+                        assert_eq!(record["location"]["cwd"], "/srv/readers/watch");
+                        assert!(
+                            program
+                                .env
+                                .contains(&("CODEX_HOME".into(), "/srv/reader-login".into()))
+                        );
+                    } else {
+                        assert_eq!(record["step"], serde_json::to_value(&step).unwrap());
+                    }
                     true
                 })
                 .count()
@@ -1912,16 +2014,24 @@ fn step_session_read_rates_and_point_resume() {
             matches!(timed(&socket,Command::Points{step:StepRef{issue:issue.clone(),step:13}}).0,Reply::Refused{why,..} if why.contains("command step"))
         );
         assert_eq!((count(), reads.load(Ordering::Relaxed)), (0, 0));
-        for (i, c) in [called(step.step), Command::Points { step: step.clone() }]
-            .into_iter()
-            .enumerate()
+        for (i, c) in [
+            called(step.step),
+            Command::Points { step: step.clone() },
+            called(previous.step),
+            Command::Points {
+                step: previous.clone(),
+            },
+        ]
+        .into_iter()
+        .enumerate()
         {
             assert_eq!(timed(&socket, c).0, Reply::StepSession { rows: vec![] });
             let _ = timed(&socket, Command::View);
             assert_eq!(count(), i + 1);
             assert_eq!(
                 reads.load(Ordering::Relaxed),
-                if archived { i + 1 } else { 0 }
+                (i + 1).min(2) * usize::from(archived)
+                    + (i + 1).saturating_sub(2) * usize::from(moved_archived)
             );
         }
     }

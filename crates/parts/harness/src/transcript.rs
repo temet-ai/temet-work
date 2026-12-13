@@ -97,7 +97,7 @@ pub struct Scan<'a> {
     at: Option<&'a str>,
     boundary: Option<usize>,
     before: usize,
-    changes: BTreeMap<String, Vec<String>>,
+    changes: BTreeSet<String>,
 }
 
 impl Scan<'_> {
@@ -178,20 +178,9 @@ impl Scan<'_> {
     }
 
     pub fn changes(&mut self, id: &str, paths: Vec<String>) {
-        if self.open.contains(id) {
-            self.changes.insert(id.into(), paths);
-        }
-    }
-
-    pub fn result(&mut self, id: &str, success: bool) {
-        if !self.open.remove(id) {
-            return;
-        }
-        if !success {
-            self.batch.retain(|p| p.id != id || p.kind == Kind::Agent);
-        }
-        if let Some(paths) = self.changes.remove(id)
-            && success
+        if self.points
+            && self.open.contains(id)
+            && self.changes.insert(id.into())
             && let Some(time) = self.time.clone()
         {
             for path in paths {
@@ -202,6 +191,12 @@ impl Scan<'_> {
                     text: line(&path),
                 });
             }
+        }
+    }
+
+    pub fn result(&mut self, id: &str, success: bool) {
+        if self.open.remove(id) && !success {
+            self.batch.retain(|p| p.id != id || p.kind == Kind::Agent);
         }
     }
 
@@ -333,7 +328,7 @@ impl Adapter {
             }
             if scan.open.is_empty() && !scan.batch.is_empty() {
                 let batch = std::mem::take(&mut scan.batch);
-                if scan.points && scan.time.is_some() {
+                if scan.points {
                     for (i, p) in batch.into_iter().enumerate() {
                         scan.point(p.kind, p.time, p.text, copy.len(), &format!("{}-{i}", p.id));
                     }

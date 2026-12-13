@@ -588,7 +588,7 @@ enum Sending {
 enum Called {
     First(String, TerminalId, startup::Attempt),
     Checked(u64, readiness::ResultOfCheck),
-    Cleaned(String, bool),
+    Cleaned(String, bool, Option<String>),
     StageRun {
         key: stage_run::Key,
         result: Result<String, RunnerError>,
@@ -5187,11 +5187,11 @@ impl Part for Runners {
         };
         match *called {
             Called::Checked(id, result) => self.checked(world, now_ms, id, result),
-            Called::Cleaned(agent, ok) => {
+            Called::Cleaned(agent, ok, failure) => {
                 if !ok {
                     self.checks.cleanup_failed.insert(agent);
                 }
-                Outcome::done()
+                failure.map_or_else(Outcome::done, Outcome::Failed)
             }
             Called::StageRun { key, result } => self.stage_ran(world, key, result, now_ms),
             Called::StageWork { key, result } => self.stage_work_ran(world, key, result, now_ms),
@@ -13861,6 +13861,105 @@ mod tests {
         }
     }
 
+    fn failed_point_probe_cleans_private_files(w: &World, from: &AgentId) {
+        struct Cut(Effect);
+        impl Part for Cut {
+            fn id(&self) -> &'static str {
+                "cut"
+            }
+            fn carry_out(&mut self, effect: &Effect, _: &World, _: u64) -> Outcome {
+                if matches!(effect, Effect::ResumeAgent { .. }) {
+                    return Outcome::Done {
+                        events: vec![],
+                        effects: vec![self.0.clone()],
+                    };
+                }
+                Outcome::NotMine
+            }
+        }
+        let mut launch = w.launch_resume(from).unwrap();
+        let step = w
+            .steps
+            .values()
+            .find(|s| s.by_loop.as_ref().and_then(|l| l.agent.as_ref()) == Some(from))
+            .unwrap();
+        let point = format!("{}-{}", step.step, "b".repeat(64));
+        launch.cut = Some(Box::new((
+            w.point_source(from, &point).unwrap(),
+            point.clone(),
+        )));
+        let program = |name: &str, id: &str| Program {
+            argv: vec!["temet-work".into(), name.into(), id.into()],
+            env: vec![],
+        };
+        let copy = "1b4e28ba-2fa1-41d2-883f-0016d3cca429";
+        launch.brief.session_id = Some(copy.into());
+        launch.check = Some(Box::new(temet_work_core::launch::Readiness {
+            program: program("readiness", "fake"),
+            resuming: None,
+            cleanup: Some(program("discard-session", "private-watch")),
+            session: None,
+        }));
+        let cut = Cut(Effect::Run {
+            launch: Box::new(launch),
+            runtime: "fake".into(),
+            program: program("fresh", "watch"),
+            before: None,
+            resume: Some(Box::new(ResumeRun::Try {
+                from: from.clone(),
+                check: program("step-session", copy),
+                program: program("resume", copy),
+                session_id: copy.into(),
+            })),
+        });
+        let fake = FakeRunner::default()
+            .prints("step-session", "[]")
+            .prints("readiness", "wait watch unavailable");
+        let mut runners = Runners::default();
+        runners.add(Box::new(fake.clone()));
+        let mut host =
+            temet_work_core::Host::new(w.clone(), vec![Box::new(cut), Box::new(runners)]);
+        host.handle(
+            0,
+            Event::AgentResumeAsked {
+                agent: from.clone(),
+                at: Some(point),
+            },
+        )
+        .unwrap();
+        for now in [1, START_AGAIN_MS + 1] {
+            host.advance(now).unwrap();
+            assert!(
+                host.problems().values().any(|v| v == "watch unavailable"),
+                "{:?}",
+                host.problems()
+            );
+            assert!(host.world().readiness_waits.is_empty());
+        }
+        assert!(fake.starts().lock().unwrap().is_empty());
+        let calls = fake.calls();
+        let calls = calls.lock().unwrap();
+        let programs = calls
+            .iter()
+            .filter_map(|c| match c {
+                fake::Call::Exec { program, .. }
+                    if program.argv.first().is_some_and(|s| s == "temet-work") =>
+                {
+                    Some(program.argv.clone())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            programs,
+            [
+                program("step-session", copy).argv,
+                program("readiness", "fake").argv,
+                program("discard-session", "private-watch").argv
+            ]
+        );
+    }
+
     #[test]
     fn checked_launches_start_once_while_still_wanted() {
         let fake = FakeRunner::default()
@@ -13931,6 +14030,7 @@ mod tests {
         let issue = w.issues.get_mut(&id).unwrap();
         issue.group = Some(GroupId::new("watch"));
         issue.folder = Some(FolderId::new("f1"));
+        failed_point_probe_cleans_private_files(&w, &from);
         message_run(&mut w);
         let effect = Effect::StartAgent {
             group: GroupId::new("watch"),

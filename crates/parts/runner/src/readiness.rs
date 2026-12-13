@@ -248,10 +248,11 @@ impl Attempt {
 }
 
 impl Runners {
-    fn clean(&self, id: AgentId, cleanup: Cleanup) -> Work {
+    fn clean(&self, id: AgentId, cleanup: Cleanup, failure: Option<String>) -> Work {
         let runner = Arc::clone(&self.adapters[cleanup.runner].runner);
         let agent = id.0;
         let lost = agent.clone();
+        let interrupted = failure.clone();
         Work::blocking_or(
             move || {
                 let ok = runner
@@ -261,9 +262,9 @@ impl Runners {
                         Duration::from_secs(10),
                     )
                     .is_ok();
-                Called::Cleaned(agent, ok)
+                Called::Cleaned(agent, ok, failure)
             },
-            move |_| Called::Cleaned(lost, false),
+            move |_| Called::Cleaned(lost, false, interrupted),
         )
     }
 
@@ -314,7 +315,7 @@ impl Runners {
             .collect();
         for id in ended {
             if let Some(cleanup) = self.checks.files.remove(&id) {
-                work.push(self.clean(id, cleanup));
+                work.push(self.clean(id, cleanup, None));
             }
         }
     }
@@ -359,20 +360,25 @@ impl Runners {
         {
             self.resuming.remove(&agent);
             return cleanup.map_or_else(Outcome::done, |c| {
-                Outcome::later(self.clean(launch.agent.clone(), c))
+                Outcome::later(self.clean(launch.agent.clone(), c, None))
             });
         }
         match result {
             ResultOfCheck::Failed(why) if launch.cut.is_some() => {
                 self.resuming.remove(&agent);
-                Outcome::Failed(why)
+                match cleanup {
+                    Some(c) => Outcome::later(self.clean(launch.agent.clone(), c, Some(why))),
+                    None => Outcome::Failed(why),
+                }
             }
             ResultOfCheck::Failed(why) => {
                 self.resuming.remove(&agent);
                 remember_failure(&mut self.checks.failures, key.clone(), now, &why);
                 let agent = launch.agent.clone();
                 self.checks.waiting.insert(key, target);
-                cleanup.map_or_else(Outcome::done, |c| Outcome::later(self.clean(agent, c)))
+                cleanup.map_or_else(Outcome::done, |c| {
+                    Outcome::later(self.clean(agent, c, None))
+                })
             }
             ResultOfCheck::Unprepared(checkout, why) => {
                 self.resuming.remove(&agent);

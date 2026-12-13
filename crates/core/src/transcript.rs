@@ -169,13 +169,28 @@ impl World {
                 .as_ref()
                 .and_then(|id| self.agents.get(id))
                 .ok_or("the step's agent is unavailable")?;
-            if a.issue.as_ref() != Some(&step.issue) || a.machine != s.machine || l.not_started {
+            if a.machine != s.machine
+                || l.not_started
+                || l.role.is_some_and(|role| role != a.role)
+                || (a.issue.as_ref() != Some(&step.issue)
+                    && (s.ended_ms.is_none()
+                        || a.issue
+                            .as_ref()
+                            .is_none_or(|i| i.project != step.issue.project)))
+            {
                 return Err("the step's session is unavailable".into());
             }
             let location = match &a.location {
                 Some(place) => place.clone(),
                 None => {
-                    let cwd = self.folder_of(a).ok_or("the original folder is unknown")?;
+                    let cwd = if a.folder.is_none() {
+                        self.issues.get(&step.issue).and_then(|issue| {
+                            self.readers_folder(&self.folders_of(issue), &s.machine)
+                        })
+                    } else {
+                        self.folder_of(a)
+                    }
+                    .ok_or("the original folder is unknown")?;
                     let variant =
                         self.variant_of(&crate::settings::Scope::Task(step.issue.clone()), a.role);
                     if a.variant.is_some()
@@ -191,7 +206,13 @@ impl World {
                     Location { cwd, home }
                 }
             };
-            (a.role, &a.runtime, &a.session_id, &a.machine, location)
+            (
+                a.role,
+                s.runtime.as_ref().or(a.runtime.as_ref()),
+                s.session.as_ref().or(a.session_id.as_ref()),
+                &s.machine,
+                location,
+            )
         } else {
             let hint = s
                 .body
@@ -217,8 +238,8 @@ impl World {
             );
             (
                 Role::Author,
-                &s.runtime,
-                &s.session,
+                s.runtime.as_ref(),
+                s.session.as_ref(),
                 &s.machine,
                 Location {
                     cwd: f.work_path().into(),
@@ -233,8 +254,8 @@ impl World {
             step: step.clone(),
             machine: machine.clone(),
             role,
-            runtime: runtime.clone().ok_or("unknown runtime")?,
-            session: session.clone().ok_or("unknown session id")?,
+            runtime: runtime.cloned().ok_or("unknown runtime")?,
+            session: session.cloned().ok_or("unknown session id")?,
             location,
             alternatives,
             started_ms: s.started_ms,

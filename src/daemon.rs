@@ -28,6 +28,7 @@ pub enum Input {
     /// A request from the socket, with where its reply goes.
     Request(Box<Pending>),
     StepLoaded {
+        archive: temet_work_core::ids::IssueId,
         pending: Box<Pending>,
         rows: Result<Option<temet_work_core::Loaded>, String>,
     },
@@ -1331,13 +1332,14 @@ impl Daemon {
                 if let Some((step, _)) = pending.request.command.transcript()
                     && socket::admitted(&self.host, &pending.request, &pending.peer).is_ok()
                     && step.validate().is_ok()
-                    && self.host.archived_step(step)
+                    && let Some(archive) = self.host.step_archive(step)
                 {
-                    let read = self.keep.issue(step.issue.clone());
+                    let read = self.keep.issue(archive.clone());
                     let tx = self.tx.clone();
                     tokio::spawn(async move {
                         let _ = tx
                             .send(Input::StepLoaded {
+                                archive,
                                 pending: Box::new(pending),
                                 rows: read.await,
                             })
@@ -1474,13 +1476,17 @@ impl Daemon {
                     );
                 }
             }
-            Input::StepLoaded { pending, rows } => {
+            Input::StepLoaded {
+                archive,
+                pending,
+                rows,
+            } => {
                 let command = &pending.request.command;
                 let (step, points) = command.transcript().expect("step request");
                 let answer = rows.and_then(|rows| {
                     let mut world = self.host.world().clone();
                     if let Some(rows) = rows {
-                        world.with_held_out(&step.issue, rows);
+                        world.with_held_out(&archive, rows);
                     }
                     self.host.read_step(&world, step, points)
                 });

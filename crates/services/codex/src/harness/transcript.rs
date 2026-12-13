@@ -207,5 +207,107 @@ fn step_session_fixture_lists_and_cuts() {
         fs::remove_file(dest).unwrap();
     }
     assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+
+    let mut parallel = records[..8].to_vec();
+    for (second, payload) in [
+        (
+            1,
+            json!({"type":"custom_tool_call","name":"apply_patch","call_id":"p"}),
+        ),
+        (
+            2,
+            json!({"type":"custom_tool_call","name":"apply_patch","call_id":"q"}),
+        ),
+        (
+            3,
+            json!({"type":"patch_apply_end","call_id":"p","success":true,"changes":{"watch.rs":{"type":"update"}}}),
+        ),
+        (
+            4,
+            json!({"type":"patch_apply_end","call_id":"q","success":true,"changes":{"bell.rs":{"type":"add"}}}),
+        ),
+        (
+            5,
+            json!({"type":"custom_tool_call_output","call_id":"q","output":"done"}),
+        ),
+        (
+            6,
+            json!({"type":"custom_tool_call_output","call_id":"p","output":"done"}),
+        ),
+    ] {
+        let ty = if payload["type"] == "patch_apply_end" {
+            "event_msg"
+        } else {
+            "response_item"
+        };
+        parallel.push(
+            json!({"timestamp":format!("2026-12-02T07:15:0{second}Z"),"type":ty,"payload":payload}),
+        );
+    }
+    let complete = encode(&parallel);
+    parallel.extend_from_slice(&records[11..]);
+    fs::write(&path, encode(&parallel)).unwrap();
+    let second =
+        |n: u64| time.parse::<jiff::Timestamp>().unwrap().as_millisecond() as u64 + n * 1000;
+    for (start, end, expected) in [
+        (
+            3,
+            6,
+            vec![
+                ("watch.rs", "2026-12-02T07:15:03Z"),
+                ("bell.rs", "2026-12-02T07:15:04Z"),
+            ],
+        ),
+        (4, 5, vec![("bell.rs", "2026-12-02T07:15:04Z")]),
+        (5, 6, vec![]),
+    ] {
+        let slice = Source {
+            started_ms: second(start),
+            ended_ms: Some(second(end)),
+            ..source.clone()
+        };
+        let rows = adapter().run(&slice, &Action::Points).unwrap();
+        assert_eq!(rows.len(), expected.len(), "{start}..{end}: {rows:?}");
+        for (row, (file, when)) in rows.iter().zip(expected) {
+            let Row::Point {
+                id: point,
+                text,
+                time,
+                event: Kind::File,
+            } = row
+            else {
+                panic!("{row:?}")
+            };
+            assert_eq!(
+                (text.as_str(), time.as_str()),
+                (file, when),
+                "{start}..{end}"
+            );
+            adapter()
+                .run(
+                    &slice,
+                    &Action::Cut {
+                        id: new.into(),
+                        at: point.clone(),
+                        home: None,
+                    },
+                )
+                .unwrap();
+            let dest = usage::rollout_of(&home, &dir, new).unwrap();
+            assert_eq!(
+                fs::read_to_string(&dest).unwrap(),
+                complete.replace(id, new),
+                "{file}"
+            );
+            fs::remove_file(dest).unwrap();
+        }
+    }
+    parallel[12]["payload"]["status"] = "failed".into();
+    fs::write(&path, encode(&parallel)).unwrap();
+    let rows = read(Action::Points).unwrap();
+    assert!(
+        matches!(&rows[2..], [Row::Point { text, .. }] if text == "watch.rs"),
+        "{rows:?}"
+    );
     fs::remove_dir_all(home).unwrap();
 }

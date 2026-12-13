@@ -2755,6 +2755,11 @@ in transcript order. An empty list prints “No matching records.” The socket 
 has `agent_type`, a `result` row holds the command result line, and a `point` row also
 has `id`, `time` and `event` (`prompt`, `agent` or `file`).
 
+If a reader moves to another issue, `called` and `points` on its old step still cover
+the time it worked on that issue. Only points from its current issue can resume it.
+For Codex, a file change belongs to the step when the patch was applied. Its point
+appears once the tool returns successfully and all parallel calls have finished.
+
 To resume, use the step's `by_loop.agent` and copy the point id from the first column.
 Run `temet-work resume-agent AGENT --at POINT`. A prompt point keeps the history
 **before** that prompt. The first prompt starts the session and has no point. An agent
