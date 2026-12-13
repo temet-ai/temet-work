@@ -18,6 +18,8 @@ use temet_work_core::model::Stage;
 use temet_work_core::{Command, Host, Peer, Request, World};
 use tracker::{FakeTracker, TrackedIssue};
 
+#[path = "common/git_history.rs"]
+mod git_history;
 mod short_dir;
 use temet_work_core as schedule_core;
 #[path = "common/scheduled.rs"]
@@ -5016,67 +5018,29 @@ mod reads {
     use temet_work_core::model::Stage;
     use temet_work_core::{Event, Host, World};
 
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args([
-                "-c",
-                "user.name=Sam Vimes",
-                "-c",
-                "user.email=vimes@example.com",
-                "-c",
-                "commit.gpgsign=false",
-                "-c",
-                "core.hooksPath=/dev/null",
-            ])
-            .args(args)
-            .output()
-            .expect("git runs");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    }
-
     /// A bare origin for ankh-morpork/watch: main with a README, and pull request 57
     /// adding a clock. Gives the origin and the first commit's id.
     fn origin(dir: &Path) -> (PathBuf, String) {
         let bare = dir.join("ankh.git");
-        let work = dir.join("ankh-work");
-        for d in [&bare, &work] {
-            std::fs::create_dir_all(d).expect("dir");
-        }
-        git(&bare, &["init", "--bare", "--quiet", "-b", "main"]);
-        git(&work, &["init", "--quiet", "-b", "main"]);
-        std::fs::write(work.join("README.md"), "Ankh-Morpork\n").expect("write");
-        git(&work, &["add", "README.md"]);
-        git(&work, &["commit", "--quiet", "-m", "The city"]);
-        let first = git(&work, &["rev-parse", "HEAD"]);
-        git(
-            &work,
-            &[
-                "push",
-                "--quiet",
-                &bare.to_string_lossy(),
-                "HEAD:refs/heads/main",
-            ],
+        let mut stream = String::new();
+        crate::git_history::commit(
+            &mut stream,
+            1,
+            "refs/heads/main",
+            None,
+            "The city",
+            &[("README.md", "Ankh-Morpork\n")],
         );
-        std::fs::write(work.join("clock.rs"), "pub fn strike() -> u8 { 13 }\n").expect("write");
-        git(&work, &["add", "clock.rs"]);
-        git(&work, &["commit", "--quiet", "-m", "Mend the clock"]);
-        git(
-            &work,
-            &[
-                "push",
-                "--quiet",
-                &bare.to_string_lossy(),
-                "HEAD:refs/pull/57/head",
-            ],
+        crate::git_history::commit(
+            &mut stream,
+            2,
+            "refs/pull/57/head",
+            Some(1),
+            "Mend the clock",
+            &[("clock.rs", "pub fn strike() -> u8 { 13 }\n")],
         );
-        (bare, first)
+        let ids = crate::git_history::bare(&bare, &stream);
+        (bare, ids[&1].clone())
     }
 
     /// A host whose tracker and code-host fakes serve one issue on pull request 57,
@@ -6978,10 +6942,7 @@ fn agents_and_persons_are_told_apart_on_every_transport() {
 #[test]
 fn the_daemon_answers_over_tcp_only_a_right_token_at_its_build() {
     checks![
-        tcp::a_tls_client_with_the_right_fingerprint_runs_status,
-        tcp::a_client_given_another_fingerprint_is_refused_before_its_hello,
-        tcp::a_plain_tcp_client_on_a_tls_listener_gets_nothing_back,
-        tcp::a_new_certificate_is_served_without_a_restart,
+        tcp::tls_checks_the_fingerprint_and_reloads_the_certificate,
         tcp::a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_delivered,
         tcp::a_connection_that_sends_no_first_line_in_time_is_closed_with_nothing_sent,
         tcp::listening_is_refused_in_one_line_naming_a_missing_token_file_an_open_one_or_a_taken_address,

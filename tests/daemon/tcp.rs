@@ -152,7 +152,18 @@ fn pinned(at: SocketAddr, token: &str, pin: &str) -> Tcp {
     }
 }
 
-pub(super) fn a_tls_client_with_the_right_fingerprint_runs_status() {
+fn refused_pin(at: SocketAddr, token: &str, given: &str, seen: &str, requests: &Receiver<Pending>) {
+    let error = pinned(at, token, given)
+        .send(&Request::new(None, Command::Status))
+        .expect_err("refused");
+    assert!(
+        error.contains(given) && error.contains(seen) && !error.contains(token),
+        "{error}"
+    );
+    assert!(requests.try_recv().is_err(), "a request reached the loop");
+}
+
+pub(super) fn tls_checks_the_fingerprint_and_reloads_the_certificate() {
     let dir = scratch();
     let (at, requests, token, pin) = loopback_tls(&dir);
     let (mut host, _) = host();
@@ -196,47 +207,10 @@ pub(super) fn a_tls_client_with_the_right_fingerprint_runs_status() {
         "{wrong}"
     );
     assert!(requests.try_recv().is_err());
-}
-
-fn refused_pin(at: SocketAddr, token: &str, given: &str, seen: &str, requests: &Receiver<Pending>) {
-    let error = pinned(at, token, given)
-        .send(&Request::new(None, Command::Status))
-        .expect_err("refused");
-    assert!(
-        error.contains(given) && error.contains(seen) && !error.contains(token),
-        "{error}"
-    );
-    assert!(requests.try_recv().is_err(), "a request reached the loop");
-}
-
-pub(super) fn a_client_given_another_fingerprint_is_refused_before_its_hello() {
-    let dir = scratch();
-    let (at, requests, token, pin) = loopback_tls(&dir);
     refused_pin(at, &token, &"ab".repeat(32), &pin, &requests);
-}
+    plain_tcp_is_refused(at, &token, &requests);
 
-pub(super) fn a_plain_tcp_client_on_a_tls_listener_gets_nothing_back() {
-    let dir = scratch();
-    let (at, requests, token, _) = loopback_tls(&dir);
-    let lines = format!("{}{STATUS}", hello(&token, Some(temet_work::BUILD)));
-    let mut stream = TcpStream::connect(at).expect("connected");
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .expect("timeout");
-    stream.write_all(lines.as_bytes()).expect("written");
-    let first = stream.read(&mut [0]).map_err(|e| e.kind());
-    assert!(
-        matches!(first, Ok(0) | Err(std::io::ErrorKind::ConnectionReset)),
-        "{first:?}"
-    );
-    assert!(requests.try_recv().is_err(), "a request reached the loop");
-}
-
-pub(super) fn a_new_certificate_is_served_without_a_restart() {
-    let dir = scratch();
-    let (at, requests, token, old) = loopback_tls(&dir);
-    let (mut host, _) = host();
-    host.advance(0).expect("advance");
+    let old = pin;
     let status = Request::new(None, Command::Status);
     let again = make_token(&dir, &["--tls"]);
     assert_eq!(again.status.code(), Some(1));
@@ -256,6 +230,21 @@ pub(super) fn a_new_certificate_is_served_without_a_restart() {
     std::fs::set_permissions(&files.key, std::fs::Permissions::from_mode(0o644)).expect("chmod");
     assert!(pinned(at, &token, &new).send(&status).is_err());
     assert!(requests.try_recv().is_err());
+}
+
+fn plain_tcp_is_refused(at: SocketAddr, token: &str, requests: &Receiver<Pending>) {
+    let lines = format!("{}{STATUS}", hello(token, Some(temet_work::BUILD)));
+    let mut stream = TcpStream::connect(at).expect("connected");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    stream.write_all(lines.as_bytes()).expect("written");
+    let first = stream.read(&mut [0]).map_err(|e| e.kind());
+    assert!(
+        matches!(first, Ok(0) | Err(std::io::ErrorKind::ConnectionReset)),
+        "{first:?}"
+    );
+    assert!(requests.try_recv().is_err(), "a request reached the loop");
 }
 
 pub(super) fn a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_delivered()

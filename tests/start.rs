@@ -84,6 +84,8 @@ fn hold_starts_the_daemon_held_and_its_store_keeps_one_hold_and_the_new_review_r
     }
     assert_eq!(db.events_of("Held"), 1);
     assert_eq!(db.events_of("LoopRulesChanged"), 1);
+    #[cfg(target_os = "linux")]
+    a_daemon_with_no_machine_file_starts_from_the_database_it_is_given(&db);
 }
 
 /// A person's model for ankh's reviewers, in a log in the old shape, is no longer
@@ -239,12 +241,10 @@ fn the_first_command_on_a_service_managers_socket_starts_the_daemon_and_is_answe
 /// `TEMET_WORK_DATABASE`, starts on what the database holds, lists its projects, groups
 /// and agents, and writes the file; with neither it stops as it always did.
 #[cfg(target_os = "linux")]
-#[test]
-fn a_daemon_with_no_machine_file_starts_from_the_database_it_is_given() {
+fn a_daemon_with_no_machine_file_starts_from_the_database_it_is_given(db: &Database) {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    let db = Database::new();
     let seed = dir("start-no-file-seed");
     let group = "[[group]]\nid = \"watch\"\nprojects = [\"ankh\"]\ndoes = [\"refine\"]\n\
                  agent = \"deep\"\n";
