@@ -200,15 +200,18 @@ With no surviving predecessor the flow starts again. The affected executions
 lose their results and take the current definitions as they reopen. A late
 answer cannot fill a seat in a different execution.
 
-Entry to merge selects the check and ordered commands for each repository.
-The code host reads the merge commit only when those commands need it, including
-when a person merged. The core queues that same list. A daemon check belongs to
+Entry to merge selects the check for each repository. A daemon check belongs to
 one issue, pull head and merge attempt. A move of the default branch invalidates
-a pass. Each repository runs one job at a time after merge. Adjacent waits with
-equal lists can share the newest commit. A success covers failures only for
-that same list. Older rows carry failed issue ids without their command list.
-The upgrade assigns them the project's list at that point. The runner identifies a job by the commit, list and issues it
-covers so that a restart can reuse its result.
+a pass. The code host reads the merge commit when the issue has commands to run
+afterwards, including when a person merged.
+
+After `AfterMergeStagesEnabled`, the project queue selects one named stage at
+each merge or settlement that leaves the runner free. Issues with matching next
+stages share the newest commit they cover. Each keeps its own progress. The
+runner and the core match the result to the commit and execution key. A failed
+stage waits for a compatible run to pass. Replay before the marker retains the
+original batch rules. Outstanding batches resume one command at a time in their
+numbered worktrees.
 
 When an author submits a worktree, the ready event carries the ordered jobs
 for that submission. The issue claim owns the jobs. The runner executes one

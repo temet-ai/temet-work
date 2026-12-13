@@ -797,6 +797,9 @@ impl Starting {
         if !host.world().issue_flows_enabled() {
             host.handle(now_ms, temet_work_core::Event::IssueFlowsEnabled)?;
         }
+        if !host.world().after_merge_stages_enabled() {
+            host.handle(now_ms, temet_work_core::Event::AfterMergeStagesEnabled)?;
+        }
         if hold && !host.world().held {
             host.handle(now_ms, temet_work_core::Event::Held)?;
         }

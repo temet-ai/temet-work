@@ -8,12 +8,15 @@ use temet_work_core::settings::Scope;
 use temet_work_core::{Event, Outcome, World};
 
 pub(crate) const COMMAND: &str = r#"check=
+matches_result() {
+    [ "$1" = "$key" ] || { [ "$kind" = after-merge ] && [ "$TEMET_WORK_LEGACY" = 1 ] && [ "$1" = "$commit" ]; }
+}
 begin_command() {
     kind=$1
     key=$2
     result=$gitdir/$kind-result
     if [ "$kind" = merge-check ] || [ "$kind" = stage-check ]; then result=$result-$key; fi
-    if [ -f "$result" ] && [ "$(head -n 1 "$result")" = "$key" ]; then
+    if [ -f "$result" ] && matches_result "$(head -n 1 "$result")"; then
         tail -n +2 "$result"
         exit 0
     fi
@@ -23,9 +26,10 @@ begin_command() {
         [ -n "$holder" ] || fail "an earlier $kind command may still be running"
         kill -0 "$holder" 2>/dev/null && fail "an earlier $kind command is still running"
         previous=$(cat "$lock/commit" 2>/dev/null || true)
-        printf '%s\ncommand interrupted before its result was recorded\n@@%s-exit 1\n' "$previous" "$kind" >"$result"
+        printf '%s\ncommand interrupted before its result was recorded\n@@%s-exit 1\n' "$previous" "$kind" >"$result.tmp" &&
+            mv "$result.tmp" "$result" || fail 'cannot save the interrupted command result'
         rm -rf "$lock"
-        if [ "$previous" = "$key" ]; then tail -n +2 "$result"; exit 0; fi
+        if matches_result "$previous"; then tail -n +2 "$result"; exit 0; fi
         mkdir "$lock" 2>/dev/null || fail "another $kind command took the worktree"
     fi
     echo $$ >"$lock/pid"
@@ -172,26 +176,26 @@ pub(crate) fn limit(run: &temet_work_core::flow::Run) -> Duration {
 
 impl Runners {
     pub(crate) fn run_after_merge(&mut self, world: &World, project: &ProjectId) -> Outcome {
-        let Some(run) = world
-            .projects
-            .get(project)
-            .and_then(|p| p.after_merge.running.clone())
-        else {
+        let Some(q) = world.projects.get(project).map(|p| &p.after_merge) else {
             return Outcome::done();
         };
-        let key = run.key();
         if !world.decides(&temet_work_core::Stream::Project(project.clone()))
             || self.after_merges.iter().any(|(p, _)| p == project)
         {
             return Outcome::done();
         }
+        let Some(run) = q.running.as_ref() else {
+            return Outcome::done();
+        };
+        let key = q.execution_key(project).expect("running command");
+        let commit = run.commit.clone();
         let failed = |why: String| Outcome::Done {
             events: vec![Event::AfterMergeRan {
                 key: Some(key.clone()),
                 project: project.clone(),
-                commit: run.commit.clone(),
+                commit: commit.clone(),
                 passed: false,
-                tail: why,
+                tail: temet_work_core::tests_changed::tail(&why),
             }],
             effects: Vec::new(),
         };
@@ -199,51 +203,46 @@ impl Runners {
             Ok(runner) => runner,
             Err(why) => return failed(why),
         };
-        let mut commands = Vec::new();
-        for (n, command) in run.commands.iter().enumerate() {
-            let Some(checkout) = world.checkout_on(project, &command.on) else {
-                return failed(format!("no checkout for {project} on {}", command.on));
-            };
-            let path = format!(
-                "{}/after-merge-{n}",
-                world.worktrees_root(project, &checkout.path)
-            );
-            commands.push((
-                command.on.clone(),
-                program(
-                    &project.to_string(),
-                    &checkout.path,
-                    &path,
-                    &run.commit,
-                    &key,
-                    command,
-                ),
-                limit(command),
-            ));
-        }
+        let n = q.slot();
+        let Some(command) = run.commands.get(n) else {
+            return failed(format!("no after-merge command at position {n}"));
+        };
+        let Some(checkout) = world.checkout_on(project, &command.on) else {
+            return failed(format!("no checkout for {project} on {}", command.on));
+        };
+        let path = format!(
+            "{}/after-merge-{n}",
+            world.worktrees_root(project, &checkout.path)
+        );
+        let legacy = q.active_stage().is_none();
+        let result_key = if legacy { run.key() } else { key.clone() };
+        let mut program = program(
+            &project.to_string(),
+            &checkout.path,
+            &path,
+            &commit,
+            &result_key,
+            command,
+        );
+        program
+            .env
+            .push(("TEMET_WORK_LEGACY".into(), u8::from(legacy).to_string()));
+        let machine = command.on.clone();
+        let timeout = limit(command);
         self.after_merges.insert((project.clone(), key.clone()));
         let held = std::sync::Arc::clone(&self.adapters[runner].runner);
         let project = project.clone();
-        let lost = (project.clone(), run.commit.clone(), key.clone());
+        let lost = (project.clone(), commit.clone(), key.clone());
         Outcome::later(temet_work_core::Work::blocking_or(
-            move || {
-                let mut output = Ok(String::new());
-                for (machine, program, limit) in commands {
-                    output = held.exec_within(
-                        (machine.0 != temet_work_core::world::LOCAL).then_some(machine.0.as_str()),
-                        &program,
-                        limit,
-                    );
-                    if !result(output.clone()).0 {
-                        break;
-                    }
-                }
-                Called::AfterMerge {
-                    key,
-                    project,
-                    commit: run.commit,
-                    result: output,
-                }
+            move || Called::AfterMerge {
+                key,
+                project,
+                commit,
+                result: held.exec_within(
+                    (machine.0 != temet_work_core::world::LOCAL).then_some(machine.0.as_str()),
+                    &program,
+                    timeout,
+                ),
             },
             move |why| Called::AfterMerge {
                 key: lost.2,
@@ -381,10 +380,7 @@ mod tests {
         let next = work(part.carry_out(&effect, &w, 0)).wait();
         {
             let calls = calls.lock().unwrap();
-            assert_eq!(calls.len(), 3);
-            assert!(
-                matches!(&calls[2], Call::Exec { machine:Some(machine), program } if machine=="morpork" && program.argv.iter().any(|s| s=="make deploy"))
-            );
+            assert_eq!(calls.len(), 2);
             let Call::Exec { machine, program } = &calls[1] else {
                 panic!("exec")
             };
@@ -392,7 +388,48 @@ mod tests {
             assert_eq!(program.argv.last().unwrap(), "make verify");
             assert_eq!(fake.limits()[1].as_secs(), 720);
         }
-        part.settled(next, &w, 0);
+        let Outcome::Done { events, .. } = part.settled(next, &w, 0) else {
+            panic!("first command")
+        };
+        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert_eq!(w.apply(&events[0]), std::slice::from_ref(&effect));
+        let mut w = World::from_loaded(w.objects(), Default::default());
+        assert!(w.apply(&events[0]).is_empty());
+        let next = work(part.carry_out(&effect, &w, 0)).wait();
+        {
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), 3);
+            assert!(
+                matches!(&calls[2], Call::Exec { machine:Some(machine), program }
+                if machine=="morpork" && program.argv.iter().any(|s| s=="make deploy")
+                  && program.argv.iter().any(|s| s.ends_with("/after-merge-1")))
+            );
+        }
+        let Outcome::Done { events: last, .. } = part.settled(next, &w, 0) else {
+            panic!("last command")
+        };
+        assert_ne!(last, events);
+        let mut done = w.clone();
+        done.apply(&last[0]);
+        assert_eq!(part.carry_out(&effect, &done, 0), Outcome::done());
+        let mut missing = w.clone();
+        missing.folders.clear();
+        assert!(
+            matches!(part.carry_out(&effect,&missing,0), Outcome::Done{events,..}
+            if matches!(events.as_slice(), [Event::AfterMergeRan{key:Some(key),passed:false,tail,..}]
+                if tail.contains("no checkout") && Some(key)==missing.projects[&p].after_merge.execution_key(&p).as_ref()))
+        );
+        let late = work(part.carry_out(&effect, &w, 0)).lose("interrupted".into());
+        assert_eq!(part.settled(late, &done, 0), Outcome::done());
+        let lost = work(part.carry_out(&effect, &w, 0)).lose("never started".into());
+        let Outcome::Done { events, .. } = part.settled(lost, &w, 0) else {
+            panic!("lost command")
+        };
+        assert!(
+            matches!(events.as_slice(),[Event::AfterMergeRan {passed:false,key:Some(key),tail,..}]
+            if tail.contains("never started") && Some(key)==w.projects[&p].after_merge.execution_key(&p).as_ref())
+        );
+        assert_eq!(calls.lock().unwrap().len(), 3);
         for (count, why) in [(4, "command timed out"), (5, "machine was lost")] {
             let _ = fake.clone().exec_fails(RunnerError::Other(why.into()));
             let result = work(part.carry_out(&effect, &w, 0)).wait();

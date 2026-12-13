@@ -1600,6 +1600,205 @@ fn a_work_folder_gets_the_instruction_files_its_checkout_ignores_and_nothing_els
 }
 
 #[test]
+fn after_merge_waits_for_settlement_before_running_the_next_command() {
+    let mut w = world(FolderKind::Main, Path::new("/watch"), LOCAL, None);
+    let project = ProjectId::new("watch");
+    set_stage_file(
+        &mut w,
+        r#"
+[[stage]]
+name = "merge"
+merge = true
+[[stage]]
+name = "deploy"
+after = "merge"
+run = "make deploy"
+[[stage]]
+name = "verify"
+after = "deploy"
+run = "make verify"
+"#,
+    );
+    w.apply(&Event::IssueFlowsEnabled);
+    if let Ok(upgrade) = serde_json::from_str(r#""AfterMergeStagesEnabled""#) {
+        w.apply(&upgrade);
+    }
+    let i = w.issues.get_mut(&issue()).unwrap();
+    i.stage = temet_work_core::model::Stage::Merging;
+    i.pulls.insert(project.clone(), "12".into());
+    let dispatch = Effect::RunAfterMerge {
+        project: project.clone(),
+    };
+    let out = w.apply(&Event::Merged {
+        issue: issue(),
+        repo: Some(project.clone()),
+        commit: Some("feed".into()),
+    });
+    assert_eq!(out, std::slice::from_ref(&dispatch));
+    let fake = FakeRunner::default().prints("-c", "passed\n@@after-merge-exit 0\n");
+    let calls = fake.calls();
+    let mut runner = Runners::default();
+    runner.add(Box::new(fake));
+    for (n, name) in ["make deploy", "make verify"].into_iter().enumerate() {
+        let Outcome::Done { events, .. } = carry_out_here(&mut runner, &dispatch, &w, 0) else {
+            panic!("{name}")
+        };
+        {
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), n + 1);
+            assert!(
+                matches!(&calls[n], Call::Exec {machine: None,program} if program.argv.iter().any(|a|a==name))
+            );
+        }
+        let run = w.projects[&project].after_merge.running.as_ref().unwrap();
+        assert_eq!(run.commands.len(), 1);
+        assert_eq!(run.commands[0].command, name);
+        assert!(matches!(
+            events.as_slice(),
+            [Event::AfterMergeRan { passed: true, .. }]
+        ));
+        let effects = w.apply(&events[0]);
+        assert_eq!(effects.contains(&dispatch), n == 0);
+        assert!(w.apply(&events[0]).is_empty());
+    }
+    assert!(w.issues[&issue()].closed_by_loop);
+    assert_eq!(
+        carry_out_here(&mut runner, &dispatch, &w, 0),
+        Outcome::done()
+    );
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+fn named_results(r: &Repos, commit: &str, metadata: &Path) {
+    let mut w = worktree_world(r, 1, LOCAL, None);
+    let p = ProjectId::new("watch");
+    let calls = r.root.join("stage-calls");
+    let command = format!("echo start >> '{}' && : > deployed", calls.display());
+    let check = format!("test -f deployed && echo check >> '{}'", calls.display());
+    let flow = |command: &str, check: &str| {
+        format!(
+            r#"
+[[stage]]
+name = "land"
+merge = true
+[[stage]]
+name = "deploy"
+run = "{command}"
+check = "{check}"
+[[stage]]
+name = "verify"
+after = "deploy"
+run = "{command}"
+check = "{check}"
+"#
+        )
+    };
+    set_stage_file(&mut w, &flow(&command, &check));
+    w.apply(&Event::IssueFlowsEnabled);
+    let upgrade: Event = serde_json::from_str(r#""AfterMergeStagesEnabled""#).unwrap();
+    w.apply(&upgrade);
+    let dispatch = Effect::RunAfterMerge { project: p.clone() };
+    let merge = |w: &mut World, key: &str| {
+        let issue = IssueId::new("watch", key);
+        w.apply(&Event::IssueSynced {
+            issue: issue.clone(),
+            title: "Check the bell".into(),
+            milestone: None,
+            depends_on: Vec::new(),
+            order: 1,
+            from_outside: false,
+            closed: false,
+        });
+        let i = w.issues.get_mut(&issue).unwrap();
+        i.stage = temet_work_core::model::Stage::Merging;
+        i.pulls.insert(p.clone(), key.to_owned());
+        assert_eq!(
+            w.apply(&Event::Merged {
+                issue,
+                repo: Some(p.clone()),
+                commit: Some(commit.to_string())
+            }),
+            std::slice::from_ref(&dispatch)
+        );
+    };
+    let invoke = |w: &World, expected| {
+        let out = carry_out_here(&mut part(Local::new(&r.root)), &dispatch, w, 0);
+        assert!(
+            matches!(&out,Outcome::Done{events,..} if matches!(events.as_slice(),
+            [Event::AfterMergeRan{passed,..}] if *passed==expected)),
+            "{out:?}"
+        );
+        let loaded = World::from_loaded(w.objects(), Default::default());
+        assert_eq!(
+            carry_out_here(&mut part(Local::new(&r.root)), &dispatch, &loaded, 0),
+            out
+        );
+        let Outcome::Done { mut events, .. } = out else {
+            unreachable!()
+        };
+        events.remove(0)
+    };
+    merge(&mut w, "20");
+    let first = invoke(&w, true);
+    assert_eq!(read(&r.root, "stage-calls").unwrap(), "start\ncheck\n");
+    let key = read(metadata, "after-merge-result")
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_ne!(key, commit);
+    assert_eq!(w.apply(&first), std::slice::from_ref(&dispatch));
+    let second = invoke(&w, true);
+    assert_ne!(first, second);
+    assert!(
+        !read(metadata, "after-merge-result")
+            .unwrap()
+            .starts_with(&key)
+    );
+    w.apply(&second);
+    assert_eq!(
+        read(&r.root, "stage-calls").unwrap(),
+        "start\ncheck\n".repeat(2)
+    );
+    merge(&mut w, "21");
+    let interrupted = |id: &str| {
+        put(metadata, "after-merge-running/pid", "2147483646\n");
+        put(metadata, "after-merge-running/commit", format!("{id}\n"));
+    };
+    interrupted(&key);
+    let again = invoke(&w, true);
+    assert_ne!(again, first);
+    assert_eq!(
+        read(&r.root, "stage-calls").unwrap(),
+        "start\ncheck\n".repeat(3)
+    );
+    let record = read(metadata, "after-merge-result").unwrap();
+    std::fs::remove_file(metadata.join("after-merge-result")).unwrap();
+    interrupted(record.lines().next().unwrap());
+    let lost = invoke(&w, false);
+    assert!(matches!(&lost,Event::AfterMergeRan{tail,..} if tail.contains("interrupted")));
+    w.apply(&lost);
+    set_stage_file(&mut w, &flow("echo failed; exit 42", &check));
+    merge(&mut w, "22");
+    let failed = invoke(&w, false);
+    w.apply(&failed);
+    assert_eq!(
+        read(&r.root, "stage-calls").unwrap(),
+        "start\ncheck\n".repeat(3)
+    );
+    set_stage_file(&mut w, &flow(&command, "echo failed-check; exit 17"));
+    merge(&mut w, "23");
+    let checked = invoke(&w, false);
+    assert!(matches!(&checked,Event::AfterMergeRan{tail,..} if tail.contains("failed-check")));
+    assert!(!w.apply(&checked).contains(&dispatch));
+    assert_eq!(
+        read(&r.root, "stage-calls").unwrap(),
+        format!("{}start\n", "start\ncheck\n".repeat(3))
+    );
+}
+
+#[test]
 fn after_merge_uses_the_merged_worktree_and_keeps_results_across_restarts() {
     let r = repos("after-merge");
     let mut w = worktree_world(&r, 1, LOCAL, None);
@@ -1644,6 +1843,17 @@ fn after_merge_uses_the_merged_worktree_and_keeps_results_across_restarts() {
     let mut restarted = part(Local::new(&r.root));
     assert_eq!(carry_out_here(&mut restarted, &effect, &w, 0), outcome);
     assert_eq!(read(&path, "calls").as_deref(), Some("ran\n"));
+    let metadata = PathBuf::from(git(&path, &["rev-parse", "--absolute-git-dir"]));
+    put(
+        &metadata,
+        "after-merge-result",
+        format!("{commit}\nold indexed result\n@@after-merge-exit 0\n"),
+    );
+    assert!(
+        matches!(carry_out_here(&mut restarted,&effect,&w,0),Outcome::Done{events,..}
+        if matches!(events.as_slice(),[Event::AfterMergeRan{passed:true,tail,..}] if tail=="old indexed result"))
+    );
+    named_results(&r, &commit, &metadata);
     let run = w
         .projects
         .get_mut(&project)

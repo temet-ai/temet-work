@@ -1887,7 +1887,10 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_check: Option<crate::merge_check::MergeCheck>,
     /// The running, waiting and failed commands after merges.
-    #[serde(default, skip_serializing_if = "crate::after_merge::Queue::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::after_merge::Queue::is_unwritten"
+    )]
     pub after_merge: crate::after_merge::Queue,
 }
 

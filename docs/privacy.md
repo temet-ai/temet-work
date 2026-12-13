@@ -930,19 +930,21 @@ in a result note on the issue. The note has the same readers as other issue note
 
 ## Commands after merges
 
-The project record keeps running, waiting and failed jobs with their merge commits,
-commands, checks, machine names, timeout limits and affected issue ids. It also
-keeps failure output tails until a matching list passes. Issues keep the repositories whose
-commands must pass before they close. The event log records the merged commit and each
-run's outcome with the last 30 output lines, capped at 4 KiB. Each covered issue receives a
-result note naming the commit that ran, its outcome and that tail; failures also produce a
-problem line sent to configured notify channels.
+The project record keeps the execution number even when its queue empties. For
+each waiting issue it keeps the covered commit and its order, completed stage
+names, remaining commands, checks, machines, timeouts and any failure. The
+active stage records the issues it covers. An issue keeps the repositories that
+still owe it a result. A result event holds the project, commit, execution key,
+outcome and last 30 lines of output, capped at 4 KiB. Each covered issue gets a
+result note with the stage name, commit, execution number and output tail.
+Failures also appear in Problems and reach configured notify channels.
 
-The runner sends the command and optional check, commit, timeout, worktree path
-and a digest of the run to the named machine. Its dedicated
-worktree's Git metadata holds the command output and a completed result used to avoid
-executing the same job again after a daemon restart. Output remains on that machine
-until another run replaces it or the worktree is removed. Commands use that machine's
+The runner sends the command and optional check, project, commit, timeout,
+worktree path and execution key to the selected machine. The key includes a
+digest of the project, stage, execution number, command settings, commit and
+covered issue ids. The worktree's Git metadata holds the output, a lock while
+the command runs and a saved result for recovery. The output and result stay
+there until replaced or the worktree is removed. Commands use that machine's
 existing credentials and may send data wherever the project's command specifies.
 
 The desktop app requests an agent's terminal screen through `screen` when AgentPane opens

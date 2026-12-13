@@ -4689,13 +4689,15 @@ impl Part for Runners {
                 commit,
                 result,
             } => {
-                self.after_merges.remove(&(project.clone(), key.clone()));
-                if !world.decides(&temet_work_core::Stream::Project(project.clone()))
-                    || world
-                        .projects
-                        .get(&project)
-                        .and_then(|p| p.after_merge.running.as_ref())
-                        .is_none_or(|r| r.key() != key)
+                if !self.after_merges.remove(&(project.clone(), key.clone()))
+                    || !world.decides(&temet_work_core::Stream::Project(project.clone()))
+                    || world.projects.get(&project).is_none_or(|p| {
+                        p.after_merge.execution_key(&project).as_ref() != Some(&key)
+                            || p.after_merge
+                                .running
+                                .as_ref()
+                                .is_none_or(|run| run.commit != commit)
+                    })
                 {
                     return Outcome::done();
                 }
