@@ -250,6 +250,10 @@ pub struct Targets {
 }
 
 impl Targets {
+    pub fn check(&self, names: &[String], start: std::time::Instant) -> Result<(), String> {
+        probe::run(self, names, start)
+    }
+
     pub fn endpoint(url: &str) -> Self {
         Self {
             endpoint: url.into(),
@@ -285,12 +289,11 @@ impl Adapter {
         }
     }
 
-    pub(super) fn attach(
+    pub fn attach(
         &self,
         effect: &mut Effect,
-        session: Option<Value>,
-        selection: Option<Selection>,
-        ids: &mut SessionIds,
+        table: Option<(Value, Selection)>,
+        allocate: impl FnOnce() -> Option<String>,
     ) -> Result<(), String> {
         let Effect::Run {
             launch,
@@ -302,12 +305,10 @@ impl Adapter {
         else {
             return Ok(());
         };
+        let (session, selection) = table.unzip();
         let id = selection
             .as_ref()
-            .map(|_| {
-                ids.next()
-                    .ok_or("cannot allocate a private session directory")
-            })
+            .map(|_| allocate().ok_or("cannot allocate a private session directory"))
             .transpose()?;
         let dir = id.as_deref().map(directory);
         let make = |p: &mut Program| {
@@ -357,8 +358,7 @@ impl Harnesses {
         std::env::set_current_dir(cwd).map_err(|_| "cannot enter work folder")?;
         let start = std::time::Instant::now();
         let targets = (adapter.resolve)(&request)?;
-        probe::run(
-            &targets,
+        targets.check(
             request.selection.as_ref().map_or(&[], |s| s.mcp.as_slice()),
             start,
         )

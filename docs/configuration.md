@@ -1228,8 +1228,11 @@ trust and approval. A missing, disabled or unapproved entry holds the start.
 `kits` takes ask-kit domains or their aliases and needs `ask` in `mcp`.
 Use installed plugin names including the marketplace, such as
 `guild@watch`, and list plugin skills separately, such as `guild:ink`.
-A plugin that supplies its own servers cannot be selected. The sandbox,
-existing denials, status line and team message hook still apply.
+The check looks in the plugin's default folders and the skill directories
+its manifest lists. It denies other skills by name, with and without
+arguments. A plugin with its own servers, an implicit root skill, custom
+command paths or skills the check cannot inventory holds the start.
+The sandbox, existing denials, status line and team message hook still apply.
 
 Each `refuse` rule matches the exact tool name and a Rust regular expression
 in the Bash command or, for other tools, the compact JSON input. The first
@@ -1248,13 +1251,16 @@ Even without a table, Claude, Codex, Gemini and OpenCode check the endpoint
 on the selected machine with the launch account, folder and environment.
 The check connects to the configured provider or its proxy, respecting
 `NO_PROXY`. It allows one second for the connection, then up to ten seconds
-per named MCP server for initialization and a tool list. The whole check
-has thirty seconds. A resume that falls back to a fresh session checks the
-program it will start once.
+per named MCP server for initialization and a tool list. The server must
+negotiate MCP `2025-06-18`, identify itself, advertise tools and return a
+list whose entries have names and object input schemas. An empty list is
+valid. The whole check has thirty seconds. A resume that falls back to a
+fresh session checks the program it will start once.
 
 If a target fails, the issue shows the target and when the daemon will try
 again. That launch waits one minute, then two, four, eight, sixteen and
-at most thirty minutes between attempts. Other launches can proceed.
+at most thirty minutes between attempts. Editing an issue title keeps
+the same deadline. Other launches can proceed.
 A failed check uses no start and leaves account health unchanged.
 Restarting the daemon clears these waits.
 

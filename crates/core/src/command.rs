@@ -440,7 +440,10 @@ pub enum Command {
         step: Option<u32>,
     },
     /// The original result texts delivered to a step.
-    NotesAsRead { issue: IssueId, step: u32 },
+    NotesAsRead {
+        issue: IssueId,
+        step: u32,
+    },
     /// The notes on an issue, oldest first, or with `search` the notes across
     /// issues whose words match, newest first. A page at a time: `after` is
     /// where the last page ended.

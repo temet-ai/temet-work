@@ -586,7 +586,7 @@ enum Sending {
 /// What a runner call brought back, for [`Part::settled`].
 enum Called {
     First(String, TerminalId, startup::Attempt),
-    Checked(u64, Box<readiness::ResultOfCheck>),
+    Checked(u64, readiness::ResultOfCheck),
     Cleaned(String, bool),
     StageRun {
         key: stage_run::Key,
@@ -2330,11 +2330,22 @@ impl Runners {
         self.pick(world, &scope, Role::Author)
     }
 
-    fn register_prompt(&mut self, agent: &str, runner: usize, machine: Option<String>, request: Option<&prompt::Request>) {
+    fn register_prompt(
+        &mut self,
+        agent: &str,
+        runner: usize,
+        machine: Option<String>,
+        request: Option<&prompt::Request>,
+    ) {
         if let Some(request) = request {
             self.first.insert(
                 agent.to_owned(),
-                startup::Pending::new(runner, machine, request.input.check, request.identity.clone()),
+                startup::Pending::new(
+                    runner,
+                    machine,
+                    request.input.check,
+                    request.identity.clone(),
+                ),
             );
         }
     }
@@ -2620,6 +2631,19 @@ impl Runners {
             machine: machine.clone(),
         };
         let agent = launch.agent.0.clone();
+        let request = launch.initial.clone().map(|input| {
+            let identity = secret_digest.0.clone();
+            prompt::Request {
+                dir: self
+                    .prompt_dir
+                    .clone()
+                    .unwrap_or_else(|| startup::directory(world.log.as_deref())),
+                identity,
+                task: brief.task.clone(),
+                role: brief.role.name(),
+                input,
+            }
+        });
         let started = Event::AgentStarted {
             agent: launch.agent.clone(),
             group: launch.group.clone(),
@@ -2667,19 +2691,6 @@ impl Runners {
                 agent: launch.agent.clone(),
             }])
             .collect();
-        let request = launch.initial.clone().map(|input| {
-            let identity = secret_digest.0.clone();
-            prompt::Request {
-                dir: self
-                    .prompt_dir
-                    .clone()
-                    .unwrap_or_else(|| startup::directory(world.log.as_deref())),
-                identity,
-                task: brief.task.clone(),
-                role: brief.role.name(),
-                input,
-            }
-        });
         if let Some(check) = &launch.check {
             let mut pending = launch.clone();
             if let Some(cleanup) = pending.check.as_mut().and_then(|c| c.cleanup.as_mut()) {
@@ -2701,14 +2712,12 @@ impl Runners {
                         fresh,
                     }
                     .run(&check);
-                    Called::Checked(id, Box::new(result))
+                    Called::Checked(id, result)
                 },
                 move |_| {
                     Called::Checked(
                         id,
-                        Box::new(readiness::ResultOfCheck::Failed(
-                            "readiness command interrupted".into(),
-                        )),
+                        readiness::ResultOfCheck::Failed("readiness command interrupted".into()),
                     )
                 },
             ));
@@ -2739,9 +2748,20 @@ impl Runners {
                     }
                 }
                 let (chosen_start, resumed) = select_start(
-                    &held, &agent, &start, before.as_ref(), resume.as_ref(), fresh,
+                    &held,
+                    &agent,
+                    &start,
+                    before.as_ref(),
+                    resume.as_ref(),
+                    fresh,
                 );
-                let (result, prompt) = start_selected(&held, &agent, chosen_start, resumed == Some(Ok(())), request);
+                let (result, prompt) = start_selected(
+                    &held,
+                    &agent,
+                    chosen_start,
+                    resumed == Some(Ok(())),
+                    request,
+                );
                 Called::Started {
                     prompt,
                     agent,
@@ -4157,7 +4177,13 @@ fn start_selected(
             prompt = Some(request.prepare(held, &mut start)?);
         }
         let place = start.machine.as_deref().unwrap_or("this machine");
-        start_now(held, agent, &start, place, if resumed { ", resumed" } else { "" })
+        start_now(
+            held,
+            agent,
+            &start,
+            place,
+            if resumed { ", resumed" } else { "" },
+        )
     });
     if result.is_err() {
         prompt = None;
@@ -4936,7 +4962,7 @@ impl Part for Runners {
             return Outcome::done();
         };
         match *called {
-            Called::Checked(id, result) => self.checked(world, now_ms, id, *result),
+            Called::Checked(id, result) => self.checked(world, now_ms, id, result),
             Called::Cleaned(agent, ok) => {
                 if !ok {
                     self.checks.cleanup_failed.insert(agent);
@@ -12976,10 +13002,16 @@ mod tests {
             if let Outcome::Done { effects, .. } = &mut result
                 && let [
                     Effect::Run {
-                        launch, program, ..
+                        launch,
+                        program,
+                        resume,
+                        ..
                     },
                 ] = effects.as_mut_slice()
             {
+                if launch.resume.is_some() {
+                    *resume = Some(Box::new(resume_lost()));
+                }
                 let key = launch.brief.issue.as_ref().unwrap().key.clone();
                 program.env.push(("WATCH".into(), key.clone()));
                 let cleanup = (key == "3").then(|| Program {
@@ -13048,6 +13080,17 @@ mod tests {
         h
     }
 
+    fn renamed_clock() -> Event {
+        let mut sync = group_of(1, &["1"])
+            .into_iter()
+            .find(|e| matches!(e, Event::IssueSynced { .. }))
+            .unwrap();
+        if let Event::IssueSynced { title, .. } = &mut sync {
+            *title = "Mend the city clock".into();
+        }
+        sync
+    }
+
     #[test]
     fn readiness_holds_only_the_affected_launch() {
         let fake = FakeRunner::default()
@@ -13073,6 +13116,17 @@ mod tests {
                 h.flush(now - 1).unwrap();
                 assert_eq!(checks("3"), n, "before {minute}");
                 assert_eq!(checks("1"), n.min(4), "before {minute}");
+            }
+            if minute == 3 {
+                h.handle(now - 1, renamed_clock()).unwrap();
+                h.flush(now - 1).unwrap();
+                assert_eq!((checks("1"), starts("1")), (2, 0));
+                assert!(
+                    h.world()
+                        .readiness_waits
+                        .iter()
+                        .any(|w| w.reason.contains("watch.invalid") && w.until_ms == now)
+                );
             }
             if minute == 7 {
                 let _ = fake.clone().prints("1", "ready");
@@ -13171,12 +13225,13 @@ mod tests {
             3
         );
 
-        for stale in [true, false] {
+        for change in [Some(Event::Held), Some(renamed_clock()), None] {
+            let stale = change.is_some();
             let fake = FakeRunner::default().prints("1", "ready");
             let mut h = checked_host(&fake, &["1"], true);
             let jobs = h.flush(0).unwrap().jobs;
-            if stale {
-                h.handle(1, Event::Held).unwrap();
+            if let Some(event) = change {
+                h.handle(1, event).unwrap();
             }
             for job in jobs {
                 h.settle(2, job.run()).unwrap();
@@ -13187,9 +13242,90 @@ mod tests {
             }
             assert_eq!(fake.starts().lock().unwrap().len(), usize::from(!stale));
         }
+        let fake = FakeRunner::default().prints("1", "ready");
+        let mut w = world();
+        let mut prior = Runners::default();
+        prior.add(Box::new(FakeRunner::default()));
+        let from = run(&mut prior, &mut w, &["cat"]);
+        w.apply(&Event::AgentChanged {
+            agent: from.clone(),
+            state: AgentState::Ended,
+            lost: false,
+        });
+        w.agents.get_mut(&from).unwrap().session_id = Some(LOST_SESSION.into());
+        let id = IssueId::new("ankh", "1");
+        let issue = w.issues.get_mut(&id).unwrap();
+        issue.group = Some(GroupId::new("watch"));
+        issue.folder = Some(FolderId::new("f1"));
+        message_run(&mut w);
+        let effect = Effect::StartAgent {
+            group: GroupId::new("watch"),
+            role: Role::Author,
+            issue: id.clone(),
+            folder: Some(FolderId::new("f1")),
+        };
+        let mut runners = Runners::default();
+        runners.add(Box::new(fake.clone()));
+        let mut h = temet_work_core::Host::new(
+            w.clone(),
+            vec![Box::new(CheckedPrograms), Box::new(runners)],
+        )
+        .defer();
+        h.perform(0, &effect).unwrap();
+        let old = h.flush(0).unwrap().jobs;
+        let original = h.world().checking.keys().next().unwrap().clone();
+        assert!(h.reload(w).is_empty());
+        assert_eq!(h.world().checking[&original], None);
+        h.perform(1, &effect).unwrap();
+        let replacement = h.flush(1).unwrap().jobs;
+        assert_eq!(h.world().checking.len(), 2);
+        assert_eq!(h.world().checking.values().flatten().count(), 1);
+        for job in old {
+            h.settle(2, job.run()).unwrap();
+        }
+        assert_eq!(h.world().checking.len(), 1);
+        assert!(!h.world().checking.contains_key(&original));
+        assert!(fake.starts().lock().unwrap().is_empty());
+        let agent = h.world().checking.keys().next().unwrap().clone();
+        for job in replacement {
+            h.settle(3, job.run()).unwrap();
+        }
+        assert!(h.world().checking.is_empty());
+        let started = h.flush(4).unwrap();
+        assert_eq!(
+            started
+                .batch
+                .events
+                .iter()
+                .filter(|(_, e)| matches!(e, Event::AgentStarted { .. }))
+                .count(),
+            1
+        );
+        for job in started.jobs {
+            h.settle(5, job.run()).unwrap();
+        }
+        assert_eq!(fake.starts().lock().unwrap().len(), 1);
+        assert_eq!(
+            fake.calls()
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(
+                    |c| matches!(c, fake::Call::Exec{program,..} if program.argv == ["check","1"])
+                )
+                .count(),
+            2
+        );
+        let events = h.logged();
+        assert_eq!(events.iter().filter(|(_,e)| matches!(e, Event::SessionResumed{agent:a,from:f,..} if a == &agent && f == &from)).count(), 1, "{events:?}");
+        assert_eq!(events.iter().filter(|(_,e)| matches!(e, Event::MessageHeard{agent:a, message:1, resumed:true,..} if a == &agent)).count(), 1);
+        assert!(h.world().unheard(&id, Role::Author).is_empty());
+
         for fallback in [false, true] {
             let fake = FakeRunner::default();
-            let mut part = Runners::default();
+            let prompt_dir =
+                std::env::temp_dir().join(format!("watch-checked-{}", std::process::id()));
+            let mut part = Runners::default().prompt_dir(prompt_dir.clone());
             part.add(Box::new(fake.clone()));
             let mut w = world();
             let id = IssueId::new("ankh", "1");
@@ -13207,6 +13343,10 @@ mod tests {
             let mut launch = w
                 .launch(&GroupId::new("watch"), Role::Refiner, &id, None)
                 .unwrap();
+            launch.initial = Some(temet_work_core::launch::InitialInput {
+                check: fake::CHECK,
+                definition: None,
+            });
             launch.check = Some(Box::new(temet_work_core::launch::Readiness {
                 program: Program {
                     argv: vec!["test".into(), "readiness".into()],
@@ -13230,7 +13370,23 @@ mod tests {
                     env: vec![],
                 },
             };
+            prompt::CALLS.with_borrow_mut(Vec::clear);
             let _ = carry(&mut part, &run, &w);
+            let calls = prompt::CALLS.with_borrow_mut(std::mem::take);
+            assert_eq!(
+                calls.iter().filter(|&&c| c == "write").count(),
+                usize::from(fallback)
+            );
+            assert_eq!(
+                fake.starts().lock().unwrap()[0]
+                    .labels
+                    .contains_key("first"),
+                fallback
+            );
+            drop(part);
+            if prompt_dir.exists() {
+                std::fs::remove_dir(prompt_dir).unwrap();
+            }
             assert_eq!(fake.calls().lock().unwrap().iter().filter(|c|matches!(c,fake::Call::Exec{machine:Some(m),program} if m=="morpork" && program.argv[1]=="readiness")).count(),1);
             assert_eq!(
                 fake.starts().lock().unwrap()[0].program.argv[0],

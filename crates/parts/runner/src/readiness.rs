@@ -35,9 +35,8 @@ impl Checks {
     pub fn busy(&mut self, launch: &Launch, runtime: &str, runner: usize, now: u64) -> bool {
         let key = Key::for_launch(launch);
         if self.pending.values().any(|p| {
-            !p.cancelled
-                && (p.target.launch.agent == launch.agent
-                    || Key::for_launch(&p.target.launch) == key)
+            p.target.launch.agent == launch.agent
+                || (!p.cancelled && Key::for_launch(&p.target.launch) == key)
         }) {
             return true;
         }
@@ -45,11 +44,7 @@ impl Checks {
             let previous = &old.launch;
             if old.runtime == runtime
                 && old.runner == runner
-                && previous.machine == launch.machine
-                && previous.account == launch.account
-                && previous.execution == launch.execution
-                && previous.brief.model == launch.brief.model
-                && previous.variant == launch.variant
+                && previous.same_target(launch)
                 && previous.check.as_ref().map(|c| &c.session)
                     == launch.check.as_ref().map(|c| &c.session)
             {
@@ -162,15 +157,17 @@ pub(super) struct Attempt {
 
 pub(super) enum ResultOfCheck {
     Failed(String),
-    Ready(
-        Start,
-        Option<prompt::Request>,
-        Option<Result<(), String>>,
-        Option<(MachineId, String)>,
-        Option<Result<(), String>>,
-    ),
+    Ready(Box<Ready>),
     Unprepared((MachineId, String), String),
     CannotResume(String),
+}
+
+pub(super) struct Ready {
+    start: Start,
+    request: Option<prompt::Request>,
+    resumed: Option<Result<(), String>>,
+    readers_ready: Option<(MachineId, String)>,
+    old_readers: Option<Result<(), String>>,
 }
 
 impl Attempt {
@@ -231,13 +228,13 @@ impl Attempt {
                 .unwrap_or("endpoint check unavailable or timed out");
             return ResultOfCheck::Failed(reason.to_owned());
         }
-        ResultOfCheck::Ready(
+        ResultOfCheck::Ready(Box::new(Ready {
             start,
-            self.request,
+            request: self.request,
             resumed,
-            self.readers.filter(|r| !r.in_use).map(|r| r.key),
-            old,
-        )
+            readers_ready: self.readers.filter(|r| !r.in_use).map(|r| r.key),
+            old_readers: old,
+        }))
     }
 }
 
@@ -281,7 +278,7 @@ impl Runners {
             }
             let launch = &retry;
             let scope = world.agent_scope(&launch.group, launch.brief.issue.as_ref());
-            if !world.still_wanted(launch, &target.runtime)
+            if !world.still_waiting_for(launch, &target.runtime)
                 || self.pick(world, &scope, launch.brief.role) != Ok(target.runner)
             {
                 expired.push(key.clone());
@@ -379,7 +376,14 @@ impl Runners {
                 }
                 Outcome::Failed(why)
             }
-            ResultOfCheck::Ready(start, request, resumed, readers_ready, old_readers) => {
+            ResultOfCheck::Ready(ready) => {
+                let Ready {
+                    start,
+                    request,
+                    resumed,
+                    readers_ready,
+                    old_readers,
+                } = *ready;
                 self.register_prompt(&agent, runner, machine.clone(), request.as_ref());
                 self.checks.clear(&key);
                 if let Some(cleanup) = cleanup {
@@ -391,7 +395,13 @@ impl Runners {
                 let lost = (agent.clone(), machine.clone());
                 let work = Work::blocking_or(
                     move || {
-                        let (result, prompt) = start_selected(&held, &agent, Ok(start), resumed == Some(Ok(())), request);
+                        let (result, prompt) = start_selected(
+                            &held,
+                            &agent,
+                            Ok(start),
+                            resumed == Some(Ok(())),
+                            request,
+                        );
                         Called::Started {
                             prompt,
                             agent,

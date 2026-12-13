@@ -1645,7 +1645,7 @@ impl Host {
                     {
                         self.world.checking.insert(
                             launch.agent.clone(),
-                            (crate::admission::Key::for_launch(launch), launch.execution),
+                            Some((crate::admission::Key::for_launch(launch), launch.execution)),
                         );
                         origin.checking = Some(Box::new(effect.clone()));
                     }
@@ -2104,6 +2104,7 @@ impl Host {
     pub fn reload(&mut self, mut world: World) -> Vec<Job> {
         self.refused_prompts.clear();
         let now = &self.world;
+        world.checking = now.checking.keys().cloned().map(|id| (id, None)).collect();
         world.catalog = now.catalog.clone();
         world.input_checks = now.input_checks.clone();
         world.instruction_rules = now.instruction_rules.clone();
@@ -2401,6 +2402,7 @@ impl Host {
         self.queued.push(Job {
             part: GATHER,
             origin: Origin {
+                checking: None,
                 effect: None,
                 ticket: None,
             },

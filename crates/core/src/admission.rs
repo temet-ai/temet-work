@@ -34,6 +34,18 @@ pub enum Key {
     Group { group: GroupId, role: Role },
 }
 
+impl Launch {
+    pub fn same_target(&self, other: &Self) -> bool {
+        self.machine == other.machine
+            && self.account == other.account
+            && self.execution == other.execution
+            && self.variant == other.variant
+            && self.brief.runtime == other.brief.runtime
+            && self.brief.model == other.brief.model
+            && self.brief.folder == other.brief.folder
+    }
+}
+
 impl Key {
     /// The key for an issue's role or a role that works for its group.
     pub fn new(group: &GroupId, issue: Option<&IssueId>, role: Role) -> Self {
@@ -352,6 +364,21 @@ impl World {
     }
 
     pub fn still_wanted(&self, launch: &Launch, runtime: &str) -> bool {
+        self.readiness_target(launch, runtime)
+            .is_some_and(|mut current| {
+                current
+                    .brief
+                    .session_id
+                    .clone_from(&launch.brief.session_id);
+                current.brief == launch.brief && current.resume == launch.resume
+            })
+    }
+
+    pub fn still_waiting_for(&self, launch: &Launch, runtime: &str) -> bool {
+        self.readiness_target(launch, runtime).is_some()
+    }
+
+    fn readiness_target(&self, launch: &Launch, runtime: &str) -> Option<Launch> {
         let account = crate::model::Account {
             runtime: runtime.into(),
             machine: launch.machine.clone(),
@@ -360,10 +387,10 @@ impl World {
         if let Some(h) = self.health.get(&account).filter(|h| h.retry_ms.is_some())
             && (h.agent.is_some() || !h.probe.as_ref().is_some_and(|p| p.matches_launch(launch)))
         {
-            return false;
+            return None;
         }
         if self.launch_refused(launch).is_some() {
-            return false;
+            return None;
         }
         let role = launch.brief.role;
         let current = if let Some(resume) = launch.resume.as_ref().filter(|r| r.by_person) {
@@ -375,7 +402,7 @@ impl World {
                 != Some(&launch.group)
                 || (role == Role::Author && self.issues[id].folder != launch.folder)
             {
-                return false;
+                return None;
             }
             self.launch_for(
                 &launch.group,
@@ -390,24 +417,13 @@ impl World {
             self.launch_analyst(&launch.group)
         } else {
             self.launch_investigator(&launch.group)
-        };
-        let Some(mut current) = current else {
-            return false;
-        };
-        current
-            .brief
-            .session_id
-            .clone_from(&launch.brief.session_id);
-        current.machine == launch.machine
-            && current.brief == launch.brief
-            && current.account == launch.account
-            && current.variant == launch.variant
-            && current.resume == launch.resume
-            && current.execution == launch.execution
+        }?;
+        (launch.same_target(&current)
             && launch
                 .check
                 .as_ref()
-                .is_none_or(|c| c.session == self.session_stage(launch).and_then(|s| s.session))
+                .is_none_or(|c| c.session == self.session_stage(&current).and_then(|s| s.session)))
+        .then_some(current)
     }
 
     /// Whether this work still has a launch or cancellation in flight.

@@ -1244,7 +1244,7 @@ impl Part for Harnesses {
         };
         let reserved = |key: &Starting| {
             self.starting.contains(key)
-                || world.checking.values().any(|k| k == key)
+                || world.checking.values().flatten().any(|k| k == key)
                 || world
                     .readiness_waits
                     .iter()
@@ -1449,7 +1449,9 @@ impl Part for Harnesses {
         };
         let mut effect = run(runtime.as_ref(), self.corpus(id), program, launch);
         if let Some(adapter) = adapter
-            && let Err(why) = adapter.attach(&mut effect, table.cloned(), selected, &mut self.ids)
+            && let Err(why) = adapter.attach(&mut effect, table.cloned().zip(selected), || {
+                self.ids.next()
+            })
         {
             return Outcome::Failed(why);
         }

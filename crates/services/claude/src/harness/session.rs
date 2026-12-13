@@ -18,7 +18,11 @@ pub(super) fn adapter() -> Adapter {
 }
 
 fn configure(program: &mut Program, dir: &Path) -> Value {
-    let at = program.argv.iter().position(|s| s == "--settings").expect("session settings");
+    let at = program
+        .argv
+        .iter()
+        .position(|s| s == "--settings")
+        .expect("session settings");
     let settings = serde_json::from_str(&program.argv[at + 1]).expect("session settings");
     program.argv.splice(
         at..at + 2,
@@ -93,6 +97,7 @@ fn resolve(request: &Request) -> Result<Targets, String> {
             local,
             project: &project,
             layers: &layers,
+            env: &|key| std::env::var(key).ok(),
         };
         source.prepare(&mut targets, selected, dir, request.settings.clone())?;
     }
@@ -118,6 +123,7 @@ struct Source<'a> {
     local: &'a Value,
     project: &'a Value,
     layers: &'a [Value],
+    env: &'a dyn Fn(&str) -> Option<String>,
 }
 
 fn expand(value: &mut Value, get: &impl Fn(&str) -> Option<String>) -> Option<()> {
@@ -159,6 +165,54 @@ fn listed(values: &Value, name: &str) -> bool {
         .is_some_and(|a| a.iter().any(|s| s == name))
 }
 
+fn remote_value(key: &str, get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let upper = key.to_ascii_uppercase();
+    let protected = matches!(
+        upper.as_str(),
+        "HTTP_PROXY"
+            | "HTTPS_PROXY"
+            | "ALL_PROXY"
+            | "NPM_TOKEN"
+            | "NODE_AUTH_TOKEN"
+            | "ANTHROPIC_CUSTOM_HEADERS"
+            | "CLAUDE_CODE_OAUTH_TOKEN"
+            | "GOOGLE_APPLICATION_CREDENTIALS"
+            | "AWS_SHARED_CREDENTIALS_FILE"
+            | "AWS_PROFILE"
+            | "AWS_CONTAINER_AUTHORIZATION_TOKEN"
+            | "GITHUB_TOKEN"
+            | "GH_TOKEN"
+    ) || [
+        "ANTHROPIC_",
+        "CLAUDE_",
+        "AWS_",
+        "AZURE_",
+        "GOOGLE_",
+        "GCLOUD_",
+        "CLOUDSDK_",
+        "BEDROCK_",
+    ]
+    .iter()
+    .any(|prefix| upper.starts_with(prefix))
+        && ["TOKEN", "KEY", "CREDENTIAL", "SECRET", "PASSWORD"]
+            .iter()
+            .any(|s| upper.contains(s));
+    if protected {
+        return Some(String::new());
+    }
+    let value = get(key)?;
+    if upper.ends_with("_BASE_URL")
+        && value.split_once("://").is_some_and(|(_, tail)| {
+            tail.split(['/', '?', '#'])
+                .next()
+                .is_some_and(|authority| authority.contains('@'))
+        })
+    {
+        return Some(String::new());
+    }
+    Some(value)
+}
+
 impl Source<'_> {
     fn server(&self, name: &str) -> Result<Value, String> {
         if listed(&self.local["disabledMcpServers"], name)
@@ -197,8 +251,14 @@ impl Source<'_> {
             return Err(format!("server {name} has invalid configuration"));
         }
         let mut resolved = entry.clone();
-        expand(&mut resolved, &|key| std::env::var(key).ok())
-            .ok_or_else(|| format!("server {name} needs an environment value"))?;
+        expand(&mut resolved, &|key| {
+            if entry.get("url").is_some() {
+                remote_value(key, self.env)
+            } else {
+                (self.env)(key)
+            }
+        })
+        .ok_or_else(|| format!("server {name} needs an environment value"))?;
         Ok(resolved)
     }
 
@@ -288,7 +348,9 @@ impl Source<'_> {
                 let installs = registry["plugins"][name]
                     .as_array()
                     .ok_or_else(|| format!("plugin {name} missing"))?;
-                let prefix = format!("{}:", name.split('@').next().unwrap_or(name));
+                if installs.is_empty() {
+                    return Err(format!("plugin {name} missing"));
+                }
                 for install in installs {
                     let path = Path::new(
                         install["installPath"]
@@ -302,7 +364,7 @@ impl Source<'_> {
                     if path.join(".mcp.json").exists() || manifest.get("mcpServers").is_some() {
                         return Err(format!("plugin {name} supplies extra servers"));
                     }
-                    collect_skills(path, &prefix, &mut skills)?;
+                    plugin_skills(path, name, &manifest, &mut skills)?;
                 }
             }
         }
@@ -310,7 +372,6 @@ impl Source<'_> {
         for root in self.folder.ancestors() {
             collect_skills(&root.join(".claude"), "", &mut skills)?;
         }
-        settings["skillOverrides"] = json!({});
         for name in &selected.skills {
             if !skills.contains(name)
                 || self
@@ -321,6 +382,7 @@ impl Source<'_> {
                 return Err(format!("skill {name} unavailable"));
             }
         }
+        let mut overrides = json!({});
         let deny = settings["permissions"]["deny"]
             .as_array_mut()
             .ok_or("missing permissions")?;
@@ -331,13 +393,14 @@ impl Source<'_> {
         }
         for name in skills {
             if !selected.skills.contains(&name) {
-                settings["skillOverrides"][&name] = json!("off");
-                settings["permissions"]["deny"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!(format!("Skill({name})")));
+                overrides[&name] = json!("off");
+                deny.extend([
+                    json!(format!("Skill({name})")),
+                    json!(format!("Skill({name} *)")),
+                ]);
             }
         }
+        settings["skillOverrides"] = overrides;
         settings["disableBundledSkills"] = json!(true);
         settings["syncClaudeAiSkills"] = json!(false);
         settings["disableClaudeAiConnectors"] = json!(true);
@@ -345,26 +408,89 @@ impl Source<'_> {
     }
 }
 
+fn plugin_skills(
+    root: &Path,
+    plugin: &str,
+    manifest: &Value,
+    names: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let restricted = || format!("plugin {plugin} cannot restrict skills");
+    let namespace = plugin.split('@').next().unwrap_or(plugin);
+    let prefix = format!("{namespace}:");
+    let paths = match manifest.get("skills") {
+        None => &[][..],
+        Some(Value::Array(paths)) => paths.as_slice(),
+        Some(path) => std::slice::from_ref(path),
+    };
+    if manifest.get("name").is_some_and(|n| n != namespace)
+        || manifest.get("commands").is_some()
+        || root
+            .join("SKILL.md")
+            .try_exists()
+            .map_err(|_| restricted())?
+            && !root.join("skills").is_dir()
+            && paths.is_empty()
+    {
+        return Err(restricted());
+    }
+    collect_skills(root, &prefix, names)?;
+    for path in paths {
+        let path = Path::new(path.as_str().ok_or_else(restricted)?);
+        if path.components().any(|p| {
+            !matches!(
+                p,
+                std::path::Component::CurDir | std::path::Component::Normal(_)
+            )
+        }) {
+            return Err(restricted());
+        }
+        let dir = root.join(path);
+        if !dir.is_dir() {
+            return Err(restricted());
+        }
+        if dir
+            .join("SKILL.md")
+            .try_exists()
+            .map_err(|_| restricted())?
+        {
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(restricted)?;
+            names.insert(format!("{prefix}{name}"));
+        } else {
+            collect_folder(&dir, &prefix, names)?;
+        }
+    }
+    Ok(())
+}
+
 fn collect_skills(root: &Path, prefix: &str, names: &mut BTreeSet<String>) -> Result<(), String> {
     for folder in ["skills", "commands"] {
-        let entries = match fs::read_dir(root.join(folder)) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => return Err("cannot inventory skills".into()),
+        collect_folder(&root.join(folder), prefix, names)?;
+    }
+    Ok(())
+}
+
+fn collect_folder(dir: &Path, prefix: &str, names: &mut BTreeSet<String>) -> Result<(), String> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("cannot inventory skills".into()),
+    };
+    for entry in entries {
+        let path = entry.map_err(|_| "cannot inventory skills")?.path();
+        let name = if path.is_dir() {
+            path.file_name()
+        } else if path.extension().is_some_and(|e| e == "md") {
+            path.file_stem()
+        } else {
+            continue;
         };
-        for entry in entries {
-            let path = entry.map_err(|_| "cannot inventory skills")?.path();
-            let name = if path.is_dir() {
-                path.file_name()
-            } else if path.extension().is_some_and(|e| e == "md") {
-                path.file_stem()
-            } else {
-                None
-            };
-            if let Some(name) = name.and_then(|s| s.to_str()) {
-                names.insert(format!("{prefix}{name}"));
-            }
-        }
+        let name = name
+            .and_then(|s| s.to_str())
+            .ok_or("cannot inventory skills")?;
+        names.insert(format!("{prefix}{name}"));
     }
     Ok(())
 }
@@ -437,14 +563,29 @@ fn stage_session_files_select_only_named_entries() {
         folder.join(".claude/skills/rota"),
         home.join("skills/bell"),
         home.join("plugins"),
-        plugin.join("skills/ink"),
+        plugin.join(".claude-plugin"),
+        plugin.join("skills/chalk"),
+        plugin.join("extra-skills/ink"),
+        plugin.join("paper"),
+        home.join("post"),
         home.join("kits"),
     ] {
         fs::create_dir_all(path).unwrap();
     }
+    for path in ["skills/chalk", "extra-skills/ink", "paper"] {
+        fs::write(plugin.join(path).join("SKILL.md"), "Write a letter").unwrap();
+    }
+    fs::write(home.join("post/SKILL.md"), "Post a letter").unwrap();
+    write(
+        &plugin.join(".claude-plugin/plugin.json"),
+        &json!({
+            "name":"guild", "skills":["./extra-skills/", "./paper/"]
+        }),
+    )
+    .unwrap();
     write(
         &home.join("plugins/installed_plugins.json"),
-        &json!({"plugins":{"guild@watch":[{"installPath":plugin}],"post@watch":[]}}),
+        &json!({"plugins":{"guild@watch":[{"installPath":plugin}],"post@watch":[{"installPath":home.join("post")}]}}),
     )
     .unwrap();
     write(
@@ -463,6 +604,7 @@ fn stage_session_files_select_only_named_entries() {
         personal: &personal,
         project: &project,
         layers: &layers,
+        env: &|_| None,
     };
     let selected = Selection {
         mcp: vec!["ask".into()],
@@ -477,6 +619,7 @@ fn stage_session_files_select_only_named_entries() {
     let b = ::harness::Brief {
         role: Role::Reviewer,
         session_id: Some("fresh".into()),
+        folder: Some(folder.clone()),
         sandbox: Some(Sandbox {
             hosts: vec!["watch.invalid".into()],
             write: vec![],
@@ -490,23 +633,110 @@ fn stage_session_files_select_only_named_entries() {
         messages: vec![],
         by_person: false,
     };
-    let mut targets = Targets::endpoint("https://watch.invalid");
-    for (id, mut p) in [
-        ("fresh", Claude.program(&b)),
-        ("earlier", Claude.resume_program(&b, &resume).unwrap()),
-    ] {
-        let dir = home.join(id);
-        assert!(!dir.exists());
-        assert!(!p.argv.iter().any(|s| s == "--strict-mcp-config"));
-        let settings = configure(&mut p, &dir);
-        let tail = &p.argv[p.argv.len() - 6..];
-        assert_eq!(tail[0], "--strict-mcp-config");
-        assert_eq!(tail[1], "--mcp-config");
-        assert_eq!(tail[3], "--settings");
-        source
-            .prepare(&mut targets, &selected, &dir, settings)
+    let attach = |table: Option<Selection>| {
+        let launch = serde_json::from_value(json!({
+            "agent":"reviewer-2","group":"watch","machine":"local","brief":b,"resume":resume
+        }))
+        .unwrap();
+        let fresh = Claude.interactive(&b).unwrap();
+        let mut effect = ::harness::run(&Claude, None, fresh, launch);
+        let allocations = std::cell::Cell::new(0);
+        let expected = usize::from(table.is_some());
+        adapter()
+            .attach(&mut effect, table.map(|t| (json!({}), t)), || {
+                allocations.set(allocations.get() + 1);
+                Some(format!(
+                    "watch-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos()
+                ))
+            })
             .unwrap();
-        let strict = read(Path::new(&tail[2])).unwrap();
+        assert_eq!(allocations.get(), expected);
+        let ::harness::Effect::Run {
+            program,
+            launch,
+            resume,
+            ..
+        } = effect
+        else {
+            unreachable!()
+        };
+        let ::harness::ResumeRun::Try {
+            program: resumed, ..
+        } = *resume.unwrap()
+        else {
+            unreachable!()
+        };
+        let check = launch.check.unwrap();
+        assert_eq!(check.cleanup.is_some(), expected == 1);
+        let request = |p: Program| serde_json::from_str::<Request>(&p.env[0].1).unwrap();
+        [
+            (program, request(check.program)),
+            (resumed, request(check.resuming.unwrap())),
+        ]
+    };
+    for (program, request) in attach(None) {
+        assert!(request.directory.is_none() && request.selection.is_none());
+        assert!(request.settings.is_null());
+        assert!(
+            !program
+                .argv
+                .iter()
+                .any(|s| matches!(s.as_str(), "--strict-mcp-config" | "--mcp-config"))
+        );
+    }
+    let prepare = |program: &Program, request: Request| {
+        let dir = request.directory.unwrap();
+        assert!(!dir.exists());
+        let tail = &program.argv[program
+            .argv
+            .iter()
+            .position(|s| s == "--strict-mcp-config")
+            .unwrap()..];
+        assert_eq!(tail[1], "--mcp-config");
+        assert_eq!(Path::new(&tail[2]), dir.join("mcp.json"));
+        assert_eq!(tail[3], "--settings");
+        assert_eq!(Path::new(&tail[4]), dir.join("settings.json"));
+        let mut targets = Targets::endpoint("https://watch.invalid");
+        source.prepare(
+            &mut targets,
+            &request.selection.unwrap(),
+            &dir,
+            request.settings,
+        )?;
+        Ok::<_, String>((dir, targets))
+    };
+    for (program, request) in attach(Some(Selection::default())) {
+        let (dir, _) = prepare(&program, request).unwrap();
+        assert_eq!(
+            read(&dir.join("mcp.json")).unwrap(),
+            json!({"mcpServers":{}})
+        );
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    for (program, request) in attach(Some(Selection {
+        plugins: vec!["post@watch".into()],
+        ..Selection::default()
+    })) {
+        assert!(matches!(prepare(&program, request), Err(why) if why.contains("post@watch")));
+    }
+    for (id, (program, request)) in ["fresh", "earlier"].into_iter().zip(attach(Some(selected))) {
+        let (dir, targets) = prepare(&program, request).unwrap();
+        assert_eq!(
+            program.argv.last().unwrap(),
+            if id == "fresh" {
+                dir.join("settings.json").display().to_string()
+            } else {
+                resume.message.clone()
+            }
+            .as_str()
+        );
+        let strict = read(&dir.join("mcp.json")).unwrap();
         assert_eq!(strict["mcpServers"], json!(targets.servers));
         assert_eq!(targets.servers.len(), 1);
         assert_eq!(targets.servers["ask"]["command"], "ask-kit");
@@ -518,14 +748,24 @@ fn stage_session_files_select_only_named_entries() {
             read(&dir.join("ask-kit/config.json")).unwrap(),
             json!({"domains":{"code":{}},"aliases":{"rust":"code"}})
         );
-        let settings = read(Path::new(&tail[4])).unwrap();
+        let settings = read(&dir.join("settings.json")).unwrap();
         assert_eq!(
             settings["enabledPlugins"],
             json!({"guild@watch":true,"post@watch":false,"tower@watch":false})
         );
-        for name in ["old", "bell", "guild:ink"] {
+        for name in ["old", "bell", "guild:chalk", "guild:ink", "guild:paper"] {
             assert_eq!(settings["skillOverrides"][name], "off", "{name}");
+            for suffix in ["", " *"] {
+                assert!(
+                    listed(
+                        &settings["permissions"]["deny"],
+                        &format!("Skill({name}{suffix})")
+                    ),
+                    "{name}"
+                );
+            }
         }
+        assert!(!listed(&settings["permissions"]["deny"], "Skill(rota)"));
         assert!(settings["skillOverrides"].get("rota").is_none());
         assert!(
             settings["env"][super::ORIGIN_ENV]
@@ -561,22 +801,9 @@ fn stage_session_files_select_only_named_entries() {
                 0o600
             );
         }
+        fs::remove_dir_all(dir).unwrap();
     }
-    let empty = home.join("empty");
-    let mut targets = Targets::endpoint("https://watch.invalid");
-    source
-        .prepare(
-            &mut targets,
-            &Selection::default(),
-            &empty,
-            configure(&mut Claude.program(&b), &empty),
-        )
-        .unwrap();
-    assert_eq!(
-        read(&empty.join("mcp.json")).unwrap(),
-        json!({"mcpServers":{}})
-    );
-    assert_eq!(fs::read_dir(&empty).unwrap().count(), 2);
+    remote_requests(&source, &home);
     assert!(source.server("extra").is_err());
     let layers = [
         json!({}),
@@ -599,4 +826,104 @@ fn stage_session_files_select_only_named_entries() {
         "extra"
     );
     fs::remove_dir_all(home).unwrap();
+}
+
+#[cfg(test)]
+fn remote_requests(source: &Source<'_>, home: &Path) {
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let endpoint = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let url = format!("http://{}", server.local_addr().unwrap());
+    let env = |key: &str| match key {
+        "HTTPS_PROXY" => Some("http://vimes:secret@proxy.invalid".into()),
+        "ANTHROPIC_BASE_URL" => Some(url.clone()),
+        "API_KEY" => Some("city".into()),
+        _ => None,
+    };
+    let entry = |kind: &str| {
+        json!({
+            "type":kind,
+            "url":format!("${{ANTHROPIC_BASE_URL}}/{kind}?route=${{HTTPS_PROXY:-fallback}}&key=${{API_KEY}}"),
+            "headers":{"X-Route":"watch${HTTPS_PROXY}", "X-Token":"bell${ANTHROPIC_AUTH_TOKEN:-fallback}", "X-Key":"${API_KEY}"}
+        })
+    };
+    let project = json!({"mcpServers":{"post":entry("http"),"stream":entry("sse")}});
+    let remote = Source {
+        project: &project,
+        local: &json!({"hasTrustDialogAccepted":true,"enableAllProjectMcpServers":true}),
+        env: &env,
+        ..*source
+    };
+    let mut targets = Targets::endpoint(&format!("http://{}", endpoint.local_addr().unwrap()));
+    let table = Selection {
+        mcp: vec!["post".into(), "stream".into()],
+        ..Selection::default()
+    };
+    let dir = home.join("remote");
+    remote
+        .prepare(
+            &mut targets,
+            &table,
+            &dir,
+            json!({"permissions":{"deny":[]}}),
+        )
+        .unwrap();
+    let file = read(&dir.join("mcp.json")).unwrap();
+    assert_eq!(file["mcpServers"], json!(targets.servers));
+    for word in ["secret", "fallback", "proxy.invalid"] {
+        assert!(!file.to_string().contains(word));
+    }
+    let init = json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"post","version":"1"}}});
+    let list = json!({"jsonrpc":"2.0","id":2,"result":{"tools":[]}});
+    let requests = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        let events = format!("data: /send\n\ndata: {init}\n\ndata: {list}\n\n");
+        for body in [
+            init.to_string(),
+            String::new(),
+            list.to_string(),
+            events,
+            String::new(),
+            String::new(),
+            String::new(),
+        ] {
+            let (mut socket, _) = server.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut headers).unwrap() > 0);
+            }
+            let headers = headers.to_ascii_lowercase();
+            let len = headers
+                .lines()
+                .find_map(|s| s.strip_prefix("content-length: "))
+                .map_or(0, |s| s.parse().unwrap());
+            reader.read_exact(&mut vec![0; len]).unwrap();
+            requests.push(headers);
+            let mime = if body.starts_with("data:") {
+                "text/event-stream"
+            } else {
+                "application/json"
+            };
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        }
+        requests
+    });
+    targets.check(&table.mcp, Instant::now()).unwrap();
+    let requests = requests.join().unwrap();
+    assert_eq!(requests.len(), 7);
+    assert!(requests[0].starts_with("post /http?route=&key=city "));
+    assert!(requests[3].starts_with("get /sse?route=&key=city "));
+    for headers in requests {
+        assert!(!headers.contains("secret") && !headers.contains("fallback"));
+        for header in ["x-route: watch", "x-token: bell", "x-key: city"] {
+            assert!(headers.lines().any(|line| line == header), "{header}");
+        }
+    }
 }

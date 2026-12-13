@@ -128,19 +128,39 @@ fn messages() -> [Value; 3] {
     ]
 }
 
+fn nonempty(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| !s.trim().is_empty())
+}
+
+fn valid_tool(tool: &Value) -> bool {
+    let schema = &tool["inputSchema"];
+    nonempty(&tool["name"])
+        && schema["type"] == "object"
+        && schema.get("properties").is_none_or(Value::is_object)
+        && schema
+            .get("required")
+            .is_none_or(|r| r.as_array().is_some_and(|a| a.iter().all(Value::is_string)))
+}
+
 fn reply(body: &[u8], id: &Value) -> Result<Value, ()> {
-    let value: Value = serde_json::from_slice(body).map_err(|_| ())?;
+    let mut value: Value = serde_json::from_slice(body).map_err(|_| ())?;
     if value["jsonrpc"] != "2.0" || value["id"] != *id || value.get("error").is_some() {
         return Err(());
     }
-    let result = &value["result"];
-    if (*id == 1 && result["protocolVersion"].is_string() && result["capabilities"].is_object())
-        || (*id == 2 && result["tools"].is_array())
-    {
-        Ok(result.clone())
-    } else {
-        Err(())
-    }
+    let result = value["result"].take();
+    let valid = match id.as_u64() {
+        Some(1) => {
+            result["protocolVersion"] == VERSION
+                && result["capabilities"]["tools"].is_object()
+                && nonempty(&result["serverInfo"]["name"])
+                && nonempty(&result["serverInfo"]["version"])
+        }
+        Some(2) => result["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().all(valid_tool)),
+        _ => false,
+    };
+    valid.then_some(result).ok_or(())
 }
 
 struct Server(tokio::process::Child);
@@ -355,6 +375,11 @@ fn readiness_checks_only_the_launch_targets() {
             if entry["slow"] == true {
                 return std::future::pending().await;
             }
+            if let Some(replies) = entry["replies"].as_array() {
+                for (index, body) in replies.iter().enumerate() {
+                    reply(&serde_json::to_vec(body).unwrap(), &json!(index + 1))?;
+                }
+            }
             if entry["bad"] == true {
                 Err(())
             } else {
@@ -427,6 +452,38 @@ fn readiness_checks_only_the_launch_targets() {
                 )
                 .is_err()
             );
+            fake.fail = false;
+            let init = json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":VERSION,"capabilities":{"tools":{}},"serverInfo":{"name":"watch","version":"1"}}});
+            let list = json!({"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"bell","inputSchema":{"type":"object"}}]}});
+            let cases = [
+                ("/0/result/protocolVersion", json!("")),
+                ("/0/result/protocolVersion", json!("unknown")),
+                ("/0/result/capabilities", json!({})),
+                ("/0/result/serverInfo", Value::Null),
+                ("/0/result/serverInfo/version", json!(3)),
+                ("/0/result/serverInfo/name", json!("")),
+                ("/1/result/tools/0", Value::Null),
+                ("/1/result/tools/0/name", json!("")),
+                ("/1/result/tools/0/inputSchema", json!({})),
+                ("/1/result/tools/0/inputSchema/type", json!("array")),
+            ];
+            let count = cases.len();
+            let replies = json!([init, list]);
+            fake.calls.clear();
+            for (path, bad) in cases.into_iter().chain([("", Value::Null)]) {
+                let mut responses = replies.clone();
+                if !path.is_empty() {
+                    *responses.pointer_mut(path).unwrap() = bad;
+                }
+                targets.servers.insert("watch".into(), json!({"type":"http","replies":responses}));
+                let checked = check(&mut fake, &targets, &["watch".into()], Instant::now()).await;
+                if path.is_empty() {
+                    checked.unwrap();
+                } else {
+                    assert_eq!(checked.unwrap_err(), "server watch failed its handshake", "{path}");
+                }
+            }
+            assert_eq!(fake.calls.len(), count + 1);
             assert_eq!(messages().len(), 3);
         });
 }

@@ -175,7 +175,8 @@ pub struct World {
     pub gathered: BTreeMap<(IssueId, String), crate::prompt::Gather>,
     pub reads_issue_branches: bool,
     pub branch_holds: BTreeMap<(FolderId, IssueId), crate::model::BranchHold>,
-    pub checking: BTreeMap<AgentId, (crate::admission::Key, Option<u32>)>,
+    /// Agent IDs held until settlement, with the launch slot for active checks.
+    pub checking: BTreeMap<AgentId, Option<(crate::admission::Key, Option<u32>)>>,
     pub readiness_waits: Vec<crate::admission::ReadinessWait>,
     pub personal_schedules: crate::schedule::Personal,
     pub schedule_queues: BTreeMap<ProjectId, crate::schedule::Queue>,

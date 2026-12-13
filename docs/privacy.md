@@ -769,8 +769,12 @@ and opens a TCP connection to the provider or proxy. This sends no model
 request. For each named MCP server it starts the configured local command or
 contacts the configured HTTP or SSE URL with its configured headers. It
 sends the MCP initialization, initialized notification and tool list request.
-It invokes no tools. The server and proxy can log the connection and the
-server can see its usual credentials. Waits show the endpoint host and port
+It invokes no tools. Before writing Claude's strict file or probing HTTP
+and SSE servers, the check replaces references to protected credentials
+such as `HTTPS_PROXY`, `ANTHROPIC_AUTH_TOKEN` and `NPM_TOKEN` with empty
+strings, even when the reference gives a fallback. The proxy still routes
+requests. Other variables such as `API_KEY` can supply a server credential.
+The server and proxy can log the connection. Waits show the host and port
 or the server name. They omit URL credentials, paths, headers and replies.
 
 A Claude stage with a session table gets a private directory under
