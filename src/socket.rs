@@ -2066,7 +2066,7 @@ fn answer_here(
                 let view = host.view();
                 let mut following = Following::default();
                 following.follow(what);
-                let held = Snapshot::of(&view, 0).heard_by(&following);
+                let held = Snapshot::for_followers(&view, host.world(), 0).heard_by(&following);
                 Reply::Changed {
                     version: 0,
                     changes: held

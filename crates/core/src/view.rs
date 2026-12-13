@@ -435,6 +435,9 @@ pub struct Issue {
     /// Its stage rows in flow order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stages: Vec<StageRow>,
+    /// Only sent on a subscription to this issue's detail.
+    #[serde(skip)]
+    pub editor: Option<crate::workflow::EditableWorkflow>,
     /// The loop state within the stage.
     #[serde(default)]
     pub loop_word: StageWord,
@@ -1386,6 +1389,7 @@ fn issue(
         status,
         close_kind,
         stages: stage_rows(world, i, flow, place.as_ref(), &agents, &live),
+        editor: None,
         loop_word: i.stage.into(),
         stage_text,
         milestone: i.milestone.clone(),

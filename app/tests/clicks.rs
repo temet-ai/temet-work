@@ -3042,106 +3042,74 @@ fn stages_reads_again_only_on_a_change_once_a_second_and_a_failed_read_keeps_the
     assert!(drawn(vcx, "stages-problem") && drawn(vcx, "stage-row-refining"));
 }
 
-#[test]
-fn stage_editor_keeps_workflow_fields_debounces_typing_and_serializes_writes() {
-    let (page, reads, vcx) = stages_page();
-    let held = holding(&page, vcx);
-    click(vcx, "issue-watch#14");
-    assert!(
-        !drawn(vcx, "editor-watch#14-review-model"),
-        "automatic opening has no editor"
-    );
-    click(vcx, "stage-row-implement");
+fn check_queued_stage_edits(
+    page: &Entity<Project>,
+    reads: &Reads,
+    vcx: &mut VisualTestContext,
+    held: &Rc<RefCell<Vec<Held>>>,
+    mut wanted: Vec<serde_json::Value>,
+) {
     let change = |vcx: &mut VisualTestContext, field: &str, text: &str, typed: bool| {
         vcx.update(|_, cx| {
             page.update(cx, |p, cx| {
                 p.edit_stage("implement", field, text, typed, cx)
             })
         });
-        draw(vcx);
+        vcx.run_until_parked();
     };
-    click(vcx, "editor-watch#14-implement-model-pick");
-    click(vcx, "editor-watch#14-implement-model-choice-1");
-    assert_eq!(held.borrow().len(), 1);
     for n in 0..3 {
-        type_in(
-            vcx,
-            "editor-watch#14-implement-brief",
-            &format!("Count the patrols {n}"),
-        );
+        change(vcx, "brief", &format!("Count the patrols {n}"), true);
         vcx.executor()
             .advance_clock(std::time::Duration::from_millis(20));
     }
     vcx.executor()
         .advance_clock(std::time::Duration::from_millis(700));
-    draw(vcx);
+    vcx.run_until_parked();
     assert_eq!(
         held.borrow().len(),
         1,
         "typing cannot start a second write in flight"
     );
-    let first = answer(vcx, &held, Ok("kept"));
-    let kept = sample::stages_workflow();
-    let mut wanted = kept.stages.as_ref().expect("stages").to_values();
-    wanted[2]["model"] = serde_json::json!("opus");
-    let at = match first {
-        Command::SetWorkflow {
-            stages,
-            planned,
-            runs,
-            until,
-            expect,
-            at_ms,
-            ..
-        } => {
-            assert_eq!(stages, Some(wanted.clone()));
-            assert_eq!(
-                (planned, runs, until, expect),
-                (
-                    kept.planned,
-                    kept.runs,
-                    kept.until.clone(),
-                    Some(kept.at_ms)
-                )
-            );
-            at_ms
-        }
-        other => panic!("{other:?}"),
+    page.update(vcx, |p, cx| p.flip_workflow(cx));
+    let Command::SetWorkflow { at_ms: at, .. } = answer(vcx, held, Ok("kept")) else {
+        panic!("expected the picker save")
     };
-    draw(vcx);
     assert_eq!(held.borrow().len(), 1, "one write for the typing pause");
-    let second = answer(vcx, &held, Ok("kept"));
+    let answer_text = serde_json::to_string(&temet_work_core::Reply::Applied {
+        version: Version::Revision(at + 3),
+        text: "saved".into(),
+    })
+    .unwrap();
+    let second = answer(vcx, held, Ok(&answer_text));
     wanted[2]["brief"] = serde_json::json!("Count the patrols 2");
     assert!(
         matches!(second, Command::SetWorkflow { stages: Some(ref s), expect: Some(e), .. } if *s == wanted && e == at)
     );
     change(vcx, "model", "sonnet", false);
     let before = reads.names().len();
-    answer(vcx, &held, Err("the workflow changed since you read it"));
-    draw(vcx);
-    assert_eq!(&reads.names()[before..], ["workflow", "steps"]);
+    answer(vcx, held, Err("the workflow changed since you read it"));
+    vcx.run_until_parked();
+    assert_eq!(&reads.names()[before..], ["follow"]);
     assert_eq!(
-        vcx.read_entity(&page, |p, _| p.toast_intent()),
+        vcx.read_entity(page, |p, _| p.toast_intent()),
         Some(Intent::Danger)
     );
     assert_eq!(
-        vcx.read_entity(&page, |p, _| p.toast().cloned()).as_deref(),
+        vcx.read_entity(page, |p, _| p.toast().cloned()).as_deref(),
         Some("the workflow changed since you read it")
     );
     change(vcx, "model", "opus", false);
-    let after_refusal = answer(vcx, &held, Ok("kept"));
-    let mut reread = kept.stages.as_ref().expect("stages").to_values();
-    reread[2]["model"] = serde_json::json!("opus");
+    let after_refusal = answer(vcx, held, Ok("kept"));
     assert!(
         matches!(after_refusal,
             Command::SetWorkflow { stages: Some(s), expect: Some(e), .. }
-            if s == reread && e == kept.at_ms
+            if s == wanted && e == at + 3
         ),
-        "a refused write accepts the reread even with an older timestamp"
+        "a late reread cannot roll back a committed revision"
     );
     vcx.executor()
         .advance_clock(std::time::Duration::from_secs(5));
-    draw(vcx);
+    vcx.run_until_parked();
     assert!(held.borrow().is_empty(), "idle sends nothing");
     click(vcx, "stage-row-review");
     let before = reads.names().len();
@@ -3152,48 +3120,238 @@ fn stage_editor_keeps_workflow_fields_debounces_typing_and_serializes_writes() {
     assert!(drawn(vcx, "editor-watch#14-review-before"));
 }
 
-#[test]
-fn stage_editor_loop_sends_a_guarded_role_setting_and_preserves_unsent_text_on_refresh() {
-    let (page, _, vcx) = stages_page();
-    let held = holding(&page, vcx);
-    click(vcx, "issue-watch#12");
-    click(vcx, "stage-row-working");
-    click(vcx, "editor-watch#12-working-model-pick");
-    click(vcx, "editor-watch#12-working-model-choice-1");
-    let command = answer(vcx, &held, Err("a newer setting is kept"));
-    assert!(
-        matches!(command, Command::Set { role: Some(temet_work_core::model::Role::Author), key, value, guard, .. } if key == "model" && value == "opus" && guard.expect == Some(temet_work_core::version::Version::Token("sample-version".into())))
-    );
-    assert_eq!(
-        vcx.read_entity(&page, |p, _| p.toast_intent()),
-        Some(Intent::Danger)
-    );
-    vcx.update(|_, cx| {
-        page.update(cx, |p, cx| {
-            p.edit_stage("working", "brief", "Keep the lamps lit", true, cx);
-            let mut view = p.view().clone();
-            let detail = view.details.get_mut("watch#12").expect("issue");
-            detail
-                .choices
-                .iter_mut()
-                .find(|c| c.role == temet_work_core::model::Role::Author)
-                .expect("author")
-                .brief = Some("another window".into());
-            p.set_view(Some(view));
-            p.apply(cx);
-        })
+fn editor_snapshot(
+    workflow: &temet_work_core::model::IssueWorkflow,
+    inherited: bool,
+    row: &str,
+) -> temet_work_core::follow::Snapshot {
+    use temet_work_core::follow::{Key, Snapshot};
+    let mut snapshot = Snapshot::of(&sample::stages_view(), 1);
+    let item = snapshot
+        .items
+        .get_mut(&Key::Detail(workflow.issue.to_string()))
+        .unwrap();
+    let mut wire = serde_json::to_value(&*item).unwrap();
+    let detail = &mut wire["detail"];
+    if row == "patrol" {
+        detail["stages"] = serde_json::json!([{
+            "stage":"patrol", "state":"working", "look":"working", "history":"working"
+        }]);
+    }
+    let aliases = match row {
+        "working" => serde_json::json!({"working": "implement"}),
+        "patrol" => serde_json::json!({"working": "round"}),
+        _ => serde_json::json!({}),
+    };
+    detail["editor"] = serde_json::json!({
+        "workflow": workflow, "inherited": inherited, "aliases": aliases
     });
-    vcx.executor()
-        .advance_clock(std::time::Duration::from_millis(699));
-    draw(vcx);
-    assert!(held.borrow().is_empty());
-    vcx.executor()
-        .advance_clock(std::time::Duration::from_millis(1));
-    draw(vcx);
-    let command = answer(vcx, &held, Ok("kept"));
-    assert!(
-        matches!(command, Command::Set { key, value, guard, .. } if key == "brief" && value == "Keep the lamps lit" && guard.expect == Some(temet_work_core::version::Version::Token("sample-version".into())))
-    );
+    *item = serde_json::from_value(wire).unwrap();
+    snapshot
+}
+
+#[test]
+fn stage_editor_saves_a_guarded_workflow_from_the_picker() {
+    use serde_json::json;
+    use std::time::Duration;
+    use temet_work_core::Reply;
+    use temet_work_core::model::WorkflowStages;
+
+    for (case, row, inherited, planned, revision) in [
+        ("saved", "implement", false, false, 35),
+        (
+            "planner",
+            "implement",
+            false,
+            true,
+            sample::stages_workflow().at_ms,
+        ),
+        ("project", "patrol", true, false, 0),
+        ("built-in", "working", true, false, 0),
+        ("cleared", "patrol", true, false, 47),
+    ] {
+        let mut base = sample::stages_workflow();
+        base.at_ms = revision;
+        base.planned = planned;
+        base.runs = !inherited;
+        base.until = (revision > 0).then(|| row.to_string());
+        if inherited {
+            base.issue = IssueId::new("watch", "12");
+        }
+        let index = if row == "patrol" {
+            base.stages = Some(WorkflowStages::from_values(vec![
+                json!({"name":"plan","brief":"Check the rota"}),
+                json!({"name":"patrol","key":"round","checkout":"worktree","agent":"carrot","program":"claude","model":"sonnet","after":"plan","brief":"Check the lamps"}),
+                json!({"name":"land","merge":"rebase","after":["patrol"]}),
+            ]));
+            1
+        } else if case == "saved" {
+            2
+        } else {
+            base.stages = Some(WorkflowStages::Checked(
+                temet_work_core::flow::default_set().0.stages,
+            ));
+            if !inherited {
+                let mut stages = base.stages.as_ref().unwrap().to_values();
+                stages[2]["program"] = json!("claude");
+                base.stages = Some(WorkflowStages::from_values(stages));
+            }
+            2
+        };
+        let snapshot = editor_snapshot(&base, inherited, row);
+        let project = view_map::project_view(&snapshot.view(), None, sample::NOW_MS).unwrap();
+        let (page, reads, vcx) = stages_page();
+        let held = holding(&page, vcx);
+        page.update(vcx, |p, cx| {
+            p.set_view(Some(project));
+            p.select(&base.issue.to_string().into());
+            p.apply(cx);
+        });
+        if planned {
+            draw(vcx);
+            assert!(
+                !drawn(vcx, "editor-watch#14-review-model"),
+                "automatic opening has no editor"
+            );
+            click(vcx, "stage-row-implement");
+        } else {
+            page.update(vcx, |p, cx| {
+                p.toggle_stage(&row.into());
+                p.apply(cx);
+            });
+            draw(vcx);
+        }
+        let field = |name: &str| named(format!("editor-{}-{row}-{name}", base.issue));
+        let before = reads.names().len();
+        click(vcx, field("model-pick"));
+        last_click(vcx, field("model-choice-1"));
+        let mut wanted = base.stages.as_ref().unwrap().to_values();
+        wanted[index]["model"] = json!("opus");
+        assert!(
+            matches!(held.borrow().as_slice(), [(
+            Command::SetWorkflow { issue, stages: Some(stages), planned: false, force: false,
+                expect: Some(expected), at_ms, runs, until }, _
+        )] if issue == &base.issue && stages == &wanted && *expected == revision &&
+            *at_ms > revision && *runs == base.runs && until == &base.until),
+            "{case}"
+        );
+        if planned {
+            check_queued_stage_edits(&page, &reads, vcx, &held, wanted);
+            continue;
+        }
+        if case != "cleared" {
+            answer(vcx, &held, Ok("kept"));
+            vcx.executor().advance_clock(Duration::from_secs(2));
+            vcx.run_until_parked();
+            assert!(held.borrow().is_empty(), "{case}");
+            assert_eq!(reads.names().len(), before, "{case}");
+            continue;
+        }
+
+        let refreshes = Rc::new(RefCell::new(Vec::new()));
+        let into = refreshes.clone();
+        page.update(vcx, |p, _| {
+            p.set_reader(move |command, cx| {
+                let (send, receive) = futures_channel::oneshot::channel();
+                into.borrow_mut().push((command, send));
+                cx.spawn(async move |_| receive.await.unwrap())
+            })
+        });
+        draw(vcx);
+        type_in(vcx, field("brief"), "Keep the lamps lit");
+        answer(vcx, &held, Err("a newer workflow is kept"));
+        assert_eq!(
+            vcx.read_entity(&page, |p, _| p.toast_intent()),
+            Some(Intent::Danger)
+        );
+        assert_eq!(
+            vcx.read_entity(&page, |p, _| p.toast().cloned()).as_deref(),
+            Some("a newer workflow is kept")
+        );
+        assert!(matches!(refreshes.borrow().as_slice(),
+            [(Command::Follow { what: Followed::Issue(id) }, _)] if id == &base.issue));
+        let mut fresh = base.clone();
+        fresh.at_ms = 53;
+        fresh.runs = true;
+        wanted[index]["model"] = json!("sonnet");
+        wanted[0]["brief"] = json!("Check with Carrot");
+        fresh.stages = Some(WorkflowStages::from_values(wanted.clone()));
+        let changes = editor_snapshot(&fresh, true, row).puts();
+        refreshes
+            .borrow_mut()
+            .pop()
+            .unwrap()
+            .1
+            .send(Ok(Reply::Changed {
+                version: 2,
+                changes,
+            }))
+            .unwrap();
+        draw(vcx);
+        vcx.executor().advance_clock(Duration::from_secs(2));
+        draw(vcx);
+        assert!(held.borrow().is_empty() && refreshes.borrow().is_empty());
+        click(vcx, field("brief"));
+        vcx.simulate_input("!");
+        draw(vcx);
+        vcx.executor().advance_clock(Duration::from_millis(699));
+        vcx.run_until_parked();
+        assert!(held.borrow().is_empty());
+        vcx.executor().advance_clock(Duration::from_millis(1));
+        vcx.run_until_parked();
+        let applied = serde_json::to_string(&Reply::Applied {
+            version: Version::Revision(78),
+            text: "saved".into(),
+        })
+        .unwrap();
+        let Command::SetWorkflow {
+            stages: Some(saved),
+            planned: false,
+            expect: Some(53),
+            runs: true,
+            until,
+            ..
+        } = answer(vcx, &held, Ok(&applied))
+        else {
+            panic!("expected the refreshed revision")
+        };
+        assert_eq!(until, fresh.until);
+        let typed = saved[index]["brief"].as_str().unwrap();
+        assert_eq!(typed.replace('!', ""), "Keep the lamps lit");
+        wanted[index]["brief"] = json!(typed);
+        assert_eq!(saved, wanted);
+        let stale = view_map::project_view(&snapshot.view(), None, sample::NOW_MS).unwrap();
+        page.update(vcx, |p, cx| {
+            p.set_view(Some(stale));
+            p.apply(cx);
+            p.edit_stage(row, "effort", "high", false, cx);
+        });
+        wanted[index]["effort"] = json!("high");
+        assert!(
+            matches!(answer(vcx, &held, Err("refused")), Command::SetWorkflow {
+            stages: Some(s), expect: Some(78), ..
+        } if s == wanted)
+        );
+        assert_eq!(refreshes.borrow().len(), 1);
+        refreshes
+            .borrow_mut()
+            .pop()
+            .unwrap()
+            .1
+            .send(Err("offline".into()))
+            .unwrap();
+        draw(vcx);
+        assert!(vcx.read_entity(&page, |p, _| {
+            p.stages_facts()
+                .unwrap()
+                .problem
+                .unwrap()
+                .contains("offline")
+        }));
+        vcx.executor().advance_clock(Duration::from_secs(2));
+        draw(vcx);
+        assert!(held.borrow().is_empty() && refreshes.borrow().is_empty());
+    }
 }
 
 #[test]

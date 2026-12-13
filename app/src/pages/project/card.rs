@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::{App, Context, SharedString, Task};
 use temet_work_core::ids::IssueId;
-use temet_work_core::model::IssueWorkflow;
+use temet_work_core::workflow::EditableWorkflow;
 use temet_work_core::{Command, Reply};
 
 use super::{Project, SAMPLE_DATA, Toasted};
@@ -23,7 +23,7 @@ pub type Reader = Rc<dyn Fn(Command, &mut App) -> Task<Result<Reply, String>>>;
 pub(super) struct CardState {
     pub(super) read: Option<Read>,
     pub(super) edits: super::editor::Edits,
-    problem: Option<String>,
+    pub(super) problem: Option<String>,
     /// The stage the person opened or shut last; none until they chose, when the one at work
     /// is open.
     chosen: Option<Option<SharedString>>,
@@ -32,7 +32,7 @@ pub(super) struct CardState {
     /// The issue's `updated_ms` when the card last looked.
     seen: Option<Option<u64>>,
     /// The workflow as it was before the switch's change, until the daemon answers it.
-    pub(super) switching: Option<Box<IssueWorkflow>>,
+    pub(super) switching: Option<Box<EditableWorkflow>>,
 }
 
 /// What the pane's card draws: its facts, its view and the stage open.
@@ -271,15 +271,13 @@ impl Project {
         let state = self.cards.entry(key.clone()).or_default();
         match answer {
             Ok(mut read) => {
-                let refused = state.edits.refreshing;
-                state.edits.refreshing = false;
                 if let (
                     Some(Read::Workflow { workflow: mine, .. }),
                     Read::Workflow { workflow, .. },
                 ) = (&state.read, &mut read)
                     && (state.switching.is_some()
                         || state.edits.sending.is_some()
-                        || (!refused && mine.at_ms > workflow.at_ms))
+                        || mine.at_ms > workflow.at_ms)
                 {
                     *workflow = mine.clone();
                 }
@@ -301,15 +299,27 @@ impl Project {
         let Some(state) = self.cards.get_mut(&key) else {
             return;
         };
-        if state.switching.is_some() || state.edits.sending.is_some() {
+        if state.switching.is_some() || state.edits.sending.is_some() || state.edits.refreshing {
             return;
         }
         let Some(Read::Workflow { workflow, steps }) = &mut state.read else {
             return;
         };
-        let command = stages::switch_command(workflow, stages::at_stop(workflow, steps), now);
-        state.switching = Some(workflow.clone());
-        **workflow = stages::switched(workflow, &command);
+        let followed = self.view.details.get(&key).and_then(|d| d.editor.as_ref());
+        let Some(editor) = state.edits.baseline(followed) else {
+            return;
+        };
+        if editor.workflow.issue != workflow.issue {
+            return;
+        }
+        let mut raw = editor.workflow.clone();
+        if editor.inherited {
+            raw.stages = None;
+            raw.planned = false;
+        }
+        let command = stages::switch_command(&raw, stages::at_stop(&editor.workflow, steps), now);
+        state.switching = Some(Box::new(editor.clone()));
+        **workflow = stages::switched(&editor.workflow, &command);
         self.dirty = true;
         let Some(sender) = self.sender.clone() else {
             self.workflow_answered(&key, Err(SAMPLE_DATA.into()));
@@ -339,9 +349,27 @@ impl Project {
         if let Err(why) = answer {
             if let (Some(before), Some(Read::Workflow { workflow, .. })) = (before, &mut state.read)
             {
-                *workflow = before;
+                **workflow = before.workflow;
             }
             self.sent(Err(why));
+        } else if let (Some(before), Some(Read::Workflow { workflow, .. })) =
+            (before, &mut state.read)
+        {
+            if let Ok(text) = answer
+                && let Ok(Reply::Applied {
+                    version: temet_work_core::version::Version::Revision(saved),
+                    ..
+                }) = serde_json::from_str(&text)
+            {
+                workflow.at_ms = saved;
+            }
+            let followed = self.view.details.get(key).and_then(|d| d.editor.as_ref());
+            let saved = EditableWorkflow {
+                workflow: workflow.as_ref().clone(),
+                inherited: before.inherited,
+                aliases: before.aliases.clone(),
+            };
+            state.edits.accepted(&before.workflow, saved, followed);
         }
     }
 

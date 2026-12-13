@@ -1265,8 +1265,8 @@ that do not appear in `reviewers`.
 ### Settings for one issue
 
 An issue's role settings override the agent its group names. Set `runtime`, `model` or
-`effort` with `temet-work set watch#12 --role author model opus`, or open the working
-stage in the app. Working and fixing use the author's settings; the refiner, reviewer
+`effort` with a command such as `temet-work set watch#12 --role author model opus`.
+Working and fixing use the author's settings. The refiner, reviewer
 and arbiter each have their own. The runtime must be in the build, and its model and
 effort must be among the values it takes. Unsetting a value restores the stage's choice,
 or the group's when the stage sets none.
@@ -1275,6 +1275,24 @@ A person's task-level `brief` adds up to 4,096 UTF-8 bytes to that role's instru
 for that issue, from its next start. It is kept in the daemon's settings, independently
 of a client's workflow stages and of the project's instruction files. A running
 session keeps the brief it started with.
+
+In the desktop app, open an issue's Stages card and select a stage to edit its
+definition. The first edit starts with the project's complete list, or the built-in
+stages when the project has no list. If the issue already has its own stages, the
+editor starts with those. A save changes the selected fields by stage identity and
+keeps the other stages, the run switch and the stop stage. It gives the person
+ownership of the list, including one the planner wrote. The editor leaves explicit
+role settings and the task-level brief in the issue's settings. It copies neither
+into the stage list. Role settings still take precedence. A stage that has started
+keeps its instructions for that execution. Later stages and new rounds use the
+updated definitions when they start.
+
+A changed selection is ready to save immediately. Typing waits for a 700 ms
+pause. The editor sends one guarded `SetWorkflow` at a time per issue. The
+next edit uses the revision the daemon accepted. If the daemon refuses a change,
+the app shows the reason, reads the issue detail once and keeps the draft until
+you edit that field again. Clearing a list restores inheritance. The first edit
+after a clear uses the revision and run controls saved by the clear.
 
 ### Taking issues and starting authors
 

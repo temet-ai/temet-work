@@ -402,3 +402,9 @@ pub struct Fact {
 }
 
 pub mod role_choice;
+
+#[cfg(test)]
+#[test]
+fn editable_workflow_reaches_only_the_followed_issue_detail() {
+    follow::tests::editable_workflow_reaches_only_the_followed_issue_detail();
+}

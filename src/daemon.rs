@@ -1907,7 +1907,11 @@ impl Daemon {
         let started = std::time::Instant::now();
         let view = self.host.view();
         if summary {
-            self.snapshot_out = Some(Arc::new(Snapshot::of(&view, self.view_builds + 1)));
+            self.snapshot_out = Some(Arc::new(Snapshot::for_followers(
+                &view,
+                self.host.world(),
+                self.view_builds + 1,
+            )));
             self.snapshot_viewed = Some(self.view_key());
         }
         let line = if follow {

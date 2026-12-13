@@ -260,6 +260,141 @@ fn view_after_vimes_is_blocked() -> View {
     view(&[blocked()])
 }
 
+pub(crate) fn editable_workflow_reaches_only_the_followed_issue_detail() {
+    let id = watch_12();
+    let mut watching = Following::default();
+    watching.follow(&Followed::Project(id.project.clone()));
+    let mut reading = Following::default();
+    reading.follow(&Followed::Project(id.project.clone()));
+    reading.follow(&Followed::Issue(id.clone()));
+    let mut mirror = Mirror::default();
+    let mut read = |extra: &[Event]| {
+        let mut history = events();
+        history.extend_from_slice(extra);
+        let (world, _) = World::replay(&history);
+        let view = View::new(&world, &BTreeMap::new());
+        assert!(view.issues.iter().all(|i| i.editor.is_none()));
+        let snapshot = Snapshot::for_followers(&view, &world, 1);
+        let summary = snapshot.heard_by(&watching);
+        let plain = text(&summary.puts());
+        assert!(!plain.contains("Count the spoons again") && !plain.contains("\"editor\""));
+        let followed = snapshot.heard_by(&reading);
+        let changes = mirror.summary_diff(&followed);
+        assert_eq!(
+            changes
+                .iter()
+                .filter(|c| c.key() == Key::Detail(id.to_string()))
+                .count(),
+            1
+        );
+        let wire = text(&changes);
+        assert!(wire.contains("\"editor\"") && !wire.contains("Private orders"));
+        mirror.apply(&serde_json::from_str::<Vec<Change>>(&wire).unwrap());
+        assert!(mirror.diff(&followed).is_empty());
+        let mut loaded = mirror.clone();
+        let leave = loaded.diff(&summary);
+        assert_eq!(leave, [Change::Gone(Key::Detail(id.to_string()))]);
+        loaded.apply(&leave);
+        assert!(!text(&loaded.puts()).contains("Count the spoons again"));
+        assert!(loaded.view().issues.iter().all(|i| i.editor.is_none()));
+        let mut view = mirror.view();
+        view.issues
+            .iter_mut()
+            .find(|i| i.id == "watch#12")
+            .unwrap()
+            .editor
+            .take()
+            .unwrap()
+    };
+    let initial = read(&[]);
+    assert!(initial.inherited && initial.workflow.at_ms == 0);
+    assert_eq!(initial.aliases["working"], "implement");
+    let stages = initial.workflow.stages.as_ref().unwrap().checked().unwrap();
+    let mut previous = serde_json::to_value(&stages[0]).unwrap();
+    let form = previous["form"].as_object_mut().unwrap();
+    assert!(form.remove("uneditable").is_some());
+    assert_eq!(
+        serde_json::from_value::<crate::flow::Stage>(previous).unwrap(),
+        stages[0]
+    );
+    assert_eq!(
+        initial.workflow.stages.as_ref().unwrap().checked().unwrap(),
+        World::default().project_flow(&id.project).stages
+    );
+    let project_file = |brief: &str| {
+        let flow = format!(
+            "[[stage]]\nname='patrol'\nkey='round'\ncheckout='worktree'\nagent='carrot'\nbrief='{brief}'\n\
+             [[stage]]\nname='land'\nafter=['patrol']\nmerge='rebase'"
+        );
+        Event::ProjectFileRead {
+            project: id.project.clone(),
+            commit: "c0ffee".into(),
+            text: None,
+            briefs: [(crate::flow::FILE.into(), flow)].into(),
+        }
+    };
+    let file = project_file("Count the spoons again");
+    let project = read(std::slice::from_ref(&file));
+    assert!(project.inherited);
+    let stages = project.workflow.stages.as_ref().unwrap().to_values();
+    assert_eq!(
+        stages,
+        [
+            serde_json::json!({"key":"round","name":"patrol","checkout":"worktree","agent":"carrot","brief":"Count the spoons again"}),
+            serde_json::json!({"name":"land","after":["patrol"],"merge":"rebase"})
+        ]
+    );
+    assert_eq!(project.aliases["working"], "round");
+    let revised = read(&[project_file("Count the spoons again at dawn")]);
+    assert_eq!(revised.workflow.at_ms, 0);
+    assert_ne!(revised.workflow.stages, project.workflow.stages);
+    let mut override_list = initial.workflow;
+    override_list.at_ms = 9;
+    override_list.runs = true;
+    override_list.planned = true;
+    override_list.until = Some("patrol".into());
+    override_list
+        .agents
+        .insert("watch".into(), "Private orders".into());
+    let saved = read(&[
+        file.clone(),
+        Event::WorkflowSet {
+            workflow: override_list.clone(),
+        },
+    ]);
+    assert!(!saved.inherited && saved.workflow.planned);
+    assert_eq!(saved.workflow.stages, override_list.stages);
+    assert!(saved.workflow.agents.is_empty());
+    assert_eq!(saved.workflow.at_ms, 9);
+    override_list.at_ms = 10;
+    override_list.runs = false;
+    override_list.until = None;
+    let controls = read(&[
+        file.clone(),
+        Event::WorkflowSet {
+            workflow: override_list.clone(),
+        },
+    ]);
+    assert_eq!(controls.workflow.at_ms, 10);
+    assert!(controls.workflow.planned && !controls.workflow.runs);
+    assert_eq!(controls.workflow.until, None);
+    override_list.runs = true;
+    override_list.until = Some("patrol".into());
+    override_list.stages = None;
+    override_list.planned = false;
+    override_list.at_ms = 11;
+    let cleared = read(&[
+        file,
+        Event::WorkflowSet {
+            workflow: override_list,
+        },
+    ]);
+    assert!(cleared.inherited && !cleared.workflow.planned && cleared.workflow.runs);
+    assert_eq!(cleared.workflow.at_ms, 11);
+    assert_eq!(cleared.workflow.until.as_deref(), Some("patrol"));
+    assert_eq!(cleared.workflow.stages, project.workflow.stages);
+}
+
 #[test]
 fn notes_messages_and_reviews_are_heard_only_while_their_issue_is_followed() {
     let all = Snapshot::of(&view(&[]), 1);

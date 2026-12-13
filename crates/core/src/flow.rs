@@ -422,11 +422,9 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         for key in s.keys().filter(|k| !STAGE_KEYS.contains(&k.as_str())) {
             unread.push((name.clone(), key.clone()));
         }
-        stages.push(decode_stage(
-            &name,
-            s,
-            stages.last().map(|s| s.name.as_str()),
-        )?);
+        let mut stage = decode_stage(&name, s, stages.last().map(|s| s.name.as_str()))?;
+        stage.form = StageForm::project(&name, s);
+        stages.push(stage);
     }
     let order = validate_stage_graph(&mut stages, Source::Project)?;
     Ok(Flow {

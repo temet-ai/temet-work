@@ -237,6 +237,8 @@ pub struct IssueDetail {
     /// Its stage rows in flow order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stages: Vec<StageRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor: Option<crate::workflow::EditableWorkflow>,
     /// Its notes, oldest first.
     pub notes: Vec<NoteLine>,
     /// The issue's latest twenty steps, oldest first.
@@ -342,6 +344,24 @@ pub struct Snapshot {
 pub type Mirror = Snapshot;
 
 impl Snapshot {
+    /// Adds the guarded stage editor data only to the detail frames of the subscription.
+    pub fn for_followers(view: &View, world: &crate::World, version: u64) -> Self {
+        let mut snapshot = Self::of(view, version);
+        let mut projects = BTreeMap::new();
+        for item in snapshot.items.values_mut() {
+            if let Item::Detail(detail) = item
+                && let Some(id) = IssueId::parse(&detail.id)
+                && world.issues.contains_key(&id)
+            {
+                let flow = projects
+                    .entry(id.project.clone())
+                    .or_insert_with(|| world.project_flow(&id.project));
+                detail.editor = world.editable_workflow(&id, flow);
+            }
+        }
+        snapshot
+    }
+
     /// The items of `view`: everything the daemon knows, issues and their heavy fields included.
     pub fn of(view: &View, version: u64) -> Self {
         let mut items = BTreeMap::new();
@@ -382,6 +402,7 @@ impl Snapshot {
                 dependency_chain: issue.dependency_chain.clone(),
                 id: issue.id.clone(),
                 stages: issue.stages.clone(),
+                editor: issue.editor.clone(),
                 choices: issue.choices.clone(),
                 offers: issue.offers.clone(),
                 notes: issue.notes.clone(),
@@ -399,6 +420,7 @@ impl Snapshot {
                 open: own.iter().filter(|d| open(d)).count(),
                 issue: Issue {
                     stages: Vec::new(),
+                    editor: None,
                     dependency_chain: Vec::new(),
                     choices: Vec::new(),
                     offers: Vec::new(),
@@ -562,6 +584,7 @@ impl Snapshot {
                     let mut issue = line.issue.clone();
                     if let Some(Item::Detail(d)) = self.items.get(&Key::Detail(issue.id.clone())) {
                         issue.stages = d.stages.clone();
+                        issue.editor = d.editor.clone();
                         issue.dependency_chain = d.dependency_chain.clone();
                         issue.notes = d.notes.clone();
                         issue.steps = d.steps.clone();
@@ -618,6 +641,7 @@ fn thin(at: &AtWork) -> Issue {
         status: at.status,
         close_kind: None,
         stages: Vec::new(),
+        editor: None,
         loop_word: at.loop_word,
         stage_text: String::new(),
         milestone: None,
@@ -764,4 +788,4 @@ impl Following {
 
 #[cfg(test)]
 #[path = "follow_tests.rs"]
-mod tests;
+pub(crate) mod tests;
