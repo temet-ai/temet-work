@@ -1444,6 +1444,7 @@ fn work_that_fails_lists_its_effect_as_a_problem_until_it_is_done() {
         &mut stack,
         part,
         Origin {
+            request: None,
             slot: None,
             checking: None,
             effect: Some(close("13").describe()),
@@ -2353,6 +2354,7 @@ const ANALYST_NOW: u64 = 200 * crate::trend::DAY_MS;
 /// for the clacks runtime, runs replays, and gives the readings in `readings`.
 #[derive(Default)]
 struct Recorder {
+    refuse_start_until: u64,
     seen: Arc<Mutex<Vec<Effect>>>,
     readings: Arc<Mutex<BTreeMap<AgentId, crate::model::Reading>>>,
 }
@@ -2373,8 +2375,11 @@ impl Part for Recorder {
     fn id(&self) -> &'static str {
         "recorder"
     }
-    fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
+    fn carry_out(&mut self, effect: &Effect, _world: &World, now_ms: u64) -> Outcome {
         self.seen.lock().expect("seen").push(effect.clone());
+        if matches!(effect, Effect::StartAgent { .. }) && now_ms < self.refuse_start_until {
+            return Outcome::Failed("launch rate limit".into());
+        }
         Outcome::Done {
             events: vec![],
             effects: vec![],
@@ -3973,6 +3978,42 @@ fn requested_work_is_offered_once() {
     follower.follow(3, &prepared_watch()).unwrap();
     follower.flush(4).unwrap();
     assert!(Recorder::offered(&elsewhere, workflow_action).is_empty());
+    let recorder = Recorder {
+        refuse_start_until: 10,
+        ..Default::default()
+    };
+    let offers = recorder.seen.clone();
+    let mut limited = Host::new(w.clone(), vec![Box::new(recorder)]);
+    limited.handle(1, request.clone()).unwrap();
+    limited.handle(2, prepared_watch()).unwrap();
+    assert!(
+        limited
+            .problems()
+            .values()
+            .any(|s| s == "launch rate limit")
+    );
+    assert!(limited.world.issues[&id].selection.start.is_some());
+    limited.recover(10).unwrap();
+    limited.recover(11).unwrap();
+    assert!(
+        !limited
+            .problems()
+            .values()
+            .any(|s| s == "launch rate limit")
+    );
+    limited
+        .handle(12, started("carrot", Role::Author, "12"))
+        .unwrap();
+    limited.recover(13).unwrap();
+    assert!(limited.world.issues[&id].selection.start.is_none());
+    assert!(matches!(
+        Recorder::offered(&offers, workflow_action).as_slice(),
+        [
+            Effect::Prepare { .. },
+            Effect::StartAgent { .. },
+            Effect::StartAgent { .. }
+        ]
+    ));
     let mut failed = Host::new(w.clone(), vec![]);
     failed.handle(1, request.clone()).unwrap();
     assert!(!failed.problems().is_empty());
@@ -4029,7 +4070,7 @@ fn requested_work_is_offered_once() {
     ));
 
     let id = ankh_one();
-    let (mut h, seen) = recorded(waiting_fix(false), None);
+    let (mut h, seen) = recorded(waiting_fix(true), None);
     let request = h
         .world
         .events(None, &named(&h.world, &id, "implement"))
@@ -4042,18 +4083,43 @@ fn requested_work_is_offered_once() {
             .events(None, &named(&h.world, &id, "implement"))
             .is_err()
     );
+    let first = h.world.issues[&id].tells_from;
+    h.handle(7, crate::world::tests::failure("lamps")).unwrap();
+    passes(&mut h, 8);
+    assert!(h.world.issues[&id].selection.start.is_none());
+    let offered = Recorder::offered(&seen, workflow_action);
+    assert!(matches!(offered.as_slice(), [Effect::RequestFix { .. }]));
+    let replacement = h
+        .world
+        .events(None, &named(&h.world, &id, "implement"))
+        .unwrap()
+        .remove(0);
+    h.handle(13, replacement).unwrap();
+    let current = h.world.issues[&id].tells_from;
+    assert!(current > first);
     h.handle(
-        7,
+        14,
         Event::Told {
             issue: id.clone(),
-            upto: h.world.applied,
+            upto: first,
         },
     )
     .unwrap();
-    h.recover(8).unwrap();
+    assert!(h.world.issues[&id].selection.start.is_some());
+    passes(&mut h, 15);
+    h.handle(
+        20,
+        Event::Told {
+            issue: id.clone(),
+            upto: current,
+        },
+    )
+    .unwrap();
+    h.recover(21).unwrap();
     assert!(h.world.issues[&id].selection.start.is_none());
-    assert!(matches!(
-        Recorder::offered(&seen, workflow_action).as_slice(),
-        [Effect::RequestFix { .. }]
-    ));
+    assert!(h.world.issues[&id].told);
+    assert_eq!(
+        Recorder::offered(&seen, workflow_action),
+        [offered.clone(), offered].concat()
+    );
 }

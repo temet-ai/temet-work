@@ -1325,6 +1325,7 @@ fn followed_start_decisions() {
     });
     assert!(w.writes(&crate::Stream::Issue(id.clone())));
     compare(&w, "implement", "claim");
+    compare(&w, "review", "claim");
     let mut w = base.clone();
     w.milestone_runs
         .entry((id.project.clone(), crate::ids::MilestoneId::new("m1")))

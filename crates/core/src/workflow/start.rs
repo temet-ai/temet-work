@@ -15,14 +15,14 @@ impl World {
         flow: &Flow,
         stage: &crate::flow::Stage,
     ) -> Result<StageStart, String> {
+        if !self.decides(&Stream::Issue(i.id.clone())) {
+            return Err(START_CLAIM.into());
+        }
         if stage.kind != Kind::Session {
             return Err("only a session stage can be started here".into());
         }
         if i.stage == Stage::Done || !i.merged.is_empty() {
             return Err("the issue is closed or merged".into());
-        }
-        if !self.decides(&Stream::Issue(i.id.clone())) {
-            return Err(START_CLAIM.into());
         }
         if self.held {
             return Err("the daemon is held".into());

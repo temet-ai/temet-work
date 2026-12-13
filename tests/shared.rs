@@ -764,6 +764,29 @@ fn a_command_without_the_person_token_is_refused_for_that_before_the_claim() {
     assert!(text.contains("person token"), "{text}");
     assert!(!text.contains("vimes"), "{text}");
     let with = temet_work::socket::sender_of(&request, &Peer::Person);
+    use temet_work_core::follow::{Followed, Following, Item, Key, Snapshot};
+    let id = issue("1");
+    let mut following = Following::default();
+    following.follow(&Followed::Issue(id.clone()));
+    let snapshot = Snapshot::of(&carrot.host.view(), 1).heard_by(&following);
+    let Item::Detail(detail) = &snapshot.items[&Key::Detail(id.to_string())] else {
+        unreachable!()
+    };
+    for name in ["review", "plan"] {
+        let row = detail.stages.iter().find(|s| s.stage == name).unwrap();
+        let command = Command::StartStage {
+            issue: id.clone(),
+            stage: name.into(),
+            guard: temet_work_core::version::Guard::FORCE,
+        };
+        let refused = carrot.shared.refusal(carrot.host.world(), &with, &command);
+        assert_eq!(
+            refused.as_deref(),
+            Some(temet_work_core::workflow::START_CLAIM)
+        );
+        assert!(!row.can_start);
+        assert_eq!(refused, row.start_refusal, "{name}");
+    }
     let why = carrot
         .shared
         .refusal(carrot.host.world(), &with, &request.command)

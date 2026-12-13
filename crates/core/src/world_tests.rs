@@ -4895,7 +4895,7 @@ pub(crate) fn waiting_fix(in_review: bool) -> World {
     w
 }
 
-fn failure(check: &str) -> Event {
+pub(crate) fn failure(check: &str) -> Event {
     Event::ChecksFinished {
         issue: issue("1"),
         passed: false,
