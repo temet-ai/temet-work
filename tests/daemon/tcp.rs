@@ -745,15 +745,18 @@ fn variant(command: &Command) -> usize {
         Command::Pulls { .. } => 94,
         Command::PlanStages { .. } => 95,
         Command::Order { .. } => 96,
-        Command::Preview { .. } => 97,
-        Command::NotesAsRead { .. } => 98,
-        Command::Refusal => 99,
-        Command::Merged { .. } => 100,
+        Command::Ask { .. } => 97,
+        Command::Answer { .. } => 98,
+        Command::Questions { .. } => 99,
+        Command::Preview { .. } => 100,
+        Command::NotesAsRead { .. } => 101,
+        Command::Refusal => 102,
+        Command::Merged { .. } => 103,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 101;
+const VARIANTS: usize = 104;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -1250,6 +1253,20 @@ fn one_of_each() -> Vec<Command> {
                 members: vec![2],
             },
             expect: Some(0),
+        },
+        Command::Ask {
+            issue: IssueId::new("ankh", "1"),
+            role: "refiner".into(),
+            text: "Which bell?".into(),
+        },
+        Command::Answer {
+            issue: IssueId::new("ankh", "1"),
+            question: 1,
+            text: "The first.".into(),
+        },
+        Command::Questions {
+            issue: IssueId::new("ankh", "1"),
+            before: None,
         },
         Command::Preview {
             issue: "#1".into(),

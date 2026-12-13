@@ -107,6 +107,7 @@ fn events() -> Vec<Event> {
                 heard_by: None,
                 change: None,
                 not_heard: None,
+                peer: None,
             },
         },
     ]
@@ -1159,4 +1160,41 @@ fn creations_change_only_their_project_and_replay_without_a_sync() {
     assert_eq!(world.writes, replay.writes);
     world.apply_at(1000 + SHOWN_MS, &Event::Held);
     assert!(snapshot(&world).view().writes.is_empty());
+}
+
+#[test]
+fn peer_questions_page_by_number() {
+    let world = crate::tell::tests::many_questions();
+    let view = View::new(&world, &Default::default());
+    let snapshot = Snapshot::of(&view, 1);
+    let mut following = Following::default();
+    following.follow(&Followed::Project(watch_12().project));
+    let thin = snapshot.heard_by(&following);
+    assert!(!text(&thin.puts()).contains("Gate 42?"));
+    following.follow(&Followed::Issue(watch_12()));
+    let full = snapshot.heard_by(&following);
+    let wire = text(&thin.diff(&full));
+    assert!(wire.contains("Gate 42?") && !wire.contains("Gate 23?") && !wire.contains("East"));
+    let mut mirror = thin;
+    mirror.apply(&serde_json::from_str::<Vec<Change>>(&wire).unwrap());
+    assert!(
+        mirror
+            .diff(&Snapshot::of(&view, 2).heard_by(&following))
+            .is_empty()
+    );
+    let issue = mirror
+        .view()
+        .issues
+        .into_iter()
+        .find(|i| i.id == "watch#12")
+        .unwrap();
+    assert_eq!(
+        issue.peer_questions.iter().map(|q| q.n).collect::<Vec<_>>(),
+        (24..=43).rev().collect::<Vec<_>>()
+    );
+    let newest = &issue.peer_questions[0];
+    assert_eq!(newest.question.text, "é".repeat(1000));
+    assert!(newest.question.cut);
+    assert_eq!(newest.answer.as_ref().unwrap().text, "West");
+    assert!(issue.messages.is_empty());
 }

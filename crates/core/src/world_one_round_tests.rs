@@ -269,6 +269,7 @@ fn ok_done_and_a_ruling_ask_no_answer_and_any_other_message_does() {
         heard_by: None,
         change: None,
         not_heard: None,
+        peer: None,
     };
     assert!(crate::brief::told(&question).contains("Answer it before you go on"));
 }

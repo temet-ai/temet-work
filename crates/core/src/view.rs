@@ -626,6 +626,9 @@ pub struct Issue {
     /// prints them whole); none from a daemon that has no messages.
     #[serde(default)]
     pub messages: Vec<MessageLine>,
+    /// Newest peer questions with their linked replies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peer_questions: Vec<PeerQuestionLine>,
 }
 
 /// An issue's status for the issue line.
@@ -729,6 +732,14 @@ pub struct MessageLine {
     pub text: String,
     /// Whether its text is longer than `text`.
     pub cut: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerQuestionLine {
+    pub n: u32,
+    pub question: MessageLine,
+    pub answer: Option<MessageLine>,
+    pub closed: Option<String>,
 }
 
 impl MessageLine {
@@ -1593,7 +1604,17 @@ fn issue(
             .map(NoteLine::of)
             .collect(),
         used: crate::used::by_role(world, &i.id),
-        messages: i.messages.iter().map(MessageLine::of).collect(),
+        messages: i.plain_messages().map(MessageLine::of).collect(),
+        peer_questions: i
+            .peer_page(None)
+            .take(crate::tell::PAGE)
+            .map(|(n, q)| PeerQuestionLine {
+                n: n as u32,
+                question: MessageLine::of(&i.messages[q.question]),
+                answer: q.answer.map(|pos| MessageLine::of(&i.messages[pos])),
+                closed: q.closed.clone(),
+            })
+            .collect(),
     }
 }
 

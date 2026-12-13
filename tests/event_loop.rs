@@ -539,6 +539,7 @@ fn both_watch_forms_omit_hear_and_report_heard() {
                 heard_by: None,
                 change: None,
                 not_heard: None,
+                peer: None,
             },
         },
     ])

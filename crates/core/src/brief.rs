@@ -545,6 +545,9 @@ fn working_together(issue: &IssueId, role: Role) -> Vec<Part> {
          <the message>\n\
          TELL\n\
          Replace ROLE with one of: {roles}.\n\
+         For a numbered reply from another refiner, author or reviewer on this issue, run \
+         temet-work ask {issue} ROLE - with the question on standard input. Reply with \
+         temet-work answer {issue} N - and read the exchange with temet-work questions {issue}.\n\
          It reaches that agent once its turn ends; an agent of the role that has ended is resumed, \
          in its own session, with the message. A message moves no stage.\n\
          Your step command still moves the stage, and a finding that changes the work still goes \
@@ -874,9 +877,22 @@ pub fn resumed_by_person(role: Role, issue: &IssueId, from: &crate::ids::AgentId
 /// followed by the command that answers it.
 pub fn told(message: &crate::model::Message) -> String {
     let issue = &message.issue;
+    if let Some(peer) = message.peer {
+        let sender = format!("{} ({})", message.from, message.from_role.name());
+        let body = &message.text;
+        return match peer {
+            crate::model::PeerMessage::Question(n) => format!(
+                "Question {n} on {issue} from {sender}:\n{body}\nReply this turn with your answer on standard input:\ntemet-work answer {issue} {n} -"
+            ),
+            crate::model::PeerMessage::Answer(n) => {
+                format!("Answer to question {n} on {issue} from {sender}:\n{body}")
+            }
+        };
+    }
     if message.change.is_some() {
         return format!("Result change {} on {issue}\n{}", message.n, message.text);
     }
+
     if !asks_answer(&message.text) {
         return format!(
             "Message {n} on {issue} from {from}, its {role}, which asks for no answer:\n{text}",
@@ -917,7 +933,8 @@ pub fn asks_answer(text: &str) -> bool {
 /// change.
 pub fn told_on(issue: &Issue, message: &crate::model::Message) -> String {
     let text = told(message);
-    if message.change.is_none()
+    if message.peer.is_none()
+        && message.change.is_none()
         && message.to == Role::Author
         && matches!(issue.stage, crate::model::Stage::InReview { .. })
     {
@@ -949,23 +966,27 @@ pub fn called(role: Role, issue: &Issue, messages: &[&crate::model::Message]) ->
     {
         return marked(told(m));
     }
-    let mut text =
-        if role == Role::Author && matches!(issue.stage, crate::model::Stage::InReview { .. }) {
-            format!(
-                "Your session has been started again so you can answer another agent of {id}. You \
+    let mut text = if messages.first().is_some_and(|m| m.peer.is_some()) {
+        format!(
+            "Your session resumed as the {} of {id}. Read the message below. Your session ends after this turn if no other message waits for you.",
+            role.name()
+        )
+    } else if role == Role::Author && matches!(issue.stage, crate::model::Stage::InReview { .. }) {
+        format!(
+            "Your session has been started again so you can answer another agent of {id}. You \
              are its author: answer what follows, then stop and wait. Your session ends once \
              your turn is over and no other message waits for you. {}",
-                in_review_author(id)
-            )
-        } else {
-            format!(
-                "Your session has been started again so you can answer another agent of {id}. You \
+            in_review_author(id)
+        )
+    } else {
+        format!(
+            "Your session has been started again so you can answer another agent of {id}. You \
              are its {role}, and its stage needs nothing more of you: answer what follows, then \
              stop and wait. Your session ends once your turn is over and no other message waits \
              for you.",
-                role = role.name(),
-            )
-        };
+            role = role.name(),
+        )
+    };
     for m in messages {
         text.push_str("\n\n");
         text.push_str(&told(m));
@@ -2626,7 +2647,8 @@ pub fn nudge(role: Role, issue: &IssueId) -> String {
     marked(format_args!(
         "{issue} is still waiting on you. First answer any message another agent of this issue \
          sent you. If your step is done, run: {command}. {arbitrate}\
-         Another agent of this issue is reached with temet-work tell {issue} ROLE -."
+         For a numbered reply from a refiner, author or reviewer, use temet-work ask {issue} ROLE -. \
+         For a message, use temet-work tell {issue} ROLE -."
     ))
 }
 
@@ -4174,6 +4196,8 @@ pub(crate) mod tests {
                 "Agents of other issues and the project's other sessions are not part of it."
                     .to_string(),
                 "temet-work tell watch#31 ".to_string(),
+                "temet-work ask watch#31 ROLE -".to_string(),
+                "temet-work answer watch#31 N -".to_string(),
             ] {
                 assert!(task.contains(&said), "{role:?} is told {said:?}:\n{task}");
             }
@@ -4220,6 +4244,7 @@ pub(crate) mod tests {
             heard_by: None,
             change: None,
             not_heard: None,
+            peer: None,
         };
         let resumed = called(Role::Author, &issue, &[&point]);
         assert!(resumed.contains(PUSH_NOW), "{resumed}");
@@ -4318,11 +4343,9 @@ pub(crate) mod tests {
                 "{text}"
             );
             assert!(
-                text.contains(
-                    "First answer any message another agent of this issue sent you. "
-                ) && text.ends_with(
-                    "Another agent of this issue is reached with temet-work tell watch#31 ROLE -."
-                ),
+                text.contains("First answer any message another agent of this issue sent you. ")
+                    && text.contains("temet-work ask watch#31 ROLE -")
+                    && text.ends_with("For a message, use temet-work tell watch#31 ROLE -."),
                 "{text}"
             );
             assert_eq!(
@@ -4738,6 +4761,7 @@ pub(crate) mod tests {
             heard_by: None,
             change: None,
             not_heard: None,
+            peer: None,
         };
         let mut in_review = issue.clone();
         in_review.stage = Stage::InReview { round: 1 };

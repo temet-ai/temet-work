@@ -2249,6 +2249,9 @@ fn answer_here(
             temet_work_core::Command::Workflow { issue, project } => Reply::Workflow {
                 workflows: host.world().workflows_of(issue.as_ref(), project.as_ref()),
             },
+            temet_work_core::Command::Questions { issue, before } => Reply::Done {
+                text: temet_work_core::text::questions(&host.world().issues[issue], *before),
+            },
             temet_work_core::Command::Hear => {
                 let world = host.world();
                 let taken = request
@@ -2331,7 +2334,9 @@ fn answer_here(
                         text: format!("note {id} is recorded on {issue}"),
                     });
                 }
-                temet_work_core::Command::Tell { .. } => {
+                temet_work_core::Command::Tell { .. }
+                | temet_work_core::Command::Ask { .. }
+                | temet_work_core::Command::Answer { .. } => {
                     if let Some(text) = sent {
                         return Ok(Reply::Done { text });
                     }
@@ -4182,6 +4187,67 @@ mod tests {
         ]);
         world.issues.get_mut(&watch_12()).expect("issue").stage = Stage::Working;
         world
+    }
+
+    #[test]
+    fn peer_question_commands() {
+        use temet_work_core::{Command, ids::AgentId, model::Role};
+        let mut w = working();
+        let by = AgentId::new("author-1");
+        let to = AgentId::new("refiner-1");
+        let mut refiner = w.agents[&by].clone();
+        refiner.id = to.clone();
+        refiner.role = Role::Refiner;
+        refiner.secret_digest = Some(crate::token::digest("lantern"));
+        w.agents.insert(to.clone(), refiner);
+        w.agents.get_mut(&by).unwrap().secret_digest = Some(crate::token::digest("bell"));
+        let mut host = Host::new(w, vec![]);
+        let mut send = |by, secret: Option<&str>, command| {
+            let mut req = Request::new(by, command);
+            req.secret = secret.map(String::from);
+            answer(&mut host, 1, &req, &Peer::Person).unwrap()
+        };
+        let ask = Command::Ask {
+            issue: watch_12(),
+            role: "refiner".into(),
+            text: "Which gate?".into(),
+        };
+        let reply = Command::Answer {
+            issue: watch_12(),
+            question: 1,
+            text: "West".into(),
+        };
+        for cmd in [&ask, &reply] {
+            assert!(matches!(
+                send(None, None, cmd.clone()),
+                Reply::Refused { .. }
+            ));
+            assert!(matches!(
+                send(Some(by.clone()), Some("spoon"), cmd.clone()),
+                Reply::Refused { .. }
+            ));
+        }
+        assert!(
+            matches!(send(Some(by),Some("bell"),ask), Reply::Done {text} if text == "question 1 on watch#12 recorded and queued for the refiner")
+        );
+        assert!(
+            matches!(send(Some(to.clone()),Some("lantern"),reply.clone()), Reply::Done {text} if text == "answer to question 1 on watch#12 recorded and queued for the author")
+        );
+        assert!(matches!(
+            send(Some(to), Some("lantern"), reply),
+            Reply::Refused { .. }
+        ));
+        let read = |before| Command::Questions {
+            issue: watch_12(),
+            before,
+        };
+        assert!(
+            matches!(send(None,None,read(None)), Reply::Done {text} if text.contains("Which gate?") && text.contains("Answer to question 1") && text.contains("West"))
+        );
+        assert!(
+            matches!(send(None,None,read(Some(1))), Reply::Done {text} if !text.contains("West"))
+        );
+        assert_eq!(host.world().messages_on(&watch_12()).len(), 2);
     }
 
     /// author-1's ready for watch#12 naming pull request `number`.

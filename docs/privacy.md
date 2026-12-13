@@ -883,6 +883,25 @@ so replay and database reload preserve them. These events follow the existing lo
 issue retention; delivery does not delete the text. `StoppedAfterReminders` records
 that an agent exhausted its idle reminders, so its session is not resumed next round.
 
+`ask` and `answer` use the same issue stream, outbox and retention as `tell`.
+Each `MessageSent` contains the cleaned body (up to 8 KiB), original issue,
+sender id and role, recipient role, transport number and peer question number.
+The issue row links the messages and records delivery, who received them and
+any failure or reason for closing without an answer. A reply can confirm receipt
+before the hook does. Answering or closing a question keeps both messages.
+If the runner reports a completed first turn on a message-only resume without
+reporting its start, the daemon records the working and idle transitions from
+the turn count. The count itself stays in the runner's memory.
+
+The recipient gets the text through the runtime's tool hook, terminal input
+or the first prompt of a resumed session. Its model provider can see the text.
+The daemon sends no question or answer to the tracker. Anyone who can read
+`questions ISSUE` through the daemon, CLI or MCP at `read` can page through
+the full exchange and reasons. MCP writes require `act` and the sending agent's
+credentials. The full view and followed issue detail expose the newest 20
+questions with answers, sender and delivery metadata, reasons and the first
+1,000 characters of each body. The project summary omits these exchanges.
+
 An arbiter's ruling (`temet-work rule`) also writes one `MessageSent` from the arbiter to
 each role with a running agent on the issue, holding the ruling's text, stored and
 delivered like any other message.
@@ -910,8 +929,8 @@ An exhausted unreachable delivery or a delivery with an ambiguous result also wr
 and paused input checks are held in memory; the message's failure survives a restart.
 
 The runner sends a message to the recipient's terminal, or includes the oldest pending
-message in the first prompt when resuming its session and queues the rest. Messages
-are limited to 64 KiB. The recipient's model provider sees
+message in the first prompt when resuming its session and queues the rest. A `tell`
+is limited to 64 KiB. The recipient's model provider sees
 that text through the runtime, as it sees the rest of the conversation. Messages are
 not posted to the issue tracker. `temet-work issue` exposes them in full to its readers;
 `status --json` and the watched view expose the first 1,000 characters, sender, destination,

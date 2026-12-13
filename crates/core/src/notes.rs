@@ -111,6 +111,7 @@ impl World {
                 at: 0,
                 heard_by: None,
                 not_heard: None,
+                peer: None,
                 change: Some(ResultChange {
                     reader: reader.clone(),
                     step: step.step,

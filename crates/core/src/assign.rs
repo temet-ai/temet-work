@@ -233,6 +233,9 @@ impl World {
         if !self.issues.contains_key(issue) || issue == from {
             return;
         }
+        if let Some(old) = self.issues.get_mut(from) {
+            old.lose_recipient(role, "recipient moved to another issue");
+        }
         let flow = self.issues[issue].flow.as_ref();
         let target = (role == Role::Reviewer)
             .then(|| self.next_unstarted_seat(issue, &[]))
@@ -318,6 +321,9 @@ impl World {
             && a.state != AgentState::Ended
             && !a.unassigned
         {
+            if let Some(i) = a.issue.as_ref().and_then(|id| self.issues.get_mut(id)) {
+                i.lose_recipient(a.role, "a person unassigned the recipient");
+            }
             a.unassigned = true;
             out.push(Effect::StopAgent {
                 agent: agent.clone(),

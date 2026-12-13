@@ -14,6 +14,9 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work status [--json]` | anyone; `--json` prints the state as data (below). The text form prints each rule's text, and each decision's question, options, reason and overturn reason, with every control character dropped but the line feed and the tab, and each later line indented 4 spaces under its row | any |
 | `temet-work read-tracker PROJECT` | A person can request a tracker sync even during a daemon hold or retry delay. If a read is in progress, it covers the request. The tracker rate limit still applies. | Any stage, for a configured project with its own tracker |
 | `temet-work issue ISSUE` | anyone: the issue in full, with its text from its tracker's last sync (or one line saying why it was not read, or that it is empty), its plan, pull requests, fixes, review rounds and agents, each agent's line ending with its runtime, model and effort, the commit its work started from and the size of its manifest, and a `Steps:` section: each step with its machine and how it ended, then its runtime, model and effort, session id, base commit, brief and issue-text keys, the manifest's size in tokens (an estimate, the bytes of each file divided by four and rounded up) and each manifest file with its path, SHA-256 and size. Under `Used:`, one line for each role, runtime and model among its ended agents: how many agents, the tokens they added and, where a runtime reported one, the cost (`status --json` gives the same as each issue's `used`; a resumed agent counts only what it added over the lost agent whose session it carried on, and the section is left out when no ended agent had a reading). The review rounds are every finished round in the order they finished: its number and whether it approved or blocked, and for a block each point with the author's reply to it, or "none on record", and whether the next round kept it open or resolved it, naming that round; a point no later round judged, or whose state an older log does not hold, says so. Each later line of a check, point to fix, point or reply is indented under it, and no control character is printed. An arbiter's brief holds the last of these rounds always, and as many of the earlier ones as fit in the room the rest of the brief leaves, with a line counting those it leaves out; a last round too long for the room is cut there, with a line saying so (see "What a brief holds"). `temet-work issue` still holds every check, point to fix, round, point and reply whole. The text is the one the last sync that worked listed, so an edit in the tracker shows after the next sync (`sync_every`, 60 s unless set otherwise). An issue that is merging keeps the text of the last sync that listed it | any |
+| `temet-work ask ISSUE ROLE -` | an issue agent asks its refiner, author or reviewer a numbered question | any open issue the sender works on |
+| `temet-work answer ISSUE N -` | the recipient role replies to peer question N | while that question is open |
+| `temet-work questions ISSUE [--before N]` | anyone reads up to 20 questions with answers, newest first | open or done |
 | `temet-work tell ISSUE ROLE -` | an agent working on ISSUE tells another of its roles: `refiner`, `author`, `reviewer` or `arbiter`. Reads the message from standard input; people, investigators and agents of other issues are refused. The message waits for the recipient's turn to end, or resumes its last session when possible. A message moves no stage | any open issue, while its agents are allowed to work |
 | `temet-work closed GROUP` | anyone: every issue a person closed in the projects and areas GROUP takes issues from, one `ID TITLE` line each in the tracker's order, the same issues its investigator's brief lists (as many as fit there). A close counts as a person's by the rule in `docs/configuration.md`. Each title is printed with every control character dropped but the line feed and the tab, and each later line of it indented. A group with none says so in one line, and a group the daemon does not have is refused with its name. Example: `temet-work closed watch` | no issue: any group |
 | `temet-work closed PROJECT --milestone M [--days N]` | anyone: closed issues in milestone `M` (a positive integer) of `PROJECT`'s tracker repository whose `closed_at` falls in the inclusive interval from `now - N * 24 hours` through `now` (where `--days N` counts 24-hour periods, must be positive and representable, and defaults to `7`). Excludes pull requests, reopened issues, missing closure times and closures outside the window. Returns compact JSON rows in `Reply::Done` with `number`, `title`, `milestone` and `closed_at`, leaving out bodies and unrelated fields. Makes one off-loop list read on the receiving daemon and returns a reason on invalid input, service refusal or incomplete data. Wire command: `{"command":"closed_milestone","project":"watch","milestone":2,"days":7}` (`days` defaults to `7` when omitted); `closed GROUP` keeps its unchanged `{"command":"closed","group":"watch"}` form. Examples: `temet-work closed watch --milestone 2`, `temet-work closed watch --milestone 2 --days 10` | no issue: any project or area with a tracker repository |
@@ -134,7 +137,7 @@ names the other roles on its issue and asks it to clarify uncertainties, answer 
 and share changes that affect their work. Findings still belong in notes; messages do
 not replace `plan`, `ready`, `review` or `rule`.
 
-A message holds at most 64 KiB. Put a longer finding in a note and send a short message
+A `tell` holds at most 64 KiB. Put a longer finding in a note and send a short message
 pointing to it. A resumed session starts with the oldest pending message; the others
 wait for its later turns, so the initial prompt stays within its size limit.
 
@@ -177,6 +180,43 @@ whether an agent heard them or delivery failed. `status --json` includes each is
 `messages`, with text cut to 1,000 characters and `cut` marking that. A sender's idle
 reminders pause while the recipient works on an unanswered message and restart when
 an answer arrives or the recipient stops working. Crash retry limits still apply.
+
+### Asking for a numbered reply
+
+An author can ask the refiner about the plan. If this is the first peer question on
+the issue, the daemon assigns it number 1. The refiner sees that number and the
+command to answer it.
+
+```sh
+printf '%s\n' 'Which gate should the night watch cover?' | temet-work ask watch#12 refiner -
+printf '%s\n' 'The west gate.' | temet-work answer watch#12 1 -
+temet-work questions watch#12
+```
+
+Only agents working on the same issue can send these commands to each other.
+The recipient must be another role, one of `refiner`, `author` or `reviewer`.
+Use `arbitrate` for a ruling. Each body takes up to 8 KiB of cleaned text.
+For longer context or a session that cannot resume, write a note.
+
+Both commands return once the daemon records and queues the message. The receipt
+gives the question number. Delivery uses the same hook, terminal and session
+resume paths as `tell`. The answer goes to the asker's role on the original issue,
+even when a new agent has taken over. Each question accepts one answer from the
+role it addressed. A `tell` leaves numbered questions open. Neither command
+changes the stage.
+
+Idle reminders pause while the asker's role has any open peer question. This
+also cancels a reminder waiting to retry a busy terminal. The usual
+interval starts again after the last answer is recorded or the question closes
+without an answer. A permanent delivery failure closes it, as does a recipient
+finishing its response turn or leaving after receipt without answering. A failed
+reply delivery leaves the answer available to read.
+
+`questions` prints each body in full with delivery state and any closure reason.
+The next command, for example `temet-work questions watch#12 --before 24`, starts
+with question 23. An answer leaves its question in the same place. The full view
+and a followed issue's `IssueDetail` include the newest 20 in `peer_questions`.
+Each body shows up to 1,000 characters, with `cut` set when more follows.
 
 ## Questions to the arbiter
 
@@ -550,10 +590,10 @@ closes the stream. Reconnect and send both opening requests again.
 
 `temet-work mcp [--allow read|act]` serves the same views and commands as MCP tools over
 standard input and output, for an agent's MCP client. At `read`, the default, it offers
-`status`, `issue`, `closed`, `screen`, `settings`, `timeline`, `thread`, `decisions`, `notes`,
+`status`, `issue`, `closed`, `screen`, `settings`, `timeline`, `thread`, `decisions`, `questions`, `notes`,
 `scores`, `experiments`, `offerings`, `steps`, `text`, `runs`, `change`, `show`, `search`,
 `code` and `ci`, each answering with its
-command's text; `act` adds `note`, `tell`, `plan`, `ready`, `review`, `rule`, `choose`,
+command's text; `act` adds `note`, `tell`, `ask`, `answer`, `plan`, `ready`, `review`, `rule`, `choose`,
 `overturn`, `proposal`, `hold`, `resume`, `move`, `refine`, `depend`, `stop`, `start`,
 `assign`, `unassign`, `file`, `investigated`, `set` and `unset`. A tool above the server's
 level is not listed, and calling it is refused.

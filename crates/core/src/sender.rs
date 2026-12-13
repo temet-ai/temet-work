@@ -217,6 +217,9 @@ impl Command {
             Self::Arbitrate { .. } => "arbitrate",
             Self::Choose { .. } => "choose",
             Self::Tell { .. } => "tell",
+            Self::Ask { .. } => "ask",
+            Self::Answer { .. } => "answer",
+            Self::Questions { .. } => "questions",
             Self::Refusal => "refusal",
             Self::Hear => "hear",
             Self::Heard { .. } => "heard",
@@ -325,6 +328,7 @@ impl Command {
                 | Self::Merged { .. }
                 | Self::Scores { .. }
                 | Self::Experiments
+                | Self::Questions { .. }
                 | Self::Decisions { .. }
                 | Self::Cases { .. }
                 | Self::Offerings

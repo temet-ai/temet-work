@@ -263,6 +263,7 @@ impl World {
         } else {
             i.flow = None;
         }
+        i.close_peers("a person moved the issue");
         i.moved = Some(Moved { at, to });
         self.release(folders, out);
     }

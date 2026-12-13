@@ -182,10 +182,7 @@ fn a_busy_agent_waits_without_failing_and_hears_the_message_after_its_turn() {
     assert!(part.send_failures.is_empty());
 }
 
-#[test]
-fn an_ambiguous_delivery_error_is_recorded_on_the_message_and_not_typed_again() {
-    let mut w = world(false);
-    let (mut part, mut fake) = started(&mut w);
+fn delivery_message(w: &mut World, peer: bool) -> Effect {
     w.apply(&Event::MessageSent {
         message: temet_work_core::model::Message {
             n: 1,
@@ -196,42 +193,115 @@ fn an_ambiguous_delivery_error_is_recorded_on_the_message_and_not_typed_again() 
             text: "Why does the clock skip Hogswatch?".into(),
             at: 0,
             heard_by: None,
-            change: Some(temet_work_core::model::ResultChange {
+            change: (!peer).then_some(temet_work_core::model::ResultChange {
                 reader: AgentId::new("author-1"),
                 step: 2,
                 session: None,
                 edit: "clock".into(),
             }),
             not_heard: None,
+            peer: peer.then_some(temet_work_core::model::PeerMessage::Question(1)),
         },
     });
-    fake.fail_sends(RunnerError::Other("the answer was lost after send".into()));
-    let outcome = carry_out_here(
-        &mut part,
-        &Effect::Tell {
-            agent: AgentId::new("author-1"),
-            issue: issue(),
-            message: 1,
-        },
-        &w,
-        0,
-    );
-    let Outcome::Done { events, .. } = outcome else {
-        panic!("not settled");
-    };
-    assert!(
-        matches!(events.as_slice(), [Event::MessageNotHeard { issue: i, message: 1, why }]
-        if *i == issue() && why.contains("the answer was lost after send"))
-    );
-    for event in events {
-        w.apply(&event);
+    Effect::Tell {
+        agent: AgentId::new("author-1"),
+        issue: issue(),
+        message: 1,
     }
-    fake.unblock(&TerminalId(T1.into()));
-    due_here(&mut part, &w, 3_600_000);
-    let problem = part.problem().expect("delivery remains paused");
-    assert!(problem.contains("failed 1 time(s)"), "{problem}");
-    assert!(problem.contains("automatic delivery paused"), "{problem}");
-    assert_eq!(sends(&fake), 0);
+}
+
+#[test]
+fn peer_question_delivery_counts_sends_and_failures() {
+    for failure in [false, true] {
+        let mut w = world(false);
+        let (mut part, mut fake) = started(&mut w);
+        let terminal = TerminalId(T1.into());
+        due_applied(&mut part, &mut w, 0);
+        assert_eq!(fake.send_attempts(), 0);
+        fake.work(&terminal);
+        due_applied(&mut part, &mut w, 1);
+        let tell = delivery_message(&mut w, true);
+        for now in [2, 3, 4] {
+            carry_out_here(&mut part, &tell, &w, now);
+            due_applied(&mut part, &mut w, now);
+        }
+        assert_eq!(fake.send_attempts(), 0);
+        assert_eq!(part.waiting(), 1);
+        if failure {
+            fake.fail_sends(RunnerError::Unreached("the clacks is down".into()));
+        }
+        fake.unblock(&terminal);
+        let mut receipts = Vec::new();
+        for (time, tries) in [
+            (5, 1),
+            (6, 1),
+            (5 + SEND_AGAIN_MS, 2),
+            (5 + 2 * SEND_AGAIN_MS, 2),
+            (5 + 3 * SEND_AGAIN_MS, 3),
+            (3_600_000, 3),
+        ] {
+            let events = due_here(&mut part, &w, time).events;
+            for e in events {
+                w.apply(&e);
+                if matches!(
+                    e,
+                    Event::MessageHeard { .. } | Event::MessageNotHeard { .. }
+                ) {
+                    receipts.push(e);
+                }
+            }
+            assert_eq!(
+                fake.send_attempts(),
+                if failure { tries } else { 1 },
+                "failure={failure} at {time}"
+            );
+        }
+        assert_eq!(receipts.len(), 1);
+        if failure {
+            assert!(
+                matches!(&receipts[0], Event::MessageNotHeard { message:1,why,.. } if why.contains("3 attempts"))
+            );
+            assert!(part.problem().unwrap().contains("clacks"));
+            assert_eq!(sends(&fake), 0);
+        } else {
+            assert!(matches!(
+                &receipts[0],
+                Event::MessageHeard { message: 1, .. }
+            ));
+            assert!(
+                matches!(typed(&fake).as_slice(), [Keyed::Send(_, text)] if text.contains("temet-work answer ankh#1 1 -"))
+            );
+        }
+        assert!(w.unheard(&issue(), Role::Author).is_empty());
+    }
+}
+
+#[test]
+fn an_ambiguous_delivery_error_is_recorded_on_the_message_and_not_typed_again() {
+    for peer in [false, true] {
+        let mut w = world(false);
+        let (mut part, mut fake) = started(&mut w);
+        let tell = delivery_message(&mut w, peer);
+        fake.fail_sends(RunnerError::Other("the answer was lost after send".into()));
+        let outcome = carry_out_here(&mut part, &tell, &w, 0);
+        let Outcome::Done { events, .. } = outcome else {
+            panic!("not settled");
+        };
+        assert!(
+            matches!(events.as_slice(), [Event::MessageNotHeard { issue: i, message: 1, why }]
+        if *i == issue() && why.contains("the answer was lost after send"))
+        );
+        for event in events {
+            w.apply(&event);
+        }
+        fake.unblock(&TerminalId(T1.into()));
+        due_here(&mut part, &w, 3_600_000);
+        assert_eq!(fake.send_attempts(), 1);
+        let problem = part.problem().expect("delivery remains paused");
+        assert!(problem.contains("failed 1 time(s)"), "{problem}");
+        assert!(problem.contains("automatic delivery paused"), "{problem}");
+        assert_eq!(sends(&fake), 0);
+    }
 }
 
 #[test]
@@ -337,6 +407,92 @@ fn text_that_stays_after_two_more_enters_is_listed_and_never_typed_again() {
         Some("author-1: the message stays unsent in its input box after 2 more Enter presses")
     );
     assert_eq!(sends(&fake), 1, "typed once");
+
+    for (number, expected) in [(1, "Closed without an answer"), (2, "Answer to question 1")] {
+        use temet_work_core::model::{Message, PeerMessage};
+        let mut w = world(true);
+        let (mut part, mut fake) = started(&mut w);
+        let tell = if number == 1 {
+            delivery_message(&mut w, true)
+        } else {
+            let author = AgentId::new("author-1");
+            let question = Message {
+                n: 1,
+                issue: issue(),
+                from: author.clone(),
+                from_role: Role::Author,
+                to: Role::Reviewer,
+                text: "Which bell?".into(),
+                at: 0,
+                heard_by: None,
+                change: None,
+                not_heard: None,
+                peer: Some(PeerMessage::Question(1)),
+            };
+            let answer = Message {
+                n: number,
+                from: AgentId::new("reviewer-9"),
+                from_role: Role::Reviewer,
+                to: Role::Author,
+                text: "The first bell.".into(),
+                peer: Some(PeerMessage::Answer(1)),
+                ..question.clone()
+            };
+            w.apply(&Event::MessageSent { message: question });
+            w.apply(&Event::MessageSent { message: answer });
+            Effect::Tell {
+                agent: author,
+                issue: issue(),
+                message: number,
+            }
+        };
+        fake.show_input(&TerminalId(T1.into()), Some(""));
+        fake.answer_sends(Delivery::NotStarted);
+        fake.leave_sent_text(None);
+        let Outcome::Done { events, .. } = carry_out_here(&mut part, &tell, &w, 0) else {
+            panic!("message {number} did not settle")
+        };
+        assert!(
+            matches!(events.as_slice(), [Event::MessageNotHeard { message, why, .. }]
+            if *message == number && why.contains("input box")),
+            "{number}: {events:?}"
+        );
+        for event in &events {
+            w.apply(event);
+        }
+        assert!(part.problem().unwrap().contains("message stays unsent"));
+        let m = w.message(&issue(), number).unwrap();
+        assert!(m.heard_by.is_none() && m.not_heard.is_some(), "{number}");
+        let text = temet_work_core::text::questions(&w.issues[&issue()], None);
+        assert!(
+            text.contains(expected) && text.contains("input box"),
+            "{number}: {text}"
+        );
+        assert!(
+            !w.issues[&issue()].peers.waits_for(Role::Reviewer),
+            "{number}"
+        );
+        assert!(
+            !w.issues[&issue()].peers.waits_for(Role::Author),
+            "{number}"
+        );
+        assert!(w.unheard(&issue(), Role::Author).is_empty());
+        carry_out_here(&mut part, &tell, &w, 1);
+        let later = due_here(&mut part, &w, 10 * SEND_AGAIN_MS);
+        assert_eq!(
+            (fake.send_attempts(), sends(&fake), enters(&fake)),
+            (1, 1, deliver::ENTERS),
+            "{number}"
+        );
+        assert_eq!(part.waiting(), 0);
+        assert!(
+            later.events.iter().all(|e| !matches!(
+                e,
+                Event::MessageHeard { .. } | Event::MessageNotHeard { .. }
+            )),
+            "{number}"
+        );
+    }
 }
 
 #[test]

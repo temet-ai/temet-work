@@ -199,6 +199,7 @@ impl World {
             heard_by: None,
             change: None,
             not_heard: None,
+            peer: None,
         })
     }
 

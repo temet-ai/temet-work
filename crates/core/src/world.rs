@@ -31,6 +31,8 @@ pub struct Missing {
     pub start: Vec<Effect>,
     /// Issues it gave up starting agents for, in a line each.
     pub given_up: Vec<String>,
+    /// Pending messages whose last eligible session is no longer available.
+    pub undeliverable: Vec<Event>,
 }
 
 /// The machine an agent runs on when its project has no work folder.
@@ -1168,6 +1170,7 @@ impl World {
                     measured: None,
                     outcomes: Vec::new(),
                     messages: Vec::new(),
+                    peers: Default::default(),
                     tests: None,
                     revised_from: BTreeMap::new(),
                     tells_from: 0,
@@ -1209,6 +1212,7 @@ impl World {
                     entry.measured = None;
                 }
                 if *closed && entry.stage != Stage::Done && !entry.finishing() {
+                    entry.close_peers("issue closed");
                     entry.stage = Stage::Done;
                     let folders = entry.take_folders();
                     out.extend(
@@ -1611,16 +1615,9 @@ impl World {
                 }
             }
             Event::MessageSent { message } => {
-                let at = self.applied;
-                let list = self.issues.get_mut(&message.issue).map(|i| &mut i.messages);
-                if let Some(list) = list
-                    && !list.iter().any(|m| m.n == message.n)
+                if let Some(i) = self.issues.get_mut(&message.issue)
+                    && i.keep_message(message, self.applied)
                 {
-                    let mut kept = message.clone();
-                    kept.at = at;
-                    kept.heard_by = None;
-                    kept.not_heard = None;
-                    list.push(kept);
                     out.extend(self.deliveries(&message.issue));
                 }
             }
@@ -1661,19 +1658,23 @@ impl World {
                 agent,
                 resumed,
             } => {
-                let heard = self
-                    .issues
-                    .get_mut(issue)
-                    .and_then(|i| i.messages.iter_mut().find(|m| m.n == *message))
-                    .filter(|m| m.heard_by.is_none());
-                if let Some(m) = heard {
-                    m.heard_by = Some(agent.clone());
-                    m.not_heard = None;
-                    if !resumed
-                        && let Some(a) = self.agents.get_mut(agent)
-                        && !matches!(a.state, AgentState::Working { .. })
-                    {
-                        a.worked_since_heard = false;
+                if let Some(i) = self.issues.get_mut(issue)
+                    && let Some(pos) = i.messages.iter().position(|m| {
+                        m.n == *message && m.heard_by.is_none() && m.not_heard.is_none()
+                    })
+                {
+                    i.messages[pos].heard_by = Some(agent.clone());
+                    i.peers.pending.remove(&pos);
+                    if let Some(a) = self.agents.get_mut(agent) {
+                        if *resumed && a.worked_since_heard && a.state == AgentState::Idle {
+                            i.finish_questions(
+                                a.role,
+                                Some(agent),
+                                "recipient finished the turn without answering",
+                            );
+                        } else if !resumed && !matches!(a.state, AgentState::Working { .. }) {
+                            a.worked_since_heard = false;
+                        }
                     }
                 }
             }
@@ -1682,13 +1683,10 @@ impl World {
                 message,
                 why,
             } => {
-                if let Some(m) = self
-                    .issues
-                    .get_mut(issue)
-                    .and_then(|i| i.messages.iter_mut().find(|m| m.n == *message))
-                    .filter(|m| m.heard_by.is_none())
+                if let Some(i) = self.issues.get_mut(issue)
+                    && let Some(pos) = i.messages.iter().position(|m| m.n == *message)
                 {
-                    m.not_heard = Some(why.clone());
+                    i.failed_delivery(pos, why);
                 }
             }
             Event::AgentChanged { agent, state, lost } => {
@@ -1704,6 +1702,26 @@ impl World {
                 if let Some(a) = self.agents.get_mut(agent)
                     && a.state != AgentState::Ended
                 {
+                    if let Some(i) = a.issue.as_ref().and_then(|id| self.issues.get_mut(id)) {
+                        if *state == AgentState::Ended {
+                            i.finish_questions(
+                                a.role,
+                                Some(agent),
+                                "recipient ended without answering",
+                            );
+                        } else if a.worked_since_heard
+                            && matches!(
+                                state,
+                                AgentState::Idle | AgentState::Errored { limit: false, .. }
+                            )
+                        {
+                            i.finish_questions(
+                                a.role,
+                                Some(agent),
+                                "recipient finished the turn without answering",
+                            );
+                        }
+                    }
                     a.state = state.clone();
                     let ended = *state == AgentState::Ended && waited_on;
                     a.ended_waited_on = ended && !lost;
@@ -1732,12 +1750,19 @@ impl World {
                     a.lost_waited_on = false;
                     a.not_started = true;
                 }
-                for m in self.issues.values_mut().flat_map(|i| &mut i.messages) {
-                    if m.heard_by.as_ref() == Some(agent) {
-                        m.heard_by = None;
-                        m.not_heard = Some(format!(
-                            "the session {agent} resumed to hear it ended at once: {why}"
-                        ));
+                if let Some(a) = self.agents.get(agent)
+                    && let Some(i) = a.issue.as_ref().and_then(|id| self.issues.get_mut(id))
+                {
+                    let reason =
+                        format!("the session {agent} resumed to hear it ended at once: {why}");
+                    for pos in 0..i.messages.len() {
+                        if i.messages[pos].heard_by.as_ref() == Some(agent) {
+                            i.messages[pos].heard_by = None;
+                            i.failed_delivery(pos, &reason);
+                        }
+                    }
+                    if a.called {
+                        i.lose_recipient(a.role, &reason);
                     }
                 }
                 let investigating = self
@@ -2581,6 +2606,7 @@ impl World {
                     {
                         let close = i.after_merge.is_empty();
                         if close {
+                            i.close_peers("issue closed");
                             i.stage = Stage::Done;
                         }
                         i.closed_by_loop = close;
@@ -3175,6 +3201,9 @@ impl World {
                     && !self.person_stops.contains_key(agent)
                 {
                     if let Some(issue) = &a.issue {
+                        if let Some(i) = self.issues.get_mut(issue) {
+                            i.lose_recipient(a.role, "a person stopped the recipient");
+                        }
                         self.stopped_issues
                             .entry(issue.clone())
                             .or_insert_with(|| agent.clone());
@@ -3342,6 +3371,7 @@ impl World {
             }
             for id in finished {
                 if let Some(i) = self.issues.get_mut(&id) {
+                    i.close_peers("issue closed");
                     i.stage = Stage::Done;
                     i.closed_by_loop = true;
                 }
@@ -3895,6 +3925,14 @@ impl World {
         let Some(flow) = i.flow.as_ref() else {
             return true;
         };
+        if agent.called
+            && agent.role == Role::Refiner
+            && i.stage != Stage::Done
+            && !self.before_move(agent)
+            && !self.needs(i, agent.role)
+        {
+            return true;
+        }
         if agent.role == Role::Arbiter && i.stage != Stage::Done && i.open_question().is_some() {
             return agent.stage.as_deref().and_then(|s| flow.execution(s)) == agent.execution;
         }
@@ -4110,7 +4148,7 @@ impl World {
         out.start.extend(self.removals_again());
         out.start.extend(self.switch_backs_again());
         out.start.extend(self.briefs_again());
-        out.start.extend(self.deliveries_again());
+        self.deliveries_again(&mut out);
         out.start.extend(self.missing_investigators());
         out.start.extend(self.missing_analysts());
         out.start.extend(self.missing_closes());
