@@ -48,6 +48,7 @@ pub mod outage;
 mod outcome;
 pub mod pane;
 pub mod placement;
+pub mod prompt;
 pub mod public;
 pub mod question;
 pub mod quota;
@@ -158,6 +159,11 @@ impl std::fmt::Debug for Answer {
 /// or the store. Services (an outside tool each) plug into the parts they
 /// serve.
 pub trait Part: Send {
+    /// Reads the change for a stage on the blocking pool.
+    fn gather(&self, _world: &World, _request: &prompt::Request) -> Option<prompt::Read> {
+        None
+    }
+
     /// A short, stable id. It is also the part's feature name.
     fn id(&self) -> &'static str;
 

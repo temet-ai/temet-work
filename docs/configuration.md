@@ -415,6 +415,7 @@ database = "file:/home/vimes/.config/temet-work/database"  # where the database'
 permission = "auto"  # what an agent's runtime lets it do without asking: auto, or another mode docs/settings.md lists for each runtime
 sync_every = 60  # seconds between reads of a project's issues
 effort_cap = "high"  # the highest effort an issue's author is stepped up to when the issue keeps going back to be fixed: high when left out
+context_budget = 28000  # estimated tokens available for a stage prompt, 28000 when left out
 fresh_at = 200000  # tokens of context at or over which an author is replaced by a fresh one when a review round blocks: 200000 when left out
 
 [settings.reviewer]

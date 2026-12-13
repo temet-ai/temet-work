@@ -745,11 +745,12 @@ fn variant(command: &Command) -> usize {
         Command::Pulls { .. } => 94,
         Command::PlanStages { .. } => 95,
         Command::Order { .. } => 96,
+        Command::Preview { .. } => 97,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 97;
+const VARIANTS: usize = 98;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -1246,6 +1247,11 @@ fn one_of_each() -> Vec<Command> {
                 members: vec![2],
             },
             expect: Some(0),
+        },
+        Command::Preview {
+            issue: "#1".into(),
+            stage: "review".into(),
+            json: true,
         },
     ];
     assert_eq!(

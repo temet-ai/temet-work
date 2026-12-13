@@ -313,6 +313,7 @@ impl Shared {
                 | Command::Decisions { .. }
                 | Command::Cases { .. }
                 | Command::Offerings
+                | Command::Preview { .. }
                 | Command::BriefParts { .. }
                 | Command::Workflow { .. }
                 | Command::Steps { .. }

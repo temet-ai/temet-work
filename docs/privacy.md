@@ -464,6 +464,23 @@ a followed issue include its newest 20 steps, including client bodies, `feedback
 client step start, change, end and loss and all steps on import. No agent's brief or
 message carries the feedback or outcome fields.
 
+A stage prompt can send earlier steps, their results, checks and notes to the
+selected runtime and its model provider. For review and arbitration it can
+also send commit subjects, patches and source code from the code host's copy,
+including deleted functions and changes since an earlier round. The daemon
+applies its credential redaction before fitting and hashing the prompt.
+Unrecognised secrets and other private information can remain.
+
+The step and its events name each part by source, byte count and project
+`sha256:` text key, with the round and pull request heads. The same text
+shares one immutable, claim-free row in `temet_work.texts` within a project.
+The access and retention rules below apply to those rows, including prepared
+alternatives for a resume that never ran. The step records delivery on a
+successful start or send and identifies which alternative reached the agent.
+A person asking for a preview receives the redacted text over the daemon's
+connection. The read can fetch the code host's copy and populate its function
+index. It creates no step, prompt text row or delivery event.
+
 A step's corpus manifest and an agent's are read at their start. The config half lists the files the runtime loads from its config folder on the agent's machine (the folder the start program names, else the runtime's default): CLAUDE.md, rules, memory, skills, agent files, commands, hooks and settings for Claude Code; AGENTS.md, config, prompts and skills for Codex. The work half lists the project's AGENTS.md, CLAUDE.md and the runtime's folder in the repository, read from the code host's copy at the base commit. The ignored instruction files copied from a checkout into its worktrees and the readers' folder before an agent starts there are on the agent's machine only and are not in it. Each agent's own start also keeps its effort, its runtime, model and session id, the keys of its launch text and of its issue's text, and its base commit, in its row in `temet_work.agents`; where each passage of that launch text lies in it is kept as a text of its own beside it, under the launch text's key followed by `/spans`: a JSON list of each passage's name and two byte offsets, none of the brief's text, written once when the launch text marks any passages, with a `TextKept` event that holds only its project, key, version and time and marks it on every daemon; a work folder's row keeps the commit its HEAD was at when it was prepared. The text of the person's own instruction files (CLAUDE.md, rules, memory, skills, agent files, settings and the project's AGENTS.md), of each stage brief and launch text and of each issue's text is kept whole in the database, in `temet_work.texts`, under the issue's project and its `sha256:` key (the SHA-256 of its bytes, so each distinct text is kept once). It is never deleted, and it is read by whoever sends `text` on the daemon's socket, through `temet-work relay` or over TCP with the token: anyone who can reach the socket or the relay can read it. It is in no event and in no log: an event holds paths, hashes and sizes only. The immutable text mark uses version 1 and timestamp 0; the step and agent retain the time of the run. Such a key is the daemon's own: `keep_text` refuses it, no event goes with the text, and no claim covers its row. Every daemon on the database keeps a mark of each in memory.
 
 For `temet-work order`, the client asks the daemon once for the version of one

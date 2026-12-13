@@ -380,7 +380,7 @@ const PERMISSIONS: &[&str] = &[
 pub const BRIEF_TEXT_BYTES: usize = 4096;
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 39] = [
+pub const SPECS: [Spec; 40] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -592,6 +592,14 @@ pub const SPECS: [Spec; 39] = [
         about: "extra hosts sandboxed commands may reach, separated by spaces or commas",
         agents: Agents::MayNot("it decides which hosts later agents can reach"),
         per_role: true,
+        levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: "context_budget",
+        kind: Kind::Count(1),
+        about: "estimated tokens available for a stage prompt, including the change and earlier steps",
+        agents: Agents::MayNot("it sets how much context later sessions receive"),
+        per_role: false,
         levels: EVERY_LEVEL,
     },
     Spec {
@@ -942,6 +950,7 @@ pub fn builtin(key: &str) -> Option<Value> {
         "sync_every" => Value::Number(60),
         "ci_every" => Value::Number(30),
         "effort_cap" => Value::Text("high".into()),
+        "context_budget" => Value::Number(28_000),
         "fresh_at" => Value::Number(200_000),
         "trial_issues" => Value::Number(5),
         crate::replay::REPLAY_BUDGET => Value::Number(0),
@@ -1976,6 +1985,7 @@ mod level {
                     "case_test",
                     "ci",
                     "compact_at",
+                    "context_budget",
                     "effort_cap",
                     "eval_cost_ratio",
                     "eval_main_score",
@@ -2082,6 +2092,7 @@ mod level {
                 "sync_every",
                 "ci_every",
                 "effort_cap",
+                "context_budget",
                 "fresh_at",
                 "trial_issues",
                 "replay_budget",

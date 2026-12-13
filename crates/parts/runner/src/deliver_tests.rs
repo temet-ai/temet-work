@@ -80,6 +80,23 @@ fn fix() -> Effect {
     }
 }
 
+fn delivered(w: &World) -> Outcome {
+    let Effect::RequestFix { points, .. } = fix() else {
+        unreachable!()
+    };
+    let author = w.running(&issue(), Role::Author).unwrap();
+    let mut out = told(w);
+    if let Outcome::Done { effects, .. } = &mut out {
+        effects.push(Effect::KeepPrompt {
+            issue: issue(),
+            agent: author.id.clone(),
+            upto: w.applied,
+            prompt: Box::new(w.continuation(author, &w.issues[&issue()], None, &points)),
+        });
+    }
+    out
+}
+
 fn told(w: &World) -> Outcome {
     Outcome::Done {
         events: vec![Event::Told {
@@ -279,7 +296,7 @@ fn a_send_that_started_no_turn_with_its_text_left_gets_one_more_enter() {
     fake.show_input(&t1, Some(""));
     fake.answer_sends(Delivery::NotStarted);
     fake.leave_sent_text(Some(1));
-    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
+    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), delivered(&w));
     assert_eq!((sends(&fake), enters(&fake)), (1, 1));
     assert_eq!(part.problem(), None);
     assert_eq!(part.waiting(), 0);
@@ -292,7 +309,7 @@ fn a_send_whose_runner_cannot_tell_gets_the_same_check() {
     fake.show_input(&TerminalId(T1.into()), Some(""));
     fake.answer_sends(Delivery::Unknown);
     fake.leave_sent_text(Some(2));
-    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
+    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), delivered(&w));
     assert_eq!((sends(&fake), enters(&fake)), (1, 2));
     assert_eq!(part.problem(), None);
 }
@@ -338,7 +355,7 @@ fn a_screen_read_that_fails_after_the_send_types_nothing_again() {
     fake.answer_sends(Delivery::NotStarted);
     fake.leave_sent_text(None);
     fake.fail_screens(RunnerError::Other("no answer within 10 s".into()), true);
-    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
+    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), delivered(&w));
     assert_eq!((sends(&fake), enters(&fake)), (1, 0));
     assert_eq!(part.waiting(), 0);
     due_here(&mut part, &w, 10 * SEND_AGAIN_MS);
@@ -350,7 +367,7 @@ fn a_screen_read_that_fails_before_the_send_sends_as_before() {
     let mut w = world(true);
     let (mut part, mut fake) = started(&mut w);
     fake.fail_screens(RunnerError::Other("no answer within 10 s".into()), false);
-    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
+    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), delivered(&w));
     assert_eq!(sends(&fake), 1);
 }
 
@@ -377,7 +394,7 @@ fn a_terminal_gone_at_the_screen_read_types_nothing_and_ends_the_agent() {
 fn a_screen_the_check_does_not_recognise_is_sent_to() {
     let mut w = world(true);
     let (mut part, fake) = started(&mut w);
-    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
+    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), delivered(&w));
     assert_eq!(sends(&fake), 1);
 }
 
@@ -386,7 +403,7 @@ fn an_agent_whose_runtime_has_no_check_is_sent_to_without_one() {
     let mut w = world(false);
     let (mut part, mut fake) = started(&mut w);
     fake.show_input(&TerminalId(T1.into()), Some("a person's draft"));
-    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), told(&w));
+    assert_eq!(carry_out_here(&mut part, &fix(), &w, 0), delivered(&w));
     assert_eq!(sends(&fake), 1);
 }
 

@@ -4664,6 +4664,40 @@ impl Part for CodeHosts {
         self.merge_next(world, issue, false, now_ms)
     }
 
+    fn gather(
+        &self,
+        world: &World,
+        request: &temet_work_core::prompt::Request,
+    ) -> Option<temet_work_core::prompt::Read> {
+        let copies = self.shared_copies();
+        let request = request.clone();
+        let wanted: Vec<_> = pulls_in_order(world, world.issues.get(&request.issue)?)
+            .into_iter()
+            .map(|(project, number)| {
+                let route = self.host_for(world, &project);
+                (project, number, route)
+            })
+            .collect();
+        Some(Box::new(move || {
+            wanted
+                .into_iter()
+                .map(|(project, number, route)| {
+                    let read = || {
+                        let route = route?;
+                        let repo = repo_of(&route, &project)?;
+                        let head = route.0.pull_ref(&number);
+                        read::gather(
+                            copies.as_ref().map_err(Clone::clone)?,
+                            &read::Pull { repo, number, head },
+                            &request,
+                        )
+                    };
+                    read().unwrap_or_else(|why| request.failed(&project, &why))
+                })
+                .collect()
+        }))
+    }
+
     /// A pull request's change, a file, a search, or CI's results. The first
     /// three read the shared copy away from the daemon's loop.
     fn read(&mut self, world: &World, command: &Command) -> Option<Result<Answer, String>> {

@@ -112,6 +112,8 @@ impl World {
     ) {
         let a = agent.as_ref().and_then(|id| self.agents.get(id));
         let record = LoopStep {
+            prompts: Vec::new(),
+            checks: None,
             role: a.map(|a| a.role),
             agent: agent.clone(),
             phase,
@@ -212,6 +214,7 @@ impl World {
         issue: &IssueId,
         at: u64,
         verdict: RunVerdict,
+        failed: Option<&[usize]>,
         matches: impl Fn(&LoopStep) -> bool,
     ) {
         if let Some((_, step)) = self
@@ -226,6 +229,7 @@ impl World {
             && let Some(l) = &mut step.by_loop
         {
             l.verdict = Some(verdict);
+            l.checks = failed.map(<[usize]>::to_vec);
             step.finish_loop(at, None);
         }
     }
@@ -260,6 +264,37 @@ impl World {
                     at,
                 );
             }
+            Event::PromptRecorded {
+                agent,
+                issue,
+                receipt,
+            } => {
+                if let Some(step) = self.agent_step_mut(agent)
+                    && step.issue == *issue
+                    && let Some(l) = step.by_loop.as_mut()
+                    && !l.prompts.contains(receipt)
+                {
+                    l.round = receipt.round;
+                    l.prompts.push(*receipt.clone());
+                    step.version += 1;
+                }
+            }
+            Event::PromptDelivered { agent } => {
+                if let Some(step) = self.agent_step_mut(agent)
+                    && let Some(l) = step.by_loop.as_mut()
+                    && let Some(receipt) = l.prompts.last_mut().filter(|p| !p.delivered)
+                {
+                    if matches!(l.start, StepStart::Resumed { .. }) {
+                        let Some(parts) = receipt.alternative.take() else {
+                            return;
+                        };
+                        receipt.parts = parts;
+                    }
+                    receipt.alternative = None;
+                    receipt.delivered = true;
+                    step.version += 1;
+                }
+            }
             Event::AgentStage {
                 agent, stage, seat, ..
             } => {
@@ -274,13 +309,14 @@ impl World {
                 round,
                 agent,
                 verdict,
+                failed,
                 ..
             } => {
                 let decided = match verdict {
                     crate::event::Verdict::Approve => RunVerdict::Approve,
                     crate::event::Verdict::Block { .. } => RunVerdict::Revise,
                 };
-                self.verdict(issue, at, decided, |l| {
+                self.verdict(issue, at, decided, Some(failed), |l| {
                     l.role == Some(Role::Reviewer)
                         && l.round == *round
                         && (agent.is_none() || l.agent.as_ref() == agent.as_ref())
@@ -384,14 +420,17 @@ impl World {
             Event::PullRequestReady { .. } | Event::Moved { .. } => {
                 self.close_role(&issue, Some(Role::Author), at)
             }
-            Event::ReviewFinished { round, verdict, .. }
-                if previous == (Stage::InReview { round: *round }) =>
-            {
+            Event::ReviewFinished {
+                round,
+                verdict,
+                failed,
+                ..
+            } if previous == (Stage::InReview { round: *round }) => {
                 let verdict = match verdict {
                     Verdict::Approve => RunVerdict::Approve,
                     Verdict::Block { .. } => RunVerdict::Revise,
                 };
-                self.verdict(&issue, at, verdict, |l| {
+                self.verdict(&issue, at, verdict, failed.as_deref(), |l| {
                     l.role == Some(Role::Reviewer) && l.round == *round
                 });
             }
@@ -405,6 +444,7 @@ impl World {
                         } else {
                             RunVerdict::Fix
                         },
+                        None,
                         |l| l.agent.as_ref() == Some(&decision.by),
                     );
                 }

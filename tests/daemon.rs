@@ -920,7 +920,12 @@ fn a_reviewer_whose_agent_runs_codex_starts_the_codex_program() {
         },
     );
     host.advance(1).expect("CI read: the reviewer starts");
-    assert!(host.problems().is_empty(), "{:?}", host.problems());
+    assert_eq!(host.problems().len(), 1, "{:?}", host.problems());
+    assert!(
+        host.problems()["change for ankh#1"].contains("gives no address to clone"),
+        "{:?}",
+        host.problems()
+    );
     let screen = |host: &mut Host, agent: &str| {
         run(
             host,
@@ -2042,7 +2047,12 @@ fn review_after_fix(failed_check: bool) {
         );
         assert!(host.world().issues[&issue].told, "and it heard of round 2");
     }
-    assert!(host.problems().is_empty(), "{:?}", host.problems());
+    assert_eq!(host.problems().len(), 1, "{:?}", host.problems());
+    assert!(
+        host.problems()["change for ankh#1"].contains("gives no address to clone"),
+        "{:?}",
+        host.problems()
+    );
 
     let approve = Command::Review {
         issue: issue.clone(),
@@ -4898,7 +4908,13 @@ mod reads {
 
     /// A host whose tracker and code-host fakes serve one issue on pull request 57,
     /// with a failed check and code copies under `dir`.
-    fn host_named(dir: &Path, bare: &Path, project: &str, repo: &str, key: &str) -> Host {
+    fn host_named(
+        dir: &Path,
+        bare: &Path,
+        project: &str,
+        repo: &str,
+        key: &str,
+    ) -> (Host, super::Starts, std::sync::Arc<codehost::copy::Copies>) {
         let mut w = World::default();
         w.apply(&Event::ProjectAdded {
             project: ProjectId::new(project),
@@ -4921,6 +4937,9 @@ mod reads {
             .get_mut(&IssueId::new(project, key))
             .expect("issue");
         i.stage = Stage::InReview { round: 1 };
+        i.round = 1;
+        i.checks_ok = Some(true);
+        i.group = Some(temet_work_core::ids::GroupId::new("watch"));
         i.pulls.insert(ProjectId::new(project), "57".into());
         let mut fake = FakeCodeHost {
             pulls: vec![(
@@ -4976,7 +4995,25 @@ mod reads {
             ..Default::default()
         }));
         temet_work_core::host::due_here(&mut tracker, &w, 0);
-        Host::new(w, vec![Box::new(part), Box::new(tracker)])
+        w.apply(&Event::Held);
+        let fake = super::fake_runner();
+        let starts = fake.starts();
+        let copies = part.copies_kept().unwrap();
+        let mut runners = runner::Runners::default();
+        runners.add(Box::new(fake));
+        (
+            Host::new(
+                w,
+                vec![
+                    Box::new(part),
+                    Box::new(tracker),
+                    Box::new(runners),
+                    Box::new(super::fake_runtimes()),
+                ],
+            ),
+            starts,
+            copies,
+        )
     }
 
     /// A test's own folder, removed when the test ends. Its git repositories
@@ -5045,7 +5082,7 @@ mod reads {
     fn reads_answer_on_the_socket_and_through_the_command_line_from_one_origin() {
         let root = scratch("reads");
         let (bare, first) = origin(&root);
-        let mut host = host_named(
+        let (mut host, starts, copies) = host_named(
             &root,
             &bare,
             "ankh-morpork/watch",
@@ -5054,6 +5091,92 @@ mod reads {
         );
         let path = root.join("daemon.sock");
         let requests = socket::listen(&path, &super::person_file(&path)).expect("listen");
+        let preview = || {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
+                    .args(["brief", "#12", "--stage", "review", "--json"])
+                    .env("TEMET_WORK_SOCKET", path)
+                    .env(temet_work_core::launch::PERSON_VAR, super::PERSON)
+                    .env_remove("TEMET_WORK_AGENT")
+                    .env_remove(SECRET_VAR)
+                    .env_remove("TEMET_WORK_DAEMON")
+                    .output()
+                    .unwrap()
+            })
+        };
+        let client = preview();
+        serve(&mut host, &requests, 1);
+        let output = client.join().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let data: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let parts = data["parts"].as_array().unwrap();
+        let prompt: String = parts
+            .iter()
+            .map(|p| {
+                let text = p["text"].as_str().unwrap();
+                assert!(!p["source"].as_str().unwrap().is_empty());
+                assert_eq!(p["bytes"], text.len());
+                assert_eq!(p["tokens"], text.len().div_ceil(4));
+                text
+            })
+            .collect();
+        assert_eq!(data["bytes"], prompt.len());
+        assert!(
+            prompt.contains("Mend the clock") && prompt.contains("added clock.rs:1-1 strike"),
+            "{prompt}"
+        );
+        assert_eq!(
+            copies
+                .ran
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|args| args[0] == "log")
+                .count(),
+            1
+        );
+        assert!(host.world().held && starts.lock().unwrap().is_empty());
+        assert!(host.world().steps.is_empty() && host.logged().is_empty());
+        assert!(
+            host.take_batch()
+                .changes
+                .put
+                .keys()
+                .all(|k| !matches!(k, temet_work_core::ObjectKey::Text(..)))
+        );
+        for (stage, peer, allowed) in [
+            ("review", temet_work_core::Peer::NONE, false),
+            ("review (arbiter)", temet_work_core::Peer::Person, true),
+            ("unknown", temet_work_core::Peer::Person, false),
+        ] {
+            let req = temet_work_core::Request::new(
+                None,
+                temet_work_core::Command::Preview {
+                    issue: "#12".into(),
+                    stage: stage.into(),
+                    json: false,
+                },
+            );
+            let reply = socket::answer(&mut host, 1, &req, &peer).unwrap();
+            assert_eq!(
+                matches!(reply,Reply::Done{ref text} if text.contains("changed functions")),
+                allowed,
+                "{reply:?}"
+            );
+        }
+        host.handle(1, Event::Resumed).unwrap();
+        host.recover(1).unwrap();
+        {
+            let sent = starts.lock().unwrap();
+            assert_eq!(sent.len(), 1, "{:?}", host.problems());
+            assert_eq!(sent[0].program.argv.last(), Some(&prompt));
+        }
+        host.handle(2, Event::Held).unwrap();
         eprintln!("check: each_read_answers_a_json_request_on_the_socket");
         each_read_answers_a_json_request_on_the_socket(&mut host, &path, &requests, &first);
         eprintln!("check: the_command_line_prints_each_read_and_exits_1_on_a_refusal");
@@ -5195,6 +5318,7 @@ mod reads {
         requests: &std::sync::mpsc::Receiver<socket::Pending>,
         first: &str,
     ) {
+        let applied = host.world().applied;
         let lines = [
             r#"{"by":null,"command":{"command":"change","issue":{"project":"ankh-morpork/watch","key":"12"}}}"#.to_string(),
             r#"{"by":null,"command":{"command":"show","project":"ankh-morpork/watch","path":"clock.rs","at":{"issue":{"project":"ankh-morpork/watch","key":"12"}}}}"#.into(),
@@ -5247,7 +5371,7 @@ mod reads {
                 why: "ankh-morpork/watch (ankh-morpork/watch) has no clock.rs at the default branch's head".into()
             }
         );
-        assert_eq!(host.world().applied, 2);
+        assert_eq!(host.world().applied, applied);
     }
 
     fn a_note_sent_twice_with_one_id_is_recorded_once_and_read_back(

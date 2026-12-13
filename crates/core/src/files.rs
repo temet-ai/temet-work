@@ -424,6 +424,13 @@ pub const KEYS: &[Key] = &[
     setting(
         Machine,
         "settings",
+        "context_budget",
+        "context_budget",
+        "estimated tokens available for a stage prompt, 28000 when left out",
+    ),
+    setting(
+        Machine,
+        "settings",
         "fresh_at",
         "fresh_at",
         "tokens of context at or over which an author is replaced by a fresh one when a review round blocks: 200000 when left out",

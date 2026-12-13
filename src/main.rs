@@ -870,7 +870,7 @@ fn brief(args: &[String]) -> ExitCode {
     struct Live(Box<dyn socket::Transport>);
     impl temet_work::briefs::Daemon for Live {
         fn ask(&self, command: temet_work_core::Command) -> Result<String, String> {
-            let request = temet_work_core::Request {
+            let mut request = temet_work_core::Request {
                 secret: secret(),
                 ..temet_work_core::Request::new(
                     std::env::var(cli::AGENT_VAR)
@@ -879,6 +879,15 @@ fn brief(args: &[String]) -> ExitCode {
                     command,
                 )
             };
+            if request.command.person_only() {
+                let shell = temet_work::token::Shell::here(request.by.is_some());
+                request.person = temet_work::token::person_for_client(&shell, || {
+                    temet_work::token::read_as(
+                        &temet_work::token::person_path(),
+                        temet_work::token::Kind::Person,
+                    )
+                })?;
+            }
             match socket::send_request(self.0.as_ref(), &request)? {
                 Reply::Done { text } => Ok(text),
                 Reply::Refused { why, .. } => Err(format!("refused: {why}")),

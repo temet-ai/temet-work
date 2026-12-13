@@ -610,6 +610,8 @@ impl Fold {
             .map(|(index, (phase, run))| {
                 let lost = run.agent.as_ref().is_some_and(|a| self.lost.contains(a));
                 let record = LoopStep {
+                    prompts: Vec::new(),
+                    checks: None,
                     agent: run.agent,
                     role: run.role,
                     phase,
@@ -741,4 +743,4 @@ pub fn runs(rows: &[(u64, Event)]) -> Vec<StageRuns> {
 
 #[cfg(test)]
 #[path = "runs_tests.rs"]
-mod tests;
+pub(crate) mod tests;

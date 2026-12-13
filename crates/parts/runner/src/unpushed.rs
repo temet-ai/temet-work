@@ -388,6 +388,7 @@ impl Runners {
         self.serial += 1;
         entry.phase = Phase::Telling(self.serial);
         self.outbox.push(Message {
+            prompt: None,
             id: self.serial,
             agent: name.clone(),
             issue: Some(entry.issue.clone()),

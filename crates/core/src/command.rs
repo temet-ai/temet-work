@@ -897,6 +897,13 @@ pub enum Command {
     /// The changes the analyst offered, with what came of each. It changes
     /// nothing.
     Offerings,
+    /// A person's read of the prompt for a configured stage.
+    Preview {
+        issue: String,
+        stage: String,
+        #[serde(default)]
+        json: bool,
+    },
     /// The text each stage of `issue`'s workflow gives a session, as JSON
     /// ([`crate::stagetext`]), over the instruction files the sender read; with
     /// no `issue`, one of `project`'s. Anyone may ask; it changes nothing.
@@ -1277,6 +1284,7 @@ impl Command {
             | Self::Offer { .. }
             | Self::Analysed { .. }
             | Self::Offerings
+            | Self::Preview { .. }
             | Self::BriefParts { .. }
             | Self::OverturnOffering { .. }
             | Self::ReadTracker { .. }
@@ -2639,7 +2647,9 @@ impl World {
             Command::Offer { offer } => {
                 self.offer_offering(by, offer, self.activity.as_of_ms().unwrap_or(0))?
             }
-            Command::Offerings | Command::BriefParts { .. } => return Ok(None),
+            Command::Offerings | Command::Preview { .. } | Command::BriefParts { .. } => {
+                return Ok(None);
+            }
             Command::OverturnOffering { id, gate, reason } => self.overturn_offering(
                 by,
                 *id,
@@ -5985,7 +5995,7 @@ mod plan_settings {
         assert!(
             task.contains(
                 "Only a person sets runtime, runner, account, variant, permission, ci, merged_by, effort_cap, \
-                 compact_at, subagent_model, sandbox, sandbox_hosts, fresh_at, review_requests, \
+                 compact_at, subagent_model, sandbox, sandbox_hosts, context_budget, fresh_at, review_requests, \
                  trial_issues, replay_budget, analyse_every, analyst_budget, eval_main_score, \
                  eval_cost_ratio, case_test, investigate, setup, brief, webhook_channel, notify, \
                  keep_agent_changes, keep_writes, image_branch:"

@@ -606,6 +606,7 @@ impl World {
             takes_replays: _,
             takes_stage_checks: _,
             offering_checks: _,
+            gathered: _,
         } = self;
         let mut o = BTreeMap::new();
         o.insert(ObjectKey::Log, Object::Log(self.log.clone()));

@@ -1326,6 +1326,9 @@ impl Part for Harnesses {
                 }
             });
         };
+        if let Some(why) = &launch.prompts.refusal {
+            return Outcome::Failed(why.clone());
+        }
         let runtime = match self.pick(&launch) {
             Ok(r) => r,
             Err(e) => return Outcome::Failed(e),
