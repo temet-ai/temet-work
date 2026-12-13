@@ -66,6 +66,7 @@ fn every_runtime_passes_the_runtime_contract() {
     let mut providers = harness::Harnesses::default();
     providers.add_checked(Box::new(Claude), claude::harness::readiness());
     providers.add(Box::new(Codex));
+    providers.add(Box::new(Opencode));
     let builders = providers.schedule_builders();
     let mut selection = harness::ScheduleBrief {
         folder: "/watch".into(),
@@ -116,6 +117,20 @@ fn every_runtime_passes_the_runtime_contract() {
             .contains("agent file")
     );
     selection.agent = None;
+    assert!(
+        builders["opencode"](&selection)
+            .unwrap_err()
+            .contains("requires a model")
+    );
+    selection.model = Some("openrouter/google/gemini-2.5-pro".into());
+    let program = builders["opencode"](&selection).unwrap().program;
+    assert!(
+        program
+            .argv
+            .windows(2)
+            .any(|a| a == ["--model", "openrouter/google/gemini-2.5-pro#high"])
+    );
+    selection.model = None;
     selection.effort = Some("tower".into());
     assert!(builders["codex"](&selection).unwrap_err().contains("tower"));
     let runtimes: [&dyn Harness; 5] = [&FakeHarness, &Claude, &Codex, &Gemini, &Opencode];

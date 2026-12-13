@@ -1069,6 +1069,8 @@ fn schedule_pages(
     window: &temet_work_core::schedule_run::Window,
     mut page: impl FnMut(Option<String>) -> Result<temet_work_core::repository_change::Page, String>,
 ) -> Result<String, String> {
+    const MAX: usize = 1_000_000;
+    const GAP: &str = "[gap in repository history]\n";
     let mut after = window.after.clone();
     let mut lines = String::new();
     if window.through.is_none() || after == window.through {
@@ -1079,7 +1081,12 @@ fn schedule_pages(
         let entries = page(after.clone())?;
         for change in entries.changes {
             if change.at_ms >= window.from_ms {
-                lines.push_str(&serde_json::to_string(&change).map_err(|e| e.to_string())?);
+                let line = serde_json::to_string(&change).map_err(|e| e.to_string())?;
+                if lines.len() + line.len() + 1 > MAX - GAP.len() {
+                    lines.push_str(GAP);
+                    return Ok(lines);
+                }
+                lines.push_str(&line);
                 lines.push('\n');
             }
             if Some(&change.id) == window.through.as_ref() {
@@ -1091,7 +1098,7 @@ fn schedule_pages(
             break;
         }
     }
-    lines.push_str("[gap in repository history]\n");
+    lines.push_str(GAP);
     Ok(lines)
 }
 
@@ -1148,6 +1155,23 @@ mod retry_tests {
                 .map(|line| serde_json::from_str::<Change>(line).unwrap())
                 .collect::<Vec<_>>(),
             [change(10), change(11), change(12)]
+        );
+        let mut count = 0;
+        let limited = schedule_pages(&window, |_| {
+            count += 1;
+            let mut large = change(11);
+            large.id = "x".repeat(1_000_000);
+            Ok(Page {
+                changes: vec![change(10), large],
+                next: Some("11".into()),
+            })
+        })
+        .unwrap();
+        assert_eq!(count, 1);
+        assert!(limited.len() <= 1_000_000 && limited.ends_with("[gap in repository history]\n"));
+        assert_eq!(
+            serde_json::from_str::<Change>(limited.lines().next().unwrap()).unwrap(),
+            change(10)
         );
         window.after.clone_from(&window.through);
         assert_eq!(

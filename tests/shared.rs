@@ -586,6 +586,8 @@ fn one_project_claim_commits_the_request_after_a_handover() {
         vimes.host.world().schedule_queues,
         carrot.host.world().schedule_queues
     );
+    #[cfg(feature = "runner")]
+    live_schedule_handover(fake.events());
     let follower = carrot.host.flush(NOW + 1001).unwrap();
     assert!(follower.jobs.is_empty());
     let requested = |e: &Event| {
@@ -639,6 +641,168 @@ fn one_project_claim_commits_the_request_after_a_handover() {
     assert!(carrot.host.flush(NOW + 1002).unwrap().jobs.is_empty());
     assert_eq!(
         fake.events().iter().filter(|(_, e)| requested(e)).count(),
+        1
+    );
+}
+
+#[cfg(feature = "runner")]
+fn live_schedule_handover(seed: Vec<(u64, Event)>) {
+    use runner::{
+        Runner, Runners,
+        fake::{Call, FakeRunner},
+    };
+    use std::fmt::Write;
+    use temet_work_core::{
+        Claims,
+        machine::Limits,
+        schedule_run::{Phase, Verdict},
+    };
+
+    struct Yard;
+    impl Part for Yard {
+        fn id(&self) -> &'static str {
+            "yard"
+        }
+        fn clone_addresses(&self, _: &World) -> std::collections::BTreeMap<ProjectId, String> {
+            [(watch(), "https://example.com/ankh-morpork/watch.git".into())].into()
+        }
+    }
+    let make = |w: World, fake: &FakeRunner, address: &str| {
+        let mut part = Runners::default();
+        part.schedule_endpoint(fake.id(), address.into());
+        part.add(Box::new(fake.clone()));
+        part.schedule_history(Arc::new(|_| Ok("lamps".into())));
+        Host::new(w, vec![Box::new(part), Box::new(Yard)])
+    };
+    let owner = |daemon: &str| {
+        Some(Claims {
+            daemon: daemon.into(),
+            global: true,
+            projects: [watch()].into(),
+            ..Default::default()
+        })
+    };
+    let mut tower = FakeRunner::default()
+        .exec_works()
+        .prints("-c", &format!("done {}", "a".repeat(40)))
+        .prints("schedule-state", "/state/tower")
+        .prints("schedule-origin", "missing");
+    let cells = FakeRunner::default().exec_works();
+    let store = Fake::default();
+    let mut a = make(World::default(), &tower, "tower").defer();
+    a.set_claims(owner("vimes"));
+    for (at, ev) in seed {
+        if matches!(
+            ev,
+            Event::ProjectAdded { .. }
+                | Event::ProjectFileRead { .. }
+                | Event::RepositoryChanged { .. }
+        ) {
+            a.handle(at, ev).unwrap();
+        }
+    }
+    let m = MachineId::new("local");
+    a.handle(
+        NOW + 1,
+        Event::MachineSet {
+            machine: m.clone(),
+            limits: Limits {
+                commands: Some(1),
+                ..Default::default()
+            },
+        },
+    )
+    .unwrap();
+    for n in 0..5 {
+        let now = NOW + 1001 + n;
+        let out = a.flush(now).unwrap();
+        block_on(store.commit(vec![out.batch])).unwrap();
+        for job in out.jobs {
+            let reply = job.run();
+            if tower.starts().lock().unwrap().is_empty() {
+                a.settle(now, reply).unwrap();
+            }
+        }
+        if !tower.starts().lock().unwrap().is_empty() {
+            break;
+        }
+    }
+    let reload = || store::tests::loaded(&store).unwrap();
+    let w = reload();
+    let (key, started) = w.schedule_runs.first_key_value().unwrap();
+    let key = key.clone();
+    assert_eq!(started.phase, Phase::Launching);
+    assert!(started.terminal.is_none());
+    let slot = started.slot.clone();
+    let log = started.log_key();
+    let mut b = make(w, &cells, "cells");
+    b.set_claims(Some(Claims {
+        daemon: "carrot".into(),
+        others: [(Stream::Project(watch()), "vimes".into())].into(),
+        ..Default::default()
+    }));
+    let late = NOW + 4_000_000;
+    for t in [late, late + 1, late + 2] {
+        if t > late {
+            b.set_claims(owner("carrot"));
+        }
+        cells.list_next(vec![]);
+        let out = b.flush(t).unwrap();
+        assert!(
+            !out.batch
+                .events
+                .iter()
+                .any(|(_, e)| matches!(e, Event::SlotReleased { .. }))
+        );
+        assert_eq!(b.world().holders(&m, true), std::slice::from_ref(&slot.job));
+        assert_eq!(b.world().schedule_runs[&key].phase, Phase::Launching);
+        block_on(store.commit(vec![out.batch])).unwrap();
+    }
+    assert!(!cells.calls().lock().unwrap().iter().any(|c| match c {
+        Call::Exec { program, .. } => program.argv.iter().any(|a| a.contains("/state/tower")),
+        Call::Stop(_) | Call::Start(_) => true,
+    }));
+    let mut c = make(reload(), &tower, "tower");
+    c.set_claims(owner("carrot"));
+    let active = tower.updates();
+    let terminal = active[0].terminal.clone();
+    tower.list_next(active);
+    let out = c.flush(late + 3).unwrap();
+    assert_eq!(
+        c.world().schedule_runs[&key].terminal.as_deref(),
+        Some(terminal.0.as_str())
+    );
+    block_on(store.commit(vec![out.batch])).unwrap();
+    tower.end_program(&terminal);
+    let verdict = Verdict {
+        status: Some(0),
+        cpu_ms: Some(12),
+        peak_bytes: Some(1024),
+        ..Default::default()
+    };
+    let bytes = serde_json::to_vec(&(&verdict, "lamps\n")).unwrap();
+    let mut answer = format!("{}:", bytes.len());
+    for byte in bytes {
+        write!(answer, "{byte:02x}").unwrap();
+    }
+    tower = tower.prints("schedule-result", &answer);
+    for t in 4..=6 {
+        let out = c.flush(late + t).unwrap();
+        block_on(store.commit(vec![out.batch])).unwrap();
+    }
+    let saved = reload();
+    assert_eq!(saved.schedule_runs[&key].verdict, Some(verdict));
+    assert!(saved.schedule_runs[&key].cleaned);
+    let text = block_on(store.text(watch(), log)).unwrap().unwrap();
+    assert_eq!(text.version, 1);
+    assert_eq!(text.text.as_deref(), Some("lamps\n"));
+    assert_eq!(tower.starts().lock().unwrap().len(), 1);
+    assert_eq!(
+        store
+            .events()
+            .iter()
+            .filter(|(_, e)| matches!(e,Event::SlotReleased{slot:s,..} if s==&slot))
+            .count(),
         1
     );
 }

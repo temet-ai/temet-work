@@ -1123,19 +1123,24 @@ handling a request receives the work for that run.
 
 For each command or session the project log and database retain the
 definition, matched fields, history boundaries, run id, machine, runner,
-account name, paths, commit, timestamps, terminal id, retry state and
-outcome. Command outcomes can include exit status, CPU milliseconds,
-peak memory in bytes and a timeout flag. The project stores the last
+account name, paths, commit, timestamps, terminal id, a fingerprint of
+the terminal server and machine, the turn of a pending reminder, retry
+state and outcome. Command outcomes can include exit status, CPU
+milliseconds, peak memory in bytes, a timeout flag and whether the log
+was truncated. The project stores the last
 1,000,000 bytes of combined command output or the session's submitted
 text separately under `schedule/RUN/log`. Recognized credential shapes
 are redacted. Avoid printing secrets. Removing the definition leaves
 these records and any backups in place.
 
 The runner sends the command or expanded instructions, account settings,
-event fields and named matches to the chosen machine. The session runtime
+schedule name, project id, repository name, working directory, event fields
+and named matches to the chosen machine. The session runtime
 can send the brief and files it reads to its provider. The runner writes
-the selected changes to a file in a private run directory there. The
-command helper writes the result there before the daemon collects it.
+up to 1,000,000 bytes of selected changes under `temet-work/runs` in the
+target user's state directory, outside the project checkout. The command
+helper writes the result in the same private directory. The daemon reads
+it in chunks and retries incomplete transfers before cleanup.
 After saving the result, the daemon removes the run files and any private
 worktree. A failed cleanup can leave files there until a later attempt.
 Project checkouts and shared readers' folders stay on that machine.
@@ -1146,8 +1151,9 @@ service receives it as environment data. tmux uses a private launch
 script. The client sends the credential with `note --run` over the local
 socket or through the SSH relay. The log records its digest. The daemon
 accepts the credential only for that live run's result and clears the
-active digest on completion. Terminal labels contain the daemon log id,
-run id and attempt number. Keep credentials out of labels and results.
+active digest on completion. Terminal labels contain the server fingerprint,
+machine name, run id and attempt number. Keep credentials out of labels
+and results.
 
 ## Checks before merges
 

@@ -65,6 +65,8 @@ pub struct Activation {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
+    #[serde(default)]
+    pub activated_after: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<crate::schedule_run::Target>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -299,6 +301,7 @@ impl Queue {
                     self.entries.insert(
                         name.into(),
                         Entry {
+                            activated_after: self.serial,
                             key: key.clone(),
                             next: *next,
                             ..Entry::default()

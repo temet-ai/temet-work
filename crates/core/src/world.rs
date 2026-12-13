@@ -3668,6 +3668,12 @@ impl World {
             .values()
             .filter(|p| p.leaving)
             .filter(|p| {
+                !self
+                    .schedule_runs
+                    .values()
+                    .any(|e| e.window.project == p.id && !e.cleaned)
+            })
+            .filter(|p| {
                 !self.issues.values().any(|i| {
                     i.after_merge.contains(&p.id)
                         || (i.id.project == p.id

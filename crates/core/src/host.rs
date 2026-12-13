@@ -1414,15 +1414,20 @@ impl Host {
         if !self.world.acts_on(e) || !self.world.eligible(e, &s) {
             return Err(format!("{} cannot run on {}", s.job, s.machine));
         }
-        if self.world.active_slots.contains(&s) || !self.world.room_for(&s) {
+        self.reserve(now, &s)?;
+        Ok(Some(s))
+    }
+
+    fn reserve(&mut self, now: u64, s: &crate::capacity::Slot) -> Result<(), String> {
+        if self.world.active_slots.contains(s) || !self.world.room_for(s) {
             return Err(format!("{} waits for a free slot on {}", s.job, s.machine));
         }
         if self.world.claims.is_some() && s.limit(&self.world).is_some() {
-            if !self.world.requests.contains_key(&s) {
+            if !self.world.requests.contains_key(s) {
                 let ticket = self
                     .world
                     .applied
-                    .max(self.world.grants.get(&s).copied().unwrap_or_default())
+                    .max(self.world.grants.get(s).copied().unwrap_or_default())
                     .saturating_add(1);
                 self.run(
                     now,
@@ -1432,8 +1437,8 @@ impl Host {
                     })],
                 )?;
             }
-            if !self.world.granted(&s) && self.world.decides(&crate::Stream::Global) {
-                let ticket = self.world.requests[&s];
+            if !self.world.granted(s) && self.world.decides(&crate::Stream::Global) {
+                let ticket = self.world.requests[s];
                 self.run(
                     now,
                     vec![Step::Event(Event::SlotGranted {
@@ -1442,11 +1447,11 @@ impl Host {
                     })],
                 )?;
             }
-            if !self.world.granted(&s) {
+            if !self.world.granted(s) {
                 return Err(format!("{} waits for a slot on {}", s.job, s.machine));
             }
         }
-        Ok(Some(s))
+        Ok(())
     }
 
     fn keep_place(
@@ -1519,6 +1524,13 @@ impl Host {
                         || matches!(e.phase, crate::schedule_run::Phase::Retry(at) if at <= now)
                 })
                 .map(|e| e.slot.clone()),
+        );
+        wanted.extend(
+            self.world
+                .schedule_runs
+                .values()
+                .filter(|e| e.phase == crate::schedule_run::Phase::Setup)
+                .map(|e| e.setup_slot()),
         );
         wanted.extend(self.schedule_requests.iter().cloned());
         let releases: Vec<_> = self
@@ -2595,7 +2607,8 @@ impl Host {
             .schedule_runs
             .values()
             .filter(|e| {
-                matches!(e.phase,Phase::Retry(at) if at<=now) && self.world.decides(&e.slot.owner)
+                (matches!(e.phase,Phase::Retry(at) if at<=now) || e.phase == Phase::Setup)
+                    && self.world.decides(&e.slot.owner)
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -2612,6 +2625,13 @@ impl Host {
                         .is_err()
                 })
             {
+                continue;
+            }
+            if e.phase == Phase::Setup {
+                let slot = e.setup_slot();
+                if self.reserve(now, &slot).is_ok() && !self.world.requests.contains_key(&slot) {
+                    self.handle(now, Event::SlotRequested { slot, ticket: 0 })?;
+                }
                 continue;
             }
             let effect = Effect::RunSchedule {

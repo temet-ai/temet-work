@@ -180,6 +180,7 @@ impl World {
             if e.key != d.key || e.since.is_none() {
                 *e = super::Entry::default();
                 e.key.clone_from(&d.key);
+                e.activated_after = queue.serial;
                 e.since = Some(super::Activation { at_ms, position });
                 e.cursor = self
                     .repository_feeds

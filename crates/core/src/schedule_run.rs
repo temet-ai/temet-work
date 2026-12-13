@@ -36,11 +36,14 @@ pub struct Verdict {
     pub cpu_ms: Option<u64>,
     pub peak_bytes: Option<u64>,
     pub timed_out: bool,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     Preparing,
+    Setup,
     Launching,
     Running,
     Stopping,
@@ -68,6 +71,8 @@ pub struct Execution {
     pub scratch: String,
     pub commit: Option<String>,
     pub terminal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminder_pending: Option<u64>,
     pub secret: Option<crate::sender::Digest>,
     pub result: Option<ResultOfRun>,
     pub log: Option<String>,
@@ -79,6 +84,14 @@ impl Execution {
     pub fn holds_slot(&self) -> bool {
         !matches!(self.phase, Phase::Ended | Phase::Retry(_))
     }
+    pub fn setup_slot(&self) -> Slot {
+        Slot {
+            command: true,
+            job: format!("{} setup", self.slot.job),
+            ..self.slot.clone()
+        }
+    }
+
     pub fn key(&self) -> Key {
         (self.window.project.clone(), self.run.id)
     }
@@ -121,6 +134,10 @@ impl Execution {
     }
     pub fn env(&self) -> Vec<(String, String)> {
         let mut env = vec![
+            ("TEMET_WORK_SCHEDULE".into(), self.run.name.clone()),
+            ("TEMET_WORK_PROJECT".into(), self.window.project.0.clone()),
+            ("TEMET_WORK_REPO".into(), self.window.repo.clone()),
+            ("TEMET_WORK_FOLDER".into(), self.cwd.clone()),
             (
                 "TEMET_WORK_SINCE".into(),
                 self.window.since.clone().unwrap_or_default(),
@@ -290,12 +307,15 @@ impl World {
             .filter(|e| {
                 &e.window.project == p
                     && e.definition == entry.key
+                    && e.run.id > entry.activated_after
                     && e.result.is_some()
                     && e.commit.is_some()
             })
             .max_by_key(|e| e.run.id);
         let retry = run.input.causes.iter().find_map(|c| match c {
-            Cause::Retry(id) if run.input.attempt > 0 => self.schedule_runs.get(&(p.clone(), *id)),
+            Cause::Retry(id) if run.input.attempt > 0 && *id > entry.activated_after => {
+                self.schedule_runs.get(&(p.clone(), *id))
+            }
             _ => None,
         });
         let window = retry.map(|e| e.window.clone()).unwrap_or_else(|| Window {
@@ -316,37 +336,20 @@ impl World {
             date,
             repo: self.projects[p].repo.clone(),
         });
-        let server = self.log.clone().unwrap_or_default();
+        let log = self.log.as_deref().unwrap_or_default();
         let id =
-            crate::corpus::hash_of(format!("{server}\0{p}\0{}\0{}", run.id, entry.key).as_bytes());
+            crate::corpus::hash_of(format!("{log}\0{p}\0{}\0{}", run.id, entry.key).as_bytes());
         let checkout = self
             .checkout_on(p, &target.machine)
             .map(|c| c.path)
-            .or_else(|| {
-                self.worktrees.as_ref().map(|base| {
-                    base.join("checkouts")
-                        .join(crate::corpus::hash_of(p.0.as_bytes()))
-                        .to_string_lossy()
-                        .into_owned()
-                })
-            })
-            .ok_or("no managed checkout root")?;
-        let root = self.worktrees_root(p, &checkout);
-        let cwd = match run.work.option("checkout") {
-            Some("folder") => checkout.clone(),
-            Some("readers") => self
-                .readers_folder_in(p, &checkout)
-                .to_string_lossy()
-                .into_owned(),
-            _ => format!("{root}/schedule-{id}"),
-        };
+            .unwrap_or_default();
         Ok(Execution {
             run: run.clone(),
             slot: run.slot(p, target.machine.clone()),
             target,
             window,
-            server,
-            id: id.clone(),
+            server: String::new(),
+            id,
             admitted_ms: now,
             started_ms: None,
             ended_ms: None,
@@ -355,10 +358,11 @@ impl World {
             attempt: 0,
             definition: entry.key.clone(),
             checkout,
-            cwd,
-            scratch: format!("{root}/.run-{id}"),
+            cwd: String::new(),
+            scratch: String::new(),
             commit: None,
             terminal: None,
+            reminder_pending: None,
             secret: None,
             result: None,
             log: None,
@@ -367,9 +371,39 @@ impl World {
         })
     }
 
+    pub fn locate_schedule(&self, e: &mut Execution, base: &std::path::Path) {
+        let p = &e.window.project;
+        if e.checkout.is_empty() {
+            e.checkout = base
+                .join("checkouts")
+                .join(crate::corpus::hash_of(p.0.as_bytes()))
+                .to_string_lossy()
+                .into_owned();
+        }
+        e.cwd = match e.run.work.option("checkout") {
+            Some("folder") => e.checkout.clone(),
+            Some("readers") => self
+                .readers_folder_in(p, &e.checkout)
+                .to_string_lossy()
+                .into_owned(),
+            _ => format!("{}/schedule-{}", self.worktrees_root(p, &e.checkout), e.id),
+        };
+        e.scratch = base.join("runs").join(&e.id).to_string_lossy().into_owned();
+    }
+
+    pub fn schedule_setup_admitted(&self, e: &Execution) -> bool {
+        let s = e.setup_slot();
+        self.granted(&s) && self.room_for(&s)
+    }
+
     pub(crate) fn schedule_current(&self, e: &Execution) -> bool {
         let p = &e.window.project;
         self.decides(&e.slot.owner)
+            && self
+                .schedule_queues
+                .get(p)
+                .and_then(|q| q.entries.get(&e.run.name))
+                .is_some_and(|entry| e.run.id > entry.activated_after)
             && self.projects.get(p).is_some_and(|project| !project.leaving)
             && self
                 .schedule_plans

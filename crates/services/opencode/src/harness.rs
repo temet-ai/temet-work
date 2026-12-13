@@ -146,6 +146,9 @@ impl Harness for Opencode {
     }
 
     fn schedule_program(&self, brief: &::harness::ScheduleBrief) -> Result<Program, String> {
+        if brief.effort.is_some() && brief.model.is_none() {
+            return Err("opencode scheduled effort requires a model".into());
+        }
         let mut program = Self::base(&brief.permission, &brief.model, &brief.effort);
         program.argv.push("--prompt".into());
         program.argv.push(brief.task.clone());

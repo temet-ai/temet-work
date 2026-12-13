@@ -63,13 +63,19 @@ fn usage() -> (Option<u64>, Option<u64>) {
     )
 }
 
-fn collect(reader: &mut impl Read, tail: &mut std::collections::VecDeque<u8>) -> io::Result<()> {
+fn collect(
+    reader: &mut impl Read,
+    tail: &mut std::collections::VecDeque<u8>,
+    truncated: &mut bool,
+) -> io::Result<()> {
     let mut chunk = [0; 32768];
     for _ in 0..64 {
         match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
-                tail.drain(..(tail.len() + n).saturating_sub(LIMIT));
+                let dropped = (tail.len() + n).saturating_sub(LIMIT);
+                *truncated |= dropped > 0;
+                tail.drain(..dropped);
                 tail.extend(&chunk[..n]);
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -88,8 +94,9 @@ fn monitor(
     read_usage: impl FnOnce() -> (Option<u64>, Option<u64>),
 ) -> io::Result<(Verdict, String)> {
     let mut tail = std::collections::VecDeque::new();
+    let mut truncated = false;
     let (status, timed_out) = loop {
-        if let Err(e) = collect(reader, &mut tail) {
+        if let Err(e) = collect(reader, &mut tail, &mut truncated) {
             child.terminate()?;
             return Err(e);
         }
@@ -104,9 +111,10 @@ fn monitor(
         }
         pause();
     };
-    collect(reader, &mut tail)?;
+    collect(reader, &mut tail, &mut truncated)?;
     let (cpu_ms, peak_bytes) = read_usage();
     let mut text = String::from_utf8_lossy(tail.make_contiguous()).replace('\0', "�");
+    truncated |= text.len() > LIMIT;
     text.drain(..text.ceil_char_boundary(text.len().saturating_sub(LIMIT)));
     Ok((
         Verdict {
@@ -114,9 +122,15 @@ fn monitor(
             cpu_ms,
             peak_bytes,
             timed_out,
+            truncated,
         },
         text,
     ))
+}
+
+fn stale(key: &str, allowed: &str) -> bool {
+    (key.starts_with("TEMET_WORK_MATCH_") || key.starts_with("TEMET_WORK_EVENT_"))
+        && !allowed.split_ascii_whitespace().any(|k| key == k)
 }
 
 pub fn execute(args: &[String]) -> io::Result<()> {
@@ -134,8 +148,16 @@ pub fn execute(args: &[String]) -> io::Result<()> {
     let (mut output, write) = UnixStream::pair()?;
     output.set_nonblocking(true)?;
     let start = Instant::now();
+    let mut command = Command::new(executable);
+    let keys = std::env::var("TEMET_WORK_INPUT_KEYS").unwrap_or_default();
+    command.env_remove("TEMET_WORK_INPUT_KEYS");
+    for (key, _) in std::env::vars_os() {
+        if key.to_str().is_some_and(|k| stale(k, &keys)) {
+            command.env_remove(key);
+        }
+    }
     let mut child = Group(
-        Command::new(executable)
+        command
             .args(argv)
             .process_group(0)
             .stdin(Stdio::null())
@@ -161,6 +183,13 @@ mod tests {
     use super::*;
     #[test]
     fn command_group_usage_timeout_and_exit_race() {
+        assert!(stale(
+            "TEMET_WORK_EVENT_MILESTONE",
+            "TEMET_WORK_EVENT_NUMBER"
+        ));
+        assert!(stale("TEMET_WORK_MATCH_TICKET", ""));
+        assert!(!stale("TEMET_WORK_EVENT_NUMBER", "TEMET_WORK_EVENT_NUMBER"));
+        assert!(!stale("PATH", ""));
         struct Fake {
             polls: usize,
             stops: usize,
@@ -186,7 +215,7 @@ mod tests {
             let mut time = 0;
             let mut waits = 0;
             let mut readings = 0;
-            let mut data = vec![b'x'; LIMIT + 100];
+            let mut data = vec![b'x'; if case == "race" { 3 } else { LIMIT + 100 }];
             data.extend([0xff, b'!']);
             let (v, log) = monitor(
                 &mut child,
@@ -212,6 +241,7 @@ mod tests {
                 (stops == 1, None, None),
                 "{case}"
             );
+            assert_eq!(v.truncated, case != "race", "{case}");
             assert!(log.len() <= LIMIT && log.ends_with("�!"), "{case}");
         }
         assert_eq!(metrics(2500, 8, true), (Some(2), Some(8)));

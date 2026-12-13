@@ -2460,7 +2460,7 @@ fn schedule_checkout_on_the_selected_machine() {
     put(&r.watch, "README", "still editing");
     let p = ProjectId::new("watch");
     let m = MachineId::new("tower");
-    let fake = FakeRunner::default();
+    let mut fake = FakeRunner::default();
     let local = Local::new(&r.root).with_terminals(fake.clone());
     let mut part = Runners::default();
     part.add_remote(Box::new(local.clone()));
@@ -2477,9 +2477,24 @@ fn schedule_checkout_on_the_selected_machine() {
             read_ms: 0,
         },
     );
-    let setup = "echo ready >> target-ready";
+    let setup = "if test -d .git; then echo ready >> .git/target-ready; else echo ready >> target-ready; fi";
     let mut paths = vec![];
     let mut first = None;
+    let history = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let notice = |id: &str| {
+        use temet_work_core::repository_change::{Change, Detail, Source};
+        Event::RepositoryChanged {
+            change: Box::new(Change {
+                project: p.clone(),
+                source: Source::Channel,
+                id: id.into(),
+                at_ms: 1,
+                detail: Detail::Merged {
+                    number: "12".into(),
+                },
+            }),
+        }
+    };
     for (index, (case, mode, path)) in [
         ("managed", "folder", None),
         ("reuse", "folder", None),
@@ -2494,6 +2509,22 @@ fn schedule_checkout_on_the_selected_machine() {
     .into_iter()
     .enumerate()
     {
+        if case == "reuse" {
+            let mut old = w.schedule_runs.values().next().unwrap().clone();
+            assert!(old.commit.is_some());
+            old.phase = Phase::Ended;
+            old.cleaned = true;
+            for e in old.finish(temet_work_core::schedule::ResultOfRun::Passed, 1) {
+                w.apply(&e);
+            }
+            w.apply(&Event::ProjectFileRead{
+                project:p.clone(),commit:"b".repeat(40),text:None,briefs:[(
+                    temet_work_core::flow::FILE.into(),
+                    "[[schedule]]\nname='bell'\non='closed'\noverlap='allow'\nrun='ring'\ncheckout='folder'\nenabled=false".into()
+                )].into()
+            });
+            w.apply(&notice("disabled"));
+        }
         let (key, effect) = requested(
             &mut w,
             local.id(),
@@ -2508,6 +2539,24 @@ fn schedule_checkout_on_the_selected_machine() {
                 path: path.display().to_string(),
                 kind: FolderKind::Main,
             });
+        }
+        if case == "reuse" {
+            w.apply(&notice("fresh"));
+            let mut loaded = World::from_loaded(w.objects(), Default::default());
+            loaded.clone_addresses = w.clone_addresses;
+            loaded.disk_free = w.disk_free;
+            loaded.worktrees = w.worktrees;
+            w = loaded;
+            let history = history.clone();
+            part.schedule_history(std::sync::Arc::new(move |window| {
+                assert_eq!(window.after.as_deref(), Some("disabled"));
+                assert_eq!(window.through.as_deref(), Some("fresh"));
+                assert!(window.since.is_none());
+                history.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok("{\"id\":\"fresh\"}\n".into())
+            }));
+        } else {
+            part.schedule_history(std::sync::Arc::new(|_| Ok(String::new())));
         }
         set_setup(&mut w, if case == "failure" { "exit 9" } else { setup });
         let before = local.runs();
@@ -2524,10 +2573,10 @@ fn schedule_checkout_on_the_selected_machine() {
         assert_eq!(start.cwd, PathBuf::from(&e.cwd), "{case}");
         assert_eq!(
             local.runs() - before,
-            if matches!(case, "one" | "two" | "read") {
-                6
+            if matches!(case, "one" | "two" | "read" | "reuse") {
+                7
             } else {
-                5
+                6
             },
             "{case}"
         );
@@ -2540,7 +2589,7 @@ fn schedule_checkout_on_the_selected_machine() {
             );
             if case != "dirty" {
                 assert_eq!(
-                    read(&start.cwd, "target-ready").as_deref(),
+                    read(&start.cwd, ".git/target-ready").as_deref(),
                     Some("ready\n"),
                     "{case}"
                 );
@@ -2562,9 +2611,38 @@ fn schedule_checkout_on_the_selected_machine() {
         if case == "shared" {
             assert_eq!(read(&start.cwd, "reading").as_deref(), Some("in use"));
         }
-        assert_eq!(read(Path::new(&e.scratch), "changes").as_deref(), Some(""));
+        let state = r.root.join("state/temet-work");
+        assert!(Path::new(&e.scratch).starts_with(state.join("runs")));
+        assert!(!Path::new(&e.scratch).starts_with(&e.checkout));
+        if matches!(case, "managed" | "reuse" | "configured") {
+            assert_eq!(git(&start.cwd, &["status", "--porcelain"]), "");
+        }
+        if case == "managed" {
+            assert!(start.cwd.starts_with(state.join("checkouts")));
+            let mut other = e.clone();
+            other.checkout.clear();
+            w.locate_schedule(&mut other, &r.root.join("yard/temet-work"));
+            assert_ne!(other.checkout, e.checkout);
+            assert_ne!(other.scratch, e.scratch);
+        }
+        let changes = if case == "reuse" {
+            assert!(
+                start
+                    .program
+                    .env
+                    .contains(&("TEMET_WORK_SINCE".into(), String::new()))
+            );
+            "{\"id\":\"fresh\"}\n"
+        } else {
+            ""
+        };
+        assert_eq!(
+            read(Path::new(&e.scratch), "changes").as_deref(),
+            Some(changes)
+        );
         paths.push(start.cwd);
     }
+    assert_eq!(history.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(paths[0], paths[1]);
     assert_eq!(paths[2], r.root.join("new"));
     assert_eq!(paths[3], r.watch);
@@ -2592,20 +2670,51 @@ fn schedule_checkout_on_the_selected_machine() {
             .count(),
         9
     );
-    let (key, _, scratch) = first.unwrap();
-    let mut ended = w.schedule_runs[&key].clone();
-    ended.phase = Phase::Ended;
-    w.apply(&ended.event());
+    let (key, terminal, scratch) = first.unwrap();
+    let verdict = temet_work_core::schedule_run::Verdict {
+        status: Some(7),
+        cpu_ms: Some(18),
+        peak_bytes: Some(2048),
+        truncated: true,
+        ..Default::default()
+    };
+    let log = "λ".repeat(3000);
+    put(
+        Path::new(&scratch),
+        "result-0",
+        serde_json::to_vec(&(&verdict, &log)).unwrap(),
+    );
+    fake.end_program(&terminal);
     let before = local.runs();
-    let due = part.due(&w, 2);
-    for job in due.work {
-        let out = part.settled(job.wait(), &w, 2);
-        if let Outcome::Done { events, .. } = out {
-            for e in events {
-                w.apply(&e);
+    let mut saved = vec![];
+    for at in [2, 3] {
+        let due = part.due(&w, at);
+        for e in due.events {
+            w.apply(&e);
+        }
+        for job in due.work {
+            let out = part.settled(job.wait(), &w, at);
+            if let Outcome::Done { events, effects } = out {
+                for e in events {
+                    w.apply(&e);
+                }
+                for effect in effects {
+                    if let Effect::KeepTexts { texts, .. } = effect {
+                        saved.extend(texts.0);
+                    }
+                }
             }
         }
     }
+    assert_eq!(saved, [(w.schedule_runs[&key].log_key(), log)]);
+    assert_eq!(w.schedule_runs[&key].verdict, Some(verdict));
+    assert_eq!(
+        local.programs()[before..]
+            .iter()
+            .filter(|p| p.argv.get(3).is_some_and(|s| s == "schedule-result"))
+            .count(),
+        2
+    );
     assert!(w.schedule_runs[&key].cleaned);
     assert_eq!(
         local.programs()[before..]

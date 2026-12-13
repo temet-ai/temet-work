@@ -21,6 +21,7 @@ pub fn hermetic(command: &mut Command, home: &Path) {
         .env("GIT_CONFIG_VALUE_0", "false")
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home)
+        .env("XDG_STATE_HOME", home.join("state"))
         .env("GIT_AUTHOR_NAME", "Sam Vimes")
         .env("GIT_AUTHOR_EMAIL", "vimes@example.com")
         .env("GIT_COMMITTER_NAME", "Sam Vimes")

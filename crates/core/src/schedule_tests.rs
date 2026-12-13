@@ -1275,7 +1275,11 @@ fn event_schedules_start_at_activation() {
     assert_eq!(batch[0].input.causes, [Cause::Signal("new".into())]);
     assert_eq!(batch[0].lookup("event.at_ms").as_deref(), Some("1000"));
     assert_eq!(batch[0].work.action, Action::Run("chime".into()));
-    h.handle(1002, done("bell", batch[0].id, true)).unwrap();
+    let mut old = h.world().execution(&watch(), &batch[0], 1001).unwrap();
+    old.commit = Some("a".repeat(40));
+    for event in old.finish(ResultOfRun::Passed, 1002) {
+        h.handle(1002, event).unwrap();
+    }
     h.handle(1002, flow(&format!("{CLOSE}number='42'")))
         .unwrap();
     assert_eq!(entry(&h, "bell").since.unwrap().at_ms, 1002);
@@ -1286,6 +1290,26 @@ fn event_schedules_start_at_activation() {
     assert_eq!(entry(&h, "bell").since.unwrap().position, 3);
     h.flush(1003).unwrap();
     assert!(runs.take().is_empty());
+    let fresh_runs = Runs::default();
+    let mut resumed = fresh_runs.host(World::from_loaded(h.world().objects(), BTreeMap::new()));
+    resumed
+        .handle(1004, closed("fresh", "12", "Watch"))
+        .unwrap();
+    resumed.flush(1004).unwrap();
+    let fresh = resumed
+        .world()
+        .execution(&watch(), &fresh_runs.take()[0], 1004)
+        .unwrap();
+    assert_eq!(old.definition, fresh.definition);
+    assert_eq!(fresh.window.after.as_deref(), Some("off"));
+    assert_eq!(fresh.window.through.as_deref(), Some("fresh"));
+    assert_eq!(fresh.window.from_ms, 1003);
+    assert_eq!(fresh.window.since, None);
+    assert!(
+        fresh
+            .env()
+            .contains(&("TEMET_WORK_SINCE".into(), String::new()))
+    );
     h.handle(1004, flow("")).unwrap();
     h.handle(1004, flow(CLOSE)).unwrap();
     assert_eq!(entry(&h, "bell").since.unwrap().at_ms, 1004);

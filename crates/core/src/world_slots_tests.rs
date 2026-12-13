@@ -646,21 +646,45 @@ fn schedule_placement_uses_the_first_eligible_machine() {
             w.apply(&Event::MachineSet {
                 machine: machine(id),
                 limits: Limits {
-                    commands: Some(usize::from(id != "cells" && !winner.is_empty())),
+                    commands: Some(1),
                     sessions: Some(1),
                     accept: (id == "keep").then(Vec::new),
                     disk_free_min: (id == "attic").then_some(1),
                 },
             });
         }
+        let holder = |id: &str| crate::capacity::Slot {
+            owner: crate::Stream::Project(ProjectId::new("guild")),
+            machine: machine(id),
+            job: "repair clock".into(),
+            command: true,
+        };
+        for id in ["cells", "local", "yard", "tower"] {
+            if id == "cells" || winner.is_empty() {
+                w.apply(&Event::SlotRequested {
+                    slot: holder(id),
+                    ticket: 41,
+                });
+                w.apply(&Event::SlotGranted {
+                    slot: holder(id),
+                    ticket: Some(41),
+                });
+            }
+        }
         let runs = Runs::default();
         let mut host = Host::new(w, vec![Box::new(Checks), Box::new(runs.clone())]).defer();
         host.set_claims(Some(Claims {
             projects: [project.clone()].into(),
+            others: [(holder("cells").owner, "carrot".into())].into(),
             global: true,
             ..Default::default()
         }));
         host.flush(5).unwrap();
+        assert_eq!(
+            host.world().holders(&machine("cells"), true),
+            ["repair clock"],
+            "{case}"
+        );
         host.handle(
             6,
             Event::ScheduleChanged {
@@ -675,19 +699,29 @@ fn schedule_placement_uses_the_first_eligible_machine() {
         let mut batch = host.flush(6).unwrap();
         if winner.is_empty() {
             assert!(
-                batch.jobs.is_empty() && host.world().requests.is_empty(),
+                batch.jobs.is_empty()
+                    && host
+                        .world()
+                        .requests
+                        .keys()
+                        .all(|s| s.job == "repair clock")
+                    && !batch.batch.events.iter().any(|(_, e)| matches!(
+                        e,
+                        Event::SlotRequested { .. }
+                            | Event::SlotGranted {
+                                ticket: Some(_),
+                                ..
+                            }
+                    )),
                 "{case}"
             );
             assert!(host.problems().values().any(|why|why.contains("project not accepted") && why.contains("no free slot")),"{case}");
             assert!(host.flush(7).unwrap().batch.events.is_empty());
-            host.handle(
+            host.follow(
                 8,
-                Event::MachineSet {
-                    machine: machine("cells"),
-                    limits: Limits {
-                        commands: Some(1),
-                        ..Default::default()
-                    },
+                &Event::SlotReleased {
+                    slot: holder("cells"),
+                    ticket: 41,
                 },
             )
             .unwrap();
@@ -718,5 +752,6 @@ fn schedule_placement_uses_the_first_eligible_machine() {
         assert_eq!(starts.len(), 1, "{case}");
         assert_eq!(starts[0].work.option("machine"), Some(expected), "{case}");
         assert!(host.flush(10).unwrap().jobs.is_empty(), "{case}");
+        assert!(runs.take().is_empty(), "{case}");
     }
 }
