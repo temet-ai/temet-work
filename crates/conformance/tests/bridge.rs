@@ -152,6 +152,17 @@ fn against_schema(family: &str, calls: &[Value]) -> Vec<String> {
 
 #[test]
 fn every_line_on_the_wire_matches_the_committed_schema() {
+    let replies = [
+        json!({"signed_in":true}),
+        json!({"signed_in":true,"plugins":[]}),
+        json!({"signed_in":true,"plugins":["guild@watch"]}),
+    ];
+    let probes = replies.map(|result| json!({"method":"signed_in","params":{},"result":result}));
+    assert_eq!(against_schema("harness", &probes), Vec::<String>::new());
+    for probe in probes {
+        let reply: harness::SignIn = serde_json::from_value(probe["result"].clone()).unwrap();
+        assert_eq!(serde_json::to_value(reply).unwrap(), probe["result"]);
+    }
     let nobby = nobby(&[]);
     nobby.rpc().record();
     assert_eq!(temet_work_conformance::harness::check(&nobby), Ok(()));

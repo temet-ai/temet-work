@@ -783,18 +783,21 @@ impl Daemon {
                 });
             }
         };
-        if let Err(why) = self
+        if let Err(refusal) = self
             .host
             .world()
-            .events(request.by.as_ref(), &request.command)
+            .versioned_events(request.by.as_ref(), &request.command)
         {
-            return Ok(Reply::Refused {
-                conflict: None,
-                why,
-            });
+            return Ok(Reply::version_refused(refusal));
         }
         Ok(match self.manage(now_ms, change)? {
-            Ok(text) => Reply::Done { text },
+            Ok(text) => match request.command.version_target() {
+                Some(target) => Reply::Applied {
+                    text,
+                    version: self.host.world().version(request.by.as_ref(), &target)?,
+                },
+                None => Reply::Done { text },
+            },
             Err(why) => Reply::Refused {
                 conflict: None,
                 why,
@@ -2639,6 +2642,72 @@ agent = "clerk"
 
     fn a_command_reads_and_writes_the_file_once_and_a_refusal_or_the_written_text_writes_none() {
         use temet_work_core::machine::MachineChange;
+        {
+            use temet_work_core::{Command, Peer, Request};
+            let text = format!(
+                "{WATCH}\n[[machine]]\nid='pseudopolis'\nslots=3\n[[machine.checkout]]\nproject='ankh'\npath='/srv/ankh'\n"
+            );
+            let files = Counting::holding(&text);
+            let mut d = daemon(&text);
+            d.machine_files(Box::new(files.clone()));
+            let args = "machine set pseudopolis sessions 4"
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+            let request = crate::cli::request(&args, None, |_| unreachable!()).unwrap();
+            let mut calls = 0;
+            let mut sent: Option<Request> = None;
+            for (flag, force) in [("--force", true), ("--expect tok", false)] {
+                let mut explicit = args.clone();
+                explicit.extend(flag.split_whitespace().map(String::from));
+                let guarded = crate::cli::request(&explicit, None, |_| unreachable!()).unwrap();
+                let guard = guarded.command.guard().unwrap();
+                assert_eq!(guard.force, force);
+                assert_eq!(guard.expect.is_some(), !force);
+            }
+            let reply = socket::send_prepared(&request, |r| {
+                calls += 1;
+                if let Command::Version { target } = &r.command {
+                    return Ok(Reply::Version {
+                        version: d.host.world().version(None, target)?,
+                    });
+                }
+                let Command::Machine { change } = &r.command else {
+                    panic!("unexpected change")
+                };
+                sent = Some(r.clone());
+                assert!(r.client_id.is_some());
+                let (pending, _) = Pending::new(r.clone(), Peer::Person);
+                d.machine_reply(1, &pending, change)
+            })
+            .unwrap();
+            assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+            assert_eq!(calls, 2);
+            assert_eq!(files.counted(), (1, 1));
+            let written = files.text().unwrap();
+            assert_eq!(
+                d.host.world().slots[&temet_work_core::ids::MachineId::new("pseudopolis")].sessions,
+                Some(4)
+            );
+            let (pending, _) = Pending::new(sent.unwrap(), Peer::Person);
+            let Command::Machine { change } = &pending.request.command else {
+                unreachable!()
+            };
+            let stale = d.machine_reply(2, &pending, change).unwrap();
+            assert!(
+                matches!(
+                    stale,
+                    Reply::Refused {
+                        conflict: Some(_),
+                        ..
+                    }
+                ),
+                "{stale:?}"
+            );
+            saved(&mut d, Ok(&written));
+            assert_eq!(files.counted(), (0, 0));
+            assert_eq!(files.text().as_ref(), Some(&written));
+        }
         let files = Counting::holding(WATCH);
         let mut d = daemon(WATCH);
         d.machine_files(Box::new(files.clone()));

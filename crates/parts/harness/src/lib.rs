@@ -533,6 +533,23 @@ struct Building<'a> {
     credential_var: Option<String>,
 }
 
+pub fn plugin_files(
+    dir: &Path,
+    name: impl Fn(&Path) -> Option<String>,
+) -> Result<Vec<String>, String> {
+    match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("cannot list plugins: {e}")),
+        Ok(entries) => entries
+            .map(|e| {
+                e.map(|entry| name(&entry.path()))
+                    .map_err(|e| format!("cannot read plugin entry: {e}"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(|names| names.into_iter().flatten().collect()),
+    }
+}
+
 /// The hidden command `temet-work signed-in RUNTIME`, with `var` set to the
 /// account's `folder`, which prints one [`temet_work_core::launch::SignIn`]
 /// as JSON.

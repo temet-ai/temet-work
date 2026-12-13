@@ -37,6 +37,25 @@ fn configure(program: &mut Program, dir: &Path) -> Value {
     settings
 }
 
+pub(super) fn installed(home: &Path) -> Result<Vec<String>, String> {
+    let registry = read(&home.join("plugins/installed_plugins.json"))?;
+    Ok(registry["plugins"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, entries)| {
+            entries.as_array().is_some_and(|records| {
+                records.iter().any(|r| {
+                    r["installPath"]
+                        .as_str()
+                        .is_some_and(|p| Path::new(p).is_dir())
+                })
+            })
+        })
+        .map(|(name, _)| name.clone())
+        .collect())
+}
+
 fn read(path: &Path) -> Result<Value, String> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
@@ -593,6 +612,7 @@ fn stage_session_files_select_only_named_entries() {
         &json!({"domains":{"code":{},"git":{}},"aliases":{"rust":"code","tree":"git"}}),
     )
     .unwrap();
+    assert_eq!(installed(&home).unwrap(), ["guild@watch", "post@watch"]);
     let local = json!({"hasTrustDialogAccepted":true,"mcpServers":{"ask":{"command":"ask-kit","env":{"ASK_KIT_CONFIG":home.join("kits")}}}});
     let personal = json!({"mcpServers":{"ask":{"command":"wrong"},"clacks":{"command":"other"}}});
     let project = json!({"mcpServers":{"ask":{"command":"project"},"extra":{"command":"extra"}}});

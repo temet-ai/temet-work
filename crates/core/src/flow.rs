@@ -286,6 +286,7 @@ pub struct Flow {
     pub facts: Facts,
     /// Stage names and keys neither workflow driver reads.
     pub unread: Vec<(String, String)>,
+    pub engine_keys: Vec<String>,
 }
 
 const STAGE_KEYS: &[&str] = &[
@@ -431,6 +432,24 @@ pub fn parse(text: &str) -> Result<Flow, String> {
     }
     let order = validate_stage_graph(&mut stages, Source::Project)?;
     Ok(Flow {
+        engine_keys: [
+            ("worktrees", "set worktree_cap in the project's settings"),
+            ("free_min_gb", "set disk_free_min in [[machine]]"),
+            ("sync_s", "set sync_every in the project's settings"),
+            (
+                "workflow",
+                "use [[stage]] for stages and [[group]] for the roles that run them",
+            ),
+            (
+                "warm",
+                "set sessions in [[machine]] and authors on the checkout",
+            ),
+            ("shepherd", "shepherd configuration has been dropped"),
+        ]
+        .into_iter()
+        .filter(|(k, _)| table.contains_key(*k))
+        .map(|(k, help)| format!("top-level {k} is ignored. {help}"))
+        .collect(),
         schedules: crate::schedule::project(&table),
         stages: order.into_iter().map(|n| stages[n].clone()).collect(),
         facts,
@@ -636,24 +655,26 @@ impl Flow {
     }
 
     pub(crate) fn check_problems(&self) -> impl Iterator<Item = String> + '_ {
-        self.stages
-            .iter()
-            .filter(|s| {
-                s.check.is_some()
-                    && match s.kind {
-                        Kind::Session => !s.is_worktree(),
-                        Kind::Review => {
-                            self.author_index().is_none() || self.is_pre_worktree(&s.name)
+        self.engine_keys.iter().cloned().chain(
+            self.stages
+                .iter()
+                .filter(|s| {
+                    s.check.is_some()
+                        && match s.kind {
+                            Kind::Session => !s.is_worktree(),
+                            Kind::Review => {
+                                self.author_index().is_none() || self.is_pre_worktree(&s.name)
+                            }
+                            _ => false,
                         }
-                        _ => false,
-                    }
-            })
-            .map(|s| {
-                format!(
-                    "stage {} has no issue worktree for its check, so the check is ignored",
-                    s.name
-                )
-            })
+                })
+                .map(|s| {
+                    format!(
+                        "stage {} has no issue worktree for its check, so the check is ignored",
+                        s.name
+                    )
+                }),
+        )
     }
 
     /// Stage values refused by the runtimes of the roles `group` runs.

@@ -72,6 +72,17 @@ impl Harness for Opencode {
         "opencode"
     }
 
+    fn signed_in(&self) -> Result<::harness::SignIn, String> {
+        let dir = std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+            })
+            .map(|d| d.join("opencode/plugins"))
+            .ok_or("missing account folder")?;
+        installed(&dir)
+    }
+
     fn takes(&self) -> Takes {
         Takes {
             models: MODELS.map(String::from).to_vec(),
@@ -112,6 +123,16 @@ pub fn provider_key(
     Some((var, value))
 }
 
+fn installed(dir: &std::path::Path) -> Result<::harness::SignIn, String> {
+    Ok(
+        ::harness::SignIn::yes().with_plugins(::harness::plugin_files(dir, |p| {
+            (p.is_file() && matches!(p.extension()?.to_str()?, "js" | "ts"))
+                .then(|| p.file_stem()?.to_str().map(str::to_owned))
+                .flatten()
+        })?),
+    )
+}
+
 fn input_box(screen: &str) -> ::harness::InputBox {
     use ::harness::input::{InputBox, bottom, lines, shows_any};
     let all = lines(screen);
@@ -149,6 +170,22 @@ fn input_box(screen: &str) -> ::harness::InputBox {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_installed_plugins_are_reported() {
+        let home = std::env::temp_dir().join(format!("watch-opencode-{}", std::process::id()));
+        let dir = home.join("plugins");
+        assert_eq!(super::installed(&dir).unwrap().plugins, Some(vec![]));
+        let item = dir.join("guild.js");
+        std::fs::create_dir_all(item.parent().unwrap()).unwrap();
+        std::fs::write(item, "{}").unwrap();
+        std::fs::write(dir.join("readme"), "").unwrap();
+        assert_eq!(
+            super::installed(&dir).unwrap().plugins,
+            Some(vec!["guild".into()])
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     fn first_input_requires_the_composer() {
         use ::harness::InputBox;

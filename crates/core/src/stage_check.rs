@@ -709,8 +709,56 @@ pub(crate) mod tests {
         assert!(!w.issues[&id].preparation.pending());
     }
 
+    fn occupy_command(w: &mut World, effect: &Effect) -> crate::capacity::Slot {
+        let machine = w.start_machine(effect).unwrap();
+        w.slots.insert(
+            machine.clone(),
+            crate::machine::Limits {
+                commands: Some(1),
+                ..Default::default()
+            },
+        );
+        let slot = crate::capacity::Slot {
+            machine,
+            owner: crate::Stream::Project(ProjectId::new("guild")),
+            command: true,
+            job: "guild test".into(),
+        };
+        w.apply(&Event::SlotRequested {
+            slot: slot.clone(),
+            ticket: 0,
+        });
+        slot
+    }
+
+    fn waits_for_command_and_runs_after_release(
+        w: &mut World,
+        e: &Effect,
+        slot: crate::capacity::Slot,
+    ) {
+        assert!(w.slot_for(e).unwrap().command, "{e:?}");
+        assert!(w.waits_for_slot(e), "{e:?}");
+        assert!(!w.missing().start.contains(e), "{e:?}");
+        w.apply(&Event::SlotReleased { slot, ticket: 0 });
+        assert!(!w.waits_for_slot(e), "{e:?}");
+        assert_eq!(
+            w.missing().start.iter().filter(|job| *job == e).count(),
+            1,
+            "{e:?}"
+        );
+    }
+
     #[test]
     fn review_stage_check_runs_after_rebase_sends_failure_to_on_revise_and_starts_no_reviewer() {
+        {
+            use crate::merge_check::tests as merging;
+            let mut w = merging::watch();
+            let id = IssueId::new("watch", "12");
+            let effect = merging::run(&id);
+            assert_eq!(merging::ready(&mut w, &id), std::slice::from_ref(&effect));
+            let held = occupy_command(&mut w, &effect);
+            waits_for_command_and_runs_after_release(&mut w, &effect, held);
+        }
         let (mut changed, id) = watch("check='make test'", "check='make review'", false);
         changed.apply(&Event::IssueFlowsEnabled);
         submit(&mut changed, &id);
@@ -747,6 +795,10 @@ pub(crate) mod tests {
                 w.issues[&id].preparing().unwrap().action,
                 Action::Rebase { .. }
             ));
+            let rebase = w.issues[&id].prepare_effect().unwrap();
+            let held = occupy_command(&mut w, &rebase);
+            assert!(w.slot_for(&rebase).is_none());
+            assert!(w.missing().start.contains(&rebase));
             let ci = Event::ChecksFinished {
                 issue: id.clone(),
                 passed: true,
@@ -767,6 +819,8 @@ pub(crate) mod tests {
                 w.issues[&id].preparing().unwrap().action,
                 Action::Check { session: false, .. }
             ));
+            let review = w.issues[&id].prepare_effect().unwrap();
+            waits_for_command_and_runs_after_release(&mut w, &review, held);
             let effects = finish(&mut w, &id, check("feed", false));
             assert!(!effects.iter().any(|e| matches!(
                 e,

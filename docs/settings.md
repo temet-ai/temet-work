@@ -7,6 +7,28 @@ milestone, issue or role by command. The runtime, model and effort an agent runs
 the agent its group names, and only one issue, or an experiment over its project's new
 issues, can set them otherwise.
 
+## Machine limits and project worktrees
+
+A person's `temet-work machine set pseudopolis sessions 4` changes `sessions` in
+`[[machine]]` and takes effect on save. The same table holds `commands`, `accept`,
+`disk_free_min` and the machine's checkouts. The old `slots` key means `sessions`.
+See the [two checkout forms and live commands](configuration.md#session-and-command-slots).
+
+To limit a project across machines set `worktree_cap = 1` in its `[project.settings]`.
+Remove the line to lift the cap. It has no role or task override.
+
+The daemon reports these top-level entries in `.temet/flow.toml` under Problems
+and keeps reading valid stages.
+
+| Ignored entry | Where to put the rule |
+| --- | --- |
+| `worktrees` | Set `worktree_cap` at project level. The path `[project].worktrees` still sets the worktree directory. |
+| `free_min_gb` | Set `disk_free_min` on the machine. |
+| `sync_s` | Set `sync_every` on the project. |
+| `[workflow]` | Define `[[stage]]` entries and select roles in `[[group]]`. |
+| `[warm]` | Set `sessions` on the machine and `authors` on each checkout. |
+| `[shepherd]` | This job was dropped. |
+
 ## The chain
 
 Every setting is looked up in one chain, most specific first:
@@ -59,6 +81,7 @@ which is the one in effect.
 | `runner` | the machine file, `[settings] runner` | yes | every level | `herdr` when the build has it | the runner part, which picks its service by it: `herdr`, or `tmux` for agents in tmux on this machine (`docs/configuration.md`, "Agents in tmux") |
 | `account` | the machine file, `[settings] account`, a list of `[[account]]` ids | yes | every level | none: every agent starts on the daemon's own sign-in | the loop, when an agent starts: the first listed account of the agent's runtime and machine ("Accounts", below) |
 | `variant` | the machine file, `[settings] variant`, the id of a `[[variant]]` | yes | every level | none: the corpus is as it is | the loop, when an agent starts: the brief's passages the variant changes, and the config folder the harness part builds for its session ("Variants", below) |
+| `worktree_cap` | `[project.settings]` in the machine file | no | project | unlimited | the daemon counts issues with worktrees across all machines through review. Give a positive integer |
 | `machine` | the machine file, `[settings] machine` | yes | every level | none: an author takes a folder on any machine, any other agent runs on the daemon's | the loop, per issue and role, when it picks an author's folder or where another agent runs (below) |
 | `permission` | the machine file, `[settings] permission` | yes | every level | `auto` (or `default`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`) | the agent's brief; each runtime maps it to its own flags ("What each runtime takes", below) |
 | `sandbox` | the machine file, `[settings] sandbox` | yes | every level | `false` | the `claude` runtime enables its shell sandbox on start and resume when set to `true` |

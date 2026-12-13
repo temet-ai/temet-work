@@ -223,6 +223,29 @@ mod tests {
                     .iter()
                     .find(|e| matches!(e, Effect::RunStage { .. }))
                     .expect("run");
+                let machine = w.start_machine(job).unwrap();
+                w.slots.insert(
+                    machine.clone(),
+                    temet_work_core::machine::Limits {
+                        commands: Some(1),
+                        sessions: Some(w.slots_in_use(&machine) + 1),
+                        ..Default::default()
+                    },
+                );
+                let mut other = temet_work_core::capacity::Slot {
+                    machine: machine.clone(),
+                    owner: temet_work_core::Stream::Global,
+                    command: true,
+                    job: "guild check".into(),
+                };
+                w.active_slots.insert(other.clone());
+                assert_eq!(part.carry_out(job, &w, 0), Outcome::done());
+                assert_eq!(calls.lock().unwrap().len(), index);
+                assert!(w.slot_free(&machine));
+                w.active_slots.clear();
+                other.command = false;
+                w.active_slots.insert(other);
+                assert!(!w.slot_free(&machine));
                 let output = format!(
                     "checked\n@@stage-run-head {head}\n@@stage-run-step check\n@@stage-run-exit 0\n"
                 );
@@ -259,6 +282,7 @@ mod tests {
                     assert_eq!(offline.calls().lock().unwrap().len(), 2);
                     assert!(retry.run_failures.is_empty());
                 }
+                w.active_slots.clear();
                 w.apply(&events[0]);
                 assert_eq!(part.carry_out(job, &w, 4), Outcome::done());
                 let calls = calls.lock().unwrap();

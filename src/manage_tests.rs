@@ -46,6 +46,48 @@ fn change(kind: &str, verb: &str, id: &str, w: &[&str]) -> MachineChange {
 
 #[test]
 fn an_edit_keeps_the_comments_and_order_and_names_what_it_did() {
+    let mut text = format!(
+        "{FILE}\n[[machine]]\nid='pseudopolis'\nslots=3\n[[machine.checkout]]\nproject='rota'\nfolders_in='/srv'\n"
+    );
+    for (key, value) in [
+        ("sessions", "4"),
+        ("commands", "1"),
+        ("accept", "rota"),
+        ("disk_free_min", "10"),
+        ("checkout.rota.path", "/yard/rota"),
+        ("checkout.rota.authors", "main"),
+    ] {
+        text = edit(
+            &text,
+            &change("machine", "set", "pseudopolis", &[key, value]),
+        )
+        .unwrap()
+        .text;
+    }
+    assert!(!text.contains("slots=") && text.starts_with(FILE));
+    let parsed = crate::config::Config::parse(&text).unwrap();
+    let limits = &parsed.machines[0].limits;
+    assert_eq!(
+        (limits.sessions, limits.commands, limits.disk_free_min),
+        (Some(4), Some(1), Some(10))
+    );
+    let without = edit(&text, &change("project", "remove", "rota", &[])).unwrap();
+    assert!(!without.text.contains("pseudopolis"));
+    let checkout = &parsed.projects[0].checkouts[0];
+    assert_eq!(checkout.path, "/yard/rota");
+    assert_eq!(checkout.authors, Authors::Main);
+    for key in ["sessions", "commands", "disk_free_min", "accept"] {
+        text = edit(
+            &text,
+            &change("machine", "set", "pseudopolis", &[key, "unset"]),
+        )
+        .unwrap()
+        .text;
+    }
+    assert_eq!(
+        crate::config::Config::parse(&text).unwrap().machines[0].limits,
+        Default::default()
+    );
     let ok = |c: MachineChange| edit(FILE, &c).unwrap_or_else(|e| panic!("{e}"));
     let removed = ok(change("project", "remove", "rota", &[]));
     assert!(!removed.text.contains("rota\"\nrepo") && !removed.text.contains("[[milestone]]"));

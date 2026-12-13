@@ -110,6 +110,13 @@ impl Harness for Bridged {
         })
     }
 
+    fn signed_in(&self) -> Result<harness::SignIn, String> {
+        match self.ask(&Request::SignedIn)? {
+            Reply::SignedIn(s) => Ok(s),
+            other => Err(self.wrong("signed_in", &other)),
+        }
+    }
+
     fn takes(&self) -> Takes {
         self.takes.clone()
     }

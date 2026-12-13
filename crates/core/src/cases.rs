@@ -268,7 +268,7 @@ pub struct Case {
     /// What became of its use for implement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implement: Option<Implement>,
-    /// The machine it holds a build slot on, while its run waits or runs.
+    /// An issue-level reservation from a stored case.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot: Option<MachineId>,
     /// Its tries in a pass that could not judge it.
@@ -490,46 +490,6 @@ impl World {
             .map_or_else(|| MachineId::new(LOCAL), |f| f.machine.clone())
     }
 
-    /// How many cases hold a build slot on `machine`.
-    pub(crate) fn case_slots(&self, machine: &MachineId) -> usize {
-        self.cases
-            .values()
-            .filter(|c| c.slot.as_ref() == Some(machine))
-            .count()
-    }
-
-    /// Gives a build slot to each project's current case whose run is due, when its
-    /// machine has one spare and no issue waits for one there; a case whose run is not
-    /// due gives its slot up.
-    pub(crate) fn settle_case_slots(&mut self) {
-        for c in self.cases.values_mut() {
-            if c.slot.is_some() && !c.wants_run() {
-                c.slot = None;
-            }
-        }
-        let projects: Vec<ProjectId> = self.case_projects.keys().cloned().collect();
-        for project in projects {
-            let Some(c) = self.current_case(&project) else {
-                continue;
-            };
-            if !c.wants_run() || c.slot.is_some() {
-                continue;
-            }
-            let key = (project.clone(), c.key.clone());
-            let machine = self.case_machine(&project);
-            let waited = self.issues.values().any(|i| {
-                self.slot_short(i).as_ref() == Some(&machine)
-                    || self.author_slot_wait(i).as_ref() == Some(&machine)
-            });
-            if self.slot_spare(&machine)
-                && !waited
-                && let Some(c) = self.cases.get_mut(&key)
-            {
-                c.slot = Some(machine);
-            }
-        }
-    }
-
     /// What the cases need done: each project's listing while one is due,
     /// then its current case's read of its pull request, its text and its
     /// run. A run waits while the daemon is held; reads go on.
@@ -563,7 +523,7 @@ impl World {
                             at_ms: c.merged_ms,
                         });
                     }
-                    if c.wants_run() && c.slot.is_some() && !self.held {
+                    if c.wants_run() && !self.held {
                         out.push(Effect::RunCase {
                             project: project.clone(),
                             key: c.key.clone(),

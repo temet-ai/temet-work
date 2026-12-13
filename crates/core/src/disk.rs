@@ -186,6 +186,30 @@ impl World {
             Effect::StartReview { issue, .. } if self.running(issue, Role::Reviewer).is_none() => {
                 Some(self.reader_place(self.issues.get(issue)?, Role::Reviewer).0)
             }
+            Effect::ResumeAgent { agent } => Some(self.agents.get(agent)?.machine.clone()),
+            Effect::Run { launch, .. } => Some(launch.machine.clone()),
+            Effect::RunSchedule { run, .. }
+                if matches!(
+                    run.work.action,
+                    crate::schedule::Action::Run(_) | crate::schedule::Action::Session { .. }
+                ) =>
+            {
+                Some(MachineId::new(
+                    run.work
+                        .options
+                        .get("machine")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(LOCAL),
+                ))
+            }
+            Effect::RunCase { project, .. } => Some(self.case_machine(project)),
+            Effect::RunMergeCheck { issue, repo } => {
+                Some(self.merge_command(issue, repo)?.on.clone())
+            }
+            Effect::RunAfterMerge { project } => {
+                let q = &self.projects.get(project)?.after_merge;
+                Some(q.running.as_ref()?.commands.get(q.slot())?.on.clone())
+            }
             Effect::Prepare { folder, .. } => folder_machine(folder),
             Effect::PrepareReview { issue, repo, .. } => Some(
                 self.stage_folder(self.issues.get(issue)?, repo)?
@@ -210,6 +234,12 @@ impl World {
     /// its limit ([`World::disk_short`]). The loop drops it, and
     /// [`World::missing`] asks again after each batch.
     pub(crate) fn waits_for_disk(&self, effect: &Effect) -> bool {
+        if let Effect::RunSchedule { run, .. } = effect
+            && matches!(run.work.action, crate::schedule::Action::Run(_))
+            && run.lookup("event.kind").as_deref() == Some("low_disk")
+        {
+            return false;
+        }
         self.start_machine(effect)
             .is_some_and(|m| self.disk_short(&m).is_some())
     }

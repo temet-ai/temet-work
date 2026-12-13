@@ -92,6 +92,10 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         },
         ObjectKey::StoppedIssue(i) => fact("stopped_issue", i),
         ObjectKey::MachineSlots(m) => fact("machine_slots", m),
+        ObjectKey::SlotRequest(k) => {
+            fact("slot_request", serde_json::to_string(k).unwrap_or_default())
+        }
+        ObjectKey::SlotGrant(k) => fact("slot_grant", serde_json::to_string(k).unwrap_or_default()),
         ObjectKey::SlotHolder(i) => fact("slot_holder", i),
         ObjectKey::Launches(key) => {
             fact("launches", serde_json::to_string(key).unwrap_or_default())
@@ -231,6 +235,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Round(v) => to(v)?,
         Object::StoppedIssue(v) => to(v)?,
         Object::MachineSlots(v) => to(v)?,
+        Object::SlotRequest(v) | Object::SlotGrant(v) => to(v)?,
         Object::SlotHolder(v) => to(v)?,
         Object::Health(v) => to(v)?,
         Object::Launches(v) => to(v)?,
@@ -343,7 +348,19 @@ pub(crate) fn get(
         ),
         ("facts", "machine_slots") => (
             ObjectKey::MachineSlots(MachineId::new(key)),
-            Object::MachineSlots(from::<usize>(v)?),
+            Object::MachineSlots(if v.is_number() {
+                ::store::core::machine::Limits::sessions(Some(from::<usize>(v)?))
+            } else {
+                from(v)?
+            }),
+        ),
+        ("facts", "slot_request") => (
+            ObjectKey::SlotRequest(serde_json::from_str(key).map_err(|e| format!("{e}"))?),
+            Object::SlotRequest(from(v)?),
+        ),
+        ("facts", "slot_grant") => (
+            ObjectKey::SlotGrant(serde_json::from_str(key).map_err(|e| format!("{e}"))?),
+            Object::SlotGrant(from(v)?),
         ),
         ("facts", "slot_holder") => (
             ObjectKey::SlotHolder(issue_id(key)?),
@@ -736,7 +753,7 @@ mod tests {
             ),
             (
                 ObjectKey::MachineSlots(MachineId::new("sto-lat")),
-                Object::MachineSlots(2),
+                Object::MachineSlots(::store::core::machine::Limits::sessions(Some(2))),
             ),
             (
                 ObjectKey::SlotHolder(twelve.clone()),
@@ -966,6 +983,14 @@ mod tests {
     #[test]
     fn every_kind_of_object_reads_back_as_it_was_put() {
         let mut objects = every_kind();
+        let slot = ::store::core::capacity::Slot {
+            machine: MachineId::new("sto-lat"),
+            owner: ::store::core::Stream::Issue(IssueId::new("watch", "12")),
+            command: true,
+            job: "watch#12 check".into(),
+        };
+        objects.push((ObjectKey::SlotRequest(slot.clone()), Object::SlotRequest(3)));
+        objects.push((ObjectKey::SlotGrant(slot), Object::SlotGrant(3)));
         let (key, workflow) = objects
             .iter()
             .find_map(|(k, o)| match o {

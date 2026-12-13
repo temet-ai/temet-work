@@ -1019,6 +1019,16 @@
     "SignIn": {
       "description": "One line the program that checks an account's sign-in prints\n(`temet-work signed-in RUNTIME`): whether the runtime says the account's\nfolder is signed in, and why not when it is not.",
       "properties": {
+        "plugins": {
+          "description": "Installed plugin names for this account, when the runtime reports them.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "signed_in": {
           "description": "Whether it is signed in.",
           "type": "boolean"
@@ -1093,5 +1103,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.10"
+  "version": "1.11"
 }

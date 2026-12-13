@@ -380,12 +380,18 @@ impl World {
     }
 
     pub fn schedule_due_ms(&self) -> Option<u64> {
+        self.schedule_deadline(&BTreeSet::new())
+    }
+
+    pub(crate) fn schedule_deadline(&self, blocked: &BTreeSet<(ProjectId, String)>) -> Option<u64> {
         let mut due = None;
-        self.for_each_schedule(|_, _, d, e| {
+        self.for_each_schedule(|p, name, d, e| {
             due = due
                 .into_iter()
                 .chain(e.next.map(|a| a.wake_ms))
-                .chain(e.ready(&d.schedule))
+                .chain(e.ready(&d.schedule).filter(|_| {
+                    blocked.is_empty() || !blocked.contains(&(p.clone(), name.to_owned()))
+                }))
                 .min();
         });
         due
@@ -423,6 +429,21 @@ impl World {
             .into_iter()
             .map(|(_, _, _, p, name)| (p, name))
             .collect()
+    }
+
+    pub(crate) fn waiting_schedule(&self, p: &ProjectId, name: &str) -> Option<Effect> {
+        let q = self.schedule_queues.get(p)?;
+        let d = &self.schedule_plans.get(p)?.entries.get(name)?.schedule;
+        let run = super::Run {
+            name: name.to_owned(),
+            id: q.serial.checked_add(1)?,
+            input: q.entries.get(name)?.waiting.clone()?,
+            work: d.work.clone(),
+        };
+        Some(Effect::RunSchedule {
+            project: p.clone(),
+            run: Box::new(run),
+        })
     }
 
     pub(crate) fn request_schedule(&self, p: &ProjectId, name: &str) -> Option<Event> {

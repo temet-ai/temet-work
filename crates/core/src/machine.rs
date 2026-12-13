@@ -7,11 +7,40 @@ use crate::ids::ProjectId;
 use crate::model::{FolderKind, Step};
 use crate::world::{LOCAL, World};
 
+/// Machine settings that govern admission across projects.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    #[serde(default, alias = "slots")]
+    pub sessions: Option<usize>,
+    #[serde(default)]
+    pub commands: Option<usize>,
+    #[serde(default)]
+    pub accept: Option<Vec<ProjectId>>,
+    #[serde(default)]
+    pub disk_free_min: Option<u64>,
+}
+
+impl Limits {
+    pub fn sessions(sessions: Option<usize>) -> Self {
+        Self {
+            sessions,
+            ..Self::default()
+        }
+    }
+}
+
 /// One edit of the machine's `[[project]]`, `[[group]]` and `[[agent]]` entries. A list
 /// that is `Some` replaces the entry's list; `None` leaves it as it is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "change", rename_all = "snake_case")]
 pub enum MachineChange {
+    MachineSet {
+        id: String,
+        key: String,
+        value: String,
+        #[serde(default, flatten)]
+        guard: crate::version::Guard,
+    },
     /// Stops working a project.
     ProjectRemove {
         /// The project.
@@ -117,6 +146,20 @@ impl MachineChange {
     /// The change `temet-work KIND VERB ID WORDS` asks for, where each word is
     /// `key=value` and a list is comma-separated; an empty value is an empty list.
     pub fn parse(kind: &str, verb: &str, id: &str, words: &[String]) -> Result<Self, String> {
+        if (kind, verb) == ("machine", "set") {
+            let [key, value] = words else {
+                return Err("machine set needs NAME KEY VALUE".into());
+            };
+            if id.is_empty() {
+                return Err("machine set needs a name".into());
+            }
+            return Ok(Self::MachineSet {
+                id: id.into(),
+                key: key.clone(),
+                value: value.clone(),
+                guard: Default::default(),
+            });
+        }
         let allowed = keys(kind, verb);
         let mut given: Vec<(&str, &str)> = Vec::new();
         for word in words {
@@ -220,6 +263,7 @@ impl MachineChange {
     /// The command's name as the command line spells it: `group set`.
     pub fn name(&self) -> &'static str {
         match self {
+            Self::MachineSet { .. } => "machine set",
             Self::ProjectRemove { .. } => "project remove",
             Self::ProjectSet { .. } => "project set",
             Self::GroupAdd { .. } => "group add",
@@ -234,6 +278,7 @@ impl MachineChange {
     /// The entry it changes: its kind (`project`, `group`, `agent`) and id.
     pub fn target(&self) -> (&'static str, &str) {
         match self {
+            Self::MachineSet { id, .. } => ("machine", id),
             Self::ProjectRemove { id } | Self::ProjectSet { id, .. } => ("project", id),
             Self::GroupAdd { id, .. } | Self::GroupRemove { id } | Self::GroupSet { id, .. } => {
                 ("group", id)

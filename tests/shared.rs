@@ -255,7 +255,93 @@ fn two(fake: &Fake) -> (Daemon, Daemon) {
     (vimes, carrot)
 }
 
+fn the_global_claim_grants_the_last_session_once() {
+    struct Start;
+    impl Part for Start {
+        fn id(&self) -> &'static str {
+            "watch"
+        }
+        fn carry_out(&mut self, e: &Effect, _: &World, _: u64) -> Outcome {
+            let Effect::StartAgent { issue, .. } = e else {
+                return Outcome::NotMine;
+            };
+            let mut event = refiner(&format!("refiner-{}", issue.key), &issue.key);
+            if let Event::AgentStarted { machine, .. } = &mut event {
+                *machine = MachineId::new("local");
+            }
+            Outcome::Done {
+                events: vec![event],
+                effects: vec![],
+            }
+        }
+    }
+    let fake = store();
+    let (mut v, mut c) = two(&fake);
+    let machine = MachineId::new("local");
+    v.host
+        .handle(
+            NOW,
+            Event::MachineSet {
+                machine: machine.clone(),
+                limits: temet_work_core::machine::Limits::sessions(Some(1)),
+            },
+        )
+        .unwrap();
+    v.commit().unwrap();
+    let from = Cursor {
+        xid: 2,
+        position: 0,
+    };
+    c.follow(from);
+    for d in [&mut v, &mut c] {
+        d.host = Host::new(d.host.world().clone(), vec![Box::new(Start)]).defer();
+    }
+    c.host.recover(NOW).unwrap();
+    c.host.recover(NOW).unwrap();
+    assert_eq!(c.host.world().requests.len(), 1);
+    assert_eq!(c.host.world().slots_in_use(&machine), 0);
+    c.commit().unwrap();
+    v.host.recover(NOW).unwrap();
+    v.commit().unwrap();
+    v.follow(from);
+    c.follow(from);
+    v.host.recover(NOW).unwrap();
+    v.commit().unwrap();
+    c.follow(from);
+    c.host.recover(NOW).unwrap();
+    c.commit().unwrap();
+    v.follow(from);
+    let loaded = World::from_loaded(block_on(fake.load()).unwrap(), Default::default());
+    let page = block_on(fake.events_after(Cursor::default(), Vec::new(), 100)).unwrap();
+    let replay = World::default()
+        .replay_at(page.events.iter().map(|e| (e.at_ms, &e.event)))
+        .0;
+    assert_eq!(
+        page.events
+            .iter()
+            .filter(|e| matches!(
+                e.event,
+                Event::SlotGranted {
+                    ticket: Some(_),
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    for world in [&loaded, &replay, v.host.world(), c.host.world()] {
+        assert_eq!(world.slots_in_use(&machine), 1);
+        assert_eq!(
+            world.holders(&machine, false),
+            loaded.holders(&machine, false)
+        );
+        assert_eq!(world.requests, loaded.requests);
+        assert_eq!(world.grants, loaded.grants);
+    }
+}
+
 fn two_daemons_each_work_their_own_issues_and_apply_each_others_events_once() {
+    the_global_claim_grants_the_last_session_once();
     let fake = store();
     let (mut vimes, mut carrot) = two(&fake);
     assert!(vimes.shared.claims().global);

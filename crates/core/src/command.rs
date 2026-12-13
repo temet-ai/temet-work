@@ -6072,7 +6072,7 @@ mod plan_settings {
         );
         assert!(
             task.contains(
-                "Only a person sets runtime, runner, account, variant, permission, ci, merged_by, effort_cap, \
+                "Only a person sets runtime, runner, account, variant, permission, ci, merged_by, worktree_cap, effort_cap, \
                  compact_at, subagent_model, sandbox, sandbox_hosts, context_budget, fresh_at, review_requests, \
                  trial_issues, replay_budget, analyse_every, analyst_budget, eval_main_score, \
                  eval_cost_ratio, case_test, investigate, setup, brief, webhook_channel, notify, \

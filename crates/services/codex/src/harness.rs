@@ -212,7 +212,8 @@ impl Harness for Codex {
             .output()
             .map_err(|e| format!("cannot run codex login status: {e}"))?;
         if out.status.success() {
-            return Ok(::harness::SignIn::yes());
+            let home = usage::home().ok_or("missing account folder")?;
+            return Ok(::harness::SignIn::yes().with_plugins(installed(&home)?));
         }
         let said = [&out.stdout, &out.stderr]
             .iter()
@@ -231,6 +232,44 @@ impl Harness for Codex {
             said.map_or_else(String::new, |s| format!(": {s}"))
         )))
     }
+}
+
+fn installed(home: &Path) -> Result<Vec<String>, String> {
+    let file = home.join("config.toml");
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(format!("cannot read plugin settings: {e}")),
+    };
+    let config = text
+        .parse::<toml::Table>()
+        .map_err(|_| "invalid plugin settings")?;
+    let mut names = Vec::new();
+    if let Some(plugins) = config.get("plugins").and_then(toml::Value::as_table) {
+        for (id, entry) in plugins {
+            if entry.get("enabled").and_then(toml::Value::as_bool) != Some(true) {
+                continue;
+            }
+            let Some((name, source)) = id.split_once('@') else {
+                continue;
+            };
+            if [name, source]
+                .iter()
+                .any(|v| v.is_empty() || v.contains('/') || matches!(*v, "." | ".."))
+            {
+                continue;
+            }
+            let cache = home.join("plugins/cache").join(source).join(name);
+            if std::fs::read_dir(cache).is_ok_and(|versions| {
+                versions
+                    .flatten()
+                    .any(|v| v.path().join(".codex-plugin/plugin.json").is_file())
+            }) {
+                names.push(id.clone());
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// The variable that names the folder Codex keeps its sign-in in.
@@ -852,6 +891,15 @@ mod trust_tests {
     #[test]
     fn a_missing_file_is_made_with_the_folders_entry() {
         let dir = temp("missing");
+        let cache = dir.join("plugins/cache/watch/guild/1/.codex-plugin");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("plugin.json"), "{}").unwrap();
+        std::fs::write(
+            dir.join("config.toml"),
+            "[plugins.'guild@watch']\nenabled=true\n[plugins.'post@watch']\nenabled=true",
+        )
+        .unwrap();
+        assert_eq!(super::installed(&dir).unwrap(), ["guild@watch"]);
         let file = dir.join("home/config.toml");
         trust_folder(&dir.join("watch"), &file).expect("trusted");
         let doc: toml_edit::DocumentMut = std::fs::read_to_string(&file)
