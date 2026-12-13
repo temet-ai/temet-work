@@ -297,11 +297,8 @@ fn a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes() 
     fake.open(REPO, 5, "Sam Vimes's boots");
     host.advance(1_000).expect("first call");
 
-    let mut encoded = String::with_capacity(MAX_IMAGE_BYTES.div_ceil(3) * 4);
-    for _ in 0..(MAX_IMAGE_BYTES / 3) {
-        encoded.push_str("QUFB");
-    }
-    encoded.push_str("QQ==");
+    let mut encoded = "QUFB".repeat(MAX_IMAGE_BYTES.div_ceil(3));
+    encoded.replace_range(encoded.len() - 4.., "QQ==");
     assert_eq!(encoded.len(), temet_work_core::write::MAX_IMAGE_ENCODED);
 
     let dir = std::env::temp_dir().join(format!("temet-work-mirror-sock-{}", std::process::id()));
@@ -324,14 +321,14 @@ fn a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes() 
             },
         },
     );
-    let req_clone = img_req.clone();
-    let client = std::thread::spawn(move || socket::send(&sock, &req_clone));
+    let client = std::thread::spawn(move || (socket::send(&sock, &img_req), img_req.command));
     let pending = inbox.recv().expect("received request");
     let pending_reply =
         socket::answer(&mut host, 2_000, &pending.request, &Peer::Person).expect("answered");
     let log_line = socket::request_line(&pending.request, &pending_reply).expect("log line");
     pending.answer(pending_reply.clone());
-    let wire_reply = client.join().expect("client").expect("socket reply");
+    let (wire_reply, image) = client.join().expect("client");
+    let wire_reply = wire_reply.expect("socket reply");
     let _ = std::fs::remove_dir_all(&dir);
 
     assert_eq!(wire_reply, pending_reply);
@@ -353,7 +350,7 @@ fn a_ten_mib_image_travels_over_the_socket_and_never_echoes_its_encoded_bytes() 
     assert_eq!(before["pending"][0]["branch"], "temet-images");
 
     host.advance(2_002).expect("image runs");
-    let done_reply = ask(&mut host, 2_003, img_req.command);
+    let done_reply = ask(&mut host, 2_003, image);
     let done_json = serde_json::to_string(&done_reply).expect("done json");
     assert!(!done_json.contains("QUFB"), "done reply leaked bytes");
     let Reply::Write {

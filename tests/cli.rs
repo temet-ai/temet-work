@@ -2,6 +2,7 @@
 
 use std::process::Command;
 
+mod each;
 mod short_dir;
 
 /// The built `temet-work` with the daemon's socket pointing at nothing, and no
@@ -68,7 +69,6 @@ fn read_when_written(path: &std::path::Path) -> String {
     }
 }
 
-#[test]
 fn alone_at_a_desktop_it_opens_the_app_in_a_process_group_of_its_own() {
     let (app, opened) = stand_in_app("cli-window");
     let out = at_a_desktop(&app).output().expect("runs");
@@ -91,7 +91,6 @@ fn alone_at_a_desktop_it_opens_the_app_in_a_process_group_of_its_own() {
     assert_ne!(group, own, "the app left in this terminal's process group");
 }
 
-#[test]
 fn alone_it_lists_the_commands_to_an_agent_without_a_desktop_and_at_a_desktop_without_the_app() {
     let (app, opened) = stand_in_app("cli-no-window");
     let agent = at_a_desktop(&app)
@@ -125,7 +124,6 @@ fn run(arg: &str) -> std::process::Output {
 /// Every way to make `temet-work` print without a daemon.
 const PRINTING: [&[&str]; 4] = [&[], &["help"], &["parts"], &["--version"]];
 
-#[test]
 fn a_gone_reader_is_a_quiet_success() {
     for args in PRINTING {
         let (reader, writer) = std::io::pipe().expect("pipe");
@@ -137,7 +135,6 @@ fn a_gone_reader_is_a_quiet_success() {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
 fn a_full_device_is_reported_and_exits_2() {
     for args in PRINTING {
         let full = std::fs::File::options()
@@ -154,7 +151,6 @@ fn a_full_device_is_reported_and_exits_2() {
     }
 }
 
-#[test]
 fn version_prints_the_version_and_build_help_lists_it_and_the_reads_and_a_wrong_command_line_exits_2()
  {
     let out = run("--version");
@@ -241,6 +237,20 @@ fn ext_test_with(options: &[&str], example: &str, flags: &[&str]) -> std::proces
     feature = "tracker-bridge"
 ))]
 #[test]
+fn the_example_extensions_report_their_results_and_require_their_own_flags() {
+    each::cases!(
+        ext_test_passes_the_example_runtime_fails_a_broken_one_naming_the_test_and_takes_no_project_for_it,
+        ext_test_passes_the_example_runner_and_takes_a_program_relative_to_the_current_folder,
+        ext_test_passes_the_example_tracker_names_its_failing_check_and_needs_a_project_for_it,
+    );
+}
+
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
 fn ext_test_passes_the_example_runtime_fails_a_broken_one_naming_the_test_and_takes_no_project_for_it()
  {
     let out = relative_extension("./tests/ext/runtime/nobby");
@@ -306,7 +316,6 @@ fn relative_extension(relative: &str) -> std::process::Output {
     feature = "runner-bridge",
     feature = "tracker-bridge"
 ))]
-#[test]
 fn ext_test_passes_the_example_runner_and_takes_a_program_relative_to_the_current_folder() {
     let out = relative_extension("tests/ext/runner/colon");
     let said = String::from_utf8_lossy(&out.stdout);
@@ -321,7 +330,6 @@ fn ext_test_passes_the_example_runner_and_takes_a_program_relative_to_the_curren
     feature = "runner-bridge",
     feature = "tracker-bridge"
 ))]
-#[test]
 fn ext_test_passes_the_example_tracker_names_its_failing_check_and_needs_a_project_for_it() {
     let out = ext_test_with(
         &["--project", "night-watch", "--writable", "2"],
@@ -357,5 +365,17 @@ fn ext_test_passes_the_example_tracker_names_its_failing_check_and_needs_a_proje
     assert_eq!(
         String::from_utf8_lossy(&out.stderr).trim_end(),
         "fail: a tracker is checked in a project: give --project NAME"
+    );
+}
+
+#[test]
+fn the_command_line_selects_the_desktop_or_prints_help_and_reports_io_errors() {
+    each::cases!(
+        alone_at_a_desktop_it_opens_the_app_in_a_process_group_of_its_own,
+        alone_it_lists_the_commands_to_an_agent_without_a_desktop_and_at_a_desktop_without_the_app,
+        a_gone_reader_is_a_quiet_success,
+        #[cfg(target_os = "linux")]
+        a_full_device_is_reported_and_exits_2,
+        version_prints_the_version_and_build_help_lists_it_and_the_reads_and_a_wrong_command_line_exits_2,
     );
 }
