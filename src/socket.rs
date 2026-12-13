@@ -2253,9 +2253,11 @@ fn answer_here(
                     messages: taken.iter().map(|m| m.n).collect(),
                 }
             }
-            temet_work_core::Command::Heard { .. } => Reply::Done {
-                text: String::new(),
-            },
+            temet_work_core::Command::Refusal | temet_work_core::Command::Heard { .. } => {
+                Reply::Done {
+                    text: String::new(),
+                }
+            }
             temet_work_core::Command::Decisions { issue, .. } => {
                 let made: Vec<temet_work_core::model::Decision> = host
                     .world()

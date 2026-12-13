@@ -249,8 +249,7 @@ fn stage_of(view: &PublicView, key: &str) -> StageWord {
         .expect("the issue is open")
 }
 
-fn the_page_opens_with_its_token_in_a_header() {
-    let r = start("page-header");
+fn the_page_opens_with_its_token_in_a_header(r: &Running) {
     for path in ["/", "/view.json", "/page.js", "/page.css"] {
         let a = get(r.at, path, Some(TOKEN));
         assert_eq!(a.status, 200, "{path}: {}", a.head);
@@ -274,8 +273,7 @@ fn the_page_opens_with_its_token_in_a_header() {
     assert_eq!((head.status, head.body.as_str()), (200, ""));
 }
 
-fn the_token_once_in_the_address_becomes_a_cookie_and_leaves_the_address() {
-    let r = start("page-cookie");
+fn the_token_once_in_the_address_becomes_a_cookie_and_leaves_the_address(r: &Running) {
     let first = get(r.at, &format!("/?token={TOKEN}"), None);
     assert_eq!(first.status, 303, "{}", first.head);
     assert_eq!(first.header("Location"), Some("/"));
@@ -292,8 +290,7 @@ fn the_token_once_in_the_address_becomes_a_cookie_and_leaves_the_address() {
     assert_eq!(wrong.status, 401);
 }
 
-fn a_request_without_the_pages_token_gets_401_and_nothing_else() {
-    let r = start("page-401");
+fn a_request_without_the_pages_token_gets_401_and_nothing_else(r: &Running) {
     for token in [None, Some(OTHER), Some("abc"), Some("")] {
         for path in ["/", "/events", "/view.json", "/page.js", "/nowhere"] {
             let a = get(r.at, path, token);
@@ -308,8 +305,7 @@ fn a_request_without_the_pages_token_gets_401_and_nothing_else() {
     assert_eq!(cookie.status, 401);
 }
 
-fn another_method_gets_405_and_another_path_404() {
-    let r = start("page-405");
+fn another_method_gets_405_and_another_path_404(r: &Running) {
     let post = send(
         r.at,
         &format!("POST / HTTP/1.1\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 0\r\n\r\n"),
@@ -427,7 +423,7 @@ fn index(c: &Command) -> usize {
         Command::Questions { .. } => 100,
         Command::Preview { .. } => 101,
         Command::NotesAsRead { .. } => 102,
-
+        Command::Refusal => 103,
     }
 }
 
@@ -946,7 +942,7 @@ fn commands() -> Vec<Command> {
             issue: issue(),
             step: 1,
         },
-
+        Command::Refusal,
     ]
 }
 
@@ -960,7 +956,7 @@ fn encoded(text: &str) -> String {
         .collect()
 }
 
-fn the_pages_token_runs_no_command_however_it_is_put() {
+fn the_page_checks_the_token_and_runs_no_command() {
     let all = commands();
     let indexes: BTreeSet<usize> = all.iter().map(index).collect();
     assert_eq!(
@@ -968,7 +964,12 @@ fn the_pages_token_runs_no_command_however_it_is_put() {
         (0..all.len()).collect(),
         "one of every command, each once"
     );
-    let r = start("page-no-command");
+    let r = start("page-token");
+    the_page_opens_with_its_token_in_a_header(&r);
+    the_token_once_in_the_address_becomes_a_cookie_and_leaves_the_address(&r);
+    a_request_without_the_pages_token_gets_401_and_nothing_else(&r);
+    another_method_gets_405_and_another_path_404(&r);
+
     let before = view(&r);
     assert!(!before.held);
     assert_eq!(stage_of(&before, "2"), StageWord::Working);
@@ -2075,11 +2076,7 @@ fn the_health_route_answers_a_monitor_without_a_token() {
 #[test]
 fn the_page_serves_only_with_its_own_token() {
     each::cases!(
-        the_page_opens_with_its_token_in_a_header,
-        the_token_once_in_the_address_becomes_a_cookie_and_leaves_the_address,
-        a_request_without_the_pages_token_gets_401_and_nothing_else,
-        another_method_gets_405_and_another_path_404,
-        the_pages_token_runs_no_command_however_it_is_put,
+        the_page_checks_the_token_and_runs_no_command,
         a_token_made_anew_refuses_the_old_one_at_once_and_ends_its_streams,
         web_token_makes_a_file_only_its_user_reads_and_replaces_it_only_when_asked,
         the_daemon_does_not_start_the_page_without_its_own_token_file,

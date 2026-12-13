@@ -220,6 +220,7 @@ impl Command {
             Self::Ask { .. } => "ask",
             Self::Answer { .. } => "answer",
             Self::Questions { .. } => "questions",
+            Self::Refusal => "refusal",
             Self::Hear => "hear",
             Self::Heard { .. } => "heard",
             Self::Note { .. } => "note",

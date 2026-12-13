@@ -750,13 +750,12 @@ fn variant(command: &Command) -> usize {
         Command::Questions { .. } => 99,
         Command::Preview { .. } => 100,
         Command::NotesAsRead { .. } => 101,
-
+        Command::Refusal => 102,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 102;
-
+const VARIANTS: usize = 103;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -1278,7 +1277,7 @@ fn one_of_each() -> Vec<Command> {
             issue: IssueId::new("ankh", "1"),
             step: 2,
         },
-
+        Command::Refusal,
     ];
     assert_eq!(
         all.iter().map(variant).collect::<Vec<_>>(),
@@ -1297,16 +1296,34 @@ pub(super) fn the_same_request_gets_equal_replies_through_the_socket_and_through
     let (mut host, starts) = host();
     host.advance(0).expect("advance");
 
+    let socket = Local { path: sock };
+    let remote = tcp(at, &token);
+    let commands = one_of_each();
+    let pairs = 2 * commands.len() + 1;
+    let server = std::thread::spawn(move || {
+        for _ in 0..pairs {
+            for requests in [&local, &over_tcp] {
+                let pending = requests
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("a request");
+                let reply = socket::answer(&mut host, 1, &pending.request, &pending.peer)
+                    .expect("answered");
+                pending.answer(reply);
+            }
+        }
+        host.world().held
+    });
+
     let mut compared = Vec::new();
-    for command in one_of_each() {
+    for command in commands {
         let name = command.name();
         let named = from(&starts, Some("refiner-1"), command.clone());
-        let by_socket = through(Local { path: sock.clone() }, &named, &local, &mut host);
-        let by_tcp = through(tcp(at, &token), &named, &over_tcp, &mut host);
+        let by_socket = socket.send(&named);
+        let by_tcp = remote.send(&named);
         assert_eq!(by_socket, by_tcp, "{name} as refiner-1");
         let unnamed = Request::new(None, command.clone());
-        let by_socket = through(Local { path: sock.clone() }, &unnamed, &local, &mut host);
-        let by_tcp = through(tcp(at, &token), &unnamed, &over_tcp, &mut host);
+        let by_socket = socket.send(&unnamed);
+        let by_tcp = remote.send(&unnamed);
         assert_eq!(by_socket, by_tcp, "{name} from no agent");
         if command.changes() {
             assert!(
@@ -1328,14 +1345,14 @@ pub(super) fn the_same_request_gets_equal_replies_through_the_socket_and_through
         relayed: true,
         ..Request::new(None, Command::Hold)
     };
-    let by_socket = through(Local { path: sock.clone() }, &hold, &local, &mut host);
-    let by_tcp = through(tcp(at, &token), &hold, &over_tcp, &mut host);
+    let by_socket = socket.send(&hold);
+    let by_tcp = remote.send(&hold);
     assert_eq!(by_socket, by_tcp);
     assert!(
         matches!(&by_tcp, Ok(Reply::Refused { why, .. }) if why.contains("carries no person token")),
         "{by_tcp:?}"
     );
-    assert!(!host.world().held);
+    assert!(!server.join().expect("the server"));
 }
 
 /// A `temet-workd` on an empty machine file but `extra`, keeping its state in

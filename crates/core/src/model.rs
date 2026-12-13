@@ -1121,6 +1121,8 @@ pub enum AgentState {
 /// One agent session.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Agent {
+    #[serde(default)]
+    pub refusals: u32,
     /// Its id.
     pub id: AgentId,
     /// The group it belongs to.

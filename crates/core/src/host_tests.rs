@@ -1207,6 +1207,7 @@ fn work_that_fails_lists_its_effect_as_a_problem_until_it_is_done() {
         &mut stack,
         part,
         Origin {
+            checking: None,
             effect: Some(close("13").describe()),
             ticket: None,
         },

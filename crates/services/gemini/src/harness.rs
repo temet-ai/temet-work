@@ -56,6 +56,12 @@ impl Gemini {
     }
 }
 
+mod endpoint;
+
+pub fn readiness() -> ::harness::session::Adapter {
+    ::harness::session::Adapter::endpoint(endpoint::resolve)
+}
+
 impl Harness for Gemini {
     fn id(&self) -> &'static str {
         "gemini"

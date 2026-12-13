@@ -276,6 +276,7 @@ dependencies = [
  "harness",
  "jiff",
  "serde_json",
+ "toml",
  "toml_edit",
 ]
 
@@ -671,11 +672,15 @@ dependencies = [
 name = "harness"
 version = "0.0.1"
 dependencies = [
+ "nix",
+ "regex",
+ "reqwest",
  "schemars",
  "serde",
  "serde_json",
  "sha2",
  "temet-work-core",
+ "tokio",
 ]
 
 [[package]]
@@ -1363,6 +1368,7 @@ name = "opencode"
 version = "0.0.1"
 dependencies = [
  "harness",
+ "serde_json",
 ]
 
 [[package]]

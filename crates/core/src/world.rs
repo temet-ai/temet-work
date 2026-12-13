@@ -177,6 +177,9 @@ pub struct World {
     pub gathered: BTreeMap<(IssueId, String), crate::prompt::Gather>,
     pub reads_issue_branches: bool,
     pub branch_holds: BTreeMap<(FolderId, IssueId), crate::model::BranchHold>,
+    /// Agent IDs held until settlement, with the launch slot for active checks.
+    pub checking: BTreeMap<AgentId, Option<(crate::admission::Key, Option<u32>)>>,
+    pub readiness_waits: Vec<crate::admission::ReadinessWait>,
     pub personal_schedules: crate::schedule::Personal,
     pub schedule_queues: BTreeMap<ProjectId, crate::schedule::Queue>,
     pub schedule_plans: BTreeMap<ProjectId, crate::schedule::Plan>,
@@ -1279,6 +1282,7 @@ impl World {
                     agent.clone(),
                     Agent {
                         id: agent.clone(),
+                        refusals: 0,
                         group: group.clone(),
                         role: *role,
                         issue: issue.clone(),
@@ -1771,6 +1775,11 @@ impl World {
                 }
             }
             Event::SessionNotResumed { .. } => {}
+            Event::AgentRefusal { agent } => {
+                if let Some(a) = self.agents.get_mut(agent) {
+                    a.refusals = a.refusals.saturating_add(1);
+                }
+            }
             Event::AgentUsed {
                 agent,
                 tokens,
@@ -4600,7 +4609,14 @@ impl World {
             None => self.start_account(&Scope::Task(issue.clone()), role, &chosen, &machine),
         };
         let variant = self.variant_of(&Scope::Task(issue.clone()), role);
-        let agent = self.agent_id(role, n);
+        let mut n = n;
+        let agent = loop {
+            let candidate = self.agent_id(role, n);
+            if !self.agents.contains_key(&candidate) && !self.checking.contains_key(&candidate) {
+                break candidate;
+            }
+            n += 1;
+        };
         let variant_folder = self.variant_folder_of(variant.as_ref(), &agent);
         let passages = variant
             .as_ref()
@@ -4651,6 +4667,7 @@ impl World {
         Some(Launch {
             prompts,
             initial: None,
+            check: None,
             agent,
             group: group.clone(),
             machine,

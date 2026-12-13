@@ -10,6 +10,7 @@
     feature = "store-postgres"
 ))]
 
+mod each;
 mod in_process;
 mod with_database;
 
@@ -59,7 +60,6 @@ fn ankh_1_after_a_round(name: &str, hold: bool) -> String {
         .to_string()
 }
 
-#[test]
 fn hold_is_logged_before_the_configuration_places_work() {
     let line = ankh_1_after_a_round("start-unheld-order", false);
     assert!(line.contains("plan, round 1"), "{line}");
@@ -74,6 +74,8 @@ fn hold_is_logged_before_the_configuration_places_work() {
 fn hold_starts_the_daemon_held_and_its_store_keeps_one_hold_and_the_new_review_rules_once_through_restarts()
  {
     let db = Database::new();
+    #[cfg(target_os = "linux")]
+    the_first_command_on_a_service_managers_socket_starts_the_daemon_and_is_answered(&db);
     let dir = dir("start-hold");
     for hold in [true, false, true] {
         let status = db.round_here(&dir, "", hold).expect("a round");
@@ -85,7 +87,6 @@ fn hold_starts_the_daemon_held_and_its_store_keeps_one_hold_and_the_new_review_r
 
 /// A person's model for ankh's reviewers, in a log in the old shape, is no longer
 /// read: the start names it once, with where it is and who set it, and goes on.
-#[test]
 fn a_start_over_a_log_with_a_persons_project_model_names_it_once_as_replaced() {
     use temet_work_core::ids::ProjectId;
     use temet_work_core::model::Role;
@@ -119,7 +120,6 @@ fn a_start_over_a_log_with_a_persons_project_model_names_it_once_as_replaced() {
     );
 }
 
-#[test]
 fn an_agents_runtime_or_a_runner_at_any_level_this_build_lacks_stops_the_daemon_listing_the_ones_it_has()
  {
     let runner = format!("{ANKH}[project.settings.reviewer]\nrunner = \"nonesuch\"\n");
@@ -148,7 +148,6 @@ fn an_agents_runtime_or_a_runner_at_any_level_this_build_lacks_stops_the_daemon_
 /// The machine file names Jira as an area's tracker: its projects' own files
 /// name a project's.
 #[cfg(feature = "tracker-jira")]
-#[test]
 fn an_area_on_the_jira_tracker_loads_and_the_daemon_polls_it() {
     let config = format!(
         "{ANKH}[[area]]\nid = \"guild\"\nprojects = [\"ankh\"]\ntracker = \"jira\"\n\
@@ -162,7 +161,6 @@ fn an_area_on_the_jira_tracker_loads_and_the_daemon_polls_it() {
 /// A project on GitLab whose own file names no tracker takes its issues from
 /// GitLab's tracker. Before there was one, it showed only "no tracker".
 #[cfg(feature = "tracker-gitlab")]
-#[test]
 fn a_project_on_gitlab_loads_and_the_daemon_polls_its_gitlab_tracker() {
     let config = "[[project]]\nid = \"watch\"\nrepo = \"gitlab:ankh-morpork/watch\"\n\
                   path = \"/srv/watch\"\n";
@@ -176,12 +174,10 @@ fn a_project_on_gitlab_loads_and_the_daemon_polls_its_gitlab_tracker() {
 /// no daemon runs until the first command: that command starts it, and the daemon
 /// answers it on the socket it was handed.
 #[cfg(target_os = "linux")]
-#[test]
-fn the_first_command_on_a_service_managers_socket_starts_the_daemon_and_is_answered() {
+fn the_first_command_on_a_service_managers_socket_starts_the_daemon_and_is_answered(db: &Database) {
     use std::process::Command;
     use std::time::{Duration, Instant};
 
-    let db = Database::new();
     let dir = dir("start-activated");
     std::fs::write(dir.join("config.toml"), with_database::with_store("")).expect("a config");
     let socket = dir.join("d.sock");
@@ -362,4 +358,17 @@ fn a_daemon_with_no_machine_file_starts_from_the_database_it_is_given() {
     assert!(!refused.status.success());
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(said.contains("cannot read the configuration"), "{said}");
+}
+
+#[test]
+fn startup_applies_the_machine_settings_and_reports_the_selected_services() {
+    each::cases!(
+        hold_is_logged_before_the_configuration_places_work,
+        a_start_over_a_log_with_a_persons_project_model_names_it_once_as_replaced,
+        an_agents_runtime_or_a_runner_at_any_level_this_build_lacks_stops_the_daemon_listing_the_ones_it_has,
+        #[cfg(feature = "tracker-jira")]
+        an_area_on_the_jira_tracker_loads_and_the_daemon_polls_it,
+        #[cfg(feature = "tracker-gitlab")]
+        a_project_on_gitlab_loads_and_the_daemon_polls_its_gitlab_tracker,
+    );
 }

@@ -126,12 +126,22 @@ pub enum Performed {
 }
 
 /// Where a job came from, so what it brings back is filed in the right place.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Origin {
+    checking: Option<Box<Effect>>,
     /// The effect it carries out, by its description, which keys its problem.
     effect: Option<String>,
     /// The command waiting on it.
     ticket: Option<Ticket>,
+}
+
+impl std::fmt::Debug for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Origin")
+            .field("effect", &self.effect)
+            .field("ticket", &self.ticket)
+            .finish()
+    }
 }
 
 /// Work a part asked for, with the part it goes back to.
@@ -924,7 +934,13 @@ impl Host {
                 .gathered
                 .retain(|(id, _), _| c.decides(&crate::Stream::Issue(id.clone())));
         }
+        let changed = self.world.claims != claims;
         self.world.claims = claims;
+        if changed {
+            for part in &mut self.parts {
+                part.claims_changed(&self.world);
+            }
+        }
         let world = &self.world;
         self.raise.extend(
             open.into_iter()
@@ -1270,6 +1286,7 @@ impl Host {
                 let ticket = Ticket(self.tickets);
                 self.performing.insert(ticket, Vec::new());
                 let origin = Origin {
+                    checking: None,
                     effect: Some(effect.describe()),
                     ticket: Some(ticket),
                 };
@@ -1305,7 +1322,7 @@ impl Host {
                     .map(|l| l.0.clone());
                 let ticket = origin.ticket;
                 let outcome = p.settled(note, &self.world, now_ms);
-                self.take(&mut stack, part, origin, outcome);
+                self.finish_work(&mut stack, part, origin, outcome, now_ms);
                 if let (Some(why), Some(ticket)) = (lost, ticket) {
                     for (t, result) in &mut self.answered {
                         if *t == ticket {
@@ -1384,6 +1401,20 @@ impl Host {
                 self.handle(now_ms, failure)?;
             }
         }
+        self.world.readiness_waits = self
+            .parts
+            .iter()
+            .flat_map(|p| p.readiness_waits())
+            .collect();
+        let retries = self
+            .world
+            .readiness_waits
+            .iter()
+            .filter(|wait| wait.until_ms <= now_ms)
+            .filter_map(|wait| wait.resume.clone())
+            .map(|agent| Step::Effect(Effect::ResumeAgent { agent }))
+            .collect();
+        self.run(now_ms, retries)?;
         let missing = self.world.missing();
         let issues = &self.world.issues;
         self.world.gathered.retain(|(id, _), _| {
@@ -1453,6 +1484,12 @@ impl Host {
             now_ms,
             missing.start.into_iter().rev().map(Step::Effect).collect(),
         )?;
+        self.problems.retain(|k, _| !k.starts_with("session "));
+        for part in &mut self.parts {
+            for (key, reason) in part.flow_problems(&self.world) {
+                self.problems.insert(format!("session {key}"), reason);
+            }
+        }
         let stops = self.world.let_go();
         self.run(now_ms, stops.into_iter().rev().map(Step::LetGo).collect())
     }
@@ -1597,10 +1634,21 @@ impl Host {
                     let (part, mut outcome) = self.offer(&effect, now_ms);
                     let reads = self.stamp_start(&effect, &mut outcome, now_ms);
                     stack.extend(reads.into_iter().rev().map(Step::Effect));
-                    let origin = Origin {
+                    let mut origin = Origin {
+                        checking: None,
                         effect: Some(effect.describe()),
                         ticket: None,
                     };
+                    if let Effect::Run { launch, .. } = &effect
+                        && launch.check.is_some()
+                        && matches!(&outcome, Outcome::Later { events, .. } if events.is_empty())
+                    {
+                        self.world.checking.insert(
+                            launch.agent.clone(),
+                            Some((crate::admission::Key::for_launch(launch), launch.execution)),
+                        );
+                        origin.checking = Some(Box::new(effect.clone()));
+                    }
                     if let Effect::RunSchedule { project, run } = &effect
                         && matches!(outcome, Outcome::NotMine | Outcome::Failed(_))
                     {
@@ -1632,6 +1680,7 @@ impl Host {
                     (_, Outcome::NotMine | Outcome::Failed(_)) => {}
                     (part, outcome) => {
                         let origin = Origin {
+                            checking: None,
                             effect: Some(effect.describe()),
                             ticket: None,
                         };
@@ -1642,7 +1691,7 @@ impl Host {
                     let Finished { part, origin, note } = job.run();
                     if let Some(p) = self.parts.iter_mut().find(|p| p.id() == part) {
                         let outcome = p.settled(note, &self.world, now_ms);
-                        self.take(&mut stack, part, origin, outcome);
+                        self.finish_work(&mut stack, part, origin, outcome, now_ms);
                     }
                 }
             }
@@ -1653,6 +1702,24 @@ impl Host {
 
     /// Puts what `outcome` leads to on `stack`, to run next, and files its
     /// problem and its waiting command's answer under `origin`.
+    fn finish_work(
+        &mut self,
+        stack: &mut Vec<Step>,
+        part: &'static str,
+        mut origin: Origin,
+        mut outcome: Outcome,
+        now_ms: u64,
+    ) {
+        if let Some(effect) = origin.checking.take()
+            && let Effect::Run { launch, .. } = effect.as_ref()
+        {
+            self.world.checking.remove(&launch.agent);
+            let reads = self.stamp_start(&effect, &mut outcome, now_ms);
+            stack.extend(reads.into_iter().rev().map(Step::Effect));
+        }
+        self.take(stack, part, origin, outcome);
+    }
+
     fn take(
         &mut self,
         stack: &mut Vec<Step>,
@@ -1881,6 +1948,7 @@ impl Host {
                 part: id,
                 work,
                 origin: Origin {
+                    checking: None,
                     effect: None,
                     ticket: None,
                 },
@@ -1906,6 +1974,11 @@ impl Host {
         self.fire_milestone_actions(now_ms)?;
         self.advance_schedules(now_ms)?;
         self.recover(now_ms)?;
+        self.world.readiness_waits = self
+            .parts
+            .iter()
+            .flat_map(|p| p.readiness_waits())
+            .collect();
         self.report_blocked();
         self.report_parts();
         self.tell_problems(now_ms)?;
@@ -2031,6 +2104,7 @@ impl Host {
     pub fn reload(&mut self, mut world: World) -> Vec<Job> {
         self.refused_prompts.clear();
         let now = &self.world;
+        world.checking = now.checking.keys().cloned().map(|id| (id, None)).collect();
         world.catalog = now.catalog.clone();
         world.input_checks = now.input_checks.clone();
         world.instruction_rules = now.instruction_rules.clone();
@@ -2328,6 +2402,7 @@ impl Host {
         self.queued.push(Job {
             part: GATHER,
             origin: Origin {
+                checking: None,
                 effect: None,
                 ticket: None,
             },

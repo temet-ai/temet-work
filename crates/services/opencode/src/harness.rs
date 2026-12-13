@@ -61,6 +61,12 @@ impl Opencode {
     }
 }
 
+mod endpoint;
+
+pub fn readiness() -> ::harness::session::Adapter {
+    ::harness::session::Adapter::endpoint(endpoint::resolve)
+}
+
 impl Harness for Opencode {
     fn id(&self) -> &'static str {
         "opencode"

@@ -674,7 +674,24 @@ fn first_ms(log: &Log, issue: &IssueId) -> u64 {
 
 #[test]
 fn three_issues_score_as_their_history_says() {
-    let log = three_issues();
+    let mut log = three_issues();
+    let at = log
+        .events
+        .iter()
+        .position(|(_, e)| matches!(e,Event::AgentStarted{agent,..} if agent.0=="author-1"))
+        .unwrap();
+    let when = log.events[at].0;
+    for _ in 0..2 {
+        log.events.insert(
+            at + 1,
+            (
+                when,
+                Event::AgentRefusal {
+                    agent: AgentId::new("author-1"),
+                },
+            ),
+        );
+    }
     let mut scored = log.scorer();
     let (issues, steps) = scored.score();
     let world = &mut scored.world;
@@ -725,6 +742,8 @@ fn three_issues_score_as_their_history_says() {
         ]
         .into()
     );
+    assert_eq!(agent(&steps, "author-1").refusals, 2);
+    assert_eq!(agent(&steps, "author-2").refusals, 0);
     let refiner = agent(&steps, "refiner-44");
     assert_eq!(work(refiner), (None, Some(3), Some(0)));
     assert_eq!(refiner.brief.as_deref(), Some("brief-refiner"));
@@ -956,6 +975,7 @@ fn scoring_starts_no_agent_and_every_issue_and_step_measure_is_present() {
 /// review rounds after it.
 fn scored(brief: &str, accepted: bool, rounds: u32) -> StepScore {
     StepScore {
+        refusals: 0,
         issue: b(),
         project: sto_lat(),
         step: StepKey::Step(rounds),

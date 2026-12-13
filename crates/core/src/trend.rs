@@ -185,6 +185,7 @@ pub(crate) mod tests {
     /// whose issue needed `rounds` review rounds after it.
     pub(crate) fn step(now: u64, days_ago: f64, rounds: u32) -> StepScore {
         StepScore {
+            refusals: 0,
             issue: IssueId::new("watch", "1"),
             project: ProjectId::new("watch"),
             step: StepKey::Agent(AgentId::new("author-1")),

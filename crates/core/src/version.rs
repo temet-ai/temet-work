@@ -288,6 +288,7 @@ impl Command {
             | Self::Answer { .. }
             | Self::Questions { .. }
             | Self::Hear
+            | Self::Refusal
             | Self::Heard { .. }
             | Self::Choose { .. }
             | Self::Note { .. }
