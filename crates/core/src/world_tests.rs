@@ -283,7 +283,7 @@ fn a_plan_blocker_holds_the_author_until_the_observed_link_is_removed() {
     let mut w = World::from_loaded(w.objects(), Default::default());
     let mut restored = sync("12", "m1", 12, &["7"]);
     w.apply(&restored);
-    let seen = [blocker.clone()].into();
+    let seen: crate::plans::Entries = [blocker.clone()].into();
     w.apply(&Event::PlanObserved {
         issue: issue("12"),
         started: 20,

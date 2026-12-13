@@ -74,25 +74,6 @@ impl LineEdit {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_human_related_line_added_after_preflight_is_not_claimed() {
-        let edit = LineEdit {
-            add: vec!["Related: #7".into()],
-            reject_existing: vec!["Related: #7".into()],
-            ..Default::default()
-        };
-        let before = "human text";
-        assert_eq!(edit.apply(before).unwrap(), "human text\nRelated: #7");
-        let after = "human text\nRelated: #7";
-        assert!(edit.apply(after).is_err());
-        assert_eq!(after, "human text\nRelated: #7");
-    }
-}
-
 struct Change {
     entry: Entry,
     key: String,
@@ -421,5 +402,24 @@ impl Trackers {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_human_related_line_added_after_preflight_is_not_claimed() {
+        let edit = LineEdit {
+            add: vec!["Related: #7".into()],
+            reject_existing: vec!["Related: #7".into()],
+            ..Default::default()
+        };
+        let before = "human text";
+        assert_eq!(edit.apply(before).unwrap(), "human text\nRelated: #7");
+        let after = "human text\nRelated: #7";
+        assert!(edit.apply(after).is_err());
+        assert_eq!(after, "human text\nRelated: #7");
     }
 }

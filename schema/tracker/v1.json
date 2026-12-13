@@ -72,13 +72,13 @@
           },
           "type": "array"
         },
-        "remove": {
+        "reject_existing": {
           "items": {
             "type": "string"
           },
           "type": "array"
         },
-        "reject_existing": {
+        "remove": {
           "items": {
             "type": "string"
           },
@@ -355,6 +355,7 @@
       "description": "A call to a tracker, by its method's name.",
       "oneOf": [
         {
+          "description": "Edits managed lines after a fresh read. Lines named by `reject_existing`\nrefuse if they appeared since publication preflight.",
           "properties": {
             "method": {
               "const": "edit_lines",
