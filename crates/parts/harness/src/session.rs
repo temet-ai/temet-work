@@ -347,6 +347,25 @@ impl Adapter {
     }
 }
 
+pub(super) fn schedule_check(runtime: &str, brief: &ScheduleBrief, program: &Program) -> Program {
+    let request = Request {
+        model: brief.model.clone(),
+        selection: None,
+        directory: None,
+        settings: Value::Null,
+    };
+    let mut env = program.env.clone();
+    env.push((REQUEST.into(), serde_json::to_string(&request).unwrap()));
+    env.push((
+        "TEMET_WORK_CHECK_CWD".into(),
+        brief.folder.display().to_string(),
+    ));
+    Program {
+        argv: vec!["temet-work".into(), "readiness".into(), runtime.into()],
+        env,
+    }
+}
+
 impl Harnesses {
     pub fn readiness(&self, id: &str) -> Result<(), String> {
         let adapter = self.checks.get(id).ok_or("endpoint unavailable")?;

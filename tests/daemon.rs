@@ -5655,7 +5655,8 @@ mod reads {
         let client = {
             let path = path.to_path_buf();
             std::thread::spawn(move || {
-                [note.as_str(), note.as_str(), notes]
+                let run = r#"{"by":null,"secret":"wrong-run-credential","command":{"command":"run_note","run":"watch","text":"late result"}}"#;
+                [note.as_str(), note.as_str(), notes, run]
                     .iter()
                     .map(|line| {
                         let mut stream =
@@ -5668,8 +5669,11 @@ mod reads {
                     .collect::<Vec<_>>()
             })
         };
-        serve(host, requests, 3);
-        let replies = client.join().expect("client");
+        serve(host, requests, 4);
+        let mut replies = client.join().expect("client");
+        assert!(
+            matches!(replies.pop(),Some(Reply::Refused{why,..}) if !why.contains("wrong-run-credential"))
+        );
         let recorded = Reply::Done {
             text: "note 0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b is recorded on ankh-morpork/watch#12"
                 .into(),

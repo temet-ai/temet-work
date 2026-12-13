@@ -133,7 +133,7 @@ pub fn parts_with_listener(
             .local_socket(listener)
             .prompt_dir(dir);
         #[cfg(feature = "runner-herdr")]
-        part.add(Box::new(herdr::runner::Herdr::default().build(BUILD)));
+        part.add_remote(Box::new(herdr::runner::Herdr::default().build(BUILD)));
         #[cfg(feature = "runner-tmux")]
         part.add(Box::new(match log {
             Some(log) => tmux::runner::Tmux::default()
@@ -750,6 +750,10 @@ pub fn start_after(
     path: &Path,
     parts: Vec<Box<dyn Part>>,
 ) -> Result<(Host, temet_work_core::AfterLoad), String> {
+    let mut parts = parts;
+    for part in &mut parts {
+        part.schedule_history(keep.schedule_history());
+    }
     let catalog = temet_work_core::host::catalog(&parts);
     let loaded = temet_work_core::work::block_on(keep.load())?;
     let from_store = loaded.is_some();

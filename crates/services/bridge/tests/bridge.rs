@@ -89,6 +89,16 @@ fn the_runtime_makes_its_program_with_the_briefs_model_and_effort() {
     let nobby = bridge::harness::start("nobby", nobby(&[])).expect("starts");
     assert_eq!(nobby.id(), "nobby");
     assert!(nobby.takes_session_id());
+    let scheduled = harness::ScheduleBrief {
+        task: "Inspect the clock".into(),
+        ..Default::default()
+    };
+    assert!(
+        nobby
+            .schedule_program(&scheduled)
+            .unwrap_err()
+            .contains("schedule_program")
+    );
     let program = nobby.try_program(&brief()).expect("a program");
     assert_eq!(
         program.argv,

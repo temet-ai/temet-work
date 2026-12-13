@@ -7,8 +7,19 @@ use std::process::ExitCode;
 use temet_work::cli;
 use temet_work::socket::{self, Reply};
 
+mod schedule_exec;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "schedule-exec") {
+        return match schedule_exec::execute(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("schedule-exec: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if cli::refuses_json(&args) {
         eprintln!("{}", cli::json_refused());
         return ExitCode::from(2);
@@ -97,7 +108,7 @@ fn main() -> ExitCode {
         }
         _ => {}
     }
-    let by = std::env::var(cli::AGENT_VAR).ok();
+    let by = std::env::var(cli::AGENT_VAR).ok().filter(|s| !s.is_empty());
     let read = |p: &std::path::Path| {
         if p == std::path::Path::new("-") {
             let mut text = String::new();
@@ -117,7 +128,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let shell = temet_work::token::Shell::here(request.by.is_some());
+    let shell = temet_work::token::Shell::here(
+        request.by.is_some()
+            || matches!(&request.command, temet_work_core::Command::RunNote { .. }),
+    );
     let (person, unread) = match temet_work::token::person_for_client(&shell, || {
         let path = temet_work::token::person_path();
         temet_work::token::read_as(&path, temet_work::token::Kind::Person)

@@ -1121,6 +1121,34 @@ resolves zone names with its local time zone database. Problems can identify
 a project, file, commit, schedule name, zone and invalid key. The part
 handling a request receives the work for that run.
 
+For each command or session the project log and database retain the
+definition, matched fields, history boundaries, run id, machine, runner,
+account name, paths, commit, timestamps, terminal id, retry state and
+outcome. Command outcomes can include exit status, CPU milliseconds,
+peak memory in bytes and a timeout flag. The project stores the last
+1,000,000 bytes of combined command output or the session's submitted
+text separately under `schedule/RUN/log`. Recognized credential shapes
+are redacted. Avoid printing secrets. Removing the definition leaves
+these records and any backups in place.
+
+The runner sends the command or expanded instructions, account settings,
+event fields and named matches to the chosen machine. The session runtime
+can send the brief and files it reads to its provider. The runner writes
+the selected changes to a file in a private run directory there. The
+command helper writes the result there before the daemon collects it.
+After saving the result, the daemon removes the run files and any private
+worktree. A failed cleanup can leave files there until a later attempt.
+Project checkouts and shared readers' folders stay on that machine.
+
+The runner puts a fresh credential in `TEMET_WORK_AGENT_TOKEN` for a
+session. Processes started by that session can inherit it. The terminal
+service receives it as environment data. tmux uses a private launch
+script. The client sends the credential with `note --run` over the local
+socket or through the SSH relay. The log records its digest. The daemon
+accepts the credential only for that live run's result and clears the
+active digest on completion. Terminal labels contain the daemon log id,
+run id and attempt number. Keep credentials out of labels and results.
+
 ## Checks before merges
 
 The runner sends the issue id, reviewed commit, command, timeout and checkout and worktree

@@ -277,6 +277,8 @@ pub struct Update {
 /// A project's last observations and the delivery ids it has already received.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Feed {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_change: Option<String>,
     serial: u64,
     items: BTreeMap<String, (u64, State)>,
     deliveries: BTreeSet<String>,
@@ -317,6 +319,7 @@ impl Feed {
     }
 
     pub(crate) fn record(&mut self, change: &Change) {
+        self.last_change = Some(change.id.clone());
         self.serial += 1;
         if let Detail::LowDisk {
             machine,

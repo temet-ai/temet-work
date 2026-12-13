@@ -64,6 +64,7 @@ mod resume;
 pub mod review_requests;
 pub mod runs;
 pub mod schedule;
+pub mod schedule_run;
 pub mod scores;
 pub mod search;
 mod selection;
@@ -163,6 +164,20 @@ impl std::fmt::Debug for Answer {
 /// or the store. Services (an outside tool each) plug into the parts they
 /// serve.
 pub trait Part: Send {
+    fn schedule_builders(&self) -> launch::Builders {
+        Default::default()
+    }
+    fn set_schedule_builders(&mut self, _builders: &launch::Builders) {}
+    fn schedule_history(&mut self, _read: schedule_run::Read) {}
+    fn schedule_candidate(
+        &mut self,
+        _w: &World,
+        _target: &schedule_run::Target,
+        _now: u64,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Reads the change for a stage on the blocking pool.
     fn gather(&self, _world: &World, _request: &prompt::Request) -> Option<prompt::Read> {
         None

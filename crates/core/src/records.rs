@@ -332,6 +332,9 @@ impl World {
                 if let Some(why) = name_refusal("key", key) {
                     return Err(why);
                 }
+                if key.starts_with("schedule/") {
+                    return Err("schedule texts belong to the daemon".into());
+                }
                 if key.starts_with(CONTENT_PREFIX) {
                     return Err(format!(
                         "keys that start with {CONTENT_PREFIX} are the daemon's own texts, kept by \

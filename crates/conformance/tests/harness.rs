@@ -78,6 +78,28 @@ fn every_runtime_passes_the_runtime_contract() {
             runtime.id()
         );
         assert_eq!(stand.calls.get(), 1, "{}", runtime.id());
+        let brief = harness::ScheduleBrief {
+            task: "/lanterns\nWatch 12".into(),
+            permission: "auto".into(),
+            model: Some("hex".into()),
+            ..Default::default()
+        };
+        let ask = harness::wire::Request::ScheduleProgram {
+            brief: brief.clone(),
+        };
+        let packed = serde_json::to_string(&ask).unwrap();
+        assert!(!packed.contains("role") && !packed.contains("issue"));
+        let harness::wire::Reply::ScheduleProgram(p) =
+            harness::wire::answer(runtime, serde_json::from_str(&packed).unwrap()).unwrap()
+        else {
+            panic!("missing schedule program")
+        };
+        assert_eq!(p.argv.last(), Some(&brief.task));
+        assert!(!p.argv.iter().any(|arg| arg.contains("temet-work hook")));
+        assert!(!p.env.iter().any(|(k, _)| k == "TEMET_WORK_AGENT"));
+        if runtime.id() != FakeHarness.id() {
+            assert!(p.argv.iter().any(|a| a == "hex"), "{}", runtime.id());
+        }
     }
 }
 

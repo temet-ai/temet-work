@@ -40,20 +40,21 @@ impl Opencode {
     }
 
     fn fresh(brief: &Brief) -> Program {
-        let (flags, config) = Self::permission(&brief.permission);
+        Self::base(&brief.permission, &brief.model, &brief.effort)
+    }
+    fn base(permission: &str, model: &Option<String>, effort: &Option<String>) -> Program {
+        let (flags, config) = Self::permission(permission);
         let mut argv = vec!["opencode".to_string(), "mini".into(), "--standalone".into()];
         argv.extend(flags.iter().map(|f| f.to_string()));
-        if let Some(model) = &brief.model {
+        if let Some(model) = model {
             argv.push("--model".into());
-            argv.push(match &brief.effort {
+            argv.push(match effort {
                 Some(effort) => format!("{model}#{effort}"),
                 None => model.clone(),
             });
         }
         let mut env = ::harness::passed_on_env();
-        env.extend(provider_key(brief.model.as_deref(), |k| {
-            std::env::var(k).ok()
-        }));
+        env.extend(provider_key(model.as_deref(), |k| std::env::var(k).ok()));
         if let Some(config) = config {
             env.push((CONFIG_VAR.into(), config.into()));
         }
@@ -142,6 +143,13 @@ impl Harness for Opencode {
 
     fn interactive(&self, brief: &Brief) -> Option<Program> {
         Some(Self::fresh(brief))
+    }
+
+    fn schedule_program(&self, brief: &::harness::ScheduleBrief) -> Result<Program, String> {
+        let mut program = Self::base(&brief.permission, &brief.model, &brief.effort);
+        program.argv.push("--prompt".into());
+        program.argv.push(brief.task.clone());
+        Ok(program)
     }
 
     fn program(&self, brief: &Brief) -> Program {

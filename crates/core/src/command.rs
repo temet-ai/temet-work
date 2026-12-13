@@ -438,6 +438,10 @@ pub enum Command {
         #[serde(default)]
         cost: Option<String>,
     },
+    RunNote {
+        run: String,
+        text: String,
+    },
     /// Records a note on an open issue: what its writer found, tried and
     /// dropped, or where the work stands. Only an agent working on the issue,
     /// a person or an outside client may; the same id again records nothing.
@@ -1309,7 +1313,8 @@ impl Command {
     /// The issue the command is about; `None` for `Status`.
     pub fn issue(&self) -> Option<&IssueId> {
         match self {
-            Self::Status
+            Self::RunNote { .. }
+            | Self::Status
             | Self::View
             | Self::Watch
             | Self::WatchSummary
@@ -1522,6 +1527,20 @@ impl World {
         by: Option<&AgentId>,
         command: &Command,
     ) -> Result<Vec<Event>, String> {
+        if let Command::RunNote { run, text } = command {
+            if by.is_some()
+                || text.trim().is_empty()
+                || text.len() > 1_000_000
+                || text.contains('\0')
+            {
+                return Err(
+                    "a run result needs 1 to 1000000 bytes of text from its session".into(),
+                );
+            }
+            let mut e = self.live_result(run)?.clone();
+            e.log = Some(e.log_key());
+            return Ok(e.finish(crate::schedule::ResultOfRun::Passed, self.clock.now_ms));
+        }
         if let Command::Heard { messages } = command {
             let Some(agent) = by.and_then(|b| self.agents.get(b)) else {
                 return Err("heard is for the agents that work on an issue".into());
@@ -2843,6 +2862,7 @@ impl World {
                 }
                 return Ok(None);
             }
+            Command::RunNote { .. } => return Err("use note --run for a scheduled session".into()),
             Command::Note { .. } => match self.note(by, command)? {
                 Some(note) => Event::NoteWritten { note },
                 None => return Ok(None),

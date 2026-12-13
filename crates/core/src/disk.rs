@@ -40,6 +40,7 @@ impl World {
             .filter(|f| !f.leaving)
             .map(|f| f.machine.clone())
             .collect();
+        machines.extend(self.slots.keys().chain(self.disk_limits.keys()).cloned());
         machines.insert(MachineId::new(LOCAL));
         machines.into_iter().collect()
     }
@@ -235,8 +236,7 @@ impl World {
     /// [`World::missing`] asks again after each batch.
     pub(crate) fn waits_for_disk(&self, effect: &Effect) -> bool {
         if let Effect::RunSchedule { run, .. } = effect
-            && matches!(run.work.action, crate::schedule::Action::Run(_))
-            && run.lookup("event.kind").as_deref() == Some("low_disk")
+            && run.low_disk()
         {
             return false;
         }

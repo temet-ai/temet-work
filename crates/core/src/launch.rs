@@ -97,6 +97,31 @@ pub struct AgentFile {
     pub add_dir: String,
 }
 
+#[derive(
+    Clone, Default, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct ScheduleBrief {
+    pub task: String,
+    pub folder: PathBuf,
+    pub permission: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub agent: Option<String>,
+    pub account: Option<crate::model::AgentAccount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleProgram {
+    pub readiness: Option<Program>,
+    pub program: Program,
+    pub trust: Option<Program>,
+}
+
+pub type Builders = std::collections::BTreeMap<
+    String,
+    std::sync::Arc<dyn Fn(&ScheduleBrief) -> Result<ScheduleProgram, String> + Send + Sync>,
+>;
+
 /// What an agent is started with.
 #[derive(
     Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,

@@ -545,6 +545,8 @@ fn with_the_channel_connected_an_hour_with_nothing_changed_makes_no_request() {
     }
     assert_eq!(rig.w.repository_feeds, baseline, "no feed writes");
     assert_eq!(rig.w.schedule_queues, queues, "no schedule writes");
+    assert_eq!(rig.w.schedule_due_ms(), None);
+    assert!(rig.w.schedule_runs.is_empty() && rig.w.requests.is_empty());
     assert_eq!(rig.since(0), [], "no request after the first round");
     assert!(rig.changes.is_empty(), "an initial snapshot is silent");
 }

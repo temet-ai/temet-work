@@ -163,6 +163,8 @@ impl Repos {
 #[derive(Clone)]
 pub struct Local {
     home: PathBuf,
+    terminals: Option<runner::fake::FakeRunner>,
+    programs: Arc<Mutex<Vec<Program>>>,
     /// The machine each program was sent to, in order.
     sent: Arc<Mutex<Vec<Option<String>>>>,
 }
@@ -171,8 +173,18 @@ impl Local {
     pub fn new(home: &Path) -> Self {
         Self {
             home: home.to_path_buf(),
+            terminals: None,
+            programs: Arc::default(),
             sent: Arc::default(),
         }
+    }
+
+    pub fn with_terminals(mut self, fake: runner::fake::FakeRunner) -> Self {
+        self.terminals = Some(fake);
+        self
+    }
+    pub fn programs(&self) -> Vec<Program> {
+        self.programs.lock().unwrap().clone()
     }
 
     /// How many programs it has run.
@@ -204,7 +216,10 @@ impl Runner for Local {
         true
     }
 
-    fn start(&self, _start: &Start) -> Result<TerminalId, RunnerError> {
+    fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
+        if let Some(fake) = &self.terminals {
+            return fake.start(start);
+        }
         Err(RunnerError::NotBuilt("terminals".into()))
     }
 
@@ -215,6 +230,7 @@ impl Runner for Local {
             .lock()
             .expect("lock")
             .push(machine.map(String::from));
+        self.programs.lock().unwrap().push(program.clone());
         let mut command = Command::new(&program.argv[0]);
         command
             .args(&program.argv[1..])
@@ -248,6 +264,9 @@ impl Runner for Local {
     }
 
     fn feed(&self) -> Arc<dyn Feed> {
+        if let Some(fake) = &self.terminals {
+            return fake.feed();
+        }
         Arc::new(Quiet)
     }
 }

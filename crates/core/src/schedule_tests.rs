@@ -948,6 +948,61 @@ const CLOSE: &str = "[[schedule]]\nname='bell'\non='closed'\nrun='ring'\n";
 
 #[test]
 fn event_schedules_match_changes() {
+    let runs = Runs::default();
+    let mut w = world("");
+    w.worktrees = Some("/watch".into());
+    let mut history = runs.host(w);
+    history.handle(3, closed("earlier", "10", "Rota")).unwrap();
+    history
+        .handle(
+            4,
+            flow(&format!(
+                "[schedules]\nzone='Watch/Clock'\n{CLOSE}number='re:^(?P<n>[0-9]+)$'"
+            )),
+        )
+        .unwrap();
+    history.flush(4).unwrap();
+    let zones = history.world().schedule_zones_needed();
+    let mut w = history.world().clone();
+    w.accept_schedule_zones(
+        &zones,
+        [(
+            "Watch/Clock".into(),
+            Ok(TimeZone::fixed(jiff::tz::offset(2))),
+        )]
+        .into(),
+    );
+    let mut history = runs.host(w);
+    let now = when("2026-12-12T23:00Z");
+    history
+        .handle(now, closed("current", "12", "Watch"))
+        .unwrap();
+    history.flush(now).unwrap();
+    let mut first = history
+        .world()
+        .execution(&watch(), &runs.take()[0], now)
+        .unwrap();
+    assert_eq!(first.window.after.as_deref(), Some("earlier"));
+    assert_eq!(first.window.through.as_deref(), Some("current"));
+    assert_eq!(first.window.date, "2026-12-13");
+    assert_eq!(first.window.from_ms, now - 86_400_000);
+    first.commit = Some("a".repeat(40));
+    for event in first.finish(ResultOfRun::Passed, now) {
+        history.handle(now, event).unwrap();
+    }
+    history
+        .handle(now + 1, closed("later", "13", "Watch"))
+        .unwrap();
+    history.flush(now + 1).unwrap();
+    let next = history
+        .world()
+        .execution(&watch(), &runs.take()[0], now + 1)
+        .unwrap();
+    assert_eq!(next.window.after.as_deref(), Some("current"));
+    assert!(
+        next.env()
+            .contains(&("TEMET_WORK_SINCE".into(), "a".repeat(40)))
+    );
     use crate::repository_change::{Check, Detail, Push, Ticket};
     let ticket = Ticket {
         number: "issue-42".into(),
@@ -1303,10 +1358,19 @@ fn a_burst_has_one_wake_and_retries_with_the_last_notice() {
     assert_eq!(run.lookup("event.id").as_deref(), Some("c"));
     assert_eq!(run.lookup("match.n").as_deref(), Some("16"));
     assert_eq!(run.lookup("match.letter"), None);
-    let mut h = runs.host(World::from_loaded(
-        follower.world().objects(),
-        BTreeMap::new(),
-    ));
+    let mut loaded = World::from_loaded(follower.world().objects(), BTreeMap::new());
+    loaded.worktrees = Some("/watch".into());
+    let mut execution = loaded.execution(&watch(), run, 1003).unwrap();
+    assert_eq!(execution.window.through.as_deref(), Some("d"));
+    let env: BTreeMap<_, _> = execution.env().into_iter().collect();
+    assert_eq!(env["TEMET_WORK_MATCH_N"], "16");
+    assert_eq!(env["TEMET_WORK_EVENT_NUMBER"], "issue-16");
+    assert!(!env.contains_key("TEMET_WORK_MATCH_LETTER"));
+    execution.commit = Some("c".repeat(40));
+    execution.result = Some(ResultOfRun::Failed("lamp".to_owned().into()));
+    execution.phase = crate::schedule_run::Phase::Ended;
+    let mut h = runs.host(loaded);
+    h.handle(1099, execution.event()).unwrap();
     h.handle(1100, done("bell", run.id, false)).unwrap();
     let next = 1100 + 1_800_000;
     assert_eq!(h.flush(1100).unwrap().next_ms, Some(next));
@@ -1314,6 +1378,9 @@ fn a_burst_has_one_wake_and_retries_with_the_last_notice() {
     let retry = runs.take();
     assert_eq!(retry.len(), 1);
     assert_eq!(retry[0].input.payload, run.input.payload);
+    let again = h.world().execution(&watch(), &retry[0], next).unwrap();
+    assert_eq!(again.window, execution.window);
+    assert_eq!(again.run.lookup("match.n"), Some("16".into()));
     assert_eq!(retry[0].input.attempt, 1);
     assert_eq!(&retry[0].input.causes[1..], run.input.causes.as_slice());
     let mut limited = runs.host(world(&format!(
@@ -1332,5 +1399,92 @@ fn a_burst_has_one_wake_and_retries_with_the_last_notice() {
     assert_eq!(
         runs.take().remove(0).lookup("event.id").as_deref(),
         Some("y")
+    );
+}
+
+pub(crate) fn matched_execution() -> (World, crate::schedule_run::Execution) {
+    let runs = Runs::default();
+    let mut w = world(
+        r#"[[schedule]]
+name='bell'
+on='closed'
+number='re:^(?P<ticket>[0-9]+)$'
+skill='lanterns'
+brief='Watch {event.number} {match.ticket} {repo} {date} {event.milestone} {match.missing} {changes}'
+program='quill'
+[[schedule]]
+name='echo'
+after='bell'
+run='echo'
+"#,
+    );
+    w.worktrees = Some("/watch".into());
+    let mut host = runs.host(w);
+    host.flush(0).unwrap();
+    host.handle(1, closed("yard", "12", "$(echo x) {date}"))
+        .unwrap();
+    host.flush(1).unwrap();
+    let [run]: [Run; 1] = runs.take().try_into().unwrap();
+    let mut execution = host.world().execution(&watch(), &run, 1).unwrap();
+    execution.secret = Some(crate::sender::Digest("a".repeat(64)));
+    execution.terminal = Some("t12".into());
+    execution.phase = crate::schedule_run::Phase::Running;
+    execution.commit = Some("f".repeat(40));
+    host.handle(1, execution.event()).unwrap();
+    (host.world().clone(), execution)
+}
+
+#[test]
+fn matched_session_ends_with_its_run_note() {
+    use crate::{Command, Peer, Sender};
+    let (w, e) = matched_execution();
+    let prompt = e.prompt("lamp {repo}");
+    assert!(
+        prompt.starts_with(
+            "/lanterns\nWatch 12 12 ankh-morpork/watch 1970-01-01 $(echo x) {date}  lamp {repo}\n"
+        ),
+        "{prompt}"
+    );
+    let env: BTreeMap<_, _> = e.env().into_iter().collect();
+    assert_eq!(env["TEMET_WORK_MATCH_TICKET"], "12");
+    assert_eq!(env["TEMET_WORK_EVENT_NUMBER"], "12");
+    assert_eq!(env["TEMET_WORK_EVENT_MILESTONE"], "$(echo x) {date}");
+    assert_eq!(env["TEMET_WORK_SINCE"], "");
+    let sender = Sender {
+        by: None,
+        proof: e.secret.clone(),
+        peer: Peer::NONE,
+    };
+    let cmd = Command::RunNote {
+        run: e.id.clone(),
+        text: "Burns blue".into(),
+    };
+    w.admit(&sender, &cmd).unwrap();
+    let mut h = Host::new(World::from_loaded(w.objects(), BTreeMap::new()), vec![]);
+    let events = h.world().events(None, &cmd).unwrap();
+    assert_eq!(events.len(), 2);
+    h.keep_run_note(&e.id, "Burns blue", 2).unwrap();
+    for event in events {
+        h.handle(2, event).unwrap();
+    }
+    assert!(h.world().admit(&sender, &cmd).is_err());
+    assert!(h.world().events(None, &cmd).is_err());
+    assert!(h.world().notes.is_empty());
+    assert_eq!(
+        entry(&h, "echo").waiting.as_ref().unwrap().causes,
+        [Cause::After {
+            name: "bell".into(),
+            run: e.run.id,
+            passed: true
+        }]
+    );
+    let result = &h.world().schedule_runs[&e.key()];
+    assert_eq!(result.result, Some(ResultOfRun::Passed));
+    assert!(result.secret.is_none());
+    assert_eq!(result.phase, crate::schedule_run::Phase::Stopping);
+    let batch = h.take_batch();
+    assert!(!format!("{:?}", batch.events).contains("Burns blue"));
+    assert!(
+        matches!(batch.changes.put.get(&crate::ObjectKey::Text(watch(),e.log_key())),Some(crate::Object::Text(t)) if t.text.as_deref()==Some("Burns blue"))
     );
 }

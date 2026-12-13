@@ -40,20 +40,24 @@ pub fn readiness() -> ::harness::session::Adapter {
     session::adapter()
 }
 impl Claude {
-    fn fresh(brief: &Brief) -> Program {
+    fn base(permission: &str, model: &Option<String>, effort: &Option<String>) -> Vec<String> {
         let mut argv = vec![
             "claude".to_string(),
             "--permission-mode".to_string(),
-            brief.permission.clone(),
+            permission.into(),
         ];
-        if let Some(model) = &brief.model {
+        if let Some(model) = model {
             argv.push("--model".into());
             argv.push(model.clone());
         }
-        if let Some(effort) = &brief.effort {
+        if let Some(effort) = effort {
             argv.push("--effort".into());
             argv.push(effort.clone());
         }
+        argv
+    }
+    fn fresh(brief: &Brief) -> Program {
+        let mut argv = Self::base(&brief.permission, &brief.model, &brief.effort);
         if let Some(id) = &brief.session_id {
             argv.push("--session-id".into());
             argv.push(id.clone());
@@ -119,6 +123,16 @@ impl Harness for Claude {
 
     fn interactive(&self, brief: &Brief) -> Option<Program> {
         Some(Self::fresh(brief))
+    }
+
+    fn schedule_program(&self, brief: &::harness::ScheduleBrief) -> Result<Program, String> {
+        let mut program = Program {
+            argv: Self::base(&brief.permission, &brief.model, &brief.effort),
+            env: ::harness::passed_on_env(),
+        };
+
+        program.argv.push(brief.task.clone());
+        Ok(program)
     }
 
     fn program(&self, brief: &Brief) -> Program {

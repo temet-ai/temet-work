@@ -143,6 +143,18 @@ impl Harness for Bridged {
         }
     }
 
+    fn schedule_program(&self, brief: &harness::ScheduleBrief) -> Result<Program, String> {
+        if !self.features.iter().any(|f| f == "schedule_program") {
+            return Err(format!("{} does not advertise schedule_program", self.id()));
+        }
+        match self.ask(&Request::ScheduleProgram {
+            brief: brief.clone(),
+        })? {
+            Reply::ScheduleProgram(p) => Ok(p),
+            other => Err(self.wrong("schedule_program", &other)),
+        }
+    }
+
     fn id(&self) -> &'static str {
         self.rpc.id()
     }

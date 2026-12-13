@@ -72,6 +72,22 @@ impl World {
     /// naming a live agent needs its secret; one naming no agent that changes something
     /// needs the person token ([`Peer::Person`]) and is refused if it carries an agent's secret.
     pub fn admit(&self, sender: &Sender, command: &Command) -> Result<(), String> {
+        if let Command::RunNote { run, .. } = command {
+            let e = self.live_result(run)?;
+            return if sender.by.is_none() && sender.proof.is_some() && sender.proof == e.secret {
+                Ok(())
+            } else {
+                Err("this result needs the credential of the live scheduled session".into())
+            };
+        }
+        if let Some(proof) = &sender.proof
+            && self
+                .schedule_runs
+                .values()
+                .any(|e| e.secret.as_ref() == Some(proof))
+        {
+            return Err("a scheduled session can only send its own run result".into());
+        }
         let carried = sender.proof.as_ref().and_then(|p| self.holder(p));
         let analyst_cases = matches!(command, Command::Cases { .. })
             && sender
@@ -240,7 +256,7 @@ impl Command {
             Self::Refusal => "refusal",
             Self::Hear => "hear",
             Self::Heard { .. } => "heard",
-            Self::Note { .. } => "note",
+            Self::RunNote { .. } | Self::Note { .. } => "note",
             Self::Notes { .. } | Self::NotesAsRead { .. } => "notes",
             Self::PreviewWorkflow { .. } => "preview_workflow",
             Self::ApplyWorkflow { .. } => "apply_workflow",
@@ -653,6 +669,25 @@ mod tests {
     fn an_agent_is_taken_by_its_secret_or_older_id_refused_once_ended_and_its_refine_refused_by_the_loop()
      {
         let w = world();
+        let (scheduled, run) = crate::schedule::tests::matched_execution();
+        let result = |id: String| Command::RunNote {
+            run: id,
+            text: "Watch report".into(),
+        };
+        for author in [
+            sender(None, None, Peer::Person),
+            sender(Some("author-1"), Some("a"), Peer::NONE),
+            sender(None, Some("d"), Peer::NONE),
+        ] {
+            let why = scheduled
+                .admit(&author, &result(run.id.clone()))
+                .unwrap_err();
+            assert!(!why.contains(&d("a").0) && !why.contains(&d("d").0));
+        }
+        let session = sender(None, Some("a"), Peer::NONE);
+        assert!(scheduled.admit(&session, &result("wrong".into())).is_err());
+        assert!(scheduled.admit(&session, &Command::Hold).is_err());
+        assert!(scheduled.admit(&session, &result(run.id)).is_ok());
         let review = |s: Sender| w.admit(&s, &approve());
         assert_eq!(
             review(sender(Some("reviewer-1"), Some("b"), Peer::NONE)),

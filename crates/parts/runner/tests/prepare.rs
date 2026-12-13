@@ -2444,3 +2444,171 @@ mod unpushed {
         inspect(None, "0 0 1");
     }
 }
+
+mod scheduled;
+
+#[test]
+fn schedule_checkout_on_the_selected_machine() {
+    use scheduled::{requested, settle};
+    use temet_work_core::schedule_run::Phase;
+    let r = repos("scheduled");
+    let head = r.push_to_origin("Lanterns");
+    put(&r.watch, "README", "still editing");
+    let p = ProjectId::new("watch");
+    let m = MachineId::new("tower");
+    let fake = FakeRunner::default();
+    let local = Local::new(&r.root).with_terminals(fake.clone());
+    let mut part = Runners::default();
+    part.add_remote(Box::new(local.clone()));
+    let mut w = World {
+        worktrees: Some(r.root.join("pool")),
+        ..World::default()
+    };
+    w.clone_addresses
+        .insert(p.clone(), r.origin.display().to_string());
+    w.disk_free.insert(
+        m.clone(),
+        temet_work_core::model::DiskReading {
+            free_bytes: 100_000_000_000,
+            read_ms: 0,
+        },
+    );
+    let setup = "echo ready >> target-ready";
+    let mut paths = vec![];
+    let mut first = None;
+    for (index, (case, mode, path)) in [
+        ("managed", "folder", None),
+        ("reuse", "folder", None),
+        ("configured", "folder", Some(r.root.join("new"))),
+        ("dirty", "folder", Some(r.watch.clone())),
+        ("one", "worktree", None),
+        ("two", "worktree", None),
+        ("read", "readers", None),
+        ("shared", "readers", None),
+        ("failure", "worktree", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (key, effect) = requested(
+            &mut w,
+            local.id(),
+            &m.0,
+            &format!("run='ring'\ncheckout='{mode}'"),
+        );
+        if let Some(path) = path {
+            w.apply(&Event::FolderAdded {
+                folder: folder(),
+                project: p.clone(),
+                machine: m.clone(),
+                path: path.display().to_string(),
+                kind: FolderKind::Main,
+            });
+        }
+        set_setup(&mut w, if case == "failure" { "exit 9" } else { setup });
+        let before = local.runs();
+        let result = part.carry_out(&effect, &w, 1);
+        settle(&mut w, &mut part, result, 1);
+        let e = &w.schedule_runs[&key];
+        if case == "failure" {
+            assert!(matches!(e.phase, Phase::Retry(_)), "{e:?}");
+            assert_eq!(fake.starts().lock().unwrap().len(), index);
+            break;
+        }
+        let start = fake.starts().lock().unwrap()[index].clone();
+        assert_eq!(start.machine.as_deref(), Some("tower"), "{case}");
+        assert_eq!(start.cwd, PathBuf::from(&e.cwd), "{case}");
+        assert_eq!(
+            e.commit.as_deref(),
+            Some(git(&start.cwd, &["rev-parse", "HEAD"]).as_str()),
+            "{case}"
+        );
+        assert_eq!(
+            local.runs() - before,
+            if matches!(case, "one" | "two" | "read") {
+                6
+            } else {
+                5
+            },
+            "{case}"
+        );
+        if mode == "folder" {
+            assert_eq!(start.cwd, PathBuf::from(&e.checkout));
+            if case != "dirty" {
+                assert_eq!(
+                    read(&start.cwd, "target-ready").as_deref(),
+                    Some("ready\n"),
+                    "{case}"
+                );
+            }
+        } else {
+            assert!(detached_at(&start.cwd, &head), "{case}");
+        }
+        if case == "one" {
+            first = Some((
+                key,
+                runner::TerminalId(e.terminal.clone().unwrap()),
+                e.scratch.clone(),
+            ));
+        }
+        if case == "read" {
+            put(&start.cwd, "reading", "in use");
+        }
+        if case == "shared" {
+            assert_eq!(read(&start.cwd, "reading").as_deref(), Some("in use"));
+        }
+        assert_eq!(read(Path::new(&e.scratch), "changes").as_deref(), Some(""));
+        paths.push(start.cwd);
+    }
+    assert_eq!(paths[0], paths[1]);
+    assert_eq!(paths[2], r.root.join("new"));
+    assert_eq!(paths[3], r.watch);
+    assert_ne!(paths[4], paths[5]);
+    assert_eq!(paths[6], paths[7]);
+    assert_eq!(read(&r.watch, "README").as_deref(), Some("still editing"));
+    assert!(
+        local
+            .machines()
+            .iter()
+            .all(|m| m.as_deref() == Some("tower"))
+    );
+    let programs = local.programs();
+    assert_eq!(
+        programs
+            .iter()
+            .filter(|p| p.argv[2].contains("preparing the worktree $path"))
+            .count(),
+        4
+    );
+    assert_eq!(
+        programs
+            .iter()
+            .filter(|p| p.argv.len() == 9 && p.argv[2].contains("git clone --quiet"))
+            .count(),
+        9
+    );
+    let (key, _, scratch) = first.unwrap();
+    let mut ended = w.schedule_runs[&key].clone();
+    ended.phase = Phase::Ended;
+    w.apply(&ended.event());
+    let before = local.runs();
+    let due = part.due(&w, 2);
+    for job in due.work {
+        let out = part.settled(job.wait(), &w, 2);
+        if let Outcome::Done { events, .. } = out {
+            for e in events {
+                w.apply(&e);
+            }
+        }
+    }
+    assert!(w.schedule_runs[&key].cleaned);
+    assert_eq!(
+        local.programs()[before..]
+            .iter()
+            .filter(|p| p.argv[2].contains("worktree remove --force"))
+            .count(),
+        1
+    );
+    assert!(!paths[4].exists() && !Path::new(&scratch).exists());
+    assert!(paths[5].is_dir() && paths[6].is_dir());
+}

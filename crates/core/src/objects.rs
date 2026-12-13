@@ -86,6 +86,7 @@ pub enum ObjectKey {
     Variant(String),
     PersonalSchedules(ProjectId),
     ScheduleQueue(ProjectId),
+    ScheduleRun(ProjectId, u64),
     /// A group.
     Group(GroupId),
     /// A group's investigation.
@@ -217,6 +218,7 @@ pub enum Object {
     Variant(crate::variants::Variant),
     PersonalSchedules(crate::schedule::Definitions),
     ScheduleQueue(crate::schedule::Queue),
+    ScheduleRun(Box<crate::schedule_run::Execution>),
     /// [`ObjectKey::Group`].
     Group(Group),
     /// [`ObjectKey::Investigation`].
@@ -563,6 +565,7 @@ impl World {
             held_since: _,
             milestone_runs: _,
             personal_schedules: _,
+            schedule_runs: _,
             schedule_queues: _,
             schedule_plans: _,
             schedule_zones: _,
@@ -754,6 +757,12 @@ impl World {
             (
                 ObjectKey::PersonalSchedules(p.clone()),
                 Object::PersonalSchedules(v.clone()),
+            )
+        });
+        each(&self.schedule_runs, &mut o, |(p, id), v| {
+            (
+                ObjectKey::ScheduleRun(p.clone(), *id),
+                Object::ScheduleRun(Box::new(v.clone())),
             )
         });
         each(&self.schedule_queues, &mut o, |p, v| {
@@ -1002,6 +1011,9 @@ impl World {
                 }
                 (ObjectKey::PersonalSchedules(p), Object::PersonalSchedules(v)) => {
                     w.personal_schedules.insert(p, v);
+                }
+                (ObjectKey::ScheduleRun(p, id), Object::ScheduleRun(v)) => {
+                    w.schedule_runs.insert((p, id), *v);
                 }
                 (ObjectKey::ScheduleQueue(p), Object::ScheduleQueue(v)) => {
                     w.schedule_queues.insert(p, v);
@@ -1329,6 +1341,13 @@ impl Snapshot {
             &now.personal_schedules,
             |p| ObjectKey::PersonalSchedules(p.clone()),
             |v| Object::PersonalSchedules(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.schedule_runs,
+            &now.schedule_runs,
+            |(p, id)| ObjectKey::ScheduleRun(p.clone(), *id),
+            |v| Object::ScheduleRun(Box::new(v.clone())),
         );
         walk(
             &mut c,

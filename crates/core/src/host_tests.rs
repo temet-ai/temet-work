@@ -603,6 +603,32 @@ fn a_parts_problem_is_listed_until_it_reports_none() {
 }
 
 fn a_batch_holds_its_events_with_their_times_and_the_objects_they_changed() {
+    let (active, mut run) = crate::schedule::tests::matched_execution();
+    let mut h = crate::Host::new(active, vec![]);
+    let slot = run.slot.clone();
+    h.handle(
+        2,
+        Event::SlotRequested {
+            slot: slot.clone(),
+            ticket: 0,
+        },
+    )
+    .unwrap();
+    h.flush(2).unwrap();
+    assert!(h.world().requests.contains_key(&slot));
+    run.phase = crate::schedule_run::Phase::Ended;
+    h.handle(3, run.event()).unwrap();
+    let released = h.flush(3).unwrap();
+    assert_eq!(
+        released
+            .batch
+            .events
+            .iter()
+            .filter(|(_, e)| matches!(e,Event::SlotReleased{slot:s,..} if s==&slot))
+            .count(),
+        1
+    );
+    assert!(!h.world().requests.contains_key(&slot));
     let mut h = host(vec![]);
     h.take_batch();
     h.handle(5_000, synced("1")).expect("handle");

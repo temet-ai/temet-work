@@ -790,6 +790,9 @@ name = "night-watch"
 every = "day"
 at = "22:00-02:00"
 run = "scripts/check-rota"
+machines = ["tower", "yard"]
+checkout = "worktree"
+timeout = "15m"
 
 [[schedule]]
 name = "report"
@@ -881,7 +884,12 @@ on = "closed"
 milestone = "Night Watch 1*"
 number = 're:^(?P<ticket>[0-9]+)$'
 debounce = "30s"
-brief = "Check the lamps for {match.ticket} in {event.milestone}."
+skill = "lamps"
+brief = "Check issue {event.number} in {repo} on {date}. Read {changes} for ticket {match.ticket}."
+program = "codex"
+effort = "high"
+checkout = "readers"
+timeout = "45m"
 ```
 
 Each change carries `id`, `kind`, `project`, `source` and `at_ms`. A schedule
@@ -927,6 +935,57 @@ raises one change, even on the first reading. It takes a fresh reading at or
 above the limit to arm the next crossing. A missing or stale reading does
 neither. Adding a schedule while the disk is already low waits for the next
 crossing.
+
+### Where a schedule runs
+
+The daemon tries the listed `machines` in order, then the other known
+machines in name order. Each must accept the project and have room in
+the command or session pool. A machine below its disk floor can still
+run a cleanup command triggered by `low_disk`. Sessions need a signed-in
+runtime. Use `account` to select a configured account and `plugins` to
+list required plugins. The runner must reach the machine. Remote sessions
+also need `daemon_host` so they can send their result home. When all
+machines are busy or ineligible, Problems lists the reasons.
+
+A missing checkout is cloned on the selected machine. If the project
+has no checkout there, the daemon uses a managed clone. The project's
+`setup` runs on a new clone and when preparing a fresh worktree.
+Choose `checkout` according to what the work needs.
+
+| Value | Working folder |
+| --- | --- |
+| `worktree` (default) | A separate detached worktree at the fetched default branch head. The daemon removes it after the run. |
+| `folder` | The project checkout as it stands, including local edits. The command or session can change those files. |
+| `readers` | The readers' worktree. A reader joining another uses the files already there. Keep this work read-only. |
+
+The command runs through the shell at low CPU priority and idle I/O
+priority where available. Both kinds of work have an hour by default.
+Set `timeout` to change it. Each machine needs `temet-work` on its path.
+The run keeps the tail of combined output (up to 1,000,000 bytes), exit
+status, elapsed timeout flag, CPU milliseconds and peak bytes when reported.
+
+Both kinds receive `TEMET_WORK_RUN` and `TEMET_WORK_SINCE`, the previous
+completed checkout commit or an empty string on the first run.
+`TEMET_WORK_CHANGES` names a file on that machine with one JSON change per
+line up to admission. The first run covers at most a day since activation.
+Later runs start after the previous run's last change. A gap is marked in
+the file. A retry keeps its original history window. For a matched close,
+use `"$TEMET_WORK_EVENT_NUMBER"` and `"$TEMET_WORK_MATCH_TICKET"` in a
+command. Values are data. Quote them when passing them to other programs.
+
+The example starts a session with `/lamps` and the filled brief. Install
+that skill on the chosen machine or omit `skill` to send the brief alone.
+The session has no issue role. Select its runtime with `program` and set
+`model`, `effort` or an `agent` file name where the runtime supports it.
+The daemon fills the repository name and the date in the schedule's zone.
+Missing event fields and captures expand to empty text. Inserted values
+are expanded once. The brief includes up to 16 KiB of the change file.
+
+The session finishes with [a run note](commands.md#scheduled-session-results).
+An idle session gets two reminders ten minutes apart by default. A third
+idle interval ends it. Set `remind_after` and `reminders` to change this.
+A failed start waits one minute, doubling up to thirty minutes. A started
+session holds its place until the terminal stops.
 
 ### What waits in the queue
 

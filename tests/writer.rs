@@ -898,6 +898,7 @@ fn one_scheduled_run(daemon: &Running, fake: &Fake) {
         })
         .collect();
     assert_eq!(requests, [started]);
+    assert_eq!(fake.events().iter().filter(|(_,e)|matches!(e,Event::ScheduleChanged{change,..} if matches!(**change,temet_work_core::schedule::Change::Placed{..}))).count(),1);
     done(&daemon.send(Command::Status));
     assert!(daemon.scheduled.try_recv().is_err());
 }

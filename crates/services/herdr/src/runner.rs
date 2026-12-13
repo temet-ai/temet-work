@@ -539,7 +539,12 @@ fn take_snapshot(terminals: &Value, s: &mut Shared, list: List) {
         let Some(addr) = t.get("address").and_then(Value::as_str) else {
             continue;
         };
-        let labels = labels_of(t.get("labels"));
+        let mut labels = labels_of(t.get("labels"));
+        if labels.is_empty()
+            && let Some(previous) = s.labels.get(addr).filter(|l| l.contains_key("schedule"))
+        {
+            labels.clone_from(previous);
+        }
         s.labels.insert(addr.to_string(), labels.clone());
         let status = if t.get("state").and_then(Value::as_str) == Some("finished") {
             Status::Gone
@@ -597,10 +602,14 @@ fn take_event(p: &Value, s: &mut Shared) {
     };
     let data = &p["data"];
     let kind = p.get("type").and_then(Value::as_str).unwrap_or_default();
-    if kind == "created" || kind == "labels" {
+    if kind == "created" || kind == "labels" || data.get("labels").is_some() {
         let labels = labels_of(data.get("labels"));
         if !labels.is_empty() {
-            s.labels.insert(t.to_string(), labels);
+            if let Some(held) = s.labels.get_mut(t).filter(|m| m.contains_key("schedule")) {
+                held.extend(labels);
+            } else {
+                s.labels.insert(t.to_string(), labels);
+            }
         }
     }
     let last = s.last.get(t).cloned();
@@ -1086,11 +1095,40 @@ impl Runner for Herdr {
 
     fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
         let params = run_params(start);
-        let result = self.request("terminal.run", params).map_err(rpc)?;
+        let result = self.request("terminal.run", params.clone()).map_err(rpc)?;
         result
             .get("address")
             .and_then(Value::as_str)
-            .map(|a| TerminalId(a.to_string()))
+            .map(|a| {
+                if start.labels.contains_key("schedule") {
+                    let mut shared = self
+                        .shared
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let labels = labels_of(params.get("labels"));
+                    shared
+                        .labels
+                        .entry(a.into())
+                        .or_insert_with(|| labels.clone());
+                    if let Some(list) = &mut shared.listed
+                        && !list.iter().any(|u| u.terminal.0 == a)
+                    {
+                        list.push(Update {
+                            terminal: TerminalId(a.to_owned()),
+                            labels: labels.clone(),
+                            status: Status::Unknown,
+                            doing: None,
+                            turns: None,
+                        });
+                    }
+                    for u in &mut shared.updates {
+                        if u.terminal.0 == a && u.labels.is_empty() {
+                            u.labels.clone_from(&labels);
+                        }
+                    }
+                }
+                TerminalId(a.to_string())
+            })
             .ok_or_else(|| {
                 RunnerError::Other("herdr-core gave no address for the new terminal".into())
             })
@@ -1840,6 +1878,44 @@ mod tests {
 
     #[test]
     fn a_removed_terminal_is_not_reported_again_by_a_later_list() {
+        let mut start = start_on(Some("tower"));
+        start.labels = [
+            ("schedule".into(), "bell".into()),
+            ("attempt".into(), "0".into()),
+            ("log".into(), "yard".into()),
+        ]
+        .into();
+        let params = run_params(&start);
+        let labels = &params["labels"];
+        assert_eq!(labels["schedule"], "bell");
+        assert!(labels.get("herdr.tab").is_none());
+        assert_eq!(params["on"], "tower");
+        for kind in ["removed", "lost", "reconnect"] {
+            let mut state = Shared::default();
+            take_event(
+                &json!({"type":"created","terminal":"t8","data":{"labels":labels}}),
+                &mut state,
+            );
+            state.updates.clear();
+            if kind == "reconnect" {
+                take_snapshot(&json!([]), &mut state, List::Subscribed);
+            } else {
+                take_event(
+                    &json!({"type":kind,"terminal":"t8","data":{"labels":{}}}),
+                    &mut state,
+                );
+            }
+            assert_eq!(state.updates.len(), 1, "{kind}");
+            assert_eq!(state.updates[0].labels["schedule"], "bell");
+            assert_eq!(
+                state.updates[0].status,
+                if kind == "removed" {
+                    Status::Gone
+                } else {
+                    Status::Lost
+                }
+            );
+        }
         let mut s = Shared::default();
         take_event(
             &json!({"type": "created", "terminal": "t7", "data": {"labels": agent_labels(true)}}),

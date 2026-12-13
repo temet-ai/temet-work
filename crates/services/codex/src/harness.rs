@@ -64,17 +64,16 @@ impl Codex {
     }
 
     fn argv(brief: &Brief) -> Vec<String> {
+        Self::base(&brief.permission, &brief.model, &brief.effort)
+    }
+    fn base(permission: &str, model: &Option<String>, effort: &Option<String>) -> Vec<String> {
         let mut argv = vec!["codex".to_string()];
-        argv.extend(
-            Self::permission(&brief.permission)
-                .iter()
-                .map(|f| f.to_string()),
-        );
-        if let Some(model) = &brief.model {
+        argv.extend(Self::permission(permission).iter().map(|f| f.to_string()));
+        if let Some(model) = model {
             argv.push("--model".into());
             argv.push(model.clone());
         }
-        if let Some(effort) = &brief.effort {
+        if let Some(effort) = effort {
             argv.push("-c".into());
             argv.push(format!("model_reasoning_effort={effort}"));
         }
@@ -161,6 +160,16 @@ impl Harness for Codex {
 
     fn interactive(&self, brief: &Brief) -> Option<Program> {
         Some(Self::fresh(brief))
+    }
+
+    fn schedule_program(&self, brief: &::harness::ScheduleBrief) -> Result<Program, String> {
+        let mut program = Program {
+            argv: Self::base(&brief.permission, &brief.model, &brief.effort),
+            env: ::harness::passed_on_env(),
+        };
+
+        program.argv.push(brief.task.clone());
+        Ok(program)
     }
 
     fn program(&self, brief: &Brief) -> Program {

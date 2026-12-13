@@ -618,6 +618,20 @@ fn one_project_claim_commits_the_request_after_a_handover() {
     carrot.shared.mark(&mut due.batch);
     block_on(carrot.store.commit(vec![due.batch])).unwrap();
     assert_eq!(due.jobs.len(), 1);
+    let placements: Vec<_> = fake
+        .events()
+        .into_iter()
+        .filter_map(|(_, e)| {
+            if let Event::ScheduleChanged { change, .. } = e
+                && let temet_work_core::schedule::Change::Placed { target } = *change
+            {
+                Some(target.machine.0)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(placements, ["local"]);
     for job in due.jobs {
         carrot.host.settle(NOW + 1001, job.run()).unwrap();
     }

@@ -357,6 +357,7 @@ impl Command {
             | Self::Stop { .. }
             | Self::Start { .. }
             | Self::Assign { .. }
+            | Self::RunNote { .. }
             | Self::Unassign { .. } => None,
         }
     }

@@ -296,6 +296,7 @@ impl World {
             | ObjectKey::RepositoryFeed(p)
             | ObjectKey::Milestones(p)
             | ObjectKey::Channel(p)
+            | ObjectKey::ScheduleRun(p, _)
             | ObjectKey::ScheduleQueue(p)
             | ObjectKey::MilestoneRun(p, _)
             | ObjectKey::Lease(p, _, _)

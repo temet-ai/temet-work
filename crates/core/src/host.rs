@@ -365,6 +365,7 @@ pub struct Host {
     next: BTreeMap<&'static str, u64>,
     schedules_changed: bool,
     schedule_deadline: Option<u64>,
+    schedule_requests: BTreeSet<crate::capacity::Slot>,
     blocked_schedules: BTreeSet<(crate::ids::ProjectId, String)>,
     schedule_zones: crate::schedule::ZoneRequest,
     /// The last ticket given out.
@@ -525,7 +526,11 @@ pub(crate) fn stopped(
 
 impl Host {
     /// A host over `world`, as its store last kept it.
-    pub fn new(mut world: World, parts: Vec<Box<dyn Part>>) -> Self {
+    pub fn new(mut world: World, mut parts: Vec<Box<dyn Part>>) -> Self {
+        let builders = parts.iter().flat_map(|p| p.schedule_builders()).collect();
+        for part in &mut parts {
+            part.set_schedule_builders(&builders);
+        }
         world.catalog = catalog(&parts);
         world.input_checks = parts.iter().flat_map(|p| p.input_checks()).collect();
         world.instruction_rules = parts.iter().flat_map(|p| p.instruction_rules()).collect();
@@ -552,6 +557,7 @@ impl Host {
             next: BTreeMap::new(),
             schedules_changed: true,
             schedule_deadline: None,
+            schedule_requests: BTreeSet::new(),
             blocked_schedules: BTreeSet::new(),
             schedule_zones: Default::default(),
             tickets: 0,
@@ -1449,6 +1455,11 @@ impl Host {
         outcome: &Outcome,
     ) -> Option<Event> {
         let s = slot.as_ref()?;
+        if let Outcome::Later {events,..} = outcome
+            && events.iter().any(|e|matches!(e,Event::ScheduleChanged{change,..} if matches!(&**change,crate::schedule::Change::Execution(_)))) {
+            let s=slot.take()?;
+            return (!self.world.requests.contains_key(&s)).then_some(Event::SlotRequested{slot:s,ticket:0});
+        }
         if let Outcome::Later { events, .. } = outcome
             && !events
                 .iter()
@@ -1499,13 +1510,17 @@ impl Host {
             .iter()
             .filter_map(|e| self.world.slot_for(e))
             .collect();
-        for (p, name) in &self.blocked_schedules {
-            if let Some(e) = self.world.waiting_schedule(p, name)
-                && let Some(s) = self.world.slot_for(&e)
-            {
-                wanted.insert(s);
-            }
-        }
+        wanted.extend(
+            self.world
+                .schedule_runs
+                .values()
+                .filter(|e| {
+                    e.holds_slot()
+                        || matches!(e.phase, crate::schedule_run::Phase::Retry(at) if at <= now)
+                })
+                .map(|e| e.slot.clone()),
+        );
+        wanted.extend(self.schedule_requests.iter().cloned());
         let releases: Vec<_> = self
             .world
             .requests
@@ -2439,6 +2454,7 @@ impl Host {
         let probes = self.world.quota_events(now_ms);
         self.run(now_ms, probes.into_iter().rev().map(Step::Event).collect())?;
         self.initialize_creations(now_ms)?;
+        self.resume_schedules(now_ms)?;
         let before = self.from_due;
         let mut seen = Vec::new();
         let mut jobs = Vec::new();
@@ -2572,6 +2588,141 @@ impl Host {
         Ok(())
     }
 
+    fn resume_schedules(&mut self, now: u64) -> Result<(), String> {
+        use crate::schedule_run::Phase;
+        let due = self
+            .world
+            .schedule_runs
+            .values()
+            .filter(|e| {
+                matches!(e.phase,Phase::Retry(at) if at<=now) && self.world.decides(&e.slot.owner)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        for mut e in due {
+            if !self.world.schedule_current(&e) {
+                for event in e.finish(crate::schedule::ResultOfRun::Unavailable, now) {
+                    self.handle(now, event)?;
+                }
+                continue;
+            }
+            if self.world.held
+                || self.parts.iter_mut().any(|part| {
+                    part.schedule_candidate(&self.world, &e.target, now)
+                        .is_err()
+                })
+            {
+                continue;
+            }
+            let effect = Effect::RunSchedule {
+                project: e.window.project.clone(),
+                run: Box::new(e.run.clone()),
+            };
+            if self.place(now, &effect).is_err() {
+                continue;
+            }
+            if !self.world.requests.contains_key(&e.slot) {
+                self.handle(
+                    now,
+                    Event::SlotRequested {
+                        slot: e.slot.clone(),
+                        ticket: 0,
+                    },
+                )?;
+            }
+            e.phase = Phase::Preparing;
+            self.handle(now, e.event())?;
+        }
+        Ok(())
+    }
+
+    fn admit_schedule(
+        &mut self,
+        now: u64,
+        p: &crate::ids::ProjectId,
+        name: &str,
+    ) -> Result<bool, String> {
+        use crate::ids::MachineId;
+        use crate::schedule::{Action, Change};
+        let Some(Effect::RunSchedule { mut run, .. }) = self.world.waiting_schedule(p, name) else {
+            return Ok(false);
+        };
+        if !matches!(run.work.action, Action::Run(_) | Action::Session { .. }) {
+            return Ok(true);
+        }
+        let mut names = run.work.list("machines");
+        names.extend(run.work.option("machine").map(str::to_owned));
+        let mut seen = BTreeSet::new();
+        let known = self.world.disk_machines();
+        let mut reasons = vec![];
+        for m in names
+            .into_iter()
+            .map(MachineId::new)
+            .chain(known.iter().cloned())
+            .filter(|m| seen.insert(m.clone()))
+        {
+            let slot = run.slot(p, m.clone());
+            let check = || {
+                if !known.contains(&m) {
+                    return Err("unlisted machine".into());
+                }
+                if !self.world.accepts(&m, p) {
+                    return Err("project not accepted".into());
+                }
+                if !self.world.room_for(&slot) {
+                    return Err("no free slot".into());
+                }
+                if !run.low_disk() && self.world.disk_short(&m).is_some() {
+                    return Err("low disk".into());
+                }
+                self.world.schedule_target(p, &run, m.clone())
+            };
+            let target = match check().and_then(|t| {
+                for part in &mut self.parts {
+                    part.schedule_candidate(&self.world, &t, now)?;
+                }
+                Ok(t)
+            }) {
+                Ok(t) => t,
+                Err(why) => {
+                    reasons.push(format!("{m}: {why}"));
+                    continue;
+                }
+            };
+            let old = &self.world.schedule_queues[p].entries[name].target;
+            if old.as_ref() != Some(&target) {
+                self.handle(
+                    now,
+                    Event::ScheduleChanged {
+                        project: p.clone(),
+                        name: name.to_owned(),
+                        change: Box::new(Change::Placed {
+                            target: Box::new(target),
+                        }),
+                    },
+                )?;
+            }
+            run.work.options.insert("machine".into(), m.0.into());
+            let effect = Effect::RunSchedule {
+                project: p.clone(),
+                run,
+            };
+            match self.place(now, &effect) {
+                Ok(_) => return Ok(true),
+                Err(why) => {
+                    if self.world.requests.contains_key(&slot) {
+                        self.schedule_requests.insert(slot);
+                    }
+                    reasons.push(why);
+                    break;
+                }
+            }
+        }
+        self.problems
+            .insert(format!("schedule placement {p}/{name}"), reasons.join(", "));
+        Ok(false)
+    }
+
     fn advance_schedules(&mut self, now_ms: u64) -> Result<(), String> {
         if self.schedules_changed {
             self.schedule_zones = self.world.schedule_zones_needed();
@@ -2584,14 +2735,15 @@ impl Host {
         if !self.blocked_schedules.is_empty()
             || self.schedule_deadline.is_some_and(|at| at <= now_ms)
         {
+            self.problems
+                .retain(|k, _| !k.starts_with("schedule placement "));
             self.blocked_schedules.clear();
+            self.schedule_requests.clear();
             for e in self.world.schedule_elapsed(now_ms) {
                 self.handle(now_ms, e)?;
             }
             for (project, name) in self.world.schedules_ready(now_ms) {
-                if let Some(e) = self.world.waiting_schedule(&project, &name)
-                    && self.place(now_ms, &e).is_err()
-                {
+                if !self.admit_schedule(now_ms, &project, &name)? {
                     self.blocked_schedules.insert((project, name));
                     continue;
                 }

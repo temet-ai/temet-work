@@ -42,6 +42,7 @@ mod project_of;
 mod prompt;
 mod readiness;
 pub mod rebase;
+pub mod schedule;
 pub mod stage_check;
 mod stage_run;
 mod startup;
@@ -902,6 +903,7 @@ impl Terminals {
 /// updates into agent events, and delivers text to an agent between its turns.
 #[derive(Default)]
 pub struct Runners {
+    schedules: schedule::Schedules,
     prompt_dir: Option<PathBuf>,
     first: BTreeMap<String, startup::Pending>,
     checks: readiness::Checks,
@@ -2283,12 +2285,23 @@ impl Runners {
                     _ => true,
                 }
         });
+        self.schedules.waiting.extend(
+            world
+                .schedule_runs
+                .values()
+                .filter(|e| e.holds_slot())
+                .filter_map(|e| e.target.account.clone())
+                .filter(|a| a.name.is_none()),
+        );
         self.sign_ins.retain(|a, c| {
-            world.sign_in_programs.get(a) == Some(&c.program) || self.plugin_accounts.contains(a)
+            world.sign_in_programs.get(a) == Some(&c.program)
+                || self.plugin_accounts.contains(a)
+                || self.schedules.waiting.contains(a)
+                || self.sign_in_reads.contains(a)
         });
         let mut work = Vec::new();
         let mut programs = world.sign_in_programs.clone();
-        for account in &self.plugin_accounts {
+        for account in self.plugin_accounts.iter().chain(&self.schedules.waiting) {
             programs
                 .entry(account.clone())
                 .or_insert_with(|| default_probe(account));
@@ -4652,6 +4665,21 @@ fn state_of(status: &Status, doing: Option<&str>) -> Option<AgentState> {
 }
 
 impl Part for Runners {
+    fn set_schedule_builders(&mut self, builders: &temet_work_core::launch::Builders) {
+        self.schedules.builders = builders.clone();
+    }
+    fn schedule_history(&mut self, read: temet_work_core::schedule_run::Read) {
+        self.schedules.read = Some(read);
+    }
+    fn schedule_candidate(
+        &mut self,
+        w: &World,
+        t: &temet_work_core::schedule_run::Target,
+        now: u64,
+    ) -> Result<(), String> {
+        self.check_candidate(w, t, now)
+    }
+
     fn id(&self) -> &'static str {
         "runner"
     }
@@ -4732,6 +4760,7 @@ impl Part for Runners {
     }
 
     fn reloaded(&mut self, _: &World, _: &World) {
+        self.schedules.reload();
         self.checks.invalidate();
     }
 
@@ -4791,7 +4820,15 @@ impl Part for Runners {
         for i in 0..self.adapters.len() {
             let feed = Arc::clone(&self.adapters[i].feed);
             let updates = feed.updates();
-            if let Some(listed) = feed.listed() {
+            let listed = feed.listed();
+            self.schedules.observe(
+                world,
+                self.adapters[i].id,
+                &updates,
+                listed.as_deref(),
+                now_ms,
+            );
+            if let Some(listed) = listed {
                 lists.push((i, listed));
             }
             for u in updates {
@@ -5085,6 +5122,7 @@ impl Part for Runners {
         work.extend(self.read_usage(world, &seen, now_ms, &mut next));
         work.extend(self.read_disk(world, now_ms, &mut next));
         work.extend(self.check_sign_ins(world, now_ms, &mut next));
+        self.schedules.waiting.clear();
         for f in self.start_failed.values() {
             next.at(f.next(START_AGAIN_MS));
         }
@@ -5186,6 +5224,7 @@ impl Part for Runners {
         self.held.retain(|agent, _| live(agent));
         self.hold_until.retain(|agent, _| live(agent));
         self.stuck.retain(|agent, _| live(agent));
+        self.due_schedules(world, now_ms, &mut events, &mut work, &mut next);
         Due {
             events,
             work,
@@ -5194,6 +5233,10 @@ impl Part for Runners {
     }
 
     fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
+        let note = match note.downcast::<schedule::Reply>() {
+            Ok(answer) => return self.schedule_reply(world, now_ms, *answer),
+            Err(note) => note,
+        };
         let Ok(called) = note.downcast::<Called>() else {
             return Outcome::done();
         };
@@ -5718,6 +5761,15 @@ impl Part for Runners {
             return Outcome::done();
         }
         match effect {
+            Effect::RunSchedule { project, run }
+                if matches!(
+                    run.work.action,
+                    temet_work_core::schedule::Action::Run(_)
+                        | temet_work_core::schedule::Action::Session { .. }
+                ) =>
+            {
+                self.schedule(world, project, run, now_ms)
+            }
             Effect::ReadOpened {
                 issue,
                 events,

@@ -1,0 +1,428 @@
+use crate::capacity::Slot;
+use crate::ids::{MachineId, ProjectId};
+use crate::model::Account;
+use crate::schedule::{Action, Cause, Change, ResultOfRun, Run};
+use crate::settings::Scope;
+use crate::{Event, Stream, World};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+pub type Read = Arc<dyn Fn(&Window) -> Result<String, String> + Send + Sync>;
+pub type Key = (ProjectId, u64);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    pub machine: MachineId,
+    pub runner: String,
+    pub account: Option<Account>,
+    pub plugins: Vec<String>,
+    pub session: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Window {
+    pub project: ProjectId,
+    pub after: Option<String>,
+    pub through: Option<String>,
+    pub from_ms: u64,
+    pub since: Option<String>,
+    pub date: String,
+    pub repo: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Verdict {
+    pub status: Option<i32>,
+    pub cpu_ms: Option<u64>,
+    pub peak_bytes: Option<u64>,
+    pub timed_out: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Phase {
+    Preparing,
+    Launching,
+    Running,
+    Stopping,
+    Retry(u64),
+    Ended,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Execution {
+    pub run: Run,
+    pub target: Target,
+    pub window: Window,
+    pub slot: Slot,
+    pub definition: String,
+    pub server: String,
+    pub id: String,
+    pub admitted_ms: u64,
+    pub started_ms: Option<u64>,
+    pub ended_ms: Option<u64>,
+    pub retry_reason: Option<String>,
+    pub attempt: u32,
+    pub phase: Phase,
+    pub checkout: String,
+    pub cwd: String,
+    pub scratch: String,
+    pub commit: Option<String>,
+    pub terminal: Option<String>,
+    pub secret: Option<crate::sender::Digest>,
+    pub result: Option<ResultOfRun>,
+    pub log: Option<String>,
+    pub verdict: Option<Verdict>,
+    pub cleaned: bool,
+}
+
+impl Execution {
+    pub fn holds_slot(&self) -> bool {
+        !matches!(self.phase, Phase::Ended | Phase::Retry(_))
+    }
+    pub fn key(&self) -> Key {
+        (self.window.project.clone(), self.run.id)
+    }
+    pub fn event(&self) -> Event {
+        self.change(Change::Execution(Box::new(self.clone())))
+    }
+    pub fn change(&self, change: Change) -> Event {
+        Event::ScheduleChanged {
+            project: self.window.project.clone(),
+            name: self.run.name.clone(),
+            change: Box::new(change),
+        }
+    }
+    pub fn finish(&mut self, result: ResultOfRun, now: u64) -> Vec<Event> {
+        self.secret = None;
+        let first = self.result.is_none();
+        self.result.get_or_insert_with(|| result.clone());
+        self.ended_ms = Some(now);
+        self.phase = if self.phase != Phase::Ended
+            && (self.terminal.is_some() || self.phase == Phase::Launching)
+        {
+            Phase::Stopping
+        } else {
+            Phase::Ended
+        };
+        let mut events = vec![self.event()];
+        if first {
+            events.push(self.change(Change::Finished {
+                id: self.run.id,
+                result,
+            }));
+        }
+        events
+    }
+    pub fn log_key(&self) -> String {
+        format!("schedule/{}/log", self.id)
+    }
+    pub fn command(&self) -> bool {
+        matches!(self.run.work.action, Action::Run(_))
+    }
+    pub fn env(&self) -> Vec<(String, String)> {
+        let mut env = vec![
+            (
+                "TEMET_WORK_SINCE".into(),
+                self.window.since.clone().unwrap_or_default(),
+            ),
+            (
+                "TEMET_WORK_CHANGES".into(),
+                format!("{}/changes", self.scratch),
+            ),
+            ("TEMET_WORK_RUN".into(), self.id.clone()),
+        ];
+        if let Some(payload) = &self.run.input.payload {
+            for (prefix, fields) in [
+                ("event", serde_json::to_value(&payload.event)),
+                ("match", serde_json::to_value(&payload.captures)),
+            ] {
+                if let Ok(serde_json::Value::Object(map)) = fields {
+                    for key in map.keys() {
+                        if let Some(value) = self.run.lookup(&format!("{prefix}.{key}")) {
+                            let name = format!("{prefix}_{key}")
+                                .chars()
+                                .map(|c| {
+                                    if c.is_ascii_alphanumeric() {
+                                        c.to_ascii_uppercase()
+                                    } else {
+                                        '_'
+                                    }
+                                })
+                                .collect::<String>();
+                            env.push((format!("TEMET_WORK_{name}"), value));
+                        }
+                    }
+                }
+            }
+        }
+        env
+    }
+
+    pub fn prompt(&self, changes: &str) -> String {
+        let Action::Session { skill, brief } = &self.run.work.action else {
+            return String::new();
+        };
+        let mut out = String::new();
+        if let Some(skill) = skill {
+            out.push('/');
+            out.push_str(skill.trim_start_matches('/'));
+            out.push('\n');
+        }
+        let mut rest = brief.as_deref().unwrap_or_default();
+        while let Some((before, tail)) = rest.split_once('{') {
+            out.push_str(before);
+            let Some((key, after)) = tail.split_once('}') else {
+                out.push('{');
+                rest = tail;
+                break;
+            };
+            match key {
+                "changes" => {
+                    let last = changes.floor_char_boundary(16384.min(changes.len()));
+                    out.push_str(&changes[..last]);
+                    if last < changes.len() {
+                        out.push_str("\n[Full list in $TEMET_WORK_CHANGES]");
+                    }
+                }
+                "date" => out.push_str(&self.window.date),
+                "repo" => out.push_str(&self.window.repo),
+                k if k.starts_with("match.") || k.starts_with("event.") => {
+                    out.push_str(&self.run.lookup(k).unwrap_or_default())
+                }
+                _ => {
+                    out.push('{');
+                    rest = tail;
+                    continue;
+                }
+            }
+            rest = after;
+        }
+        out.push_str(rest);
+        out.push_str(&format!(
+            "\nSend your result on standard input to temet-work note --run {} -",
+            self.id
+        ));
+        out
+    }
+}
+
+impl World {
+    pub fn schedule_target(
+        &self,
+        p: &ProjectId,
+        run: &Run,
+        machine: MachineId,
+    ) -> Result<Target, String> {
+        let scope = Scope::Project(p.clone());
+        let setting = |key: &str| {
+            self.text_at(&scope, None, key)
+                .or_else(|| self.catalog.get(key)?.default.clone())
+        };
+        let work = &run.work;
+        let plugins = work.list("plugins");
+        let account = if matches!(work.action, Action::Session { .. }) || !plugins.is_empty() {
+            let runtime = work
+                .option("program")
+                .map(String::from)
+                .or_else(|| setting("runtime"))
+                .unwrap_or_default();
+            if let Some(c) = self.catalog.get("runtime") {
+                if !c.allowed.contains(&runtime) {
+                    return Err(format!("runtime {runtime} unavailable"));
+                }
+                if let Some(t) = c.takes.get(&runtime) {
+                    if let Some(m) = work.option("model") {
+                        t.check_model(&runtime, m)?;
+                    }
+                    if let Some(e) = work.option("effort") {
+                        t.check_effort(&runtime, e)?;
+                    }
+                }
+            }
+            let names = work
+                .option("account")
+                .map(String::from)
+                .or_else(|| setting(&format!("account.{runtime}")))
+                .or_else(|| setting("account"));
+            let name = names
+                .map(|names| {
+                    crate::accounts::names(&names)
+                        .into_iter()
+                        .find(|n| {
+                            self.account_folders
+                                .get(n)
+                                .is_some_and(|a| a.machine == machine && a.runtime == runtime)
+                        })
+                        .ok_or_else(|| format!("no configured account for {runtime}"))
+                })
+                .transpose()?;
+            let account = Account {
+                machine: machine.clone(),
+                runtime,
+                name,
+            };
+            if self.account_failing(&account) {
+                return Err("account unavailable".into());
+            }
+            Some(account)
+        } else {
+            None
+        };
+        Ok(Target {
+            machine,
+            session: matches!(work.action, Action::Session { .. }),
+            runner: setting("runner").unwrap_or_default(),
+            account,
+            plugins,
+        })
+    }
+
+    pub fn execution(&self, p: &ProjectId, run: &Run, now: u64) -> Result<Execution, String> {
+        let entry = &self.schedule_queues[p].entries[&run.name];
+        let target = entry.target.clone().ok_or("no schedule target")?;
+        let schedule = &self.schedule_plans[p].entries[&run.name];
+        let zone = schedule
+            .zone(&self.schedule_zones)
+            .ok_or("missing time zone")?;
+        let date = jiff::Timestamp::from_millisecond(now as i64)
+            .map_err(|e| e.to_string())?
+            .to_zoned_datetime(zone)
+            .date()
+            .to_string();
+        let previous = self
+            .schedule_runs
+            .values()
+            .filter(|e| {
+                &e.window.project == p
+                    && e.definition == entry.key
+                    && e.result.is_some()
+                    && e.commit.is_some()
+            })
+            .max_by_key(|e| e.run.id);
+        let retry = run.input.causes.iter().find_map(|c| match c {
+            Cause::Retry(id) if run.input.attempt > 0 => self.schedule_runs.get(&(p.clone(), *id)),
+            _ => None,
+        });
+        let window = retry.map(|e| e.window.clone()).unwrap_or_else(|| Window {
+            project: p.clone(),
+            after: previous.map_or_else(|| entry.cursor.clone(), |e| e.window.through.clone()),
+            through: self
+                .repository_feeds
+                .get(p)
+                .and_then(|f| f.last_change.clone()),
+            from_ms: previous.map_or_else(
+                || {
+                    now.saturating_sub(86_400_000)
+                        .max(entry.since.map_or(0, |a| a.at_ms))
+                },
+                |_| 0,
+            ),
+            since: previous.and_then(|e| e.commit.clone()),
+            date,
+            repo: self.projects[p].repo.clone(),
+        });
+        let server = self.log.clone().unwrap_or_default();
+        let id =
+            crate::corpus::hash_of(format!("{server}\0{p}\0{}\0{}", run.id, entry.key).as_bytes());
+        let checkout = self
+            .checkout_on(p, &target.machine)
+            .map(|c| c.path)
+            .or_else(|| {
+                self.worktrees.as_ref().map(|base| {
+                    base.join("checkouts")
+                        .join(crate::corpus::hash_of(p.0.as_bytes()))
+                        .to_string_lossy()
+                        .into_owned()
+                })
+            })
+            .ok_or("no managed checkout root")?;
+        let root = self.worktrees_root(p, &checkout);
+        let cwd = match run.work.option("checkout") {
+            Some("folder") => checkout.clone(),
+            Some("readers") => self
+                .readers_folder_in(p, &checkout)
+                .to_string_lossy()
+                .into_owned(),
+            _ => format!("{root}/schedule-{id}"),
+        };
+        Ok(Execution {
+            run: run.clone(),
+            slot: run.slot(p, target.machine.clone()),
+            target,
+            window,
+            server,
+            id: id.clone(),
+            admitted_ms: now,
+            started_ms: None,
+            ended_ms: None,
+            retry_reason: None,
+            phase: Phase::Preparing,
+            attempt: 0,
+            definition: entry.key.clone(),
+            checkout,
+            cwd,
+            scratch: format!("{root}/.run-{id}"),
+            commit: None,
+            terminal: None,
+            secret: None,
+            result: None,
+            log: None,
+            verdict: None,
+            cleaned: false,
+        })
+    }
+
+    pub(crate) fn schedule_current(&self, e: &Execution) -> bool {
+        let p = &e.window.project;
+        self.decides(&e.slot.owner)
+            && self.projects.get(p).is_some_and(|project| !project.leaving)
+            && self
+                .schedule_plans
+                .get(p)
+                .and_then(|plan| plan.entries.get(&e.run.name))
+                .is_some_and(|d| {
+                    d.key == e.definition && d.schedule.work.action == e.run.work.action
+                })
+    }
+    pub fn may_start_schedule(&self, e: &Execution) -> bool {
+        !self.held
+            && self.schedule_current(e)
+            && self.accepts(&e.target.machine, &e.window.project)
+            && self.room_for(&e.slot)
+            && (self.claims.is_none() || e.slot.limit(self).is_none() || self.granted(&e.slot))
+            && (self.disk_short(&e.target.machine).is_none() || e.run.low_disk())
+    }
+    pub(crate) fn record_execution(&mut self, e: &Execution, _at: u64) {
+        if let Some(key) = &e.log {
+            self.keep_text_mark(&e.window.project, key, 1, 0);
+        }
+        self.schedule_runs.insert(e.key(), e.clone());
+    }
+    pub fn live_result(&self, id: &str) -> Result<&Execution, String> {
+        self.schedule_runs
+            .values()
+            .find(|e| {
+                e.id == id
+                    && !e.command()
+                    && e.result.is_none()
+                    && matches!(e.phase, Phase::Launching | Phase::Running)
+                    && self.decides(&e.slot.owner)
+            })
+            .ok_or_else(|| "no live session accepts this result".into())
+    }
+}
+
+impl Run {
+    pub fn low_disk(&self) -> bool {
+        matches!(self.work.action, Action::Run(_))
+            && self.lookup("event.kind").as_deref() == Some("low_disk")
+    }
+    pub fn slot(&self, p: &ProjectId, machine: MachineId) -> Slot {
+        Slot {
+            owner: Stream::Project(p.clone()),
+            machine,
+            command: matches!(self.work.action, Action::Run(_)),
+            job: format!("{p} schedule {} ({})", self.name, self.input.arrival),
+        }
+    }
+}
