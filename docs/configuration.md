@@ -1659,20 +1659,31 @@ without an explicit commit could otherwise deploy a newer merge. The runner does
 append arguments to the configured command.
 
 The runner fetches the merged commit and checks it out in a dedicated detached worktree,
-`after-merge-N` under the project's worktrees folder, where N starts at zero. Keep those
-paths for the daemon. The command runs under `nice -n 19`, and `ionice -c 3` where available.
+`after-merge-0` under the project's worktrees folder. Reserve `after-merge-N` for
+the daemon while it finishes older batches. The command runs under `nice -n 19`,
+and `ionice -c 3` where available.
 It uses the named machine's existing credentials and environment.
 
-One run proceeds per project. Merges and other issues' stages continue while it runs.
-A later merge waits; another merge replaces that waiting commit with the newest one and
-keeps both issues attached to it. A result note on each covered issue names the commit that
-actually ran. A passing run closes every issue it covers, including
-issues left open by earlier failures. It does not rerun an already completed command at
-the same commit when the daemon starts again.
+One stage runs per project while merges and other issues continue. The command
+and its optional check run in the same worktree. The check runs only after a
+successful command. Each has the configured time limit.
 
-A failed or timed-out command keeps its issues open and reopens any that the pull request
-closed. Each receives a result note with the last 30 output lines, capped at 4 KiB. A problem
-line also reaches the notify channel. The failure remains until a later run passes.
+The oldest eligible issue sets the next stage. Issues waiting for that same
+stage share the newest merge they cover when the name, command, check, machine
+and time limit all match. Each issue continues from that commit through its own
+remaining stages. A result note records the stage and commit that actually ran.
+An issue closes when all its pulls have merged and every required stage has
+passed in each repository.
+
+A failed or timed-out command or check reopens its issues. Each receives the
+last 30 lines of output, capped at 4 KiB. Problems and the notify channel name
+the failed stage. Its issues wait for a later compatible run to pass. Other
+stages can proceed.
+
+After a restart the runner reuses a saved result for the outstanding execution.
+A fresh run at the same commit gets a separate result. A batch saved by an older
+daemon finishes in its original order using the numbered worktrees and saved
+results for its commands.
 
 ## A local code host and tracker
 

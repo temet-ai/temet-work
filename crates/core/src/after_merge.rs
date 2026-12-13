@@ -1,4 +1,4 @@
-//! Commands following merges, serialized per project and grouped by command list.
+//! Commands following merges, one stage at a time in each project.
 
 use crate::ids::{IssueId, ProjectId};
 use crate::model::{Note, NoteKind, Stage};
@@ -33,6 +33,29 @@ struct Failure {
     problem: String,
 }
 
+type Named = (String, crate::flow::Run);
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Due {
+    issue: IssueId,
+    commit: String,
+    covered_at: u64,
+    completed: BTreeSet<String>,
+    remaining: Vec<Named>,
+    problem: Option<String>,
+    fixed: bool,
+}
+
+impl Due {
+    fn next(&self) -> Option<&Named> {
+        self.remaining.first()
+    }
+}
+
+fn zero<T: Default + PartialEq>(n: &T) -> bool {
+    *n == T::default()
+}
+
 /// A project's running and waiting commands and its unresolved failures.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Queue {
@@ -48,9 +71,140 @@ pub struct Queue {
     pub failed: BTreeSet<IssueId>,
     /// The most recent failure's output tail.
     pub problem: Option<String>,
+    #[serde(default, skip_serializing_if = "zero")]
+    serial: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage: Option<String>,
+    #[serde(default, skip_serializing_if = "zero")]
+    slot: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    due: Vec<Due>,
 }
 
 impl Queue {
+    pub(crate) fn is_unwritten(&self) -> bool {
+        self.serial == 0 && self.is_empty()
+    }
+
+    pub fn slot(&self) -> usize {
+        self.slot
+    }
+
+    pub fn active_stage(&self) -> Option<&str> {
+        self.stage.as_deref()
+    }
+
+    pub fn execution_key(&self, project: &ProjectId) -> Option<String> {
+        let run = self.running.as_ref()?;
+        let identity = (project, self.serial, &self.stage, self.slot, run);
+        let digest: String =
+            Sha256::digest(serde_json::to_vec(&identity).expect("stage execution"))
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+        Some(format!("{}-{digest}", self.serial))
+    }
+
+    pub(crate) fn rename(&mut self, issue: &IssueId, names: &BTreeMap<String, String>) {
+        for due in self
+            .due
+            .iter_mut()
+            .filter(|d| &d.issue == issue && !d.fixed)
+        {
+            due.completed = std::mem::take(&mut due.completed)
+                .into_iter()
+                .map(|name| names.get(&name).cloned().unwrap_or(name))
+                .collect();
+            for (name, _) in &mut due.remaining {
+                if let Some(new) = names.get(name) {
+                    name.clone_from(new);
+                }
+            }
+        }
+    }
+
+    fn refresh_problems(&mut self) {
+        self.failed = self
+            .failures
+            .iter()
+            .flat_map(|f| f.issues.iter().cloned())
+            .collect();
+        self.problem = self.failures.last().map(|f| f.problem.clone());
+        for due in &self.due {
+            if let Some(problem) = &due.problem {
+                self.failed.insert(due.issue.clone());
+                self.problem = Some(problem.clone());
+            }
+        }
+    }
+
+    fn cover_old_failures(&mut self, next: &Named) {
+        let mut recovered = Vec::new();
+        for failure in &self.failures {
+            let Some(peer) = self.due.iter().find(|due| {
+                !due.fixed
+                    && due.problem.is_none()
+                    && due.next() == Some(next)
+                    && due
+                        .remaining
+                        .iter()
+                        .map(|(_, run)| run)
+                        .eq(&failure.commands)
+            }) else {
+                continue;
+            };
+            for id in &failure.issues {
+                if !self.due.iter().chain(&recovered).any(|d| &d.issue == id) {
+                    recovered.push(Due {
+                        issue: id.clone(),
+                        fixed: true,
+                        completed: BTreeSet::new(),
+                        ..peer.clone()
+                    });
+                }
+            }
+        }
+        self.due.extend(recovered);
+    }
+
+    fn admit(&mut self, project: &ProjectId, out: &mut Vec<Effect>) {
+        let Some(next) = self
+            .due
+            .iter()
+            .find(|d| d.problem.is_none())
+            .and_then(Due::next)
+            .cloned()
+        else {
+            return;
+        };
+        self.cover_old_failures(&next);
+        let compatible = |d: &&Due| d.next() == Some(&next);
+        let newest = self
+            .due
+            .iter()
+            .filter(compatible)
+            .max_by_key(|d| d.covered_at)
+            .expect("eligible issue");
+        let covered_at = newest.covered_at;
+        let commit = newest.commit.clone();
+        let mut issues = BTreeSet::new();
+        for due in self.due.iter_mut().filter(|d| d.next() == Some(&next)) {
+            due.covered_at = covered_at;
+            due.commit.clone_from(&commit);
+            issues.insert(due.issue.clone());
+        }
+        self.serial += 1;
+        self.stage = Some(next.0);
+        self.running = Some(Run {
+            commit,
+            commands: vec![next.1],
+            issues,
+        });
+        out.push(Effect::RunAfterMerge {
+            project: project.clone(),
+        });
+    }
+
     pub(crate) fn group_prior_failures(&mut self, commands: Vec<crate::flow::Run>) {
         if !self.failed.is_empty() && self.failures.is_empty() {
             self.failures.push(Failure {
@@ -67,10 +221,97 @@ impl Queue {
             && self.waiting.is_none()
             && self.failed.is_empty()
             && self.problem.is_none()
+            && self.due.is_empty()
     }
 }
 
 impl World {
+    pub fn after_merge_stages_enabled(&self) -> bool {
+        self.counters.after_merge_stages
+    }
+
+    fn finish_after_merge(&mut self, id: &IssueId, project: &ProjectId, out: &mut Vec<Effect>) {
+        let Some(i) = self.issues.get_mut(id) else {
+            return;
+        };
+        if i.after_merge.remove(project)
+            && i.after_merge.is_empty()
+            && i.stage == Stage::Merging
+            && i.pulls.keys().all(|p| i.merged.contains(p))
+        {
+            i.stage = Stage::Done;
+            i.closed_by_loop = true;
+            out.push(Effect::Close { issue: id.clone() });
+        }
+    }
+
+    fn admit_after_merge(&mut self, project: &ProjectId, out: &mut Vec<Effect>) {
+        let mut q = std::mem::take(&mut self.projects.get_mut(project).unwrap().after_merge);
+        let mut finished = BTreeSet::new();
+        q.due.retain_mut(|due| {
+            if !due.fixed && due.problem.is_none() {
+                due.remaining = self.latest_flow(&due.issue, project).named_after_merge();
+                due.remaining
+                    .retain(|(name, _)| !due.completed.contains(name));
+            }
+            if due.remaining.is_empty() {
+                finished.insert(due.issue.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for failure in &mut q.failures {
+            failure.issues.retain(|id| !finished.contains(id));
+        }
+        q.failures.retain(|failure| !failure.issues.is_empty());
+        q.refresh_problems();
+        q.admit(project, out);
+        self.projects.get_mut(project).unwrap().after_merge = q;
+        for id in finished {
+            self.finish_after_merge(&id, project, out);
+        }
+    }
+
+    fn stage_ran_after_merge(
+        &mut self,
+        project: &ProjectId,
+        key: &str,
+        passed: bool,
+        tail: &str,
+    ) -> Vec<Effect> {
+        let q = &mut self.projects.get_mut(project).unwrap().after_merge;
+        let run = q.running.take().expect("active stage");
+        let name = q.stage.take().expect("stage name");
+        let commit = &run.commit;
+        let execution = q.serial;
+        for due in q.due.iter_mut().filter(|d| run.issues.contains(&d.issue)) {
+            if passed {
+                due.completed.insert(due.remaining.remove(0).0);
+                due.problem = None;
+            } else {
+                due.problem = Some(format!("{name} at {commit}: {tail}"));
+            }
+        }
+        let mut out = Vec::new();
+        self.admit_after_merge(project, &mut out);
+        let outcome = if passed { "passed" } else { "failed" };
+        for id in run.issues {
+            let Some(i) = self.issues.get_mut(&id) else {
+                continue;
+            };
+            if !passed {
+                i.closed_by_loop = false;
+                out.push(Effect::Reopen { issue: id.clone() });
+            }
+            let text = format!(
+                "After-merge stage {name} {outcome} in {project} at {commit} (execution {execution}, covering {id})\n{tail}"
+            );
+            self.command_result(&id, project, commit, &format!("after-merge:{key}"), text);
+        }
+        out
+    }
+
     pub(crate) fn queue_after_merge(
         &mut self,
         issue: &IssueId,
@@ -78,6 +319,34 @@ impl World {
         commit: &str,
         out: &mut Vec<Effect>,
     ) {
+        if self.after_merge_stages_enabled() {
+            let remaining = self.latest_flow(issue, project).named_after_merge();
+            if remaining.is_empty() {
+                return;
+            }
+            let Some(p) = self.projects.get_mut(project) else {
+                return;
+            };
+            self.issues
+                .get_mut(issue)
+                .expect("merged issue")
+                .after_merge
+                .insert(project.clone());
+            let q = &mut p.after_merge;
+            q.due.push(Due {
+                issue: issue.clone(),
+                commit: commit.into(),
+                covered_at: self.applied,
+                completed: BTreeSet::new(),
+                remaining,
+                problem: None,
+                fixed: false,
+            });
+            if q.running.is_none() {
+                self.admit_after_merge(project, out);
+            }
+            return;
+        }
         let commands = self.after_merge_commands(issue, project);
         let grouped = self.issue_flows_enabled();
         if commands.is_empty() {
@@ -125,17 +394,36 @@ impl World {
         output: &str,
     ) -> Vec<Effect> {
         let grouped = self.issue_flows_enabled();
+        let named = self.after_merge_stages_enabled();
         let Some(p) = self.projects.get_mut(project) else {
             return Vec::new();
         };
         let q = &mut p.after_merge;
-        if q.running.as_ref().is_none_or(|r| {
-            r.commit != commit || key.is_some_and(|k| r.key() != k) || grouped && key.is_none()
-        }) {
+        let Some(run) = q.running.as_ref().filter(|r| r.commit == commit) else {
+            return Vec::new();
+        };
+        let current = q.execution_key(project);
+        let individual = key.is_some() && key == current.as_deref();
+        let tail = crate::tests_changed::tail(output);
+        if q.stage.is_some() {
+            return if individual {
+                self.stage_ran_after_merge(project, current.as_deref().unwrap(), passed, &tail)
+            } else {
+                Vec::new()
+            };
+        }
+        if individual {
+            if passed && q.slot + 1 < run.commands.len() {
+                q.slot += 1;
+                return vec![Effect::RunAfterMerge {
+                    project: project.clone(),
+                }];
+            }
+        } else if q.slot != 0 || key.map_or(grouped, |k| k != run.key()) {
             return Vec::new();
         }
+        q.slot = 0;
         let run = q.running.take().expect("running commit");
-        let tail = crate::tests_changed::tail(output);
         let mut issues = run.issues.clone();
         if passed {
             if grouped {
@@ -172,6 +460,8 @@ impl World {
             out.push(Effect::RunAfterMerge {
                 project: project.clone(),
             });
+        } else if named && !q.due.is_empty() {
+            self.admit_after_merge(project, &mut out);
         }
         for id in issues {
             let Some(i) = self.issues.get_mut(&id) else {
@@ -242,15 +532,26 @@ impl World {
 
     /// The current after-merge failures, for the problem and notify channels.
     pub fn after_merge_problems(&self) -> BTreeMap<String, String> {
-        self.projects
-            .values()
-            .filter_map(|p| {
-                p.after_merge
-                    .problem
-                    .as_ref()
-                    .map(|line| (format!("after merge of {}", p.id), line.clone()))
-            })
-            .collect()
+        let mut problems = BTreeMap::new();
+        for p in self.projects.values() {
+            let Some(latest) = p.after_merge.problem.as_ref() else {
+                continue;
+            };
+            let prefix = format!("after merge of {}", p.id);
+            problems.insert(prefix.clone(), latest.clone());
+            let other = p
+                .after_merge
+                .due
+                .iter()
+                .filter_map(|d| d.problem.as_ref())
+                .chain(p.after_merge.failures.iter().map(|f| &f.problem))
+                .filter(|problem| *problem != latest)
+                .collect::<BTreeSet<_>>();
+            for (n, problem) in other.into_iter().enumerate() {
+                problems.insert(format!("{prefix} ({})", n + 2), problem.clone());
+            }
+        }
+        problems
     }
 
     pub(crate) fn after_merge_again(&self) -> Vec<Effect> {
@@ -309,6 +610,421 @@ mod tests {
             repo: Some(project.clone()),
             commit: Some(format!("c{n}")),
         })
+    }
+
+    fn start_named() -> (World, ProjectId) {
+        let mut w = World::default();
+        let p = project(&mut w, "watch", true);
+        w.apply(&Event::IssueFlowsEnabled);
+        w.apply(&Event::AfterMergeStagesEnabled);
+        (w, p)
+    }
+
+    fn merge_with(
+        w: &mut World,
+        p: &ProjectId,
+        key: &str,
+        stages: serde_json::Value,
+        head: &str,
+    ) -> Vec<Effect> {
+        let id = sync(w, p, key);
+        w.apply(&crate::flow::tests::saved(&id, stages, 1));
+        let i = w.issues.get_mut(&id).unwrap();
+        i.stage = Stage::Merging;
+        i.pulls.insert(p.clone(), key.into());
+        w.apply(&Event::Merged {
+            issue: id,
+            repo: Some(p.clone()),
+            commit: Some(head.into()),
+        })
+    }
+
+    fn outcome(w: &World, p: &ProjectId, passed: bool) -> Event {
+        let q = &w.projects[p].after_merge;
+        Event::AfterMergeRan {
+            key: q.execution_key(p),
+            project: p.clone(),
+            commit: q.running.as_ref().unwrap().commit.clone(),
+            passed,
+            tail: if passed {
+                "ok".into()
+            } else {
+                format!("hidden\n{}failure", "long output\n".repeat(400))
+            },
+        }
+    }
+
+    fn named_failures() {
+        use serde_json::json;
+        let (mut w, p) = start_named();
+        let id = |key| IssueId::new("watch", key);
+        let dispatch = Effect::RunAfterMerge { project: p.clone() };
+        let deploy =
+            json!([{"name":"land","merge":true},{"name":"deploy","run":"deploy","on":"morpork"}]);
+        let unrelated =
+            json!([{"name":"land","merge":true},{"name":"status","run":"deploy","on":"morpork"}]);
+        assert_eq!(
+            merge_with(&mut w, &p, "1", deploy.clone(), "c"),
+            std::slice::from_ref(&dispatch)
+        );
+        assert!(merge_with(&mut w, &p, "2", unrelated, "c").is_empty());
+        let failed = outcome(&w, &p, false);
+        let mut bad = failed.clone();
+        if let Event::AfterMergeRan { key, .. } = &mut bad {
+            *key = None;
+        }
+        let before = w.projects[&p].after_merge.clone();
+        assert!(w.apply(&bad).is_empty());
+        assert_eq!(before, w.projects[&p].after_merge);
+        assert_eq!(
+            w.apply_at(11, &failed),
+            [dispatch.clone(), Effect::Reopen { issue: id("1") }]
+        );
+        assert_eq!(w.projects[&p].after_merge.active_stage(), Some("status"));
+        let problem = &w.after_merge_problems()["after merge of watch"];
+        assert!(
+            problem.starts_with("deploy at c: ")
+                && problem.ends_with("failure")
+                && !problem.contains("hidden")
+        );
+        assert!(problem.lines().count() <= 30 && problem.len() <= 4120);
+        let mut w = World::from_loaded(w.objects(), Default::default());
+        assert!(w.apply(&failed).is_empty());
+        let success = outcome(&w, &p, true);
+        assert_eq!(w.apply_at(14, &success), [Effect::Close { issue: id("2") }]);
+        assert_eq!(w.projects[&p].after_merge.failed, BTreeSet::from([id("1")]));
+        assert_eq!(w.issues[&id("1")].stage, Stage::Merging);
+        assert!(!w.after_merge_problems().is_empty());
+        assert!(w.after_merge_again().is_empty());
+        assert_eq!(merge_with(&mut w, &p, "3", deploy.clone(), "c"), [dispatch]);
+        let last = outcome(&w, &p, true);
+        assert!(w.apply(&failed).is_empty());
+        assert!(w.apply(&success).is_empty());
+        let mut replay = w.clone();
+        let closes = w.apply_at(17, &last);
+        assert_eq!(
+            closes,
+            [
+                Effect::Close { issue: id("1") },
+                Effect::Close { issue: id("3") }
+            ]
+        );
+        assert_eq!(replay.replay_event_at(17, &last), closes);
+        assert_eq!(w.notes, replay.notes);
+        assert!(w.apply(&last).is_empty());
+        assert!(w.after_merge_problems().is_empty());
+        let notes: Vec<_> = w.notes.values().filter(|n| n.issue == id("1")).collect();
+        assert_eq!(notes.len(), 2);
+        assert!(notes.iter().all(|n| n.heads[&p] == "c"
+            && n.text.contains("deploy")
+            && !n.text.contains("hidden")));
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.at_ms == 11 && n.text.contains("failed"))
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.at_ms == 17 && n.text.contains("passed"))
+        );
+        assert!(w.projects[&p].after_merge.is_empty());
+        let mut w = World::from_loaded(w.objects(), Default::default());
+        assert_eq!(w.projects[&p].after_merge.serial, 3);
+        merge_with(&mut w, &p, "4", deploy, "c");
+        assert_eq!(w.projects[&p].after_merge.serial, 4);
+        assert!(w.apply(&last).is_empty());
+    }
+
+    fn named_order() {
+        use serde_json::json;
+        let (mut w, p) = start_named();
+        let id = |key| IssueId::new("watch", key);
+        let dispatch = Effect::RunAfterMerge { project: p.clone() };
+        let parent = sync(&mut w, &p, "9");
+        let i = w.issues.get_mut(&parent).unwrap();
+        i.stage = Stage::Ready;
+        i.pieces = vec![id("1"), id("2"), id("3")];
+        assert_eq!(merge(&mut w, &p, "1"), std::slice::from_ref(&dispatch));
+        let first = outcome(&w, &p, true);
+        let stages = json!([{"name":"land","merge":true},{"name":"deploy","run":"make deploy","on":"morpork"},
+            {"name":"verify","run":"make verify","on":"morpork","after":"deploy"}]);
+        assert!(merge_with(&mut w, &p, "2", stages, "c2").is_empty());
+        let short = json!([{"name":"land","merge":true},{"name":"deploy","run":"make deploy","on":"morpork"}]);
+        assert!(merge_with(&mut w, &p, "3", short, "c3").is_empty());
+        let q = &w.projects[&p].after_merge;
+        assert_eq!(q.active_stage(), Some("build"));
+        assert_eq!(
+            q.running.as_ref().unwrap().issues,
+            BTreeSet::from([id("1")])
+        );
+        assert_eq!(q.running.as_ref().unwrap().commands.len(), 1);
+        assert_eq!(w.apply(&first), std::slice::from_ref(&dispatch));
+        let mut w = World::from_loaded(w.objects(), Default::default());
+        let q = &w.projects[&p].after_merge;
+        assert_eq!(q.active_stage(), Some("deploy"));
+        let run = q.running.as_ref().unwrap();
+        assert_eq!(run.commit, "c3");
+        assert_eq!(run.issues, BTreeSet::from([id("1"), id("2"), id("3")]));
+        let deploy = outcome(&w, &p, true);
+        let Event::WorkflowSet { workflow } = crate::flow::tests::saved(
+            &id("2"),
+            json!([
+            {"name":"land","merge":true},
+            {"name":"ship","run":"different","on":"morpork"},
+            {"name":"verify","run":"new check","on":"morpork","after":"ship"}]),
+            2,
+        ) else {
+            unreachable!()
+        };
+        w.apply(&Event::WorkflowRenamed {
+            workflow,
+            renames: BTreeMap::from([("deploy".into(), "ship".into())]),
+        });
+        assert_eq!(outcome(&w, &p, true), deploy);
+        assert!(w.apply(&first).is_empty());
+        assert_eq!(
+            w.apply(&deploy),
+            [
+                dispatch,
+                Effect::Close { issue: id("1") },
+                Effect::Close { issue: id("3") }
+            ]
+        );
+        let q = &w.projects[&p].after_merge;
+        assert_eq!(q.active_stage(), Some("verify"));
+        let run = q.running.as_ref().unwrap();
+        assert_eq!(run.commit, "c3");
+        assert_eq!(run.commands[0].command, "new check");
+        assert_eq!(w.issues[&parent].stage, Stage::Ready);
+        assert!(w.apply(&deploy).is_empty());
+        let last = outcome(&w, &p, true);
+        let out = w.apply(&last);
+        assert!(out.contains(&Effect::Close { issue: id("2") }));
+        assert_eq!(
+            out.iter()
+                .filter(|e| matches!(e,Effect::Close{issue} if *issue==parent))
+                .count(),
+            1
+        );
+        assert!(w.apply(&last).is_empty());
+        let none = json!([{"name":"land","merge":true}]);
+        assert_eq!(
+            merge_with(&mut w, &p, "4", none, ""),
+            [Effect::Close { issue: id("4") }]
+        );
+        assert!(w.projects[&p].after_merge.is_empty());
+    }
+
+    fn restored_batches() {
+        use serde_json::json;
+        let mut w = World::default();
+        let p = project(&mut w, "watch", false);
+        for key in ["1", "2", "3"] {
+            let id = sync(&mut w, &p, key);
+            let item = w.issues.get_mut(&id).unwrap();
+            item.stage = Stage::Merging;
+            item.after_merge.insert(p.clone());
+        }
+        let queue:Queue=serde_json::from_value(json!({
+            "running":{"commit":"first","commands":[
+                {"command":"prepare","on":"ankh","timeout_minutes":4},
+                {"command":"ring","on":"watch","timeout_minutes":5}],
+                "issues":[{"project":"watch","key":"1"}]},
+            "waiting":{"commit":"last","commands":[{"command":"ship","on":"watch","timeout_minutes":5}],
+                "issues":[{"project":"watch","key":"2"}]},
+            "failed":[{"project":"watch","key":"3"}],"problem":"not ready"
+        })).unwrap();
+        w.projects.get_mut(&p).unwrap().after_merge = queue;
+        let old: Event = serde_json::from_value(
+            json!({"AfterMergeRan":{"project":"watch","commit":"first","passed":true,"tail":"ok"}}),
+        )
+        .unwrap();
+        let mut replay = w.clone();
+        let dispatch = Effect::RunAfterMerge { project: p.clone() };
+        let out = replay.apply(&old);
+        assert!(out.contains(&dispatch));
+        assert_eq!(
+            out.iter()
+                .filter(|e| matches!(e, Effect::Close { .. }))
+                .count(),
+            2
+        );
+        assert!(replay.apply(&old).is_empty());
+        assert!(replay.projects[&p].after_merge.problem.is_none());
+        w.apply(&Event::IssueFlowsEnabled);
+        w.apply(&Event::AfterMergeStagesEnabled);
+        let first = outcome(&w, &p, true);
+        assert_eq!(w.apply(&first), std::slice::from_ref(&dispatch));
+        assert!(w.apply(&old).is_empty());
+        let mut w = World::from_loaded(w.objects(), Default::default());
+        assert!(w.apply(&first).is_empty());
+        let q = &w.projects[&p].after_merge;
+        assert_eq!(q.slot(), 1);
+        assert_eq!(
+            q.running.as_ref().unwrap().commands[q.slot()].command,
+            "ring"
+        );
+        let second = outcome(&w, &p, true);
+        assert_ne!(first, second);
+        assert_eq!(
+            w.apply(&second),
+            [
+                dispatch,
+                Effect::Close {
+                    issue: IssueId::new("watch", "1")
+                }
+            ]
+        );
+        let q = &w.projects[&p].after_merge;
+        assert_eq!(q.slot(), 0);
+        assert_eq!(q.running.as_ref().unwrap().commit, "last");
+        assert_eq!(q.running.as_ref().unwrap().commands[0].command, "ship");
+        assert!(w.apply(&second).is_empty());
+        let end = outcome(&w, &p, true);
+        assert_eq!(
+            w.apply(&end),
+            [Effect::Close {
+                issue: IssueId::new("watch", "2")
+            }]
+        );
+        assert!(w.after_merge_again().is_empty());
+        assert!(
+            w.projects[&p]
+                .after_merge
+                .failed
+                .contains(&IssueId::new("watch", "3"))
+        );
+    }
+
+    fn compatible_steps() {
+        use crate::ids::MachineId;
+        let command = crate::flow::Run {
+            command: "deploy".into(),
+            on: MachineId::new("ankh"),
+            check: Some("verify".into()),
+            timeout_minutes: 4,
+        };
+        let (w, p) = start_named();
+        for change in ["command", "check", "machine", "timeout", "name", "none"] {
+            let mut other = command.clone();
+            let mut stage = "ship";
+            match change {
+                "command" => other.command = "make".into(),
+                "check" => other.check = None,
+                "machine" => other.on = MachineId::new("watch"),
+                "timeout" => other.timeout_minutes = 5,
+                "name" => stage = "send",
+                _ => {}
+            }
+            let mut q = w.projects[&p].after_merge.clone();
+            for (id, action, n) in [
+                ("1", ("ship".to_string(), command.clone()), 1),
+                ("2", (stage.to_string(), other), 2),
+            ] {
+                q.due.push(Due {
+                    issue: IssueId::new("watch", id),
+                    commit: id.into(),
+                    covered_at: n,
+                    completed: BTreeSet::new(),
+                    remaining: vec![action],
+                    problem: None,
+                    fixed: false,
+                });
+            }
+            let mut out = Vec::new();
+            q.admit(&p, &mut out);
+            let run = q.running.unwrap();
+            assert_eq!(out.len(), 1, "{change}");
+            assert_eq!(
+                run.issues.len(),
+                if change == "none" { 2 } else { 1 },
+                "{change}"
+            );
+            assert_eq!(
+                run.commit,
+                if change == "none" { "2" } else { "1" },
+                "{change}"
+            );
+        }
+    }
+
+    fn claims_and_repositories() {
+        use crate::{Host, Outcome, Part};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        struct Calls(Arc<AtomicUsize>);
+        impl Part for Calls {
+            fn id(&self) -> &'static str {
+                "after_merge"
+            }
+            fn carry_out(&mut self, effect: &Effect, _: &World, _: u64) -> Outcome {
+                if matches!(effect, Effect::RunAfterMerge { .. }) {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                    Outcome::done()
+                } else {
+                    Outcome::NotMine
+                }
+            }
+        }
+        let (mut w, p) = start_named();
+        let other = project(&mut w, "guild", true);
+        let issue = sync(&mut w, &p, "9");
+        let i = w.issues.get_mut(&issue).unwrap();
+        i.stage = Stage::Merging;
+        i.pulls.insert(p.clone(), "first".into());
+        i.pulls.insert(other.clone(), "second".into());
+        for repo in [&p, &other] {
+            let event = Event::Merged {
+                issue: issue.clone(),
+                repo: Some(repo.clone()),
+                commit: Some("head".into()),
+            };
+            assert_eq!(
+                w.apply(&event),
+                [Effect::RunAfterMerge {
+                    project: repo.clone()
+                }]
+            );
+            assert!(w.apply(&event).is_empty());
+        }
+        assert_ne!(outcome(&w, &p, true), outcome(&w, &other, true));
+        let recover = |mut world: World, claimed: bool, calls: usize| {
+            if !claimed {
+                world.claims = Some(Default::default());
+            }
+            let count = Arc::new(AtomicUsize::new(0));
+            let mut host = Host::new(world, vec![Box::new(Calls(count.clone()))]);
+            for now in [1, 2, 3] {
+                host.recover(now).unwrap();
+                assert!(host.take_batch().is_empty());
+            }
+            assert_eq!(count.load(Ordering::SeqCst), calls);
+        };
+        recover(w.clone(), false, 0);
+        recover(w.clone(), true, 6);
+        for (n, repo) in [&p, &other].into_iter().enumerate() {
+            let build = outcome(&w, repo, true);
+            assert_eq!(
+                w.apply(&build),
+                [Effect::RunAfterMerge {
+                    project: repo.clone()
+                }]
+            );
+            let deploy = outcome(&w, repo, true);
+            assert!(w.apply(&build).is_empty());
+            let out = w.apply(&deploy);
+            assert_eq!(
+                out.contains(&Effect::Close {
+                    issue: issue.clone()
+                }),
+                n == 1
+            );
+            assert_eq!(w.issues[&issue].closed_by_loop, n == 1);
+        }
+        recover(w, true, 0);
     }
 
     fn only_a_matching_list_covers_a_failed_or_waiting_issue() {
@@ -430,6 +1146,11 @@ mod tests {
 
     #[test]
     fn after_merge_coalesces_waiting_commits_and_closes_only_after_success() {
+        named_failures();
+        named_order();
+        compatible_steps();
+        restored_batches();
+        claims_and_repositories();
         only_a_matching_list_covers_a_failed_or_waiting_issue();
         for passed in [true, false] {
             let mut w = World::default();

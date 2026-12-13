@@ -220,6 +220,7 @@ impl World {
             | E::LogStarted { .. }
             | E::LoopRulesChanged
             | E::IssueFlowsEnabled
+            | E::AfterMergeStagesEnabled
             | E::AreaDefined { .. }
             | E::SettingSet { .. }
             | E::SettingUnset { .. }

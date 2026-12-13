@@ -2483,14 +2483,24 @@ on the same dependency path take fresh definitions. A validated rename follows
 the stage. If the target disappeared, the loop goes back to the nearest surviving
 predecessor in flow order, or starts again at the beginning if none survives.
 
-On entry to merge the loop fixes the merge check and the commands after merge for
-each repository. A later edit cannot change that merge. For a daemon merge the
-check runs again if the default branch moves. Whether a person or the daemon
-merges, only a list with commands after merge needs the merge commit. If the
-code host cannot supply it, the issue waits and the daemon reports the problem.
-Commands run in order, one job at a time in each repository. Consecutive waiting
-merges with identical commands, machines, checks and timeouts can share the newest
-commit. Only a passing run of the same list can clear an earlier failure.
+On entry to merge the loop fixes the merge check for each repository. For a daemon
+merge the check runs again if the default branch moves. A person or the daemon can
+merge. When the issue has commands to run afterwards, the daemon needs the merge
+commit. If the code host cannot supply it, the issue waits and the daemon reports
+the problem.
+
+Each repository runs one named stage at a time. The oldest eligible issue goes
+first. Other issues whose next stage has the same name, command, check, machine
+and timeout share that run at the newest merge it covers. A later merge waits.
+Issues keep their own remaining stages. A workflow edit can change stages that
+have yet to start. A running stage keeps its command, commit and participants.
+The daemon records its result before admitting the next stage.
+
+A failed stage reopens its issues. For example, if `deploy` fails at `cafe`, the
+issue result and Problems both name `deploy` and `cafe`. Other stages can still
+run. The affected issues wait until a later compatible stage covers them and
+passes. An issue closes once every pull has merged and the last required stage
+in every repository has passed.
 
 The daemon sets `planned` from who wrote the stages. `runs` is `true` while the workflow
 runs by itself, and `false` while it waits for a person to start each stage. `until`, which may

@@ -934,6 +934,13 @@ impl Flow {
 
     /// The command stages downstream of the merge, in dependency order.
     pub fn after_merge(&self) -> Vec<Run> {
+        self.named_after_merge()
+            .into_iter()
+            .map(|(_, run)| run)
+            .collect()
+    }
+
+    pub(crate) fn named_after_merge(&self) -> Vec<(String, Run)> {
         let Some(merge) = self.merge_stage() else {
             return Vec::new();
         };
@@ -941,7 +948,7 @@ impl Flow {
         self.stages
             .iter()
             .filter(|s| after.contains(s.name.as_str()))
-            .filter_map(|s| s.run.clone())
+            .filter_map(|s| Some((s.name.clone(), s.run.clone()?)))
             .collect()
     }
 

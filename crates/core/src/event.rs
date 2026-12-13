@@ -198,6 +198,7 @@ pub enum Event {
     LoopRulesChanged,
     /// Saved issue stages take effect at the next execution boundary.
     IssueFlowsEnabled,
+    AfterMergeStagesEnabled,
     /// A project was added, or its tracker changed.
     ProjectAdded {
         /// The project.
@@ -969,7 +970,7 @@ pub enum Event {
         project: ProjectId,
         /// The merged commit.
         commit: String,
-        /// Whether all commands passed.
+        /// Whether the command and its check passed.
         passed: bool,
         /// The last output lines or why it could not run.
         tail: String,
@@ -1642,6 +1643,7 @@ kinds!(
     LogStarted,
     LoopRulesChanged,
     IssueFlowsEnabled,
+    AfterMergeStagesEnabled,
     ProjectAdded,
     AreaDefined,
     SettingSet,

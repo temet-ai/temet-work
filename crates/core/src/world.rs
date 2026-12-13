@@ -98,6 +98,8 @@ pub struct Counters {
     pub one_round: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub issue_flows: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_merge_stages: bool,
     /// The review rounds each scope was given before [`Event::LoopRulesChanged`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub old_rounds: Vec<(Scope, u64)>,
@@ -925,6 +927,7 @@ impl World {
             }
             Event::LoopRulesChanged => self.counters.one_round = true,
             Event::IssueFlowsEnabled => self.enable_issue_flows(&mut out),
+            Event::AfterMergeStagesEnabled => self.counters.after_merge_stages = true,
             Event::ProjectAdded {
                 project,
                 tracker,
@@ -1507,6 +1510,11 @@ impl World {
                         && let Some(i) = self.issues.get_mut(&workflow.issue)
                     {
                         i.selection.rename(renames);
+                        for project in &i.after_merge {
+                            if let Some(p) = self.projects.get_mut(project) {
+                                p.after_merge.rename(&workflow.issue, renames);
+                            }
+                        }
                     }
                     self.workflows
                         .insert(workflow.issue.clone(), workflow.clone());
@@ -3108,7 +3116,9 @@ impl World {
                 | Event::Merged { .. }
                 | Event::IssueSynced { closed: true, .. }
                 | Event::AfterMergeRan { passed: true, .. }
-        ) {
+        ) || (matches!(event, Event::AfterMergeRan { .. })
+            && out.iter().any(|e| matches!(e, Effect::Close { .. })))
+        {
             self.finish_pieces(&mut out);
         }
         if self.issue_flows_enabled()

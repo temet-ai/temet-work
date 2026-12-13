@@ -67,12 +67,36 @@ impl Selection {
         }
     }
 
-    fn overlay(&self, flow: &mut Flow) {
+    fn overlay(&self, flow: &mut Flow, named: bool) {
         if self.stages.is_empty() {
             return;
         }
         if !self.merges.is_empty() {
-            flow.stages = self.stages.iter().map(|s| s.stage.clone()).collect();
+            let mut stages: Vec<_> = self.stages.iter().map(|s| s.stage.clone()).collect();
+            if named && let Some(merge) = flow.merge_stage() {
+                let next = flow.descendants(&merge.name);
+                let saved = stages
+                    .iter()
+                    .find(|s| s.kind == Kind::Merge)
+                    .map(|s| s.name.clone());
+                for stage in flow
+                    .stages
+                    .iter()
+                    .filter(|s| next.contains(s.name.as_str()))
+                {
+                    if self.get(&stage.name).is_some() {
+                        continue;
+                    }
+                    let mut stage = stage.clone();
+                    if let Some(name) = &saved {
+                        for parent in stage.after.iter_mut().filter(|p| **p == merge.name) {
+                            parent.clone_from(name);
+                        }
+                    }
+                    stages.push(stage);
+                }
+            }
+            flow.stages = stages;
             return;
         }
         let mut aliases = BTreeMap::new();
@@ -136,7 +160,8 @@ impl World {
     pub(crate) fn issue_flow(&self, id: &IssueId) -> Flow {
         let mut flow = self.latest_flow(id, &id.project);
         if let Some(item) = self.issues.get(id) {
-            item.selection.overlay(&mut flow);
+            item.selection
+                .overlay(&mut flow, self.after_merge_stages_enabled());
         }
         flow
     }
@@ -155,7 +180,8 @@ impl World {
         if let Some(stages) = self.saved_stages(&i.id) {
             flow.use_stages(stages);
         }
-        i.selection.overlay(&mut flow);
+        i.selection
+            .overlay(&mut flow, self.after_merge_stages_enabled());
         std::borrow::Cow::Owned(flow)
     }
 
@@ -280,13 +306,19 @@ impl World {
                     repo.clone(),
                     Merge {
                         check: local.merge_check(),
-                        commands: local.after_merge(),
+                        commands: if self.after_merge_stages_enabled() {
+                            Vec::new()
+                        } else {
+                            local.after_merge()
+                        },
                     },
                 );
             }
             if let Some(s) = flow.merge_stage() {
                 wanted.insert(&s.name);
-                wanted.extend(flow.descendants(&s.name));
+                if !self.after_merge_stages_enabled() {
+                    wanted.extend(flow.descendants(&s.name));
+                }
             }
         }
         let revision = self
@@ -373,6 +405,9 @@ impl World {
     }
 
     pub(crate) fn after_merge_commands(&self, id: &IssueId, repo: &ProjectId) -> Vec<Run> {
+        if self.after_merge_stages_enabled() {
+            return self.latest_flow(id, repo).after_merge();
+        }
         if let Some(merge) = self
             .issues
             .get(id)
@@ -384,6 +419,9 @@ impl World {
     }
 
     pub fn needs_merge_commit(&self, id: &IssueId, repo: &ProjectId) -> bool {
+        if self.after_merge_stages_enabled() {
+            return !self.latest_flow(id, repo).after_merge().is_empty();
+        }
         match self
             .issues
             .get(id)
