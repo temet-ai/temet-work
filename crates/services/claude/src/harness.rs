@@ -38,6 +38,33 @@ pub struct Claude;
 pub fn readiness() -> ::harness::session::Adapter {
     session::adapter()
 }
+impl Claude {
+    fn fresh(brief: &Brief) -> Program {
+        let mut argv = vec![
+            "claude".to_string(),
+            "--permission-mode".to_string(),
+            brief.permission.clone(),
+        ];
+        if let Some(model) = &brief.model {
+            argv.push("--model".into());
+            argv.push(model.clone());
+        }
+        if let Some(effort) = &brief.effort {
+            argv.push("--effort".into());
+            argv.push(effort.clone());
+        }
+        if let Some(id) = &brief.session_id {
+            argv.push("--session-id".into());
+            argv.push(id.clone());
+        }
+        argv.push("--settings".into());
+        argv.push(settings_arg(brief, brief.session_id.as_deref()));
+        let mut env = ::harness::passed_on_env();
+        env.extend(own_env(brief));
+        Program { argv, env }
+    }
+}
+
 impl Harness for Claude {
     fn small_model(&self) -> Option<&str> {
         Some("haiku")
@@ -73,38 +100,6 @@ impl Harness for Claude {
         )
     }
 
-    fn id(&self) -> &'static str {
-        "claude"
-    }
-
-impl Claude {
-    fn fresh(brief: &Brief) -> Program {
-        let mut argv = vec![
-            "claude".to_string(),
-            "--permission-mode".to_string(),
-            brief.permission.clone(),
-        ];
-        if let Some(model) = &brief.model {
-            argv.push("--model".into());
-            argv.push(model.clone());
-        }
-        if let Some(effort) = &brief.effort {
-            argv.push("--effort".into());
-            argv.push(effort.clone());
-        }
-        if let Some(id) = &brief.session_id {
-            argv.push("--session-id".into());
-            argv.push(id.clone());
-        }
-        argv.push("--settings".into());
-        argv.push(settings_arg(brief, brief.session_id.as_deref()));
-        let mut env = ::harness::passed_on_env();
-        env.extend(own_env(brief));
-        Program { argv, env }
-    }
-}
-
-impl Harness for Claude {
     fn id(&self) -> &'static str {
         "claude"
     }
