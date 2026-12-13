@@ -221,7 +221,7 @@ pub(crate) mod tests {
             closed: false,
         });
         w.issues.get_mut(issue).unwrap().stage = Stage::Working;
-        w.start_session(issue, Step::Author);
+        w.start_session(issue, Step::Author, &mut Default::default());
         submit(w, issue);
         w.apply(&head(issue, "feed"));
         let out = green(w, issue);

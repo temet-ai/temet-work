@@ -154,6 +154,11 @@ impl Selection {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl World {
     pub fn issue_flows_enabled(&self) -> bool {
         self.counters.issue_flows
@@ -178,6 +183,8 @@ impl World {
     }
 
     pub(crate) fn issue_flow(&self, id: &IssueId) -> Flow {
+        #[cfg(test)]
+        RESOLUTIONS.set(RESOLUTIONS.get() + 1);
         let mut flow = self.latest_flow(id, &id.project);
         if let Some(item) = self.issues.get(id) {
             item.selection
@@ -221,7 +228,7 @@ impl World {
             .map(|i| i.id.clone())
             .collect();
         for id in &ids {
-            self.select_executions(id, true);
+            self.select_executions(id, true, &mut Default::default());
         }
         let failures: Vec<_> = self
             .projects
@@ -246,12 +253,17 @@ impl World {
         self.counters.issue_flows = true;
         for id in ids {
             if self.saved_stages(&id).is_some() {
-                self.refresh_pending(&id, out);
+                self.refresh_pending(&id, out, &mut Default::default());
             }
         }
     }
 
-    pub(crate) fn select_executions(&mut self, id: &IssueId, upgrade: bool) {
+    pub(crate) fn select_executions(
+        &mut self,
+        id: &IssueId,
+        upgrade: bool,
+        pass: &mut crate::workflow::Pass,
+    ) {
         if !upgrade && !self.issue_flows_enabled() {
             return;
         }
@@ -301,7 +313,7 @@ impl World {
         {
             return;
         }
-        let flow = self.issue_flow(id);
+        let flow = pass.definition(self, id);
         if let Some(step) = session
             && let Some(stage) = flow.stage_of(step)
         {
@@ -483,14 +495,19 @@ impl World {
 }
 
 impl World {
-    pub(crate) fn start_session(&mut self, id: &IssueId, step: Step) {
+    pub(crate) fn start_session(
+        &mut self,
+        id: &IssueId,
+        step: Step,
+        pass: &mut crate::workflow::Pass,
+    ) {
         if !self.issue_flows_enabled() {
             return;
         }
         if (self.controlled(id)
             || self.saved_stages(id).is_some()
             || self.issues[id].flow.is_some())
-            && let Some(stage) = self.issue_flow(id).stage_of(step)
+            && let Some(stage) = pass.definition(self, id).stage_of(step)
         {
             let state = self
                 .issues
@@ -502,10 +519,15 @@ impl World {
                 state.enter(&stage.name);
             }
         }
-        self.select_executions(id, false);
+        self.select_executions(id, false, pass);
     }
 
-    pub(crate) fn refresh_pending(&mut self, id: &IssueId, out: &mut Vec<crate::Effect>) {
+    pub(crate) fn refresh_pending(
+        &mut self,
+        id: &IssueId,
+        out: &mut Vec<crate::Effect>,
+        pass: &mut crate::workflow::Pass,
+    ) {
         if !self.issue_flows_enabled() {
             return;
         }
@@ -513,8 +535,8 @@ impl World {
         if matches!(i.stage, Phase::Merging | Phase::Done | Phase::New) {
             return;
         }
-        self.refresh_review_checks(id);
-        let def = self.issue_flow(id);
+        let def = pass.definition(self, id);
+        self.refresh_review_checks(id, def);
         let i = self.issues.get_mut(id).unwrap();
         if i.flow.is_none() && matches!(i.stage, Phase::Refining | Phase::Ready | Phase::Working) {
             let mut state = crate::model::FlowState::default();
@@ -552,7 +574,7 @@ impl World {
                 .rev()
                 .find(|s| state.completed.contains(&s.name))
             {
-                self.advance_stage(id, &prior.name, out);
+                self.advance_stage(id, &prior.name, out, def);
             } else {
                 def.activate_reviews(state, true);
                 if pre
@@ -598,7 +620,7 @@ impl World {
                     && s.after.iter().all(|p| state.completed.contains(p))
             })
         {
-            self.advance_stage(id, &prior.name, out);
+            self.advance_stage(id, &prior.name, out, def);
         }
     }
 

@@ -1479,6 +1479,7 @@ impl World {
                     *dispute,
                     report.as_ref(),
                     &mut out,
+                    &mut workflows,
                 );
             }
             Event::StageTold {
@@ -1558,7 +1559,7 @@ impl World {
                     }
                     self.workflows
                         .insert(workflow.issue.clone(), workflow.clone());
-                    self.resume_workflow(id, &mut out);
+                    self.resume_workflow(id, &mut out, &mut workflows);
                     if let Some(old) = previous {
                         self.released_actions(id, &old, &mut workflows, &mut out);
                     }
@@ -1913,7 +1914,12 @@ impl World {
                     out.extend(done);
                     if let Some(flow) = &i.flow {
                         let stage = flow.stage.clone();
-                        self.advance_stage(issue, &stage, &mut out);
+                        self.advance_stage(
+                            issue,
+                            &stage,
+                            &mut out,
+                            workflows.definition(self, issue),
+                        );
                     }
                 }
             }
@@ -1942,7 +1948,7 @@ impl World {
                 replies,
                 tests,
             } => {
-                let flow_def = self.issue_flow(issue);
+                let flow_def = workflows.definition(self, issue);
                 let reviewed = !flow_def.has(Step::Author) || flow_def.has(Step::Review);
                 let first = self
                     .issues
@@ -1996,9 +2002,9 @@ impl World {
                             }
                         }
                         if !i.preparation.begin(tests, first.as_ref()) {
-                            Self::enter_ready(i, issue, &flow_def, reviewed, tests, &mut out);
+                            Self::enter_ready(i, issue, flow_def, reviewed, tests, &mut out);
                         }
-                        self.next_stage_job(issue, &mut out);
+                        self.next_stage_job(issue, &mut out, &mut workflows);
                     }
                 }
             }
@@ -2007,12 +2013,12 @@ impl World {
                 repo,
                 sequence,
                 result,
-            } => self.finish_stage_job(issue, repo, *sequence, result, &mut out),
+            } => self.finish_stage_job(issue, repo, *sequence, result, &mut out, &mut workflows),
             Event::StageRunFinished {
                 issue,
                 step,
                 result,
-            } => self.finish_command(issue, *step, result, at, &mut out),
+            } => self.finish_command(issue, *step, result, at, &mut out, &mut workflows),
             Event::BugTestRan { issue, round, run } => {
                 let due = self.issues.get(issue).and_then(|i| self.bug_test_due(i));
                 let def = workflows.flow(self, issue);
@@ -2244,7 +2250,12 @@ impl World {
                     let round = rev.round;
                     let stage = rev.stage.clone();
                     if approve {
-                        self.advance_stage(&decision.issue, &stage, &mut out);
+                        self.advance_stage(
+                            &decision.issue,
+                            &stage,
+                            &mut out,
+                            workflows.definition(self, &decision.issue),
+                        );
                     } else {
                         let points = upheld_points(&i.for_review(Some(&stage)), &decision.reason);
                         self.rewind_to_target(
@@ -2254,6 +2265,7 @@ impl World {
                             points,
                             true,
                             &mut out,
+                            &mut workflows,
                         );
                     }
                 } else if let DecisionKind::Ruling { approve } = decision.kind
@@ -2851,7 +2863,7 @@ impl World {
                         }
                     }
                     if moved.is_some() {
-                        self.check_pushed_head(issue, repo, head, &mut out);
+                        self.check_pushed_head(issue, repo, head, &mut out, &mut workflows);
                     }
                 }
             }
@@ -3293,8 +3305,8 @@ impl World {
         if (self.issue_flows_enabled() || !self.workflows.is_empty())
             && let crate::Stream::Issue(id) = self.stream(event)
         {
-            self.defer_transition(&id, event, &mut workflows);
-            self.select_executions(&id, false);
+            self.defer_transition(&id, event, &out, &mut workflows);
+            self.select_executions(&id, false, &mut workflows);
         }
         self.settle_merge_checks_in(&mut out, &mut workflows);
         self.record_probe_start(event);
@@ -3335,7 +3347,7 @@ impl World {
                 p.listed_ms = None;
             }
         }
-        self.loop_steps(at, event, stage);
+        self.loop_steps(at, event, stage, &mut workflows);
         self.run_commands_in(at, &mut out, &mut workflows);
         out.retain(|e| {
             workflows.permits(self, e)
@@ -3533,9 +3545,9 @@ impl World {
             .filter(|p| p.leaving)
             .filter(|p| {
                 !self.issues.values().any(|i| {
-                    i.id.project == p.id
-                        && i.after_merge.is_empty()
-                        && !matches!(i.stage, Stage::New | Stage::Ready | Stage::Done)
+                    i.after_merge.contains(&p.id)
+                        || (i.id.project == p.id
+                            && !matches!(i.stage, Stage::New | Stage::Ready | Stage::Done))
                 })
             })
             .map(|p| p.id.clone())
@@ -5166,9 +5178,10 @@ impl World {
         dispute: bool,
         report: Option<&crate::event::ReviewReport>,
         out: &mut Vec<Effect>,
+        pass: &mut crate::workflow::Pass,
     ) {
         let one_round = self.one_round();
-        let flow_def = self.issue_flow(issue_id);
+        let flow_def = pass.definition(self, issue_id);
         let ran_as = agent.and_then(|r| self.ran_as(r));
         let arbiter_running = self
             .running_for(issue_id, Role::Arbiter, Some(stage), None)
@@ -5275,10 +5288,10 @@ impl World {
             i.reviews.push(record);
         }
         if passed {
-            self.advance_stage(issue_id, stage, out);
+            self.advance_stage(issue_id, stage, out, flow_def);
         }
         if let Some((stage_name, round, points)) = rewind_args {
-            self.rewind_to_target(issue_id, &stage_name, round, points, false, out);
+            self.rewind_to_target(issue_id, &stage_name, round, points, false, out, pass);
         }
     }
 
@@ -5337,8 +5350,13 @@ impl World {
             .collect()
     }
 
-    pub(crate) fn advance_stage(&mut self, id: &IssueId, stage: &str, out: &mut Vec<Effect>) {
-        let def = self.issue_flow(id);
+    pub(crate) fn advance_stage(
+        &mut self,
+        id: &IssueId,
+        stage: &str,
+        out: &mut Vec<Effect>,
+        def: &crate::flow::Flow,
+    ) {
         let person = self.person_merges(id);
         out.extend(self.stop_reviews(id, |name| name == stage));
         let Some(i) = self.issues.get_mut(id) else {
@@ -5427,6 +5445,7 @@ impl World {
         Self::try_merge(i, person, out);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn rewind_to_target(
         &mut self,
         issue_id: &IssueId,
@@ -5435,8 +5454,9 @@ impl World {
         points: Vec<String>,
         waive_review_stage: bool,
         out: &mut Vec<Effect>,
+        pass: &mut crate::workflow::Pass,
     ) {
-        let previous = self.issue_flow(issue_id);
+        let previous = pass.definition(self, issue_id);
         let Some(prior) = previous.revise_target(from_review_stage) else {
             return;
         };
@@ -5472,10 +5492,14 @@ impl World {
             .selection
             .get(from_review_stage)
             .map_or_else(|| from_review_stage.to_owned(), |s| s.current.clone());
-        let Some(name) = self.reopen_target(issue_id, &previous, &prior.name, out) else {
+        let selected = self.issues[issue_id].selection.stages.len();
+        let Some(name) = self.reopen_target(issue_id, previous, &prior.name, out) else {
             return;
         };
-        let flow_def = self.issue_flow(issue_id);
+        if self.issues[issue_id].selection.stages.len() != selected {
+            pass.reopened(issue_id);
+        }
+        let flow_def = pass.definition(self, issue_id);
         let Some(target) = flow_def.stage_by_name(&name).cloned() else {
             return;
         };
@@ -6311,10 +6335,10 @@ impl World {
             if let Some(i) = self.issues.get_mut(&id) {
                 i.group = Some(group.id.clone());
                 i.stage = Stage::Refining;
-                if self.initial_command(&id) {
+                if self.initial_command(&id, workflows) {
                     continue;
                 }
-                self.start_session(&id, Step::Refine);
+                self.start_session(&id, Step::Refine, workflows);
                 out.push(Effect::StartAgent {
                     group: group.id.clone(),
                     role: Role::Refiner,
@@ -6373,7 +6397,7 @@ impl World {
                     i.stage = Stage::Working;
                     i.group = Some(group.id.clone());
                 }
-                self.start_session(&id, Step::Author);
+                self.start_session(&id, Step::Author, workflows);
                 out.extend(self.author_start(&group.id, &id));
             }
         }

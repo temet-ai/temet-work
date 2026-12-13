@@ -78,11 +78,15 @@ impl Issue {
 }
 
 impl World {
-    pub(crate) fn initial_command(&mut self, id: &IssueId) -> bool {
+    pub(crate) fn initial_command(
+        &mut self,
+        id: &IssueId,
+        pass: &mut crate::workflow::Pass,
+    ) -> bool {
         if self.issues.get(id).is_none_or(|i| i.flow.is_some()) {
             return false;
         }
-        let def = self.issue_flow(id);
+        let def = pass.definition(self, id);
         let Some(first) = def.stages.first().filter(|s| s.kind == Kind::Run) else {
             return false;
         };
@@ -193,8 +197,8 @@ impl World {
                 .as_mut()
                 .unwrap()
                 .command = None;
-            self.advance_stage(&id, &stage, out);
-            self.select_executions(&id, false);
+            self.advance_stage(&id, &stage, out, pass.definition(self, &id));
+            self.select_executions(&id, false, pass);
         }
         if advanced {
             self.settle_merge_checks_in(out, pass);
@@ -216,8 +220,8 @@ impl World {
             let stage = job.stage.clone();
             let on = job.run.on.clone();
             let phase = i.stage;
-            self.select_executions(&id, false);
-            self.open_loop(&id, None, phase, StepStart::Unknown, at);
+            self.select_executions(&id, false, pass);
+            self.open_loop(&id, None, phase, StepStart::Unknown, at, pass);
             let record = self.steps.get_mut(&(id.clone(), n)).expect("command step");
             record.stage = stage;
             record.machine = on;
@@ -248,6 +252,7 @@ impl World {
         report: &Report,
         at: u64,
         out: &mut Vec<Effect>,
+        pass: &mut crate::workflow::Pass,
     ) {
         let Some(i) = self.issues.get(id) else { return };
         let Some(job) = i.pending_command() else {
@@ -305,7 +310,7 @@ impl World {
         let failure =
             (report.exit != 0).then(|| StepResult::Failed(format!("exit {}", report.exit)));
         step.finish_loop(at, failure);
-        let def = self.issue_flow(id);
+        let def = pass.definition(self, id);
         let i = self.issues.get_mut(id).expect("issue");
         let f = i.flow.as_mut().expect("flow");
         if report.exit == 0 {
@@ -322,7 +327,7 @@ impl World {
                     round,
                 },
             );
-            self.advance_stage(id, &name, out);
+            self.advance_stage(id, &name, out, def);
         } else {
             f.passed_commands.remove(&name);
             if def.revise_target(&name).is_none() {
@@ -333,7 +338,7 @@ impl World {
             let round = i.round.max(1);
             let sent = i.send_backs;
             let step = self.failed_again(id, round, "run stage", false);
-            self.rewind_to_target(id, &name, round, vec![text], false, out);
+            self.rewind_to_target(id, &name, round, vec![text], false, out, pass);
             let i = self.issues.get_mut(id).expect("issue");
             if i.send_backs == sent {
                 Self::step_up(i, step, out);
@@ -926,7 +931,7 @@ mod tests {
         i.stage = Stage::Refining;
         i.flow = None;
         i.depends_on = vec![IssueId::new("watch", "13")];
-        assert!(w.initial_command(&id));
+        assert!(w.initial_command(&id, &mut Default::default()));
         let mut out = vec![];
         w.run_commands(1, &mut out);
         let n = started(&out);

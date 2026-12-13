@@ -2545,6 +2545,10 @@ fn recorded(world: World, claims: Option<crate::Claims>) -> (Host, Arc<Mutex<Vec
 }
 
 fn start_reviewer(issue: &IssueId, agent: AgentId) -> Event {
+    start_on(issue, agent, Role::Reviewer)
+}
+
+fn start_on(issue: &IssueId, agent: AgentId, role: Role) -> Event {
     Event::AgentStarted {
         effort: None,
         brief: None,
@@ -2552,7 +2556,7 @@ fn start_reviewer(issue: &IssueId, agent: AgentId) -> Event {
         issue_text: None,
         agent,
         group: GroupId::new("watch"),
-        role: Role::Reviewer,
+        role,
         issue: Some(issue.clone()),
         machine: MachineId::new(crate::world::LOCAL),
         folder: None,
@@ -3490,6 +3494,9 @@ fn workflow_release_after_submission() {
             failing: vec![],
             on_main: vec![],
         };
+        if stage == "check" {
+            acknowledged_fix(world.clone(), &ready, policy(false, 4), policy(true, 7));
+        }
         let busy = if matches!(stage, "review" | "fix" | "merge check") {
             world.apply(&ready);
             ci
@@ -3525,6 +3532,78 @@ fn workflow_release_after_submission() {
             "{stage} {offered:?}"
         );
     }
+}
+
+fn acknowledged_fix(mut world: World, ready: &Event, pause: Event, release: Event) {
+    let id = ankh_one();
+    let author = AgentId::new("carrot");
+    world.apply(&start_on(&id, author.clone(), Role::Author));
+    world.apply(ready);
+    let failed = Event::ReviewWorkFinished {
+        issue: id.clone(),
+        repo: id.project.clone(),
+        sequence: world.issues[&id].preparation.sequence,
+        result: Box::new(crate::stage_check::ResultOf::Dirty {
+            reason: "Uncommitted lamp repairs".into(),
+        }),
+    };
+    let (mut host, seen) = recorded(world, None);
+    host.handle(2, failed).unwrap();
+    let actions = || Recorder::offered(&seen, workflow_action);
+    assert!(matches!(actions().as_slice(), [Effect::RequestFix { .. }]));
+    let flow = host.world.issues[&id].flow.as_ref().unwrap();
+    let told = Event::StageTold {
+        issue: id.clone(),
+        stage: flow.stage.clone(),
+        generation: flow.generation,
+        seat: None,
+        upto: 0,
+    };
+    host.handle(3, told).unwrap();
+    assert!(host.world.issues[&id].told);
+    host.handle(4, pause).unwrap();
+    let note = crate::Command::Note {
+        issue: id.clone(),
+        id: "01950000-0000-7000-8000-000000000402".into(),
+        kind: "finding".into(),
+        text: "The third lamp is lit".into(),
+        replaces: None,
+        step: None,
+    };
+    let notes = host.world.events(None, &note).unwrap();
+    assert!(matches!(notes.as_slice(), [Event::NoteWritten { .. }]));
+    for event in notes {
+        host.handle(5, event).unwrap();
+    }
+    assert!(matches!(
+        host.world.issues[&id].stage,
+        crate::model::Stage::Fixing { .. }
+    ));
+    let command = crate::Command::Ready {
+        issue: id.clone(),
+        pull: None,
+        pulls: Default::default(),
+        replies: vec![],
+    };
+    for event in host
+        .world
+        .events(Some(&author), &command)
+        .expect("fix accepted")
+    {
+        host.handle(6, event).unwrap();
+    }
+    assert!(host.world.issues[&id].selection.deferred.is_some());
+    assert_eq!(actions().len(), 1);
+    host.handle(7, release.clone()).unwrap();
+    host.follow(8, &release).unwrap();
+    let offered = actions();
+    assert!(
+        matches!(
+            offered.as_slice(),
+            [Effect::RequestFix { .. }, Effect::PrepareReview { .. }]
+        ),
+        "{offered:?}"
+    );
 }
 
 fn workflow_project_owner_follows_release_once() {

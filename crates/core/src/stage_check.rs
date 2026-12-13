@@ -186,8 +186,16 @@ impl World {
     /// Work requested by a fresh submission. A hand-maintained clone needs
     /// confirmation of the pull request from the code host before a rebase.
     pub fn before_review(&self, id: &IssueId, verified_pulls: bool) -> Option<ReadyTests> {
+        self.review_jobs(id, verified_pulls, &self.issue_flow(id))
+    }
+
+    fn review_jobs(
+        &self,
+        id: &IssueId,
+        verified_pulls: bool,
+        flow: &crate::flow::Flow,
+    ) -> Option<ReadyTests> {
         let item = self.issues.get(id)?;
-        let flow = self.issue_flow(id);
         let author = flow.stage_of(Step::Author);
         let reviews = flow.executed_review_stages().into_iter().filter(|s| {
             !flow.is_pre_worktree(&s.name)
@@ -275,12 +283,12 @@ impl World {
         })
     }
 
-    pub(crate) fn refresh_review_checks(&mut self, id: &IssueId) {
+    pub(crate) fn refresh_review_checks(&mut self, id: &IssueId, flow: &crate::flow::Flow) {
         let Some(item) = self.issues.get(id).filter(|i| i.preparation.session()) else {
             return;
         };
         let mut next = self
-            .before_review(id, true)
+            .review_jobs(id, true, flow)
             .map(|tests| tests.preparation)
             .unwrap_or_default();
         let session = |job: &Job| matches!(job.action, Action::Check { session: true, .. });
@@ -319,6 +327,7 @@ impl World {
         sequence: u64,
         result: &ResultOf,
         out: &mut Vec<Effect>,
+        pass: &mut crate::workflow::Pass,
     ) {
         let Some(i) = self.issues.get(id) else { return };
         let Some(job) = i
@@ -360,11 +369,11 @@ impl World {
                     );
                     if !session
                         && self.issues[id].flow.is_some()
-                        && self.issue_flow(id).revise_target(stage).is_some()
+                        && pass.definition(self, id).revise_target(stage).is_some()
                     {
                         let sent = self.issues[id].send_backs;
                         let step = self.failed_again(id, round, "review check", false);
-                        self.rewind_to_target(id, stage, round, vec![point], false, out);
+                        self.rewind_to_target(id, stage, round, vec![point], false, out, pass);
                         let i = self.issues.get_mut(id).unwrap();
                         if i.send_backs == sent {
                             Self::step_up(i, step, out);
@@ -444,18 +453,18 @@ impl World {
         }
         if session && !i.preparation.session() {
             let tests = i.preparation.submitted.take();
-            let definition = self.issue_flow(id);
+            let definition = pass.definition(self, id);
             let reviewed = !definition.has(Step::Author) || definition.has(Step::Review);
             Self::enter_ready(
                 self.issues.get_mut(id).unwrap(),
                 id,
-                &definition,
+                definition,
                 reviewed,
                 &tests,
                 out,
             );
         }
-        self.next_stage_job(id, out);
+        self.next_stage_job(id, out, pass);
     }
 
     pub(crate) fn check_pushed_head(
@@ -464,12 +473,13 @@ impl World {
         repo: &ProjectId,
         head: &str,
         out: &mut Vec<Effect>,
+        pass: &mut crate::workflow::Pass,
     ) {
         let i = &self.issues[id];
         if i.preparation.empty() || i.review_ok || !matches!(i.stage, Stage::InReview { .. }) {
             return;
         }
-        let Some(tests) = self.before_review(id, true) else {
+        let Some(tests) = self.review_jobs(id, true, pass.definition(self, id)) else {
             return;
         };
         let first = self.repos_of(i).first() == Some(repo);
@@ -488,38 +498,52 @@ impl World {
         }
         if i.preparation.pending() {
             i.preparation.sequence += 1;
-            self.next_stage_job(id, out);
+            self.next_stage_job(id, out, pass);
         }
     }
 
-    pub(crate) fn resume_checks(&mut self, id: &IssueId, out: &mut Vec<Effect>) {
+    pub(crate) fn resume_checks(
+        &mut self,
+        id: &IssueId,
+        out: &mut Vec<Effect>,
+        pass: &mut crate::workflow::Pass,
+    ) {
         let i = &self.issues[id];
         if i.preparation.waiting.is_empty() || i.selection.deferred.is_some() {
             return;
         }
-        let def = self.issue_flow(id);
+        let def = pass.definition(self, id);
         let preparation = &mut self.issues.get_mut(id).unwrap().preparation;
         let busy = preparation.pending();
-        preparation.admit_checks(&def);
+        preparation.admit_checks(def);
         if !busy && preparation.pending() {
-            self.next_stage_job(id, out);
+            self.offer_stage_job(id, out);
         }
     }
 
-    pub(crate) fn next_stage_job(&mut self, id: &IssueId, out: &mut Vec<Effect>) {
+    pub(crate) fn next_stage_job(
+        &mut self,
+        id: &IssueId,
+        out: &mut Vec<Effect>,
+        pass: &mut crate::workflow::Pass,
+    ) {
         if self.controlled(id)
             && self
                 .issues
                 .get(id)
                 .is_some_and(|i| i.preparation.pending() && i.selection.deferred.is_none())
         {
-            let def = self.issue_flow(id);
+            let def = pass.definition(self, id);
             self.issues
                 .get_mut(id)
                 .unwrap()
                 .preparation
-                .admit_checks(&def);
+                .admit_checks(def);
         }
+        self.offer_stage_job(id, out);
+    }
+
+    pub(crate) fn offer_stage_job(&mut self, id: &IssueId, out: &mut Vec<Effect>) {
         let Some(i) = self.issues.get_mut(id) else {
             return;
         };
@@ -603,17 +627,21 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn submit(w: &mut World, id: &IssueId) -> Vec<Effect> {
+        w.apply(&submission(w, id))
+    }
+
+    fn submission(w: &World, id: &IssueId) -> Event {
         let mut tests = w.before_review(id, true);
         if let Some(t) = tests.as_mut() {
             t.head = "cafe".into();
         }
-        w.apply(&Event::PullRequestReady {
+        Event::PullRequestReady {
             issue: id.clone(),
             pull: Some("57".into()),
             pulls: BTreeMap::new(),
             replies: vec![],
             tests,
-        })
+        }
     }
 
     pub(crate) fn finish(w: &mut World, id: &IssueId, result: ResultOf) -> Vec<Effect> {
@@ -903,10 +931,13 @@ pub(crate) mod tests {
         gated.apply(&Event::WorkflowSet {
             workflow: workflow.clone(),
         });
+        let ready = submission(&gated, &id);
+        let before = crate::selection::RESOLUTIONS.get();
         assert!(matches!(
-            submit(&mut gated, &id).as_slice(),
+            gated.apply(&ready).as_slice(),
             [Effect::PrepareReview { .. }]
         ));
+        assert_eq!(crate::selection::RESOLUTIONS.get() - before, 1);
         let mut gated = World::from_loaded(gated.objects(), Default::default());
         let rebase = ResultOf::Updated(Update {
             head: "beef".into(),

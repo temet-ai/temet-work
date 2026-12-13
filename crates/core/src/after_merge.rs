@@ -50,6 +50,17 @@ impl Due {
     fn next(&self) -> Option<&Named> {
         self.remaining.first()
     }
+
+    /// Keeps the first permitted command in dependency order at the head through settlement.
+    fn select(&mut self, control: &crate::workflow::Control) {
+        if let Some(index) = self
+            .remaining
+            .iter()
+            .position(|(name, _)| control.allows(name))
+        {
+            self.remaining[..=index].rotate_right(1);
+        }
+    }
 }
 
 fn zero<T: Default + PartialEq>(n: &T) -> bool {
@@ -309,12 +320,14 @@ impl World {
         q.due.retain_mut(|due| {
             if !due.fixed && due.problem.is_none() {
                 let flow = self.latest_flow(&due.issue, project);
-                if self.controlled(&due.issue) {
-                    policies.insert(due.issue.clone(), self.workflow_control(&due.issue, &flow));
-                }
                 due.remaining = flow.named_after_merge();
                 due.remaining
                     .retain(|(name, _)| !due.completed.contains(name));
+                if self.controlled(&due.issue) {
+                    let control = self.workflow_control(&due.issue, &flow);
+                    due.select(&control);
+                    policies.insert(due.issue.clone(), control);
+                }
             }
             if due.remaining.is_empty() {
                 finished.insert(due.issue.clone());
@@ -768,11 +781,21 @@ pub(crate) mod tests {
             std::slice::from_ref(&dispatch)
         );
         let peer = IssueId::new("watch", "14");
-        let only_verify = serde_json::json!([
+        let siblings = serde_json::json!([
             {"name":"land","merge":true},
-            {"name":"verify","run":"make verify","on":"morpork"}
+            {"name":"publish","run":"make publish","on":"morpork","after":"land"},
+            {"name":"verify","run":"make verify","on":"morpork","after":"land"}
         ]);
-        assert!(merge_with(&mut w, &p, "14", only_verify, "third").is_empty());
+        assert!(merge_with(&mut w, &p, "14", siblings, "third").is_empty());
+        let mut sibling = w.workflows[&peer].clone();
+        sibling.until = Some("verify".into());
+        sibling.at_ms = 2;
+        assert!(
+            w.apply(&Event::WorkflowSet {
+                workflow: sibling.clone()
+            })
+            .is_empty()
+        );
         let second = outcome(&w, &p, true);
         assert_eq!(w.apply(&second), std::slice::from_ref(&dispatch));
         let verify = outcome(&w, &p, true);
@@ -780,13 +803,32 @@ pub(crate) mod tests {
             w.projects[&p].after_merge.running.as_ref().unwrap().issues,
             BTreeSet::from([other.clone(), peer.clone()])
         );
+        let mut w = World::from_loaded(w.objects(), Default::default());
+        let q = &w.projects[&p].after_merge;
+        assert_eq!(q.active_stage(), Some("verify"));
+        assert_eq!(q.executions(&peer).collect::<Vec<_>>(), [("verify", false)]);
+        assert_eq!(outcome(&w, &p, true), verify);
+        assert_eq!(w.apply(&verify), [Effect::Close { issue: other }]);
+        assert!(w.apply(&verify).is_empty());
+        let mut w = World::from_loaded(w.objects(), Default::default());
+        let q = &w.projects[&p].after_merge;
+        assert_eq!(q.executions(&peer).collect::<Vec<_>>(), [("verify", true)]);
+        assert_eq!(q.waiting_stage(&peer), Some("publish"));
+        assert!(q.running.is_none());
+        sibling.until = None;
+        sibling.at_ms = 3;
+        let publish = Event::WorkflowSet { workflow: sibling };
+        assert_eq!(w.apply(&publish), std::slice::from_ref(&dispatch));
+        assert!(w.apply(&publish).is_empty());
+        let q = &w.projects[&p].after_merge;
+        assert_eq!(q.active_stage(), Some("publish"));
         assert_eq!(
-            w.apply(&verify),
-            [
-                Effect::Close { issue: other },
-                Effect::Close { issue: peer }
-            ]
+            q.running.as_ref().unwrap().commands[0].command,
+            "make publish"
         );
+        let published = outcome(&w, &p, true);
+        assert_eq!(w.apply(&published), [Effect::Close { issue: peer }]);
+        assert!(w.apply(&published).is_empty());
         assert_ne!(w.issues[&id].stage, Stage::Done);
         policy.until = None;
         policy.at_ms = 1;

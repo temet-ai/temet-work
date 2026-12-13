@@ -1266,12 +1266,10 @@ fn workflow_controls_default_to_automatic_and_only_a_saved_false_waits() {
     let mut pass = super::Pass::default();
     let mut resolutions = 0;
     for stage in &flow.stages {
-        let def = pass
-            .resolve_with(&w, &on, || {
-                resolutions += 1;
-                w.issue_flow(&on)
-            })
-            .unwrap();
+        let def = pass.resolve_with(&w, &on, || {
+            resolutions += 1;
+            w.issue_flow(&on)
+        });
         assert!(!def.control.allows(&stage.name), "{}", stage.name);
     }
     assert!(!pass.author_allowed(&w, &w.issues[&on]));

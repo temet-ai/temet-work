@@ -226,6 +226,14 @@ pub(crate) struct Pass {
 
 impl Pass {
     pub(crate) fn flow(&mut self, w: &World, id: &IssueId) -> Option<&Flow> {
+        w.controlled(id).then(|| self.definition(w, id))
+    }
+
+    pub(crate) fn reopened(&mut self, id: &IssueId) {
+        self.issues.remove(id);
+    }
+
+    pub(crate) fn definition(&mut self, w: &World, id: &IssueId) -> &Flow {
         self.resolve_with(w, id, || w.issue_flow(id))
     }
 
@@ -234,20 +242,17 @@ impl Pass {
         w: &World,
         id: &IssueId,
         resolve: impl FnOnce() -> Flow,
-    ) -> Option<&Flow> {
-        let row = w
-            .workflows
-            .get(id)
-            .filter(|row| !row.runs || row.until.is_some())?;
-        if row.stages.is_none()
+    ) -> &Flow {
+        if let Some(row) = w.workflows.get(id)
+            && row.stages.is_none()
             && w.issues
                 .get(id)
                 .is_none_or(|i| i.selection.stages.is_empty())
         {
             let key = (id.project.clone(), row.runs, row.until.clone());
-            return Some(self.inherited.entry(key).or_insert_with(resolve));
+            return self.inherited.entry(key).or_insert_with(resolve);
         }
-        Some(self.issues.entry(id.clone()).or_insert_with(resolve))
+        self.issues.entry(id.clone()).or_insert_with(resolve)
     }
 
     pub(crate) fn author_allowed(&mut self, w: &World, i: &Issue) -> bool {
@@ -430,20 +435,20 @@ impl World {
         }
     }
 
-    pub(crate) fn resume_workflow(&mut self, id: &IssueId, out: &mut Vec<Effect>) {
+    pub(crate) fn resume_workflow(&mut self, id: &IssueId, out: &mut Vec<Effect>, pass: &mut Pass) {
         self.release_after_merge(id, out);
         let Some(item) = self.issues.get(id) else {
             return;
         };
         if item.selection.deferred.is_none() {
-            self.refresh_pending(id, out);
-            self.resume_checks(id, out);
+            self.refresh_pending(id, out, pass);
+            self.resume_checks(id, out, pass);
             return;
         }
         if item.stage != Stage::Ready {
             return;
         }
-        let flow = self.issue_flow(id);
+        let flow = pass.definition(self, id);
         let item = self.issues.get_mut(id).unwrap();
         let due = item.selection.deferred.take().unwrap();
         if !matches!(*due, Deferred::Advance { .. })
@@ -457,19 +462,19 @@ impl World {
         match *due {
             Deferred::Advance { last, phase } => {
                 item.stage = phase;
-                self.advance_stage(id, &last, out);
-                self.resume_checks(id, out);
+                self.advance_stage(id, &last, out, flow);
+                self.resume_checks(id, out, pass);
             }
             Deferred::Submit { phase, tests } => {
                 item.stage = phase;
                 let reviewed = !flow.has(Step::Author) || flow.has(Step::Review);
-                Self::enter_ready(item, id, &flow, reviewed, &tests, out);
-                item.preparation.admit_checks(&flow);
-                self.next_stage_job(id, out);
+                Self::enter_ready(item, id, flow, reviewed, &tests, out);
+                item.preparation.admit_checks(flow);
+                self.offer_stage_job(id, out);
             }
             Deferred::Revise { from, round, waive } => {
                 let points = std::mem::take(&mut item.fix);
-                self.rewind_to_target(id, &from, round, points, waive, out);
+                self.rewind_to_target(id, &from, round, points, waive, out, pass);
             }
             Deferred::Resume(phase) => {
                 item.stage = phase;
@@ -489,7 +494,13 @@ impl World {
 }
 
 impl World {
-    pub(crate) fn defer_transition(&mut self, id: &IssueId, event: &crate::Event, pass: &mut Pass) {
+    pub(crate) fn defer_transition(
+        &mut self,
+        id: &IssueId,
+        event: &crate::Event,
+        effects: &[Effect],
+        pass: &mut Pass,
+    ) {
         let Some(i) = self.issues.get(id) else { return };
         if matches!(i.stage, Stage::New | Stage::Done) {
             if i.selection.deferred.is_some() {
@@ -504,6 +515,13 @@ impl World {
             event,
             crate::Event::WorkflowSet { .. } | crate::Event::WorkflowRenamed { .. }
         ) {
+            return;
+        }
+        if (matches!(i.stage, Stage::Fixing { .. }) || i.fixing_in_review())
+            && !effects
+                .iter()
+                .any(|e| matches!(e, Effect::RequestFix { issue, .. } if issue == id))
+        {
             return;
         }
         let Some(flow) = pass.flow(self, id) else {
