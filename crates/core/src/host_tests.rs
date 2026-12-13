@@ -3655,7 +3655,6 @@ fn workflow_project_owner_follows_release_once() {
         [Effect::Close { issue: id }]
     );
 }
-||||||| parent of 141f015d (Summarize changed issues once under the global claim)
 
 #[derive(Clone, Default)]
 struct SummaryCalls(Arc<Mutex<Vec<IssueId>>>);
