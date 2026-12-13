@@ -25,7 +25,28 @@ fn logs() -> Vec<Vec<Event>> {
         },
         Event::PlanWritten {
             issue: twelve(),
-            plan: Default::default(),
+            plan: crate::model::Plan {
+                labels: vec!["lamps".into()],
+                functions: vec!["light_lamp".into()],
+                ..Default::default()
+            },
+        },
+        Event::PlanCompared {
+            issue: twelve(),
+            revision: 1,
+        },
+        Event::PlanPublished {
+            issue: twelve(),
+            result: crate::plans::Published {
+                created: [crate::plans::Entry::Label("lamps".into())].into(),
+                ..Default::default()
+            },
+        },
+        Event::PlanObserved {
+            issue: twelve(),
+            started: u64::MAX,
+            seen: Default::default(),
+            absent: [crate::plans::Entry::Label("lamps".into())].into(),
         },
     ]);
     let mut moved = fixing();

@@ -102,6 +102,20 @@ fn a_connected_channel_stops_the_timer_and_a_delivery_syncs_once() {
     channel.connect(NAME);
     assert!(synced(&mut part, &mut w, 1_000), "a connect syncs once");
     assert_eq!(w.channels.get(&ankh()), Some(&ChannelState::Connected));
+    let id = IssueId::new("ankh", "12");
+    w.issues.get_mut(&id).unwrap().stage = Stage::Refining;
+    w.apply(&Event::PlanWritten {
+        issue: id.clone(),
+        plan: temet_work_core::model::Plan {
+            functions: vec!["light_lamp".into()],
+            ..Default::default()
+        },
+    });
+    w.apply(&Event::PlanCompared {
+        issue: id,
+        revision: 1,
+    });
+    assert!(w.plans.dirty.is_empty());
     let quiet = (2..=60)
         .map(|m| m * 60_000)
         .any(|t| synced(&mut part, &mut w, t));

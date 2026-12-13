@@ -1141,11 +1141,26 @@ fn role_parts(
             if !issue.fix.is_empty() {
                 parts.extend(fixes);
             }
-            if issue.plan.is_some() {
+            if let Some(plan) = &issue.plan {
                 parts.push(Part::Whole(
                     "It was refined before. The plan yours replaces had these checks:\n".into(),
                 ));
                 parts.push(checks(issue, false, &pointer));
+                if !plan.labels.is_empty()
+                    || !plan.functions.is_empty()
+                    || !plan.depends_on.is_empty()
+                {
+                    parts.push(Part::Whole(format!(
+                        "Prior labels: {}\nPrior functions: {}\nPrior depends_on: {}\n",
+                        plan.labels.join(", "),
+                        plan.functions.join(", "),
+                        plan.depends_on
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )));
+                }
             }
             parts.extend(person_checks(
                 issue,
@@ -1159,8 +1174,9 @@ fn role_parts(
                 Some(id),
             ));
             parts.push(Part::Command(format!(
-                "When the plan finds {id} must wait for another issue, link it before you send the \
-                 plan: temet-work depend {id} ISSUE [ISSUE...], each ISSUE as project#key.\n\
+                "Give the complete lists in the plan, for example labels: [lamps], functions: [light_lamp], \
+                 depends_on: [7, klatch#12]. Use exact function names. Each plan replaces all three lists. \
+                 An omitted list is empty.\n\
                  To file a piece of {id}: temet-work file {project} TITLE BODY --part-of {id} \
                  [--depends-on ISSUE]..., with BODY - taking standard input. Submit the parent \
                  plan after all pieces are filed. It waits without an author and closes when its \
@@ -2776,8 +2792,7 @@ pub(crate) mod tests {
         for line in [
             "A settings: map beside checks: sets the author's effort",
             "effort: low",
-            "When the plan finds ankh#1 must wait for another issue, link it before you send the \
-             plan: temet-work depend ankh#1 ISSUE [ISSUE...], each ISSUE as project#key.",
+            "Each plan replaces all three lists.",
         ] {
             assert!(brief.task.contains(line), "{line} is not in {}", brief.task);
         }

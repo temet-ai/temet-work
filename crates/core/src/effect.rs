@@ -122,6 +122,13 @@ pub enum Effect {
         /// The issue this piece implements.
         part_of: Option<IssueId>,
     },
+    ComparePlan {
+        issue: IssueId,
+        revision: u64,
+    },
+    PublishPlan {
+        issue: IssueId,
+    },
     /// Link `issue` in its tracker as blocked by `on`, for a `depend`. The part
     /// that does it reports the issue synced with the link, and the daemon
     /// answers the command when it is done or has failed.
@@ -520,6 +527,8 @@ impl Effect {
             }
             Self::File { source, title, .. } => format!("file \"{title}\" in {source}"),
             Self::Retitle { issue, .. } => format!("retitle {issue} in its tracker"),
+            Self::ComparePlan { issue, revision } => format!("compare plan {revision} of {issue}"),
+            Self::PublishPlan { issue } => format!("publish the plan of {issue}"),
             Self::BlockedBy { issue, on } => {
                 format!("link {issue} as blocked by {on} in its tracker")
             }

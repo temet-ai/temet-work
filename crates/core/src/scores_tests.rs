@@ -261,7 +261,7 @@ impl Log {
                 checks: vec![Check::new("the clock strikes thirteen", "listening")],
                 repos: Vec::new(),
                 settings: BTreeMap::new(),
-                bug_test: None,
+                ..Default::default()
             },
         };
         self.command(&format!("refiner-{}", issue.key), &plan);

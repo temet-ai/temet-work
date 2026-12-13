@@ -51,6 +51,7 @@ mod outcome;
 pub mod pane;
 pub mod placement;
 pub mod project_reads;
+pub mod plans;
 pub mod prompt;
 pub mod public;
 pub mod question;

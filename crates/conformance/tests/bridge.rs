@@ -55,6 +55,18 @@ impl temet_work_conformance::tracker::Harness for NightWatch {
 
 #[test]
 fn the_example_tracker_passes_the_tracker_contract_through_the_bridge() {
+    use temet_work_core::work::block_on;
+    use tracker::Tracker;
+    let older = clacks(&["--protocol", "tracker/1.9"]);
+    older.rpc().record();
+    for error in [
+        block_on(older.add_labels("night-watch", "2", &[])).unwrap_err(),
+        block_on(older.unblock("night-watch", "2", "1")).unwrap_err(),
+        block_on(older.plan_block("night-watch", "2", "1")).unwrap_err(),
+    ] {
+        assert!(matches!(error, tracker::TrackerError::NotOffered(_)));
+    }
+    assert!(older.rpc().recorded().is_empty());
     let tracker = clacks(&[]);
     assert_eq!(
         temet_work_conformance::check_changes(

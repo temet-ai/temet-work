@@ -81,6 +81,16 @@ fn fake() -> FakeTracker {
 
 #[test]
 fn the_fake_passes_the_tracker_contract_with_a_retitle() {
+    use tracker::BlockingTracker;
+    let mut local = local::tracker::Local::default();
+    assert!(matches!(
+        local.add_labels("ankh", "12", &["lamps".into()]),
+        Err(tracker::TrackerError::NotOffered(_))
+    ));
+    assert!(matches!(
+        local.unblock("ankh", "12", "7"),
+        Err(tracker::TrackerError::NotOffered(_))
+    ));
     let mut tracker = fake();
     assert_eq!(
         temet_work_conformance::check_changes(
@@ -225,7 +235,7 @@ fn jira_passes_the_tracker_contract_on_recorded_output() {
     }
     let mut jira = Jira::with(Box::new(Writing::default())).site(SITE);
     let writable = On {
-        writable: Some("DEMO-12"),
+        writable: Some("DEMO-41"),
         ..read_only("DEMO")
     };
     assert_eq!(check_blocking(&mut jira, &writable), Ok(()));

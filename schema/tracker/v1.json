@@ -64,9 +64,82 @@
       ],
       "type": "object"
     },
+    "LineEdit": {
+      "properties": {
+        "add": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "remove": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "add",
+        "remove"
+      ],
+      "type": "object"
+    },
     "Reply": {
       "description": "A tracker's answer to a [`Request`] of the same method.",
       "oneOf": [
+        {
+          "properties": {
+            "method": {
+              "const": "edit_lines",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "plan_block",
+              "type": "string"
+            },
+            "result": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "unblock",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "add_labels",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
         {
           "description": "The project's open issues.",
           "properties": {
@@ -275,6 +348,137 @@
     "Request": {
       "description": "A call to a tracker, by its method's name.",
       "oneOf": [
+        {
+          "properties": {
+            "method": {
+              "const": "edit_lines",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "edit": {
+                  "$ref": "#/$defs/LineEdit"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "project": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "key",
+                "edit"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "plan_block",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "on": {
+                  "type": "string"
+                },
+                "project": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "key",
+                "on"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "unblock",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "on": {
+                  "type": "string"
+                },
+                "project": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "key",
+                "on"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "add_labels",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "labels": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "project": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "key",
+                "labels"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
         {
           "description": "The project's open issues.",
           "properties": {
@@ -753,6 +957,18 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "properties": {
+            "NotOffered": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "NotOffered"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "No such project or issue.",
           "properties": {
             "NotFound": {
@@ -809,7 +1025,8 @@
     "links",
     "sets_labels",
     "create_labelled",
-    "issue_text_at"
+    "issue_text_at",
+    "plan_issue"
   ],
   "reply": {
     "$ref": "#/$defs/Reply"
@@ -818,5 +1035,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work tracker contract",
-  "version": "1.9"
+  "version": "1.10"
 }

@@ -14,6 +14,12 @@ impl World {
         if issue.stage == Stage::Done {
             return Vec::new();
         }
+        if issue.publication.comparing {
+            return vec![Wait {
+                kind: WaitKind::ComparingPlans,
+                words: "plans are being compared".into(),
+            }];
+        }
         let mut waits = self.stage_waits(issue);
         self.workflow_waits(issue, flow, &mut waits);
         let mut add = |kind, words| waits.push(Wait { kind, words });
@@ -83,7 +89,7 @@ impl World {
             }
         }
         if issue.stage == Stage::Ready
-            && !(issue.depends_on.is_empty() && issue.pieces.is_empty())
+            && !(issue.blockers().next().is_none() && issue.pieces.is_empty())
             && let Some(group) = self
                 .stage_group(issue, Step::Author)
                 .as_ref()
@@ -290,17 +296,20 @@ impl World {
         issue: &'a Issue,
         visit: impl FnMut(bool, &'a IssueId, Option<&'a Issue>),
     ) {
-        if !issue.depends_on.is_empty() {
-            self.walk(issue, |from| &from.depends_on, visit);
+        if issue.blockers().next().is_some() {
+            self.walk(issue, |from| from.blockers(), visit);
         }
     }
 
-    pub(crate) fn walk<'a>(
+    pub(crate) fn walk<'a, Edges>(
         &'a self,
         issue: &'a Issue,
-        mut edges: impl FnMut(&'a Issue) -> &'a [IssueId],
+        mut edges: impl FnMut(&'a Issue) -> Edges,
         mut visit: impl FnMut(bool, &'a IssueId, Option<&'a Issue>),
-    ) {
+    )
+    where
+        Edges: IntoIterator<Item = &'a IssueId>,
+    {
         let mut seen = BTreeSet::from([&issue.id]);
         let mut next = VecDeque::from([issue]);
         while let Some(from) = next.pop_front() {

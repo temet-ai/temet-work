@@ -2196,6 +2196,9 @@ fn answer_here(
                 conflict: None,
                 why: "unfollow belongs to a connection that sent watch_summary".into(),
             },
+            temet_work_core::Command::Functions { issue } => Reply::Done {
+                text: temet_work_core::text::functions(host.world(), request.by.as_ref(), issue),
+            },
             temet_work_core::Command::Issue { issue, json: true } => match host.issue_text(issue) {
                 Ok(read) => {
                     let mut read = temet_work_core::pane::IssueRead::from(read);
@@ -3738,7 +3741,7 @@ mod tests {
                 checks: Vec::new(),
                 repos: Vec::new(),
                 settings: Default::default(),
-                bug_test: None,
+                ..Default::default()
             },
         };
         let set = Command::Set {
@@ -3829,9 +3832,32 @@ mod tests {
                 agents: Default::default(),
             },
             sync(false),
+            Event::PlanWritten {
+                issue: IssueId::new("ankh", "3"),
+                plan: temet_work_core::model::Plan {
+                    functions: vec!["wind_clock".into()],
+                    ..Default::default()
+                },
+            },
+            Event::PlanCompared {
+                issue: IssueId::new("ankh", "3"),
+                revision: 1,
+            },
             sync(true),
         ]);
         let mut host = Host::new(world, Vec::new());
+        let functions = Request::new(
+            None,
+            Command::Functions {
+                issue: IssueId::new("ankh", "3"),
+            },
+        );
+        assert_eq!(
+            answer(&mut host, 0, &functions, &Peer::Person).unwrap(),
+            Reply::Done {
+                text: "wind_clock".into()
+            }
+        );
         let mut ask = |group: &str| {
             let group = GroupId::new(group);
             let request = Request::new(None, Command::Closed { group });

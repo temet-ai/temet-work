@@ -342,7 +342,7 @@ fn ext_test_passes_the_example_tracker_names_its_failing_check_and_needs_a_proje
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{out:?}");
     assert!(
-        said.starts_with("pass: ") && said.trim_end().ends_with("clacks, tracker/1.2"),
+        said.starts_with("pass: ") && said.trim_end().ends_with("clacks, tracker/1.10"),
         "{said}"
     );
     let out = ext_test_with(

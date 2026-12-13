@@ -286,7 +286,7 @@ fn plan(settings: &[(&str, &str)]) -> Command {
                 .iter()
                 .map(|(k, v)| (k.to_string(), Value::Text(v.to_string())))
                 .collect(),
-            bug_test: None,
+            ..Default::default()
         },
     }
 }

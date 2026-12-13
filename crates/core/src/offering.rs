@@ -1460,6 +1460,7 @@ impl World {
                 target:
                     crate::version::Target::Issue { issue } | crate::version::Target::Workflow { issue },
             }
+            | C::Functions { issue }
             | C::Issue { issue, .. }
             | C::Settings {
                 target: crate::settings::Target::Issue(issue),

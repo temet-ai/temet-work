@@ -628,10 +628,26 @@ produce saved events and rows. Full-view followers receive one workflow reply pe
 committed change. Unchanged issues still participate in the shared store's claim
 and sequence checks. Preview, refused changes and unchanged rows produce no workflow news.
 
+
+The plan row and `PlanWritten` event keep the declared labels, function names and
+dependency ids. The issue row keeps the revision, pending comparison and prior repository and function pairs during revision, known labels
+and links, confirmed additions, pending confirmations, removals and human deletions.
+It also keeps write times, failure counts, messages and retry deadlines. The event
+log records comparison completion, changed observations and publication results.
+The refiner sees the prior declarations. `functions` returns function names and
+visible matching issue ids from the in-memory index.
+
+The tracker part checks the current issue before writing. It sends missing labels
+and blocker ids to the tracker. GitHub also receives a lookup for each blocking
+issue and its numeric id on link creation or deletion. Text edits send the current
+description with individual dependency or Related lines added or removed, preserving
+other text and Jira document nodes. Bridged trackers receive just the line changes.
+No description is copied into a plan publication event. Function comparison calls
+no tracker or code host. Related lines identify issues without naming functions.
 The daemon keeps one row per issue in `temet_work.workflows` for each workflow set
 through `apply_workflow`, `set_workflow` or a refiner's `plan_stages`. With `plan ISSUE --stages -`,
 the CLI sends the issue id to read the workflow version, then submits that version,
-the checks, any plan settings, repositories, bug test and stages together using
+the checks, labels, functions, dependencies, settings, repositories, bug test and stages together using
 the same credentials.
 The daemon derives ownership from the writer. It rejects a conflict without
 recording new settings, stages or a plan. Keep secrets out of stage text.

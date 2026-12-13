@@ -204,6 +204,101 @@ impl Bridged {
 }
 
 impl Tracker for Bridged {
+    fn plan_issue<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, tracker::Document> {
+        Box::pin(async move {
+            if self.minor < 10 {
+                return Err(TrackerError::NotOffered("plan publication".into()));
+            }
+            self.issue(project, key)
+                .await?
+                .map(tracker::Document::from)
+                .ok_or_else(|| TrackerError::NotFound(key.into()))
+        })
+    }
+    fn add_labels<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        labels: &'a [String],
+    ) -> Call<'a, ()> {
+        Box::pin(async move {
+            if self.minor < 10 {
+                return Err(TrackerError::NotOffered("add_labels".into()));
+            }
+            self.ask_for(
+                &Request::AddLabels {
+                    project: project.into(),
+                    key: key.into(),
+                    labels: labels.to_owned(),
+                },
+                |r| match r {
+                    Reply::AddLabels => Some(()),
+                    _ => None,
+                },
+            )
+        })
+    }
+    fn unblock<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
+        Box::pin(async move {
+            if self.minor < 10 {
+                return Err(TrackerError::NotOffered("unblock".into()));
+            }
+            self.ask_for(
+                &Request::Unblock {
+                    project: project.into(),
+                    key: key.into(),
+                    on: on.to_owned(),
+                },
+                |r| match r {
+                    Reply::Unblock => Some(()),
+                    _ => None,
+                },
+            )
+        })
+    }
+    fn plan_block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, bool> {
+        Box::pin(async move {
+            if self.minor < 10 {
+                return Err(TrackerError::NotOffered("plan_block".into()));
+            }
+            self.ask_for(
+                &Request::PlanBlock {
+                    project: project.into(),
+                    key: key.into(),
+                    on: on.to_owned(),
+                },
+                |r| match r {
+                    Reply::PlanBlock(created) => Some(created),
+                    _ => None,
+                },
+            )
+        })
+    }
+    fn edit_lines<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        _document: &'a tracker::Document,
+        edit: &'a tracker::LineEdit,
+    ) -> Call<'a, ()> {
+        Box::pin(async move {
+            if self.minor < 10 {
+                return Err(TrackerError::NotOffered("edit_lines".into()));
+            }
+            self.ask_for(
+                &Request::EditLines {
+                    project: project.into(),
+                    key: key.into(),
+                    edit: edit.to_owned(),
+                },
+                |r| match r {
+                    Reply::EditLines => Some(()),
+                    _ => None,
+                },
+            )
+        })
+    }
+
     fn id(&self) -> &'static str {
         self.rpc.id()
     }

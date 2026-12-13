@@ -242,6 +242,7 @@ impl Command {
             Self::Pulls { .. } => "pulls",
             Self::Pull { .. } => "pull",
             Self::Write { .. } => "write",
+            Self::Functions { .. } => "functions",
             Self::Issue { .. } => "issue",
             Self::Closed { .. } => "closed",
             Self::ClosedMilestone { .. } => "closed_milestone",
@@ -356,6 +357,7 @@ impl Command {
                 | Self::Pulls { .. }
                 | Self::Pull { .. }
                 | Self::ReadRepo { .. }
+                | Self::Functions { .. }
                 | Self::Issue { .. }
                 | Self::Closed { .. }
                 | Self::ClosedMilestone { .. }

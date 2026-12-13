@@ -750,11 +750,13 @@ fn variant(command: &Command) -> usize {
         Command::StartStage { .. } => 108,
         Command::RunNote { .. } => 109,
         Command::Tidy { .. } => 110,
+        Command::Functions { .. } => 113,
     }
 }
 
 /// How many variants [`variant`] numbers.
 const VARIANTS: usize = 113;
+const VARIANTS: usize = 114;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -1325,6 +1327,9 @@ fn one_of_each() -> Vec<Command> {
         },
         Command::Sessions {
             project: ProjectId::new("ankh"),
+        },
+        Command::Functions {
+            issue: IssueId::new("ankh", "1"),
         },
     ];
     assert_eq!(

@@ -11,6 +11,34 @@ use crate::model::{Agent, AgentState, Issue, PointState, Review, Role, Stage, St
 use crate::placement::{Hold, StartWait, Unlisted, Why};
 use crate::world::World;
 
+pub fn functions(world: &World, by: Option<&crate::ids::AgentId>, id: &IssueId) -> String {
+    let Some(plan) = world.issues.get(id).and_then(|i| i.plan.as_ref()) else {
+        return String::new();
+    };
+    let matches = world.plans.matches(id);
+    let analyst = world.is_analyst(by);
+    let mut lines = Vec::new();
+    for name in plan
+        .functions
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let peers = matches
+            .get(name.as_str())
+            .into_iter()
+            .flat_map(|ids| ids.iter())
+            .filter(|peer| !analyst || !world.holdout_issue(peer))
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        lines.push(if peers.is_empty() {
+            name.clone()
+        } else {
+            format!("{name}  {}", peers.join(", "))
+        });
+    }
+    lines.join("\n")
+}
+
 /// A stage in a word or two.
 pub fn stage(stage: Stage) -> String {
     match stage {

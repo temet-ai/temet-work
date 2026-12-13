@@ -99,6 +99,156 @@ fn author(key: &str, folder: &str) -> Effect {
     }
 }
 
+#[test]
+fn plans_match_open_peers_and_wait_for_the_current_revision() {
+    use crate::plans::{Entry, Published};
+    let mut w = World::replay(&[
+        group(&["m1"], 4),
+        sync("12", "m1", 12, &[]),
+        sync("7", "m1", 7, &[]),
+        sync("3", "m1", 3, &[]),
+    ])
+    .0;
+    let plan = |key: &str, repo: &str| Event::PlanWritten {
+        issue: issue(key),
+        plan: Plan {
+            functions: vec!["light_lamp".into(), "light_lamp".into(), "trim_wick".into()],
+            repos: vec![ProjectId::new(repo)],
+            ..Default::default()
+        },
+    };
+    let compared = |key: &str, revision| Event::PlanCompared {
+        issue: issue(key),
+        revision,
+    };
+    for (key, repo) in [("12", "ankh"), ("7", "ankh"), ("3", "klatch")] {
+        let effects = w.apply(&plan(key, repo));
+        assert_eq!(
+            effects,
+            [Effect::ComparePlan {
+                issue: issue(key),
+                revision: 1
+            }],
+            "{key}"
+        );
+    }
+    assert_eq!(
+        crate::view::issue_view(&w, &w.issues[&issue("12")]).waits[0].words,
+        "plans are being compared"
+    );
+    let mut w = World::from_loaded(w.objects(), Default::default());
+    assert!(w.apply(&compared("12", 0)).is_empty());
+    assert_eq!(
+        w.missing()
+            .start
+            .iter()
+            .filter(|e| matches!(e, Effect::ComparePlan { .. }))
+            .count(),
+        3
+    );
+    w.apply(&compared("3", 1));
+    w.apply(&compared("7", 1));
+    let writes = w.apply(&compared("12", 1));
+    assert_eq!(
+        writes
+            .iter()
+            .filter(|e| matches!(e, Effect::PublishPlan { .. }))
+            .count(),
+        2
+    );
+    assert!(w.apply(&compared("12", 1)).is_empty());
+    assert_eq!(
+        crate::text::functions(&w, None, &issue("12")),
+        "light_lamp  ankh#7\ntrim_wick  ankh#7"
+    );
+    for (id, peer) in [("7", "12"), ("12", "7")] {
+        let add = w.plan_delta(&issue(id)).add;
+        assert_eq!(add, [Entry::Related(issue(peer))].into());
+        w.apply(&Event::PlanPublished {
+            issue: issue(id),
+            result: Published {
+                created: add,
+                ..Default::default()
+            },
+        });
+        assert!(w.issues[&issue(id)].blockers().next().is_none());
+    }
+    let mut close = sync("7", "m1", 7, &[]);
+    if let Event::IssueSynced { closed, .. } = &mut close {
+        *closed = true;
+    }
+    w.apply(&close);
+    assert_eq!(
+        w.plan_delta(&issue("12")).remove,
+        [Entry::Related(issue("7"))].into()
+    );
+    assert_eq!(
+        crate::text::functions(&w, None, &issue("12")),
+        "light_lamp\ntrim_wick"
+    );
+    let mut w = World::replay(&[
+        group(&["m1"], 2),
+        folder("f1"),
+        sync("12", "m1", 12, &[]),
+        sync("7", "m1", 7, &[]),
+    ])
+    .0;
+    let request = Event::PlanWritten {
+        issue: issue("12"),
+        plan: Plan {
+            labels: vec!["lamps".into()],
+            depends_on: vec![issue("7")],
+            ..Default::default()
+        },
+    };
+    assert_eq!(
+        w.apply(&request),
+        [Effect::PublishPlan { issue: issue("12") }]
+    );
+    let created = w.plan_delta(&issue("12")).add;
+    w.apply_at(
+        10,
+        &Event::PlanPublished {
+            issue: issue("12"),
+            result: Published {
+                created: created.clone(),
+                ..Default::default()
+            },
+        },
+    );
+    w.apply(&sync("12", "m1", 12, &[]));
+    assert_eq!(stage(&w, "12"), Stage::Ready);
+    w.apply(&Event::PlanObserved {
+        issue: issue("12"),
+        started: 11,
+        seen: created.clone(),
+        absent: Default::default(),
+    });
+    let released = w.apply(&Event::PlanObserved {
+        issue: issue("12"),
+        started: 12,
+        seen: Default::default(),
+        absent: created,
+    });
+    assert_eq!(
+        released
+            .iter()
+            .filter(|e| matches!(
+                e,
+                Effect::StartAgent {
+                    role: Role::Author,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    let mut w = World::from_loaded(w.objects(), Default::default());
+    w.issues.get_mut(&issue("12")).unwrap().stage = Stage::Refining;
+    w.apply(&request);
+    assert!(w.plan_delta(&issue("12")).is_empty());
+}
+
 /// A world where issue 1 has a plan and an author working in folder `f1`.
 fn working_on_one() -> World {
     let (world, _) = World::replay(&[
@@ -3781,7 +3931,7 @@ fn a_group_takes_an_areas_issues_and_projects_and_works_one_in_its_plans_first_r
             repos: vec![ProjectId::new("api"), ProjectId::new("ui")],
             settings: Default::default(),
             checks: vec![],
-            bug_test: None,
+            ..Default::default()
         },
     });
     assert!(effects.contains(&Effect::StartAgent {
@@ -3805,7 +3955,7 @@ fn two_repo_plan() -> Plan {
         repos: vec![pid("ui"), pid("api")],
         settings: Default::default(),
         checks: vec![],
-        bug_test: None,
+        ..Default::default()
     }
 }
 
@@ -4510,9 +4660,35 @@ fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
         serde_json::to_value(state(&w)).unwrap()["workflow_stop_state"],
         "going"
     );
-    let plan = planned("12");
+    let plan = Event::PlanWritten {
+        issue: id.clone(),
+        plan: Plan {
+            functions: vec!["light_lamp".into()],
+            ..Default::default()
+        },
+    };
     let first = w.apply(&plan);
     log.push(plan);
+    assert_eq!(
+        first,
+        [Effect::ComparePlan {
+            issue: id.clone(),
+            revision: 1
+        }]
+    );
+    assert!(
+        crate::view::issue_view(&w, &w.issues[&id])
+            .waits
+            .iter()
+            .any(|wait| wait.words == "plans are being compared")
+    );
+    assert!(w.missing().start.is_empty());
+    let compared = Event::PlanCompared {
+        issue: id.clone(),
+        revision: 1,
+    };
+    let first = w.apply(&compared);
+    log.push(compared);
     assert_eq!(
         first
             .iter()

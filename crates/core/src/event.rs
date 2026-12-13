@@ -683,6 +683,20 @@ pub enum Event {
         #[serde(alias = "resets_ms")]
         due_ms: u64,
     },
+    PlanCompared {
+        issue: IssueId,
+        revision: u64,
+    },
+    PlanPublished {
+        issue: IssueId,
+        result: crate::plans::Published,
+    },
+    PlanObserved {
+        issue: IssueId,
+        started: u64,
+        seen: crate::plans::Entries,
+        absent: crate::plans::Entries,
+    },
     /// The refiner wrote an issue's plan.
     PlanWritten {
         /// The issue.
@@ -1789,6 +1803,9 @@ kinds!(
     SessionNotResumed,
     SessionFound,
     Continued,
+    PlanCompared,
+    PlanPublished,
+    PlanObserved,
     PlanWritten,
     Refined,
     PullRequestReady,

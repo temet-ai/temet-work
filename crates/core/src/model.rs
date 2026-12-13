@@ -95,9 +95,42 @@ pub enum PointState {
     Unknown,
 }
 
+fn plan_dependencies<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<IssueId>, D::Error> {
+    use serde::Deserialize;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Key {
+        Id(IssueId),
+        Number(u64),
+        Name(String),
+    }
+    Vec::<Key>::deserialize(input)?
+        .into_iter()
+        .map(|key| {
+            Ok(match key {
+                Key::Id(id) => id,
+                Key::Number(n) => IssueId::new("", n.to_string()),
+                Key::Name(s) if s.contains('#') => IssueId::parse(&s)
+                    .ok_or_else(|| serde::de::Error::custom("expected project#key"))?,
+                Key::Name(s) => IssueId::new("", s),
+            })
+        })
+        .collect()
+}
+
 /// The refiner's plan for an issue.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Plan {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<String>,
+    #[serde(
+        default,
+        deserialize_with = "plan_dependencies",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub depends_on: Vec<IssueId>,
     /// The checks the work must pass.
     pub checks: Vec<Check>,
     /// The repositories the change touches, in the order they merge. Empty means
@@ -177,6 +210,8 @@ pub struct Issue {
     pub milestone: Option<MilestoneId>,
     /// Issues that must be done first.
     pub depends_on: Vec<IssueId>,
+    #[serde(default, skip_serializing_if = "crate::plans::Publication::is_empty")]
+    pub publication: crate::plans::Publication,
     /// Issues that implement this issue in independently merged pieces.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pieces: Vec<IssueId>,

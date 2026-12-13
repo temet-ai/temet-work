@@ -277,6 +277,7 @@ impl Command {
             | Self::Pulls { .. }
             | Self::Pull { .. }
             | Self::Write { .. }
+            | Self::Functions { .. }
             | Self::Issue { .. }
             | Self::Closed { .. }
             | Self::ClosedMilestone { .. }

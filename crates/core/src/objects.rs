@@ -540,6 +540,7 @@ impl World {
             checking: _,
             readiness_waits: _,
             summaries: _,
+            plans: _,
             log: _,
             projects: _,
             tracker_asks: _,
@@ -1139,6 +1140,7 @@ impl World {
             w.recover_after_merge(&project);
             w.schedule_inputs(&project, 0);
         }
+        w.rebuild_plans();
         w.settle_merge_checks(&mut Vec::new());
         w.index_summaries();
         w

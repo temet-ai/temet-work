@@ -204,13 +204,28 @@ family's `Request` tags it:
 | any | `discover` |
 | runtime (`harness`) | `harness.program`, `harness.takes`, `harness.takes_session_id`, `harness.trust`, `harness.trust_program`, `harness.resume_program`, `harness.has_session`, `harness.has_session_program`, `harness.usage`, `harness.usage_program`, `harness.found_session_id` |
 | runner | `runner.start`, `runner.exec`, `runner.send`, `runner.enter`, `runner.screen`, `runner.stop`, `runner.follow`, `runner.updates`, `runner.listed`, `runner.latest`, `runner.problem`, `runner.following` |
-| tracker | `tracker.issues`, `tracker.milestones`, `tracker.closed`, `tracker.issue`, `tracker.comment`, `tracker.close`, `tracker.reopen`, `tracker.retitle`, `tracker.block`, `tracker.create`, `tracker.address`, `tracker.issue_address` |
+| tracker | `tracker.issues`, `tracker.milestones`, `tracker.closed`, `tracker.issue`, `tracker.comment`, `tracker.close`, `tracker.reopen`, `tracker.retitle`, `tracker.block`, `tracker.plan_block`, `tracker.unblock`, `tracker.add_labels`, `tracker.edit_lines`, `tracker.create`, `tracker.address`, `tracker.issue_address` |
 
 `tracker.issue`, one issue open or closed, came in tracker 1.1; the bridge does not ask it
 of an extension that speaks tracker 1.0, and that extension's issues closed before the
 daemon started cannot take history moved in. `tracker.block`, which links an issue as
 blocked by another, came in tracker 1.2; the bridge does not ask it of an extension that
 speaks an older one, and answers that the extension cannot link issues.
+
+Tracker 1.10 adds four calls. Each takes `project` and `key`. The bridge returns
+`NotOffered` without a call when the extension announces an earlier minor version.
+
+| Method | Additional parameters | Result |
+|---|---|---|
+| `tracker.add_labels` | `labels`, an array of names to add while preserving existing labels | empty |
+| `tracker.plan_block` | `on`, the blocker key or qualified reference | true only for a newly created link, false for an existing one |
+| `tracker.unblock` | `on`, the same reference | empty, including when already absent |
+| `tracker.edit_lines` | `edit` with `add` and `remove` arrays of complete `Related: ` or `Depends on ` lines | empty |
+
+Apply line changes to the current document, preserving unrelated text and rich
+content. Skip existing additions. Report conflicts so the daemon can read again.
+An unsupported operation returns `NotOffered` with the operation name. The
+in-process `plan_issue` read keeps any rich document local to the adapter.
 
 The bridge does not call `harness.usage`, `harness.usage_program` or
 `harness.found_session_id` yet, so a bridged runtime has no usage reader and no finder of a

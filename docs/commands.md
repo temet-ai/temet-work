@@ -36,6 +36,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work code PROJECT NAME\|FILE:LINE [--callers] [--at COMMIT]` | Anyone can read a Rust or JavaScript function or find calls to it. | any |
 | `temet-work search PROJECT WORDS --issues` | anyone, matching open issue numbers from the last successful tracker sync | any |
 | `temet-work ci ISSUE` | anyone: each check of the issue's pull requests with its state, and the output of each failing one | any |
+| `temet-work functions ISSUE` | lists each declared function and the other open issues changing it in a shared repository | any |
 | `temet-work plan ISSUE FILE` | only the refiner working on ISSUE, with the plan as YAML; `-` reads it from standard input | refining |
 | `temet-work plan ISSUE --stages -` | the active refiner submits one YAML document containing the plan and the issue stages | refining |
 | `temet-work ready ISSUE PULL`, or `ready ISSUE REPO=PULL ...`, with `--reply TEXT` for each point of the block it answers | only the author working on ISSUE, once the pull requests are open and the plan's checks hold; `PULL` is a number, needed the first time, and again in a repository where a person closed the pull request on record without merging, since a read in review or the merge then drops it; an issue that changes several repositories names each as `REPO=PULL`. The first ready after a block (from the review, or from an arbiter's fix ruling, where the replies answer the reviewer's last block) carries one `--reply` for each of the block's points, in their order: what the author did about it, or why not. A ready without exactly one reply for each point is refused, and the refusal lists the points and the form to use; any other ready takes no `--reply`. Each reply is kept on its point and shown with it by `temet-work issue` and `status --json`. A ready that starts a review round sets each of the plan's checks to running, since the author reports that every check holds, and the round's reviewer starts once CI has passed on the change; after a person's overturn has waived the review, the checks keep their state. A ready naming a pull request not on record, as after one is closed, ends that waiver and asks for the review again. Before it counts, the daemon reads the change of each pull request the issue has open once it does (those it names, and those on record that have not merged) from the code host's copy, as `change` does, and refuses the ready when any adds, edits or removes a file under `.temet-work/`, naming each such file: only a person changes a project's configuration. The daemon answers other requests while it reads (`docs/configuration.md`, "The project file"). A ready while the issue is in review is refused with what to do instead: push the fix to the pull request and tell the reviewer, which judges the new head in the same round once its checks pass ("Messages between an issue's agents") | working, or fixing |
@@ -1461,7 +1462,7 @@ pass: tests/ext/runtime/nobby, harness/1.0
 $ temet-work ext test tests/ext/runtime/nobby --drop-model
 fail: harness contract: the brief's model reaches the program
 $ temet-work ext test --project night-watch --writable 2 tests/ext/tracker/clacks
-pass: tests/ext/tracker/clacks, tracker/1.0
+pass: tests/ext/tracker/clacks, tracker/1.10
 ```
 
 It prints `pass:` and exits 0 when every check passes. It prints `fail:` on standard error
@@ -2800,6 +2801,47 @@ An overturn is refused for a gate the offering has not been through, for an offe
 withdrawn, and without a reason. A live or settled offering's outcome is its experiment's
 decision, which `temet-work overturn` overturns; `live` names it. `checks` and `outcome` are
 not overturned: withdraw the offering instead.
+
+## Revising a plan
+
+Send the complete plan each time. Omitting `labels`, `functions` or `depends_on` clears
+that declaration. The MCP plan tool accepts the same arrays.
+
+```sh
+temet-work plan ankh#12 - <<'PLAN'
+checks:
+  - done_when: the lamp lights at dusk
+    proven_by: cargo test lantern_dusk
+labels: [lamps]
+functions: [light_lamp, trim_wick]
+depends_on: [7, klatch#3]
+PLAN
+```
+
+Here `7` means `ankh#7`. Both blockers apply before the author takes a work folder,
+even while the tracker write is pending. A plan review can go ahead while blocked.
+GitHub uses native blockers. On GitLab and Jira the daemon adds a separate
+`Depends on` line for each new dependency. Dropping a dependency removes only a
+link the plan created. Links from filing or a separate `depend` command stay in place.
+
+Labels are ordinary tracker labels. They have no bearing on the area. Dropping
+a label leaves it on the issue. If someone removes a label or link, revising the
+plan does not put it back.
+
+While the next stage waits, status shows “plans are being compared”. The daemon
+matches exact function names in open plans that share a repository. If `repos`
+is empty, it uses the issue's project. A match adds one `Related: #7` line on
+`ankh#12` and the reciprocal line on `ankh#7`, however many functions they share.
+These links never hold up work. The daemon removes its lines when the last
+match goes away or an issue closes. Tracker failures appear under Problems.
+
+```text
+$ temet-work functions ankh#12
+light_lamp  ankh#7
+trim_wick
+```
+
+This reads the daemon's current plans. A name on its own has no visible open peer.
 
 ## An issue's workflow
 

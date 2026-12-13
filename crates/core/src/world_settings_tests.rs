@@ -528,7 +528,7 @@ fn a_plain_model_keeps_the_runtime_it_was_written_for() {
             }],
             repos: Vec::new(),
             settings: [("model".to_string(), text("opus"))].into(),
-            bug_test: None,
+            ..Default::default()
         },
     };
     run(&mut w, Some("refiner-1"), plan);
@@ -1571,7 +1571,7 @@ fn a_setting_is_refused_at_a_level_that_never_reads_it() {
             }],
             repos: Vec::new(),
             settings: [("sync_every".to_string(), Value::Number(5))].into(),
-            bug_test: None,
+            ..Default::default()
         },
     };
     assert_eq!(
@@ -1836,7 +1836,7 @@ fn plan_with(settings: &[(&str, &str)]) -> Command {
                 .iter()
                 .map(|(k, v)| (k.to_string(), Value::Text(v.to_string())))
                 .collect(),
-            bug_test: None,
+            ..Default::default()
         },
     }
 }

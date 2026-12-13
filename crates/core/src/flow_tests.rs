@@ -643,6 +643,7 @@ fn default_flow_plan_review_starts_both_reviewers_in_readers_folder_and_waits_fo
                 state: None,
             }],
             bug_test: Some("cargo test lantern_dusk".into()),
+            functions: vec!["light_lamp".into()],
             ..Plan::default()
         },
     };
@@ -677,7 +678,20 @@ fn default_flow_plan_review_starts_both_reviewers_in_readers_folder_and_waits_fo
     }
 
     let plan_events = w.events(Some(&refiner), &plan_cmd).expect("plan accepted");
-    let plan_effects: Vec<Effect> = plan_events.iter().flat_map(|e| w.apply(e)).collect();
+    let waiting: Vec<Effect> = plan_events.iter().flat_map(|e| w.apply(e)).collect();
+    assert_eq!(
+        waiting
+            .iter()
+            .filter(|e| matches!(e, Effect::ComparePlan { .. }))
+            .count(),
+        1
+    );
+    assert!(started(&waiting).is_empty());
+    assert!(w.issues[&twelve].folder.is_none());
+    let plan_effects = w.apply(&Event::PlanCompared {
+        issue: twelve.clone(),
+        revision: 1,
+    });
 
     let reviewer_starts = plan_effects
         .iter()

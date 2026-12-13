@@ -3,7 +3,9 @@
 //! types and the schema made from them, and a [`FakeTracker`].
 
 pub mod channel;
+mod publish;
 pub mod wire;
+pub use publish::{Document, LineEdit};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -127,6 +129,7 @@ pub fn is_date(s: &str) -> bool {
     Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 pub enum TrackerError {
+    NotOffered(String),
     /// No such project or issue.
     NotFound(String),
     /// Signed out, or not allowed.
@@ -150,6 +153,7 @@ fn no_links(id: &str) -> TrackerError {
 impl fmt::Display for TrackerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NotOffered(what) => write!(f, "{what} not offered"),
             Self::NotFound(what) => write!(f, "not found: {what}"),
             Self::Denied(what) => write!(f, "not allowed: {what}"),
             Self::Other(e) => f.write_str(e),
@@ -168,6 +172,42 @@ pub type Call<'a, T> = Pin<Box<dyn Future<Output = Result<T, TrackerError>> + Se
 /// for the project (`owner/repo`, a Jira key). Its calls take `&self`, so the
 /// part makes as many at once as it has work for.
 pub trait Tracker: Send + Sync {
+    fn plan_issue<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, Document> {
+        Box::pin(async move {
+            self.issue(project, key)
+                .await?
+                .map(Document::from)
+                .ok_or_else(|| TrackerError::NotFound(key.into()))
+        })
+    }
+    fn add_labels<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        labels: &'a [String],
+    ) -> Call<'a, ()> {
+        let _ = (project, key, labels);
+        Box::pin(async { Err(TrackerError::NotOffered("add_labels".into())) })
+    }
+    fn unblock<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
+        let _ = (project, key, on);
+        Box::pin(async { Err(TrackerError::NotOffered("unblock".into())) })
+    }
+    fn plan_block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, bool> {
+        let _ = (project, key, on);
+        Box::pin(async { Err(TrackerError::NotOffered("plan_block".into())) })
+    }
+    fn edit_lines<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        document: &'a Document,
+        edit: &'a LineEdit,
+    ) -> Call<'a, ()> {
+        let _ = (project, key, document, edit);
+        Box::pin(async { Err(TrackerError::NotOffered("edit_lines".into())) })
+    }
+
     /// When the current rate limit lifts.
     fn held_until_ms(&self) -> Option<u64> {
         None
@@ -319,6 +359,39 @@ pub trait Tracker: Send + Sync {
 /// waits on it. The part holds it in a [`Blocked`], which makes one call at a
 /// time, on a thread of the daemon's pool. Each call is [`Tracker`]'s.
 pub trait BlockingTracker: Send {
+    fn plan_issue(&mut self, project: &str, key: &str) -> Result<Document, TrackerError> {
+        self.issue(project, key)?
+            .map(Document::from)
+            .ok_or_else(|| TrackerError::NotFound(key.into()))
+    }
+    fn add_labels(
+        &mut self,
+        project: &str,
+        key: &str,
+        labels: &[String],
+    ) -> Result<(), TrackerError> {
+        let _ = (project, key, labels);
+        Err(TrackerError::NotOffered("add_labels".into()))
+    }
+    fn unblock(&mut self, project: &str, key: &str, on: &str) -> Result<(), TrackerError> {
+        let _ = (project, key, on);
+        Err(TrackerError::NotOffered("unblock".into()))
+    }
+    fn plan_block(&mut self, project: &str, key: &str, on: &str) -> Result<bool, TrackerError> {
+        let _ = (project, key, on);
+        Err(TrackerError::NotOffered("plan_block".into()))
+    }
+    fn edit_lines(
+        &mut self,
+        project: &str,
+        key: &str,
+        document: &Document,
+        edit: &LineEdit,
+    ) -> Result<(), TrackerError> {
+        let _ = (project, key, document, edit);
+        Err(TrackerError::NotOffered("edit_lines".into()))
+    }
+
     /// A short, stable id: the name of the service that adds it (`github`).
     fn id(&self) -> &'static str;
 
@@ -467,6 +540,32 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for Box<T> {
     fn block(&mut self, project: &str, key: &str, on: &str) -> Result<(), TrackerError> {
         (**self).block(project, key, on)
     }
+    fn plan_issue(&mut self, project: &str, key: &str) -> Result<Document, TrackerError> {
+        (**self).plan_issue(project, key)
+    }
+    fn add_labels(
+        &mut self,
+        project: &str,
+        key: &str,
+        labels: &[String],
+    ) -> Result<(), TrackerError> {
+        (**self).add_labels(project, key, labels)
+    }
+    fn unblock(&mut self, project: &str, key: &str, on: &str) -> Result<(), TrackerError> {
+        (**self).unblock(project, key, on)
+    }
+    fn plan_block(&mut self, project: &str, key: &str, on: &str) -> Result<bool, TrackerError> {
+        (**self).plan_block(project, key, on)
+    }
+    fn edit_lines(
+        &mut self,
+        project: &str,
+        key: &str,
+        document: &Document,
+        edit: &LineEdit,
+    ) -> Result<(), TrackerError> {
+        (**self).edit_lines(project, key, document, edit)
+    }
     fn links(&self) -> bool {
         (**self).links()
     }
@@ -542,6 +641,32 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for &mut T {
     }
     fn block(&mut self, project: &str, key: &str, on: &str) -> Result<(), TrackerError> {
         (**self).block(project, key, on)
+    }
+    fn plan_issue(&mut self, project: &str, key: &str) -> Result<Document, TrackerError> {
+        (**self).plan_issue(project, key)
+    }
+    fn add_labels(
+        &mut self,
+        project: &str,
+        key: &str,
+        labels: &[String],
+    ) -> Result<(), TrackerError> {
+        (**self).add_labels(project, key, labels)
+    }
+    fn unblock(&mut self, project: &str, key: &str, on: &str) -> Result<(), TrackerError> {
+        (**self).unblock(project, key, on)
+    }
+    fn plan_block(&mut self, project: &str, key: &str, on: &str) -> Result<bool, TrackerError> {
+        (**self).plan_block(project, key, on)
+    }
+    fn edit_lines(
+        &mut self,
+        project: &str,
+        key: &str,
+        document: &Document,
+        edit: &LineEdit,
+    ) -> Result<(), TrackerError> {
+        (**self).edit_lines(project, key, document, edit)
     }
     fn links(&self) -> bool {
         (**self).links()
@@ -664,6 +789,32 @@ impl<T: BlockingTracker> Tracker for Blocked<T> {
         Box::pin(async move { self.now(|t| t.block(project, key, on)) })
     }
 
+    fn plan_issue<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, Document> {
+        Box::pin(async move { self.now(|t| t.plan_issue(project, key)) })
+    }
+    fn add_labels<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        labels: &'a [String],
+    ) -> Call<'a, ()> {
+        Box::pin(async move { self.now(|t| t.add_labels(project, key, labels)) })
+    }
+    fn unblock<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
+        Box::pin(async move { self.now(|t| t.unblock(project, key, on)) })
+    }
+    fn plan_block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, bool> {
+        Box::pin(async move { self.now(|t| t.plan_block(project, key, on)) })
+    }
+    fn edit_lines<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        document: &'a Document,
+        edit: &'a LineEdit,
+    ) -> Call<'a, ()> {
+        Box::pin(async move { self.now(|t| t.edit_lines(project, key, document, edit)) })
+    }
     fn links(&self) -> bool {
         self.links
     }
@@ -774,6 +925,8 @@ fn names_elsewhere(word: &str) -> bool {
 
 /// A tracker in memory, for tests.
 pub struct FakeTracker {
+    pub mutations: Vec<String>,
+    pub single_reads: usize,
     /// Its id.
     pub id: &'static str,
     /// Issues by project.
@@ -819,6 +972,8 @@ impl FakeTracker {
     pub fn named(id: &'static str) -> Self {
         Self {
             id,
+            mutations: Vec::new(),
+            single_reads: 0,
             issues: Vec::new(),
             milestones: Vec::new(),
             comments: Vec::new(),
@@ -835,7 +990,81 @@ impl FakeTracker {
     }
 }
 
+impl FakeTracker {
+    fn find_issue(&mut self, project: &str, key: &str) -> Result<&mut TrackedIssue, TrackerError> {
+        self.issues
+            .iter_mut()
+            .find(|(p, i)| p == project && i.key == key)
+            .map(|(_, i)| i)
+            .ok_or_else(|| TrackerError::NotFound(key.into()))
+    }
+}
+
 impl BlockingTracker for FakeTracker {
+    fn add_labels(
+        &mut self,
+        project: &str,
+        key: &str,
+        labels: &[String],
+    ) -> Result<(), TrackerError> {
+        self.mutations.push(format!("labels {key}"));
+        let current = &mut self
+            .find_issue(project, key)?
+            .meta
+            .get_or_insert_with(Default::default)
+            .labels;
+        for name in labels {
+            if !current.iter().any(|l| &l.name == name) {
+                current.push(Label {
+                    name: name.clone(),
+                    colour: String::new(),
+                });
+            }
+        }
+        Ok(())
+    }
+    fn edit_lines(
+        &mut self,
+        project: &str,
+        key: &str,
+        document: &Document,
+        edit: &LineEdit,
+    ) -> Result<(), TrackerError> {
+        let links = self.links;
+        let issue = self.find_issue(project, key)?;
+        if issue.body != document.issue.body {
+            return Err(TrackerError::Other("description changed".into()));
+        }
+        issue.body = edit.apply(&issue.body)?;
+        if !links {
+            issue.depends_on = depends_on(&issue.body);
+        }
+        self.mutations.push(format!("edit {key}"));
+        Ok(())
+    }
+    fn plan_block(&mut self, project: &str, key: &str, on: &str) -> Result<bool, TrackerError> {
+        if self
+            .find_issue(project, key)?
+            .depends_on
+            .iter()
+            .any(|k| k == on)
+        {
+            return Ok(false);
+        }
+        self.block(project, key, on)?;
+        self.mutations.push(format!("block {key} {on}"));
+        Ok(true)
+    }
+    fn unblock(&mut self, project: &str, key: &str, on: &str) -> Result<(), TrackerError> {
+        if !self.links {
+            return Err(TrackerError::NotOffered("unblock".into()));
+        }
+        self.find_issue(project, key)?
+            .depends_on
+            .retain(|k| k != on);
+        self.mutations.push(format!("unblock {key} {on}"));
+        Ok(())
+    }
     fn changes(&self) -> feed::Offers {
         feed::Offers {
             reads: feed::ISSUES,
@@ -924,6 +1153,7 @@ impl BlockingTracker for FakeTracker {
     }
 
     fn issue(&mut self, project: &str, key: &str) -> Result<Option<TrackedIssue>, TrackerError> {
+        self.single_reads += 1;
         if !self.issues.iter().any(|(p, _)| p == project) {
             return Err(TrackerError::NotFound(project.to_string()));
         }
@@ -1057,6 +1287,8 @@ impl BlockingTracker for FakeTracker {
 /// closes merged issues, and gives the address of each project's and area's issues.
 #[derive(Default)]
 pub struct Trackers {
+    publishing: BTreeSet<IssueId>,
+    plan_errors: BTreeMap<IssueId, String>,
     adapters: Vec<Adapter>,
     /// The sources whose sync is running, so a second does not start.
     syncing: BTreeSet<ProjectId>,
@@ -1330,7 +1562,20 @@ pub fn changes(world: &World, project: &ProjectId, open: &[TrackedIssue]) -> Vec
             i.title == t.title
                 && (labels.is_none() || &i.labels == labels)
                 && &i.milestone == milestone
-                && &i.depends_on == depends_on
+                && (i.depends_on == *depends_on
+                    || (!i.publication.confirming.is_empty() || !i.publication.removed.is_empty())
+                        && i.depends_on
+                            .iter()
+                            .filter(|on| {
+                                !i.publication.confirming.contains(
+                                    &temet_work_core::plans::Entry::Blocker((*on).clone()),
+                                ) || depends_on.contains(on)
+                            })
+                            .eq(depends_on.iter().filter(|on| {
+                                !i.publication.removed.contains(
+                                    &temet_work_core::plans::Entry::Blocker((*on).clone()),
+                                )
+                            })))
                 && i.order == t.order
                 && i.from_outside == t.from_outside
                 && (i.stage != Stage::Done || i.closed_by_loop)
@@ -1937,6 +2182,17 @@ impl Part for Trackers {
         asks.retain(|id, _| world.tracker_asks.contains_key(id));
         let mut work = Vec::new();
         let mut next_ms: Option<u64> = None;
+        self.plan_errors.retain(|id, _| {
+            (world.plans.dirty.contains(id) || world.plans.verifying.contains(id))
+                && world.decides(&Stream::Issue(id.clone()))
+        });
+        for id in world.plans.dirty.union(&world.plans.verifying) {
+            let (job, next) = self.publish(world, id, now_ms);
+            work.extend(job);
+            if let Some(at) = next {
+                next_ms = Some(next_ms.map_or(at, |n| n.min(at)));
+            }
+        }
         for (source, tracker_id, name) in to_sync(world) {
             if self.syncing.contains(&source) {
                 continue;
@@ -2032,6 +2288,7 @@ impl Part for Trackers {
                 }
                 _ => why.clone(),
             })
+            .chain(self.plan_errors.values().cloned())
             .chain(refused)
             .collect();
         (!problems.is_empty()).then(|| problems.join("; "))
@@ -2045,6 +2302,10 @@ impl Part for Trackers {
     }
 
     fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
+        let note = match note.downcast::<publish::Answer>() {
+            Ok(answer) => return self.published(*answer, world, now_ms),
+            Err(note) => note,
+        };
         let note = match note.downcast::<Read>() {
             Ok(read) => return self.after_read(*read, world, now_ms),
             Err(note) => note,
@@ -2139,6 +2400,12 @@ impl Part for Trackers {
     }
 
     fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
+        if let Effect::PublishPlan { issue } = effect {
+            return self
+                .publish(world, issue, _now_ms)
+                .0
+                .map_or_else(Outcome::done, Outcome::later);
+        }
         if let Effect::ReadCaseText {
             project,
             key,
@@ -2509,8 +2776,10 @@ impl Trackers {
             }
             _ => Vec::new(),
         };
+        let observed_plans = self.observe_plans(world, &read);
         let mut outcome = self.apply_read(read, world, now_ms);
         if let Outcome::Done { events, .. } | Outcome::Later { events, .. } = &mut outcome {
+            events.splice(0..0, observed_plans);
             events.extend(observed);
         }
         outcome
@@ -3354,6 +3623,27 @@ mod tests {
     }
 
     impl BlockingTracker for Shared {
+        fn issue(&mut self, p: &str, k: &str) -> Result<Option<TrackedIssue>, TrackerError> {
+            self.fake().issue(p, k)
+        }
+        fn add_labels(&mut self, p: &str, k: &str, labels: &[String]) -> Result<(), TrackerError> {
+            self.fake().add_labels(p, k, labels)
+        }
+        fn plan_block(&mut self, p: &str, k: &str, on: &str) -> Result<bool, TrackerError> {
+            self.fake().plan_block(p, k, on)
+        }
+        fn unblock(&mut self, p: &str, k: &str, on: &str) -> Result<(), TrackerError> {
+            self.fake().unblock(p, k, on)
+        }
+        fn edit_lines(
+            &mut self,
+            p: &str,
+            k: &str,
+            doc: &Document,
+            edit: &LineEdit,
+        ) -> Result<(), TrackerError> {
+            self.fake().edit_lines(p, k, doc, edit)
+        }
         fn id(&self) -> &'static str {
             "fake"
         }
@@ -3396,6 +3686,207 @@ mod tests {
         ) -> Result<TrackedIssue, TrackerError> {
             self.fake().create(project, title, body, milestone)
         }
+    }
+
+    #[test]
+    fn publish_once_across_revisions_sync_and_claim_transfer() {
+        use temet_work_core::{Claims, model::Plan, plans::Entry};
+        let mut w = configured();
+        let shared = Shared(Arc::new(Mutex::new(fake())));
+        let mut part = Trackers::default().every(100);
+        part.add(Box::new(shared.clone()));
+        let id = |key: &str| IssueId::new("ankh", key);
+        {
+            let mut fake = shared.fake();
+            fake.issues.push(("ankh/morpork".into(), issue("7", None)));
+            fake.issues[0].1.meta = listing_meta(Some(&serde_json::json!(["night"])), None);
+            fake.issues[0].1.depends_on.push("2".into());
+        }
+        apply(&mut w, &due_here(&mut part, &configured(), 0).events);
+        let submit = |w: &mut World, key: &str, wait: bool| {
+            w.issues.get_mut(&id(key)).unwrap().stage = Stage::Refining;
+            w.apply(&Event::PlanWritten {
+                issue: id(key),
+                plan: Plan {
+                    labels: if key == "1" {
+                        vec!["lamps".into()]
+                    } else {
+                        vec![]
+                    },
+                    functions: vec!["light_lamp".into(), "trim_wick".into()],
+                    depends_on: if wait { vec![id("2"), id("7")] } else { vec![] },
+                    ..Default::default()
+                },
+            });
+            let revision = w.issues[&id(key)].publication.revision;
+            w.apply(&Event::PlanCompared {
+                issue: id(key),
+                revision,
+            });
+        };
+        let tick = |part: &mut Trackers, w: &mut World, at| {
+            let report = due_here(part, w, at);
+            for event in &report.events {
+                w.apply_at(at, event);
+            }
+            report.events
+        };
+        submit(&mut w, "1", true);
+        w.claims = Some(Claims::default());
+        assert!(part.due(&w, 1).work.is_empty());
+        w.claims = Some(Claims {
+            issues: [id("1")].into(),
+            ..Default::default()
+        });
+        let delayed = part.due(&w, 2).work;
+        assert_eq!(delayed.len(), 1);
+        assert!(part.due(&w, 3).work.is_empty());
+        let Outcome::Done { events, .. } =
+            part.settled(delayed.into_iter().next().unwrap().wait(), &w, 4)
+        else {
+            panic!("published")
+        };
+        for event in events {
+            w.apply_at(4, &event);
+        }
+        assert_eq!(shared.fake().mutations, ["block 1 7", "labels 1"]);
+        assert_eq!(
+            shared.fake().issues[0]
+                .1
+                .meta
+                .as_ref()
+                .unwrap()
+                .labels
+                .len(),
+            2
+        );
+        w.claims = None;
+        tick(&mut part, &mut w, 100);
+        shared.fake().issues[0]
+            .1
+            .meta
+            .as_mut()
+            .unwrap()
+            .labels
+            .retain(|l| l.name != "lamps");
+        let observed = tick(&mut part, &mut w, 200);
+        assert_eq!(
+            observed
+                .iter()
+                .filter(|e| matches!(e, Event::PlanObserved { .. }))
+                .count(),
+            1
+        );
+        assert!(
+            !observed
+                .iter()
+                .any(|e| matches!(e, Event::IssueSynced { .. }))
+        );
+        assert!(
+            w.issues[&id("1")]
+                .publication
+                .deleted
+                .contains(&Entry::Label("lamps".into()))
+        );
+        let mut w = World::from_loaded(w.objects(), Default::default());
+        submit(&mut w, "1", false);
+        tick(&mut part, &mut w, 201);
+        assert_eq!(shared.fake().issues[0].1.depends_on, ["2"]);
+        assert_eq!(
+            shared.fake().mutations,
+            ["block 1 7", "labels 1", "unblock 1 7"]
+        );
+        submit(&mut w, "2", false);
+        tick(&mut part, &mut w, 202);
+        assert_eq!(shared.fake().issues[0].1.body, "Related: #2");
+        assert_eq!(shared.fake().issues[1].1.body, "Related: #1");
+        assert_eq!(shared.fake().mutations.len(), 5);
+        tick(&mut part, &mut w, 300);
+        shared.fake().issues[0].1.body.clear();
+        tick(&mut part, &mut w, 400);
+        submit(&mut w, "1", false);
+        assert!(part.due(&w, 401).work.is_empty());
+        assert_eq!(shared.fake().single_reads, 4);
+        w.issues.get_mut(&id("2")).unwrap().stage = Stage::Refining;
+        w.apply(&Event::PlanWritten {
+            issue: id("2"),
+            plan: Plan::default(),
+        });
+        tick(&mut part, &mut w, 402);
+        assert_eq!(shared.fake().mutations.len(), 6);
+        assert!(shared.fake().issues[1].1.body.is_empty());
+        assert!(w.plans.dirty.is_empty());
+        {
+            let mut fake = shared.fake();
+            fake.links = false;
+            fake.issues[0].1.body = "Watch rota\nDepends on #2".into();
+        }
+        let mut text_part = Trackers::default();
+        text_part.add(Box::new(shared.clone()));
+        w.claims = Some(Claims {
+            issues: [id("1")].into(),
+            ..Default::default()
+        });
+        submit(&mut w, "1", true);
+        tick(&mut text_part, &mut w, 500);
+        assert_eq!(
+            shared.fake().issues[0].1.body,
+            "Watch rota\nDepends on #2\nDepends on #7"
+        );
+        submit(&mut w, "1", false);
+        tick(&mut text_part, &mut w, 501);
+        assert_eq!(shared.fake().issues[0].1.body, "Watch rota\nDepends on #2");
+        assert_eq!(shared.fake().mutations.len(), 8);
+    }
+
+    #[test]
+    fn a_plan_retries_with_backoff_and_a_fresh_read() {
+        let mut w = configured();
+        let mut part = Trackers::default().every(10);
+        let shared = Shared(Arc::new(Mutex::new(fake())));
+        part.add(Box::new(shared.clone()));
+        let initial = due_here(&mut part, &w, 0);
+        apply(&mut w, &initial.events);
+        let id = IssueId::new("ankh", "1");
+        w.issues.get_mut(&id).unwrap().stage = Stage::Refining;
+        w.apply(&Event::PlanWritten {
+            issue: id.clone(),
+            plan: temet_work_core::model::Plan {
+                depends_on: vec![IssueId::new("ankh", "7")],
+                ..Default::default()
+            },
+        });
+        w.claims = Some(temet_work_core::Claims {
+            issues: [id.clone()].into(),
+            ..Default::default()
+        });
+        for (at, due) in [(1, 11), (11, 31)] {
+            let failure = due_here(&mut part, &w, at);
+            apply(&mut w, &failure.events);
+            assert!(part.problem().unwrap().contains("ankh#1"));
+            assert_eq!(w.issues[&id].publication.retry_ms, Some(due));
+            assert!(part.due(&w, due - 1).work.is_empty());
+        }
+        shared
+            .fake()
+            .issues
+            .push(("ankh/morpork".into(), issue("7", None)));
+        let success = due_here(&mut part, &w, 31);
+        apply(&mut w, &success.events);
+        assert_eq!(part.problem(), None);
+        assert_eq!(shared.fake().single_reads, 3);
+        assert_eq!(shared.fake().mutations, ["block 1 7"]);
+        assert!(part.due(&w, 32).work.is_empty());
+        shared.fake().issues[0].1.depends_on.clear();
+        let before = part.due(&w, KEEP_WRITTEN_MS - 1);
+        assert!(before.work.is_empty());
+        assert_eq!(before.next_ms, Some(KEEP_WRITTEN_MS));
+        let verified = due_here(&mut part, &w, KEEP_WRITTEN_MS);
+        apply(&mut w, &verified.events);
+        assert_eq!(shared.fake().single_reads, 4);
+        assert!(w.issues[&id].blockers().next().is_none());
+        assert!(part.due(&w, KEEP_WRITTEN_MS + 1).work.is_empty());
+        assert_eq!(shared.fake().mutations, ["block 1 7"]);
     }
 
     #[test]

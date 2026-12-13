@@ -15,6 +15,7 @@ pub const USAGE: &str = "\
 temet-work                                  a person at a desktop: opens the app's window
 temet-work status [--json]                  the state as text, or with --json as data
 temet-work list PROJECT                     open milestones and issues as JSON
+temet-work functions ISSUE                  planned functions and other open issues changing each
 temet-work issue ISSUE [--json]             one issue in full, with its text from the last sync
 temet-work note --run ID -                 finishes the scheduled session with its result from stdin
 temet-work note ISSUE --kind KIND -         records a note on an open issue, its text on standard input:
@@ -1254,6 +1255,7 @@ pub fn request(
     let mut command = match name {
         "status" if json => Command::View,
         "status" => Command::Status,
+        "functions" => Command::Functions { issue: issue()? },
         "issue" => Command::Issue {
             json,
             issue: issue()?,
@@ -3552,7 +3554,17 @@ pub(crate) mod tests {
     }
 
     fn reads_a_plan_from_yaml() {
-        let yaml = "checks:\n  - done_when: the clock strikes thirteen\n    proven_by: listening at midnight\n";
+        assert_eq!(
+            request(&args("functions ankh#12"), None, |_| panic!(
+                "unexpected file"
+            ))
+            .unwrap()
+            .command,
+            Command::Functions {
+                issue: IssueId::new("ankh", "12")
+            }
+        );
+        let yaml = "labels: [lamps]\nfunctions: [light_lamp]\ndepends_on: [7, klatch#3]\nchecks:\n  - done_when: the clock strikes thirteen\n    proven_by: listening at midnight\n";
         let r = request(
             &args("plan ankh#1 plan.yaml"),
             Some("refiner-1".into()),
@@ -3565,6 +3577,12 @@ pub(crate) mod tests {
         };
         assert_eq!(issue, IssueId::new("ankh", "1"));
         assert_eq!(plan.checks[0].proven_by, "listening at midnight");
+        assert_eq!(plan.labels, ["lamps"]);
+        assert_eq!(plan.functions, ["light_lamp"]);
+        assert_eq!(
+            plan.depends_on,
+            [IssueId::new("", "7"), IssueId::new("klatch", "3")]
+        );
         let input = args("plan ankh#1 --stages -");
         let reads = std::cell::Cell::new(0);
         let staged = request(&input, Some("refiner-1".into()), |path| {
