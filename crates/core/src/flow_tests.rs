@@ -1133,6 +1133,30 @@ fn an_issue_gets_its_own_worktree_where_the_project_says_and_it_is_removed_once_
         assert_eq!(removes(&w.missing().start), 1, "asked again until reported");
         assert_eq!(w.folders[&f1].holder, None);
         assert!(w.folders[&f1].removing.is_some());
+        let mut kept = w.clone();
+        kept.reads_issue_branches = false;
+        let mut next = sync();
+        let seven = IssueId::new("ankh", "7");
+        if let Event::IssueSynced { issue, .. } = &mut next {
+            *issue = seven.clone();
+        }
+        kept.apply(&next);
+        kept.apply(&Event::PlanWritten {
+            issue: seven.clone(),
+            plan: Default::default(),
+        });
+        assert!(kept.folders[&f1].holder.is_none());
+        let placed = kept.apply(&Event::WorktreeLeft { folder: f1.clone() });
+        assert_eq!(kept.folders[&f1].holder.as_ref(), Some(&seven));
+        assert!(kept.folders[&f1].work.is_none());
+        assert!(
+            placed.contains(&Effect::Prepare {
+                issue: seven,
+                folder: f1.clone()
+            }),
+            "{placed:?}"
+        );
+        assert_eq!(removes(&kept.missing().start), 0);
         w.apply(&Event::WorktreeRemoved { folder: f1.clone() });
         let f = &w.folders[&f1];
         assert_eq!(

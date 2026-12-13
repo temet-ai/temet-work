@@ -4920,3 +4920,242 @@ fn delayed_review_run() {
         );
     }
 }
+
+#[test]
+fn unheld_pull_follows_issue_and_pull_state() {
+    use crate::model::Stage;
+    use crate::unheld::{Observation, PullId};
+
+    #[derive(Clone, Default)]
+    struct Seen {
+        batch: Arc<Mutex<Vec<Observation>>>,
+        calls: Arc<Mutex<u64>>,
+        effects: Arc<Mutex<Vec<String>>>,
+    }
+    impl Part for Seen {
+        fn id(&self) -> &'static str {
+            "seen"
+        }
+        fn observations(&mut self) -> Vec<Observation> {
+            *self.calls.lock().unwrap() += 1;
+            std::mem::take(&mut *self.batch.lock().unwrap())
+        }
+        fn delivers_notices(&self) -> bool {
+            true
+        }
+        fn carry_out(&mut self, e: &Effect, _: &World, _: u64) -> Outcome {
+            if matches!(
+                e,
+                Effect::StartReview { .. }
+                    | Effect::Merge { .. }
+                    | Effect::Close { .. }
+                    | Effect::Notify { .. }
+            ) {
+                self.effects.lock().unwrap().push(e.describe());
+            }
+            Outcome::done()
+        }
+    }
+    let seen = Seen::default();
+    let mut w = World {
+        held: true,
+        ..Default::default()
+    };
+    w.apply(&setup(1)[0]);
+    w.apply(&synced("12"));
+    let ready = |key: &str, number: &str| Event::PullRequestReady {
+        issue: IssueId::new("ankh", key),
+        pull: Some(number.into()),
+        pulls: BTreeMap::new(),
+        replies: Vec::new(),
+        tests: None,
+    };
+    w.apply(&ready("12", "57"));
+    let mut h = Host::new(w, vec![Box::new(seen.clone())]);
+    let pull = |host: &str, repo: &str, number: &str, branch: Option<&str>| Observation::Pull {
+        id: PullId {
+            host: host.into(),
+            repo: repo.into(),
+            number: number.into(),
+        },
+        branch: branch.map(String::from),
+    };
+    let open = pull("fake", "city/ankh", "57", Some("issue-12"));
+    let pass = |h: &mut Host, batch: Vec<Observation>, count: usize| {
+        *seen.batch.lock().unwrap() = batch;
+        let before = *seen.calls.lock().unwrap();
+        h.advance(before + 1).unwrap();
+        assert_eq!(*seen.calls.lock().unwrap(), before + 1);
+        let shown = h.view().problems;
+        assert_eq!(
+            shown
+                .keys()
+                .filter(|k| k.starts_with("unheld pull "))
+                .count(),
+            count,
+            "{shown:?}"
+        );
+        assert!(seen.effects.lock().unwrap().is_empty());
+    };
+    pass(&mut h, vec![open.clone()], 0);
+    h.handle(1, sync_in_m1("12", true)).unwrap();
+    pass(&mut h, vec![], 1);
+    let key = "unheld pull fake city/ankh#57";
+    assert_eq!(h.view().problems[key], "branch issue-12");
+    let status = crate::text::text(h.world(), h.problems());
+    assert_eq!(
+        status.matches(&format!("{key}: branch issue-12")).count(),
+        1
+    );
+    pass(
+        &mut h,
+        vec![
+            open.clone(),
+            open,
+            pull("other", "city/ankh", "57", Some("issue-12")),
+            pull("fake", "city/watch", "57", Some("issue-12")),
+            pull("fake", "city/ankh", "58", Some("issue-99")),
+        ],
+        1,
+    );
+    h.world.apply(&synced("13"));
+    h.world.apply(&ready("13", "57"));
+    h.world
+        .issues
+        .get_mut(&IssueId::new("ankh", "13"))
+        .unwrap()
+        .stage = Stage::Fixing { round: 1 };
+    pass(&mut h, vec![], 0);
+    h.handle(5, ready("13", "59")).unwrap();
+    pass(&mut h, vec![], 1);
+    pass(&mut h, vec![pull("fake", "city/ankh", "57", None)], 0);
+    h.handle(6, ready("13", "63")).unwrap();
+    let replaced = "unheld pull fake city/ankh#59";
+    let lamps = |branch| pull("fake", "city/ankh", "59", branch);
+    pass(&mut h, vec![lamps(Some("lamps"))], 1);
+    pass(&mut h, vec![lamps(None)], 0);
+    pass(&mut h, vec![], 0);
+    assert!(!crate::text::text(h.world(), h.problems()).contains(replaced));
+    pass(&mut h, vec![lamps(Some("lamps"))], 1);
+    assert_eq!(h.view().problems[replaced], "branch lamps");
+    assert_eq!(
+        crate::text::text(h.world(), h.problems())
+            .matches(&format!("{replaced}: branch lamps"))
+            .count(),
+        1
+    );
+    pass(&mut h, vec![lamps(None)], 0);
+
+    h.world.apply(&crate::flow::tests::format_file(
+        "ankh",
+        "branch='lamps/{n}'",
+    ));
+    h.world.apply(&synced("16"));
+    h.handle(
+        7,
+        start_on(
+            &IssueId::new("ankh", "16"),
+            AgentId::new("author-2"),
+            Role::Author,
+        ),
+    )
+    .unwrap();
+    pass(
+        &mut h,
+        vec![pull("fake", "city/ankh", "64", Some("lamps/16"))],
+        0,
+    );
+    h.world.apply(&synced("14"));
+    let id = IssueId::new("ankh", "14");
+    let author = AgentId::new("author-1");
+    h.handle(8, start_on(&id, author.clone(), Role::Author))
+        .unwrap();
+    h.world.apply(&Event::AgentChanged {
+        agent: author,
+        state: AgentState::Ended,
+        lost: false,
+    });
+    h.world.apply(&sync_in_m1("14", true));
+    h.world.apply(&crate::flow::tests::format_file(
+        "ankh",
+        "branch='watch-{n}'",
+    ));
+    assert_eq!(
+        h.world.project_flow(&id.project).facts.branch(&id.key),
+        "watch-14"
+    );
+    pass(
+        &mut h,
+        vec![
+            pull("fake", "city/ankh", "60", Some("lamps/14")),
+            pull("fake", "city/ankh", "65", Some("watch-14")),
+            pull("fake", "city/ankh", "61", Some("issue-14")),
+            pull("fake", "city/ankh", "62", Some("lamps/15")),
+        ],
+        1,
+    );
+    assert_eq!(
+        h.view().problems["unheld pull fake city/ankh#60"],
+        "branch lamps/14"
+    );
+    h.world.apply(&ready("14", "60"));
+    h.world
+        .issues
+        .get_mut(&id)
+        .unwrap()
+        .merged
+        .insert(id.project.clone());
+    pass(&mut h, vec![], 0);
+
+    let tree_at = |path: &str, dirty| Observation::Worktree {
+        project: id.project.clone(),
+        machine: MachineId::new("morpork"),
+        folder: FolderId::new("old-slot"),
+        path: path.into(),
+        dirty,
+    };
+    let tree = |dirty| tree_at("/srv/ankh/pool/../watch/", dirty);
+    let sibling = "/srv/ankh/yard";
+    pass(
+        &mut h,
+        vec![tree(true), tree(true), tree_at(sibling, true)],
+        0,
+    );
+    let work = "unheld worktree old-slot on morpork";
+    let second = format!("{work} (2)");
+    let check_sibling = |h: &Host| {
+        assert_eq!(h.view().problems[&second], "uncommitted changes");
+        assert!(
+            crate::text::text(h.world(), h.problems())
+                .contains(&format!("{second}: uncommitted changes in {sibling}"))
+        );
+    };
+    assert_eq!(h.view().problems[work], "uncommitted changes");
+    check_sibling(&h);
+    let folder = FolderId::new("f1");
+    h.world.apply(&setup(1)[1]);
+    let f = h.world.folders.get_mut(&folder).unwrap();
+    f.holder = Some(IssueId::new("ankh", "13"));
+    f.work = Some("/srv/ankh/watch".into());
+    pass(&mut h, vec![], 0);
+    assert!(!h.problems().contains_key(work));
+    check_sibling(&h);
+    h.world.folders.get_mut(&folder).unwrap().work = Some("/srv/ankh/other".into());
+    pass(&mut h, vec![tree(true)], 0);
+    assert!(h.problems().contains_key(work));
+    pass(&mut h, vec![tree(false), tree_at(sibling, true)], 0);
+    assert!(!h.problems().contains_key(work));
+    check_sibling(&h);
+    pass(&mut h, vec![tree_at(sibling, false)], 0);
+    assert!(!h.problems().contains_key(&second));
+    pass(&mut h, vec![tree(true)], 0);
+    h.handle(
+        9,
+        Event::ProjectRemoved {
+            project: id.project.clone(),
+        },
+    )
+    .unwrap();
+    pass(&mut h, vec![], 0);
+    assert!(!h.problems().contains_key(work));
+}

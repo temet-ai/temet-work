@@ -89,6 +89,7 @@ pub mod tidy;
 pub mod transcript;
 pub mod trend;
 pub mod trial;
+pub mod unheld;
 pub mod used;
 pub mod variants;
 pub mod version;
@@ -221,6 +222,11 @@ pub trait Part: Send {
     /// Reconciles in-memory work with the world restored after a failed commit.
     fn reloaded(&mut self, before: &World, restored: &World) {
         let _ = (before, restored);
+    }
+
+    /// Takes the pull and worktree observations made since the last batch.
+    fn observations(&mut self) -> Vec<unheld::Observation> {
+        Vec::new()
     }
 
     fn flow_problems(&mut self, _world: &World) -> Vec<(String, String)> {

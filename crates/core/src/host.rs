@@ -362,6 +362,7 @@ pub struct Host {
     /// The objects as the last batch left them, to find what the next changed.
     snapshot: Snapshot,
     problems: BTreeMap<String, String>,
+    unheld: crate::unheld::Unheld,
     refused_prompts: BTreeMap<String, u64>,
     requested_work: BTreeSet<RequestedWork>,
     tracker_reads: BTreeMap<crate::ids::ProjectId, crate::view::TrackerState>,
@@ -560,6 +561,7 @@ impl Host {
             streams: Vec::new(),
             snapshot,
             problems: BTreeMap::new(),
+            unheld: Default::default(),
             refused_prompts: BTreeMap::new(),
             requested_work: BTreeSet::new(),
             tracker_reads: BTreeMap::new(),
@@ -879,6 +881,21 @@ impl Host {
     /// next batch compare the whole world when the view shows it.
     fn note_applied(&mut self, event: &Event) {
         match event {
+            Event::AgentStarted {
+                issue: Some(issue),
+                agent,
+                role: crate::model::Role::Author,
+                ..
+            } if self.world.reserved_discussion(Some(issue), agent).is_none() => {
+                self.unheld.author_started(&self.world, issue);
+            }
+            Event::ProjectRemoved { project } => self.unheld.forget(project),
+            Event::PullRequestReady {
+                issue, pull, pulls, ..
+            } => {
+                self.unheld
+                    .before_ready(&self.world, issue, pull.as_ref(), pulls);
+            }
             Event::DiscussionFailed {
                 issue,
                 stage,
@@ -2632,7 +2649,7 @@ impl Host {
         let listed: BTreeSet<String> = self
             .problems
             .keys()
-            .filter(|k| !own.contains(k.as_str()))
+            .filter(|k| !own.contains(k.as_str()) && !crate::unheld::listed(k))
             .cloned()
             .collect();
         let Some(told) = self.told_problems.replace(listed.clone()) else {
@@ -3222,6 +3239,8 @@ impl Host {
         self.schedules_changed = true;
         self.snapshot = Snapshot::of(&world);
         self.world = world;
+        self.unheld = Default::default();
+        self.problems.retain(|key, _| !crate::unheld::listed(key));
         self.restore_summary_problems();
         self.lists = Default::default();
         self.logged.clear();
@@ -3242,6 +3261,11 @@ impl Host {
 
     /// Lists what each part says is wrong for it now, under its id.
     fn report_parts(&mut self) {
+        self.unheld.report(
+            &mut self.world,
+            &mut self.problems,
+            self.parts.iter_mut().flat_map(|p| p.observations()),
+        );
         for part in &self.parts {
             let id = part.id();
             match part.problem() {

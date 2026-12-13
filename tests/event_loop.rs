@@ -287,7 +287,11 @@ fn watch(at: &Path) -> BufReader<UnixStream> {
     let line = serde_json::to_string(&request(Command::Watch)).expect("json");
     writeln!(writer, "{line}").expect("send");
     let mut follower = BufReader::new(stream);
-    line_within(&mut follower, Duration::from_secs(2)).expect("the view at once");
+    let first = line_within(&mut follower, Duration::from_secs(2)).expect("the view at once");
+    assert!(matches!(
+        serde_json::from_str::<Reply>(&first).expect("a reply"),
+        Reply::View { .. }
+    ));
     follower
 }
 
@@ -313,32 +317,16 @@ fn raw_line(follower: &mut BufReader<UnixStream>, wait: Duration) -> Option<Stri
     }
 }
 
-fn a_follower_gets_the_view_at_once_then_one_per_change_and_none_while_nothing_changes() {
-    let at = path("watch");
-    start(&at, vec![]);
-    let stream = UnixStream::connect(&at).expect("connect");
-    let mut writer = stream.try_clone().expect("clone");
-    let line = serde_json::to_string(&request(Command::Watch)).expect("json");
-    writeln!(writer, "{line}").expect("send");
-    let mut follower = BufReader::new(stream);
-    let first = line_within(&mut follower, Duration::from_secs(2)).expect("the view at once");
-    assert!(matches!(
-        serde_json::from_str::<Reply>(&first).expect("a reply"),
-        Reply::View { .. }
-    ));
-    assert_eq!(
-        line_within(&mut follower, QUIET),
-        None,
-        "nothing changed, nothing sent"
-    );
-    let (reply, _) = timed(&at, Command::Hold);
-    assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
-    let next = line_within(&mut follower, Duration::from_secs(2)).expect("the view after the hold");
-    let Reply::View { view } = serde_json::from_str::<Reply>(&next).expect("a reply") else {
-        panic!("{next}")
-    };
-    assert!(view.held, "the new view shows the hold");
-    assert_eq!(line_within(&mut follower, QUIET), None);
+fn both_quiet(
+    whole: &mut BufReader<UnixStream>,
+    summary: &mut BufReader<UnixStream>,
+    read: fn(&mut BufReader<UnixStream>, Duration) -> Option<String>,
+) {
+    std::thread::scope(|scope| {
+        let full = scope.spawn(|| read(whole, QUIET));
+        assert_eq!(read(summary, QUIET), None, "unexpected summary update");
+        assert_eq!(full.join().unwrap(), None, "unexpected watch update");
+    });
 }
 
 /// A connection following the summary at `at`, with the writer it sends on and its first
@@ -440,14 +428,10 @@ fn both_watch_forms_deliver_ordered_progress_without_waiting_for_a_view() {
         assert_eq!(progress[0].state, CommandState::Pending);
         assert_eq!(progress[1].state, CommandState::Done);
         assert_eq!(progress[2].state, CommandState::Pending);
-        assert_eq!(
-            raw_line(follower, QUIET),
-            None,
-            "the read and idle interval send no progress"
-        );
         assert!(matches!(&progress[3].state,
             CommandState::Refused { conflict: Some(conflict), .. } if conflict.current == current));
     }
+    both_quiet(&mut whole, &mut brief, raw_line);
     #[cfg(feature = "store")]
     {
         for follower in [&whole, &brief] {
@@ -593,8 +577,8 @@ fn both_watch_forms_omit_hear_and_report_heard() {
                 }
             );
         }
-        assert_eq!(raw_line(follower, QUIET), None);
     }
+    both_quiet(&mut whole, &mut brief, raw_line);
     assert!(
         matches!(kept().as_slice(), [event] if matches!(&event.event,
         Event::MessageHeard { issue: heard_on, message: 1, agent: who, .. }
@@ -629,6 +613,12 @@ fn a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole
     ]);
     start_on(&at, world, vec![]);
     let mut whole = watch(&at);
+    let mut second = watch(&at);
+    assert_eq!(
+        line_within(&mut whole, QUIET),
+        None,
+        "nothing changed, nothing sent"
+    );
     let (mut follower, writer, first) = summary(&at);
     let keys: Vec<Key> = first.iter().map(Change::key).collect();
     assert!(
@@ -666,6 +656,11 @@ fn a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole
     let (reply, _) = timed(&at, Command::Hold);
     assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
     let next = line_within(&mut whole, Duration::from_secs(2)).expect("the whole view");
+    assert_eq!(
+        line_within(&mut second, Duration::from_secs(2)).expect("the second view"),
+        next,
+        "the same line, built once"
+    );
     let Reply::View { view } = serde_json::from_str::<Reply>(&next).expect("a reply") else {
         panic!("{next}")
     };
@@ -681,8 +676,7 @@ fn a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole
                 && row.issue.waits.iter().any(|w| w.kind == temet_work_core::view::WaitKind::Held)),
         "the hold changed the daemon and the followed issue's waits: {changes:?}"
     );
-    assert_eq!(line_within(&mut follower, QUIET), None);
-    assert_eq!(line_within(&mut whole, QUIET), None);
+    both_quiet(&mut whole, &mut follower, line_within);
 }
 
 fn a_change_held_back_after_a_build_reaches_the_follower_with_nothing_else_sent() {
@@ -706,18 +700,6 @@ fn a_change_held_back_after_a_build_reaches_the_follower_with_nothing_else_sent(
         "the view built once the wait passed shows the hold"
     );
     assert_eq!(line_within(&mut follower, QUIET), None);
-}
-
-fn two_followers_share_the_one_view_built_for_the_change() {
-    let at = path("two-followers");
-    start(&at, vec![]);
-    let (mut a, mut b) = (watch(&at), watch(&at));
-    timed(&at, Command::Hold);
-    let (x, y) = (
-        line_within(&mut a, Duration::from_secs(2)).expect("a"),
-        line_within(&mut b, Duration::from_secs(2)).expect("b"),
-    );
-    assert_eq!(x, y, "the same line, built once");
 }
 
 fn a_saved_configuration_reaches_a_follower_without_a_restart() {
@@ -1547,9 +1529,7 @@ fn failed_batches_send_no_list_and_the_next_window_gets_the_stored_rows() {
 #[test]
 fn a_follower_gets_one_view_per_change() {
     each::cases!(
-        a_follower_gets_the_view_at_once_then_one_per_change_and_none_while_nothing_changes,
         a_change_held_back_after_a_build_reaches_the_follower_with_nothing_else_sent,
-        two_followers_share_the_one_view_built_for_the_change,
         list_examples_round_trip,
         a_racing_listing_is_delivered_once_and_reconnect_starts_fresh,
         #[cfg(feature = "store")]

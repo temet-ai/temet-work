@@ -181,6 +181,8 @@ pub struct World {
     pub branch_holds: BTreeMap<(FolderId, IssueId), crate::model::BranchHold>,
     /// Agent IDs held until settlement, with the launch slot for active checks.
     pub checking: BTreeMap<AgentId, Option<(crate::admission::Key, Option<u32>)>>,
+    /// Local paths for text status, indexed by the safe problem keys.
+    pub unheld_paths: BTreeMap<String, std::path::PathBuf>,
     pub readiness_waits: Vec<crate::admission::ReadinessWait>,
     pub summaries: crate::summary::Summaries,
     pub personal_schedules: crate::schedule::Personal,
