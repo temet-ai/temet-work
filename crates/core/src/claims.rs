@@ -132,7 +132,8 @@ impl World {
                 part_of: Some(parent),
                 ..
             } => issue(parent),
-            Effect::Investigate { .. }
+            Effect::Summarize(_)
+            | Effect::Investigate { .. }
             | Effect::File { .. }
             | Effect::Analyse { .. }
             | Effect::Replay { .. }
@@ -253,7 +254,11 @@ impl World {
             _ => self.agent_stream(a),
         };
         match key {
-            ObjectKey::Log
+            ObjectKey::SummaryBody(i) => project(&i.project),
+            ObjectKey::SummaryInput(i) => issue(i),
+            ObjectKey::SummaryHistory(_)
+            | ObjectKey::SummaryBudget
+            | ObjectKey::Log
             | ObjectKey::Held
             | ObjectKey::HeldSince
             | ObjectKey::Applied

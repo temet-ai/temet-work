@@ -212,13 +212,19 @@ impl World {
             | E::MilestoneActionSet { project: p, .. }
             | E::MilestoneActionCancelled { project: p, .. }
             | E::MilestoneActionDue { project: p, .. }
+            | E::IssueBodyObserved {
+                issue: IssueId { project: p, .. },
+                ..
+            }
             | E::IssueSynced {
                 issue: IssueId { project: p, .. },
                 ..
             }
             | E::TrackerReadAsked { project: p }
             | E::ChannelChanged { project: p, .. } => project(p),
-            E::FolderAdded { .. }
+            E::SummaryStarted { .. }
+            | E::SummarySettled { .. }
+            | E::FolderAdded { .. }
             | E::FolderClones { .. }
             | E::FolderRemoved { .. }
             | E::WorktreeRemoved { .. }

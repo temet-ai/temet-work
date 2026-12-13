@@ -81,6 +81,8 @@ pub struct StageCount {
 /// An open issue with an agent on it, or one a person stopped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AtWork {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     /// The revision of the issue shown here.
     #[serde(default)]
     pub version: u64,
@@ -219,6 +221,8 @@ pub struct IssueLine {
 /// What a followed issue adds to its line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<crate::summary::Summary>,
     /// The revision of the issue shown here.
     #[serde(default)]
     pub version: u64,
@@ -402,6 +406,7 @@ impl Snapshot {
                 .filter(|d| d.issue == issue.id)
                 .collect();
             put(Item::Detail(Box::new(IssueDetail {
+                summary: issue.summary_detail.clone(),
                 version: issue.version,
                 dependency_chain: issue.dependency_chain.clone(),
                 id: issue.id.clone(),
@@ -424,6 +429,7 @@ impl Snapshot {
                 decisions: own.iter().filter(|d| d.overturned_to.is_none()).count(),
                 open: own.iter().filter(|d| open(d)).count(),
                 issue: Issue {
+                    summary_detail: None,
                     stages: Vec::new(),
                     editor: None,
                     dependency_chain: Vec::new(),
@@ -591,6 +597,7 @@ impl Snapshot {
                 Item::Issue(line) => {
                     let mut issue = line.issue.clone();
                     if let Some(Item::Detail(d)) = self.items.get(&Key::Detail(issue.id.clone())) {
+                        issue.summary_detail = d.summary.clone();
                         issue.stages = d.stages.clone();
                         issue.editor = d.editor.clone();
                         issue.dependency_chain = d.dependency_chain.clone();
@@ -640,6 +647,8 @@ fn open(d: &Decision) -> bool {
 /// An issue as the summary names it at work: only what it holds.
 fn thin(at: &AtWork) -> Issue {
     Issue {
+        summary: at.summary.clone(),
+        summary_detail: None,
         version: at.version,
         choices: Vec::new(),
         offers: Vec::new(),
@@ -707,6 +716,7 @@ fn summary(view: &View, project: &Project) -> ProjectSummary {
                 .map(|a| a.id.clone())
                 .collect();
             (!agents.is_empty() || i.stopped.is_some()).then(|| AtWork {
+                summary: i.summary.clone(),
                 version: i.version,
                 id: i.id.clone(),
                 title: i.title.clone(),

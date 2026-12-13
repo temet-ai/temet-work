@@ -11,11 +11,73 @@ use gemini::harness::Gemini;
 use opencode::harness::Opencode;
 use temet_work_conformance::harness::check;
 
+struct Print<'a> {
+    runtime: &'a str,
+    calls: std::cell::Cell<usize>,
+}
+
+impl harness::Execute for Print<'_> {
+    fn execute(
+        &self,
+        call: harness::CommandLine<'_>,
+        prompt: &str,
+    ) -> Result<String, harness::Failure> {
+        self.calls.set(self.calls.get() + 1);
+        assert_eq!(call.program, self.runtime);
+        assert_eq!(prompt, "Who winds the clock?");
+        assert!(call.args.windows(2).any(|p| p == ["--model", "watch/imp"]));
+        let flag = match self.runtime {
+            "claude" => {
+                assert!(call.args.contains(&"--bare"));
+                assert!(call.args.windows(2).any(|p| p == ["--tools", ""]));
+                "--print"
+            }
+            "codex" => {
+                assert!(call.args.contains(&"--ephemeral"));
+                assert!(call.args.contains(&"--ignore-user-config"));
+                "exec"
+            }
+            "gemini" => {
+                assert!(call.files.iter().any(|(_, body)| body.contains("deny")));
+                "--prompt"
+            }
+            "opencode" => {
+                assert!(call.env.iter().any(|(_, body)| body.contains("deny")));
+                "run"
+            }
+            "fake" => "print",
+            _ => panic!("unknown runtime"),
+        };
+        assert_eq!(call.args[0], flag);
+        if self.runtime == "opencode" {
+            Ok(r#"{"type":"step_start"}
+{"type":"text","part":{"text":"Sam Vimes."}}
+{"type":"step_finish"}"#
+                .into())
+        } else {
+            Ok("Sam Vimes.".into())
+        }
+    }
+}
+
 #[test]
 fn every_runtime_passes_the_runtime_contract() {
     let runtimes: [&dyn Harness; 5] = [&FakeHarness, &Claude, &Codex, &Gemini, &Opencode];
     for runtime in runtimes {
         assert_eq!(check(runtime), Ok(()), "{}", runtime.id());
+        let stand = Print {
+            runtime: runtime.id(),
+            calls: Default::default(),
+        };
+        let small = runtime.small_model().expect("offers one-shot prompts");
+        runtime.takes().check_model(runtime.id(), small).unwrap();
+        assert_eq!(
+            runtime.one_shot("watch/imp", "Who winds the clock?", &stand),
+            Ok("Sam Vimes.".into()),
+            "{}",
+            runtime.id()
+        );
+        assert_eq!(stand.calls.get(), 1, "{}", runtime.id());
     }
 }
 

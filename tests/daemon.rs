@@ -648,7 +648,14 @@ fn staged_plan_settles_roles_before_committing_the_plan() {
         *expect = Some(0);
         plan.settings
             .insert("starts".into(), temet_work_core::settings::Value::Number(5));
-        let world = restarted(&seed);
+        let mut world = restarted(&seed);
+        world.apply(&Event::SettingSet {
+            scope: temet_work_core::settings::Scope::Global,
+            role: None,
+            key: "summaries_per_hour".into(),
+            value: temet_work_core::settings::Value::Number(0),
+            by: "person".into(),
+        });
         let store = store::Fake::holding(world.objects());
         let (reads, reading) = mpsc::channel();
         let (started, launches) = mpsc::channel();
@@ -748,8 +755,8 @@ fn a_synced_issue_gets_a_refiner_in_a_labelled_terminal() {
     let (mut host, _) = host();
     assert_eq!(
         host.advance(0),
-        Ok(2),
-        "one issue synced and its baseline recorded"
+        Ok(3),
+        "one issue synced, its body observed and its baseline recorded"
     );
     let issue = IssueId::new("ankh", "1");
     assert_eq!(host.world().issues[&issue].stage, Stage::Refining);
@@ -1330,8 +1337,8 @@ fn a_persons_hold_starts_nothing_through_rounds_and_a_restart_until_a_resume() {
     );
     assert_eq!(
         host.advance(0),
-        Ok(2),
-        "the tracker still syncs and sets its baseline"
+        Ok(3),
+        "the tracker still syncs, observes the body and sets its baseline"
     );
     host.advance(60_000).expect("advance");
     let issue = IssueId::new("ankh", "1");

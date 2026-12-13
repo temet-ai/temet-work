@@ -38,7 +38,6 @@ pub struct Claude;
 pub fn readiness() -> ::harness::session::Adapter {
     session::adapter()
 }
-
 impl Claude {
     fn fresh(brief: &Brief) -> Program {
         let mut argv = vec![
@@ -67,6 +66,40 @@ impl Claude {
 }
 
 impl Harness for Claude {
+    fn small_model(&self) -> Option<&str> {
+        Some("haiku")
+    }
+
+    fn one_shot(
+        &self,
+        model: &str,
+        prompt: &str,
+        run: &dyn ::harness::Execute,
+    ) -> Result<String, ::harness::Failure> {
+        use ::harness::CommandLine;
+        run.execute(
+            CommandLine {
+                keys: &["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
+                ..CommandLine::new(
+                    "claude",
+                    &[
+                        "--print",
+                        "--bare",
+                        "--tools",
+                        "",
+                        "--strict-mcp-config",
+                        "--no-session-persistence",
+                        "--output-format",
+                        "text",
+                        "--model",
+                        model,
+                    ],
+                )
+            },
+            prompt,
+        )
+    }
+
     fn id(&self) -> &'static str {
         "claude"
     }

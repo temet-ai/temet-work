@@ -6076,7 +6076,7 @@ mod plan_settings {
                  compact_at, subagent_model, sandbox, sandbox_hosts, context_budget, fresh_at, review_requests, \
                  trial_issues, replay_budget, analyse_every, analyst_budget, eval_main_score, \
                  eval_cost_ratio, case_test, investigate, setup, brief, webhook_channel, notify, \
-                 keep_agent_changes, keep_writes, image_branch:"
+                 summary_model, summaries_per_hour, keep_agent_changes, keep_writes, image_branch:"
             ),
             "{task}"
         );

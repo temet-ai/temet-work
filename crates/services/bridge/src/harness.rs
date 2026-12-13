@@ -17,6 +17,7 @@ pub struct Bridged {
     takes: Takes,
     takes_session_id: bool,
     features: Vec<String>,
+    small_model: Option<String>,
 }
 
 /// Starts the runtime extension `id` as `command`, asks it what it is, and
@@ -29,6 +30,18 @@ pub fn start(id: &str, command: Vec<String>) -> Result<Bridged, String> {
         rpc,
         takes: Takes::default(),
         takes_session_id: false,
+        small_model: found
+            .protocol
+            .split_once('.')
+            .and_then(|(_, minor)| minor.parse::<u32>().ok())
+            .filter(|minor| *minor >= 12)
+            .and_then(|_| {
+                found.features.iter().find_map(|s| {
+                    s.strip_prefix("one_shot:")
+                        .filter(|m| !m.is_empty())
+                        .map(str::to_owned)
+                })
+            }),
         features: found.features,
     };
     bridged.takes = match bridged.ask(&Request::Takes)? {
@@ -96,6 +109,40 @@ impl Bridged {
 }
 
 impl Harness for Bridged {
+    fn small_model(&self) -> Option<&str> {
+        self.small_model.as_deref()
+    }
+
+    fn one_shot(
+        &self,
+        model: &str,
+        prompt: &str,
+        _: &dyn harness::Execute,
+    ) -> Result<String, harness::Failure> {
+        use harness::Failure;
+        self.small_model().ok_or(Failure::NotOffered)?;
+        let request = Request::OneShot {
+            model: model.into(),
+            prompt: prompt.into(),
+        };
+        let (method, params) = rpc::split(&request).map_err(|_| Failure::Invalid)?;
+        let (value, _) = self
+            .rpc
+            .call_bounded(&method, params, std::time::Duration::from_secs(30))
+            .map_err(|e| match e {
+                Failed::Unanswered(why)
+                    if why.contains("no answer within") || why.contains("deadline expired") =>
+                {
+                    Failure::Timeout
+                }
+                _ => Failure::Exit,
+            })?;
+        match rpc::joined(&method, value) {
+            Ok(Reply::OneShot(text)) if text.len() <= 32768 => Ok(text),
+            _ => Err(Failure::Invalid),
+        }
+    }
+
     fn id(&self) -> &'static str {
         self.rpc.id()
     }

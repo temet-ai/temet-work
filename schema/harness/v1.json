@@ -216,6 +216,23 @@
       "description": "A runtime's answer to a [`Request`] of the same method.",
       "oneOf": [
         {
+          "description": "The final text of a one-shot prompt.",
+          "properties": {
+            "method": {
+              "const": "one_shot",
+              "type": "string"
+            },
+            "result": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The program.",
           "properties": {
             "method": {
@@ -511,6 +528,35 @@
     "Request": {
       "description": "A call to a runtime, by its method's name.",
       "oneOf": [
+        {
+          "description": "A single prompt without a terminal, when discovery advertises one_shot.",
+          "properties": {
+            "method": {
+              "const": "one_shot",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "model": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "model",
+                "prompt"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
         {
           "description": "The program that starts an agent with this brief.",
           "properties": {
@@ -1086,6 +1132,7 @@
   "family": "harness",
   "in_process": [
     "id",
+    "small_model",
     "is_default",
     "input_check",
     "interactive",
@@ -1103,5 +1150,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.11"
+  "version": "1.12"
 }

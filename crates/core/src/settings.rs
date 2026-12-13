@@ -380,7 +380,7 @@ const PERMISSIONS: &[&str] = &[
 pub const BRIEF_TEXT_BYTES: usize = 4096;
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 41] = [
+pub const SPECS: [Spec; 43] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -752,6 +752,22 @@ pub const SPECS: [Spec; 41] = [
         levels: ONLY_PROJECT,
     },
     Spec {
+        key: "summary_model",
+        kind: Kind::Text,
+        about: "model for issue summaries, optionally qualified as runtime:model",
+        agents: Agents::MayNot("it chooses which runtime receives issue text"),
+        per_role: false,
+        levels: ONLY_GLOBAL,
+    },
+    Spec {
+        key: "summaries_per_hour",
+        kind: Kind::Count(0),
+        about: "maximum summary attempts in a rolling hour, zero disables them",
+        agents: Agents::MayNot("it limits spending on issue summaries"),
+        per_role: false,
+        levels: ONLY_GLOBAL,
+    },
+    Spec {
         key: KEEP_AGENT_CHANGES,
         kind: Kind::Count(1),
         about: "days the store keeps an agent's state changes after its issue is done; a \
@@ -962,6 +978,7 @@ pub fn builtin(key: &str) -> Option<Value> {
         "fresh_at" => Value::Number(200_000),
         "trial_issues" => Value::Number(5),
         crate::replay::REPLAY_BUDGET => Value::Number(0),
+        "summaries_per_hour" => Value::Number(20),
         KEEP_AGENT_CHANGES => Value::Number(30),
         KEEP_WRITES => Value::Number(30),
         IMAGE_BRANCH => Value::Text(DEFAULT_IMAGE_BRANCH.into()),
@@ -1960,6 +1977,14 @@ mod level {
     #[test]
     fn notify_ci_and_merged_by_take_their_values_and_only_a_person_sets_what_an_agent_may_not() {
         {
+            for key in ["summary_model", "summaries_per_hour"] {
+                assert_eq!(spec(key).unwrap().levels, ONLY_GLOBAL, "{key}");
+                assert!(check_role(key, "author").is_err(), "{key}");
+            }
+            assert_eq!(builtin("summaries_per_hour"), Some(Value::Number(20)));
+            assert_eq!(parse_value("summaries_per_hour", "0"), Ok(Value::Number(0)));
+            assert!(parse_value("summaries_per_hour", "-1").is_err());
+            assert!(parse_value("summary_model", "").is_err());
             for ok in ["env:HOOK", "file:/home/vimes/.config/hook"] {
                 assert_eq!(
                     parse_value("notify", ok),
@@ -2018,6 +2043,8 @@ mod level {
                     "sandbox_hosts",
                     "setup",
                     "subagent_model",
+                    "summaries_per_hour",
+                    "summary_model",
                     "trial_issues",
                     "variant",
                     "webhook_channel",
@@ -2121,6 +2148,8 @@ mod level {
                 "webhook_channel",
                 "notify",
                 "keep_agent_changes",
+                "summaries_per_hour",
+                "summary_model",
                 "keep_writes",
                 "image_branch",
             ];

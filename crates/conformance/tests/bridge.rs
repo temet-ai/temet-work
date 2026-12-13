@@ -79,7 +79,73 @@ fn a_tracker_that_lists_no_milestones_fails_the_contract_naming_its_step() {
 
 #[test]
 fn the_example_runtime_passes_the_runtime_contract_through_the_bridge() {
-    assert_eq!(temet_work_conformance::harness::check(&nobby(&[])), Ok(()));
+    use harness::{Failure, Harness, Process};
+    let old = nobby(&[]);
+    assert_eq!(temet_work_conformance::harness::check(&old), Ok(()));
+    old.rpc().record();
+    assert_eq!(
+        old.one_shot("imp", "Wind it", &Process),
+        Err(Failure::NotOffered)
+    );
+    assert!(old.rpc().recorded().is_empty());
+    for (protocol, features) in [("harness/1.11", "one_shot:imp"), ("harness/1.12", "other")] {
+        let script = format!(
+            r#"
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "discover":
+        result = dict(family="harness", protocol="{protocol}", features=["{features}"])
+    elif method == "harness.takes":
+        result = dict(models=[], efforts=[], permissions=[])
+    elif method == "harness.takes_session_id":
+        result = False
+    else:
+        assert method == "harness.one_shot"
+        result = "unexpected call"
+    print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
+"#
+        );
+        let unoffered =
+            bridge::harness::start("watch", vec!["python3".into(), "-c".into(), script]).unwrap();
+        assert_eq!(unoffered.small_model(), None, "{protocol} {features}");
+        unoffered.rpc().record();
+        assert_eq!(
+            unoffered.one_shot("imp", "private", &Process),
+            Err(Failure::NotOffered)
+        );
+        assert!(unoffered.rpc().recorded().is_empty());
+    }
+    let script = r#"
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    params = request["params"]
+    method = request["method"]
+    if method == "discover":
+        result = dict(family="harness", protocol="harness/1.12", features=["one_shot:imp"])
+    elif method == "harness.takes":
+        result = dict(models=[], efforts=[], permissions=[])
+    elif method == "harness.takes_session_id":
+        result = False
+    else:
+        assert method == "harness.one_shot"
+        result = params["model"] + " says " + params["prompt"]
+    print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
+"#;
+    let offered =
+        bridge::harness::start("watch", vec!["python3".into(), "-c".into(), script.into()])
+            .unwrap();
+    assert_eq!(offered.small_model(), Some("imp"));
+    offered.rpc().record();
+    assert_eq!(
+        offered.one_shot("golem", "Wind it", &Process),
+        Ok("golem says Wind it".into())
+    );
+    let calls = offered.rpc().recorded();
+    assert_eq!(calls.len(), 1);
+    assert!(against_schema("harness", &calls).is_empty());
 }
 
 #[test]

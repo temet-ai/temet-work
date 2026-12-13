@@ -494,6 +494,20 @@ pub const KEYS: &[Key] = &[
     setting(
         Machine,
         "settings",
+        "summary_model",
+        "summary_model",
+        "model or runtime:model for issue summaries, defaulting to the runtime's small model",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "summaries_per_hour",
+        "summaries_per_hour",
+        "maximum summary attempts per rolling hour across all projects, 20 by default and 0 to disable",
+    ),
+    setting(
+        Machine,
+        "settings",
         "keep_agent_changes",
         "keep_agent_changes",
         "days the store keeps an agent's state changes after its issue is done: 30 when left out",

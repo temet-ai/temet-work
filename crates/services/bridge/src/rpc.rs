@@ -89,6 +89,7 @@ struct Inner {
     live: Mutex<Option<Live>>,
     next: AtomicU64,
     exits: Arc<AtomicU64>,
+    stopped: AtomicBool,
     /// How many children have been started: the generation of the newest.
     spawns: AtomicU64,
     recorded: Mutex<Option<Vec<Value>>>,
@@ -144,6 +145,7 @@ impl Rpc {
                 live: Mutex::new(None),
                 next: AtomicU64::new(1),
                 exits: Arc::new(AtomicU64::new(0)),
+                stopped: AtomicBool::new(false),
                 spawns: AtomicU64::new(0),
                 recorded: Mutex::new(None),
             }),
@@ -265,6 +267,48 @@ impl Rpc {
         self.call_meta(method, params, serde_json::Map::new(), wait, restart)
     }
 
+    pub fn call_bounded(
+        &self,
+        method: &str,
+        params: Value,
+        wait: Duration,
+    ) -> Result<(Value, u64), Failed> {
+        let rpc = self.clone();
+        let method = method.to_owned();
+        let (tx, rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let work_cancelled = Arc::clone(&cancelled);
+        std::thread::spawn(move || {
+            let result = if work_cancelled.load(Ordering::SeqCst) {
+                Err(Failed::Unanswered("one-shot deadline expired".into()))
+            } else {
+                rpc.call_on(&method, params, wait, false)
+            };
+            let _ = tx.send(result);
+        });
+        match rx.recv_timeout(wait) {
+            Ok(result) => result,
+            Err(_) => {
+                cancelled.store(true, Ordering::SeqCst);
+                self.stop();
+                Err(Failed::Unanswered(format!(
+                    "extension {}: one-shot deadline expired",
+                    self.inner.id
+                )))
+            }
+        }
+    }
+
+    fn stop(&self) {
+        self.inner.stopped.store(true, Ordering::SeqCst);
+        if let Some(live) = lock(&self.inner.live).as_mut() {
+            live.gone.store(true, Ordering::SeqCst);
+            let _ = live.child.kill();
+            let _ = live.child.wait();
+            lock(&live.pending).clear();
+        }
+    }
+
     fn call_meta(
         &self,
         method: &str,
@@ -331,7 +375,13 @@ impl Rpc {
     /// exited, and its generation. A child that has exited is replaced by a new one
     /// first, or, without `restart`, is [`Failed::Stopped`].
     fn running_child(&self, restart: bool) -> Result<(Handles, u64), Failed> {
+        if self.inner.stopped.load(Ordering::SeqCst) {
+            return Err(self.not_running());
+        }
         let mut live = lock(&self.inner.live);
+        if self.inner.stopped.load(Ordering::SeqCst) {
+            return Err(self.not_running());
+        }
         let fresh = match live.take() {
             Some(mut l) => {
                 let exited =
@@ -506,21 +556,21 @@ struct Reader {
 
 impl Reader {
     fn read(self, stdout: std::process::ChildStdout) {
-        for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
-            if line.trim().is_empty() {
+        let mut stdout = BufReader::new(stdout);
+        while let Ok(Some(frame)) = read_frame(&mut stdout, 65_536) {
+            if frame.1 {
+                eprintln!("extension {}: skipped an oversized JSON-RPC frame", self.id);
                 continue;
             }
-            let answer = serde_json::from_str::<Value>(&line).ok().filter(|v| {
+            if frame.0.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            let answer = serde_json::from_slice::<Value>(&frame.0).ok().filter(|v| {
                 v.get("jsonrpc").and_then(Value::as_str) == Some("2.0")
                     && (v.get("result").is_some() || v.get("error").is_some())
             });
             let Some(answer) = answer else {
-                let first: String = line.chars().take(200).collect();
-                eprintln!(
-                    "extension {}: skipped a line that is not JSON-RPC: {first}",
-                    self.id
-                );
+                eprintln!("extension {}: skipped a malformed JSON-RPC frame", self.id);
                 continue;
             };
             let Some(n) = answer.get("id").and_then(Value::as_u64) else {
@@ -535,6 +585,37 @@ impl Reader {
         let mut waiting = lock(&self.pending);
         self.gone.store(true, Ordering::SeqCst);
         waiting.clear();
+    }
+}
+
+fn read_frame(reader: &mut impl BufRead, limit: usize) -> std::io::Result<Option<(Vec<u8>, bool)>> {
+    let mut frame = Vec::new();
+    let mut oversized = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return if frame.is_empty() && !oversized {
+                Ok(None)
+            } else {
+                Ok(Some((frame, oversized)))
+            };
+        }
+        let end = available.iter().position(|b| *b == b'\n');
+        let consumed = end.map_or(available.len(), |i| i + 1);
+        let payload = if end.is_some() {
+            consumed - 1
+        } else {
+            consumed
+        };
+        if frame.len() + payload > limit {
+            oversized = true;
+        } else if !oversized {
+            frame.extend_from_slice(&available[..payload]);
+        }
+        reader.consume(consumed);
+        if end.is_some() {
+            return Ok(Some((frame, oversized)));
+        }
     }
 }
 
@@ -583,6 +664,67 @@ pub fn joined<T: serde::de::DeserializeOwned>(method: &str, result: Value) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_frames_are_drained_without_exposing_their_contents() {
+        let mut input = BufReader::new(std::io::Cursor::new(b"secret-too-long\n{}\n".to_vec()));
+        let oversized = read_frame(&mut input, 4).unwrap().unwrap();
+        assert!(oversized.1);
+        assert!(oversized.0.is_empty());
+        let next = read_frame(&mut input, 4).unwrap().unwrap();
+        assert_eq!(next, (b"{}".to_vec(), false));
+        let malformed = b"private model output";
+        assert!(serde_json::from_slice::<Value>(malformed).is_err());
+        let diagnostic = "skipped a malformed JSON-RPC frame";
+        assert!(!diagnostic.contains("private model output"));
+    }
+
+    #[test]
+    fn a_bounded_call_cancels_a_writer_waiting_for_the_pipe_lock() {
+        let script = r#"
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if method == "discover":
+        result = dict(family="harness", protocol="harness/1.12", features=[])
+    elif method == "harness.takes":
+        result = dict(models=[], efforts=[], permissions=[])
+    elif method == "harness.takes_session_id":
+        result = False
+    else:
+        result = None
+    print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
+"#;
+        let rpc = Rpc::new(
+            "slow",
+            "harness",
+            1,
+            12,
+            vec!["python3".into(), "-c".into(), script.into()],
+        );
+        rpc.discover().unwrap();
+        let stdin = Arc::clone(&lock(&rpc.inner.live).as_ref().unwrap().stdin);
+        let guard = lock(&stdin);
+        assert!(matches!(
+            rpc.call_bounded("one_shot", json!({"model":"imp","prompt":"private"}), Duration::from_millis(30)),
+            Err(Failed::Unanswered(why)) if why.contains("deadline expired")
+        ));
+        drop(guard);
+        assert!(
+            lock(&rpc.inner.live)
+                .as_mut()
+                .unwrap()
+                .child
+                .try_wait()
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            stdin.try_lock().is_ok(),
+            "the stalled writer released its permit"
+        );
+    }
 
     #[test]
     fn an_id_is_kept_once() {

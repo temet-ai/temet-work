@@ -267,12 +267,21 @@ impl Batch {
     /// Streams whose versions must still hold, including the source of personal schedules.
     pub fn guarded_streams(&self) -> BTreeSet<crate::Stream> {
         let mut streams = self.writes();
-        if self
-            .events
-            .iter()
-            .any(|(_, e)| matches!(e, Event::ScheduleChanged { .. }))
-        {
-            streams.insert(crate::Stream::Global);
+        for (_, event) in &self.events {
+            match event {
+                Event::ScheduleChanged { .. } => {
+                    streams.insert(crate::Stream::Global);
+                }
+                Event::SummaryStarted { reservation }
+                | Event::SummarySettled {
+                    reservation,
+                    outcome: Some(Ok(_)),
+                } => {
+                    streams.insert(crate::Stream::Issue(reservation.issue.clone()));
+                    streams.insert(crate::Stream::Project(reservation.issue.project.clone()));
+                }
+                _ => {}
+            }
         }
         streams
     }
@@ -566,6 +575,7 @@ impl Host {
         };
         host.notices = host.parts.iter().any(|p| p.delivers_notices());
         host.put_addresses();
+        host.restore_summary_problems();
         host
     }
 
@@ -822,6 +832,21 @@ impl Host {
     /// Counts `event`, about to be applied, toward [`Host::shown`], and makes the
     /// next batch compare the whole world when the view shows it.
     fn note_applied(&mut self, event: &Event) {
+        if let Event::SummarySettled {
+            reservation,
+            outcome: Some(result),
+        } = event
+            && self.world.summaries.budget.active.as_ref() == Some(reservation)
+        {
+            let id = &reservation.issue;
+            self.set_problem(
+                &format!("summary {id}"),
+                result
+                    .as_ref()
+                    .err()
+                    .map(|e| format!("{id} {}", e.reason())),
+            );
+        }
         self.disk_scope_changed |= matches!(
             event,
             Event::FolderAdded { .. }
@@ -1228,7 +1253,7 @@ impl Host {
 
     /// The issue whose stream `event` is on, if any.
     fn issue_of(&self, event: &Event) -> Option<crate::ids::IssueId> {
-        if let Event::IssueSynced { issue, .. } = event {
+        if let Event::IssueSynced { issue, .. } | Event::IssueBodyObserved { issue, .. } = event {
             return Some(issue.clone());
         }
         match self.world.stream(event) {
@@ -2158,10 +2183,84 @@ impl Host {
             .iter()
             .flat_map(|p| p.readiness_waits())
             .collect();
+        if self.deferred {
+            self.advance_summaries(now_ms)?;
+        }
         self.report_blocked();
         self.report_parts();
         self.tell_problems(now_ms)?;
         Ok(n + self.from_due - before)
+    }
+
+    fn restore_summary_problems(&mut self) {
+        self.problems.retain(|key, _| !key.starts_with("summary "));
+        for (id, history) in &self.world.summaries.history {
+            if let Some(why) = history.failure {
+                self.problems
+                    .insert(format!("summary {id}"), format!("{id} {}", why.reason()));
+            }
+        }
+    }
+
+    fn advance_summaries(&mut self, now: u64) -> Result<(), String> {
+        const KEY: &str = "issue summaries";
+        self.next.remove(KEY);
+        self.problems.remove(KEY);
+        if !self.world.decides(&crate::Stream::Global) {
+            return Ok(());
+        }
+        let limit = self.world.summary_limit();
+        let budget = &self.world.summaries.budget;
+        if let Some(active) = &budget.active {
+            let until = budget.deadline(limit, now).expect("active call expires");
+            if until > now {
+                self.next.insert(KEY, until);
+                return Ok(());
+            }
+            self.handle(
+                now,
+                Event::SummarySettled {
+                    reservation: active.clone(),
+                    outcome: Some(Err(crate::summary::Failure::Lost)),
+                },
+            )?;
+        }
+        if limit == 0 || self.world.held {
+            return Ok(());
+        }
+        let Some((_, id)) = self.world.summaries.pending.first() else {
+            return Ok(());
+        };
+        if let Some(at) = self.world.summaries.budget.deadline(limit, now) {
+            self.next.insert(KEY, at);
+            return Ok(());
+        }
+        let (runtime, model) = match self
+            .world
+            .summary_model(|runtime| self.parts.iter().find_map(|p| p.summary_model(runtime)))
+        {
+            Ok(selection) => selection,
+            Err(why) => {
+                self.problems.insert(KEY.into(), format!("{id} {why}"));
+                return Ok(());
+            }
+        };
+        let request = self.world.summary_request(id, runtime, model, now);
+        self.handle(
+            now,
+            Event::SummaryStarted {
+                reservation: request.reservation.clone(),
+            },
+        )?;
+        if self.world.summaries.budget.active.as_ref() == Some(&request.reservation) {
+            self.run_effects(now, vec![Effect::Summarize(Box::new(request))])?;
+        }
+        let budget = &self.world.summaries.budget;
+        if budget.active.is_some() || !self.world.summaries.pending.is_empty() {
+            self.next
+                .insert(KEY, budget.deadline(limit, now).unwrap_or(now));
+        }
+        Ok(())
     }
 
     fn advance_schedules(&mut self, now_ms: u64) -> Result<(), String> {
@@ -2324,6 +2423,7 @@ impl Host {
         self.schedules_changed = true;
         self.snapshot = Snapshot::of(&world);
         self.world = world;
+        self.restore_summary_problems();
         self.lists = Default::default();
         self.logged.clear();
         self.streams.clear();

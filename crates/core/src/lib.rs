@@ -79,6 +79,7 @@ pub mod stagetext;
 pub mod starts;
 pub mod steps;
 pub mod stream;
+pub mod summary;
 mod tell;
 pub mod tests_changed;
 pub mod text;
@@ -163,6 +164,10 @@ impl std::fmt::Debug for Answer {
 pub trait Part: Send {
     /// Reads the change for a stage on the blocking pool.
     fn gather(&self, _world: &World, _request: &prompt::Request) -> Option<prompt::Read> {
+        None
+    }
+
+    fn summary_model(&self, _runtime: &str) -> Option<String> {
         None
     }
 

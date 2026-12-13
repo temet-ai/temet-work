@@ -97,6 +97,55 @@ pub fn readiness() -> ::harness::session::Adapter {
 }
 
 impl Harness for Codex {
+    fn small_model(&self) -> Option<&str> {
+        Some("gpt-5.4-mini")
+    }
+
+    fn one_shot(
+        &self,
+        model: &str,
+        prompt: &str,
+        run: &dyn ::harness::Execute,
+    ) -> Result<String, ::harness::Failure> {
+        use ::harness::CommandLine;
+        run.execute(
+            CommandLine {
+                keys: &["CODEX_API_KEY", "OPENAI_API_KEY"],
+                auth: Some(("CODEX_HOME", ".codex")),
+                ..CommandLine::new(
+                    "codex",
+                    &[
+                        "exec",
+                        "--ephemeral",
+                        "--ignore-user-config",
+                        "--ignore-rules",
+                        "--skip-git-repo-check",
+                        "--sandbox",
+                        "read-only",
+                        "--disable",
+                        "shell_tool",
+                        "--disable",
+                        "unified_exec",
+                        "--disable",
+                        "apps",
+                        "--disable",
+                        "plugins",
+                        "--disable",
+                        "hooks",
+                        "--disable",
+                        "multi_agent",
+                        "-c",
+                        "web_search=disabled",
+                        "--model",
+                        model,
+                        "-",
+                    ],
+                )
+            },
+            prompt,
+        )
+    }
+
     fn id(&self) -> &'static str {
         "codex"
     }

@@ -276,6 +276,18 @@ Not built yet: grants and the narrowing of an extension's environment and folder
 with manifests), and a usage reader for a bridged runtime, which has none, as Gemini CLI
 and opencode have none.
 
+### One-shot harness calls
+
+A harness speaking `harness/1.12` or later in major version 1 can include
+`"one_shot:imp"` in its discovery features to offer `imp` as its default small
+model. The model must match its `takes` patterns. Without the feature or on
+an older protocol the daemon sends no prompt request.
+
+The method `harness.one_shot` takes string fields `model` and `prompt` and returns
+the final text as a JSON string. Run a single non-interactive request without
+a terminal or tools. The bridge waits up to 30 seconds for the answer and accepts
+up to 32 KiB of text. Treat the prompt and reply as private issue data.
+
 ## Still unknown
 
 - Whether Wasmtime 46 shipped with WASI 0.3 on by default, and whether jco's default-on

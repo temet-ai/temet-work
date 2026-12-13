@@ -364,6 +364,30 @@ lessons, and posts each client step's outcome once its issue is done ("Where it 
 lists every field). What a read found is kept on the step (`feedback`, below), and that an
 outcome was sent, or why its last try failed, too (`outcome_sent`).
 
+### Issue summaries
+
+At tracker sync the daemon hashes the full body and keeps its SHA-256 and up to
+8 KiB of the body per issue. Each change goes in the event log. PostgreSQL keeps
+the current excerpt, fingerprint and change time, the attempted fingerprints,
+the latest successful summary, any failure and the shared call budget as facts.
+Earlier excerpts and successful answers remain in the event history. Setting
+`summaries_per_hour = 0` stops new model calls and leaves this storage in place.
+
+The runtime selected by `summary_model` and its provider receive the issue title
+(up to 1 KiB), excerpt, stage, workflow stage names, step statuses and latest settled step result
+(up to 1 KiB). The daemon masks recognized credential formats in the title,
+excerpt and result. A runtime extension that advertises one-shot calls receives
+the same prompt and model. The provider and extension can keep their own copies.
+The issue line exposes the short text. The full view and followed issue detail
+also carry the sentences and stage lines.
+
+Built-in calls run in a private temporary directory with a fresh home and a
+restricted environment. Codex runs in ephemeral mode with a temporary copy of its
+sign-in file when present. Claude Code uses print mode without session persistence.
+Gemini CLI and opencode can write runtime files under the temporary home. The
+daemon removes that directory when the call returns. A crash can leave files
+behind. The daemon records a failure category and omits process diagnostics.
+
 ### Repository changes
 
 A project's history and live feed carry project and change IDs, time, source and

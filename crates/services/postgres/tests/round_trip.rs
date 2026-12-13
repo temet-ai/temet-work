@@ -206,7 +206,33 @@ fn read_all(store: &PgStore, mut after: Cursor) -> Vec<Followed> {
 
 fn batches_cut_and_committed_at_random_load_as_their_events_replay(db: &Db) {
     let store = db.store("vimes");
-    let events: Vec<Event> = batches().into_iter().flatten().collect();
+    let mut events: Vec<Event> = batches().into_iter().flatten().collect();
+    let issue = IssueId::new("ankh", "42");
+    let sync = synced("ankh", "42");
+    let mut source = store::core::World::default();
+    source.apply(&sync);
+    let observed = source.observe_body(&issue, "Wind the clock").unwrap();
+    source.apply(&observed);
+    let reservation = store::core::summary::Reservation {
+        fingerprint: source.summaries.inputs[&issue].fingerprint.clone(),
+        issue,
+        started_ms: 41,
+    };
+    events.extend([
+        sync,
+        observed,
+        Event::SummaryStarted {
+            reservation: reservation.clone(),
+        },
+        Event::SummarySettled {
+            reservation,
+            outcome: Some(Ok(store::core::summary::Summary {
+                line: "Wind the clock".into(),
+                sentences: vec!["The clock stopped.".into(), "Wind it.".into()],
+                stages: [("plan".into(), "Find the key".into())].into(),
+            })),
+        },
+    ]);
     let mut dice = Dice(312);
     for round in 0..6 {
         db.empty();
@@ -1614,7 +1640,7 @@ fn launch_safety_upgrade(db: &Db, installed: bool) {
     ]]);
     block_on(store.commit(legacy)).unwrap();
     db.run("DELETE FROM temet_work.facts WHERE kind IN ('quota', 'launches');
-        ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_merge_and_slots_check TO facts_kind_with_milestone_run_check;
+ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_summaries_and_merges_check TO facts_kind_with_milestone_run_check;
         DELETE FROM public.temet_work_migrations WHERE version >= '20261211180000'");
     let boundary = MIGRATIONS
         .iter()
