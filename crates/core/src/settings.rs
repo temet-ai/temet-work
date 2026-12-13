@@ -380,7 +380,7 @@ const PERMISSIONS: &[&str] = &[
 pub const BRIEF_TEXT_BYTES: usize = 4096;
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 42] = [
+pub const SPECS: [Spec; 43] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,

@@ -2554,7 +2554,6 @@ mod tests {
                 .entry(IssueId::new("watch", "12"))
                 .or_default()
                 .latest = Some(crate::summary::example());
-            w.slot_holders = [(IssueId::new("watch", "3"), MachineId::new("pseudopolis"))].into();
             let view = View::new(&w, &problems());
             assert_eq!(view.accounts[0].waiting, 1);
             assert_eq!(view.accounts[0].next_continue_ms, Some(minute(38)));
