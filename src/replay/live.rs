@@ -792,8 +792,12 @@ impl ReplayDaemon for Spawned {
         }
         if let Some(name) = self.database.take() {
             let dropped = self.server_options().and_then(|server| {
-                self.rt()
-                    .and_then(|r| r.block_on(postgres::replay::drop(&server, &name)))
+                self.rt().and_then(|r| {
+                    r.block_on(async {
+                        postgres::replay::wait_for_disconnect(&server, &name).await?;
+                        postgres::replay::drop(&server, &name).await
+                    })
+                })
             });
             if let Err(why) = dropped {
                 failed.push(why);

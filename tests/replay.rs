@@ -1379,6 +1379,8 @@ mod spawned {
             .trim()
             .parse()
             .expect("a pid");
+        let database_name = std::fs::read_to_string(scratch.join("database-name"))
+            .expect("the replay database name");
         let workd = daemon_pid(&scratch);
         let pid = rustix::process::Pid::from_raw(workd).expect("a pid");
         assert_eq!(
@@ -1409,7 +1411,13 @@ mod spawned {
         let left = rt()
             .block_on(postgres::replay::left_behind(&admin()))
             .expect("listed");
-        assert!(left.iter().all(|l| l.host != name_host), "{left:?}");
+        assert!(
+            left.iter().all(|l| l.host != name_host),
+            "database {}, scratch {}, cleanup {:?}, leftovers {left:?}",
+            database_name.trim(),
+            scratch.display(),
+            report.cleanup
+        );
         assert!(lock::take(&state).is_ok(), "the lock is free");
     }
 
