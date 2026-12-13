@@ -247,6 +247,8 @@ temet-work ext test PROGRAM [ARG...]        runs the contract checks of the prog
 temet-work token [--new]                    a person's, on the daemon's machine: make the token a
                                             client presents over TCP (listen in the machine file)
                                             and print its file's path; --new replaces one
+temet-work token --tls [--new]              make the daemon's certificate and private key and print
+                                            its SHA-256 fingerprint. --new replaces both files
 temet-work web-token [--new]                a person's: makes the status page's token file,
                                             readable by you alone, and prints its path; --new
                                             replaces one that is there

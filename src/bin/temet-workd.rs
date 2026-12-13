@@ -133,13 +133,23 @@ fn run() -> Result<(), String> {
             untrue.join("\n- ")
         ));
     }
-    let tcp = match parsed.listen {
-        Some(address) if !once => {
-            let tcp = socket::listen_tcp(address, &temet_work::token::path())?;
-            eprintln!(
-                "temet-workd: listening on tcp://{address} as well, for clients holding the token in {}; the traffic is not encrypted",
-                tcp.token.display()
-            );
+    let tcp = match &parsed.listen {
+        Some(listen) if !once => {
+            let tcp = socket::listen_tcp(
+                listen.address,
+                &temet_work::token::path(),
+                listen.tls.clone(),
+            )?;
+            let address = tcp.listener.local_addr().map_err(|e| e.to_string())?;
+            let token = tcp.token.display();
+            match &tcp.tls {
+                Some((_, pin)) => eprintln!(
+                    "temet-workd: listening on tcps://{address} over TLS, certificate fingerprint {pin}, for clients holding the token in {token}"
+                ),
+                None => eprintln!(
+                    "temet-workd: listening on tcp://{address} as well, for clients holding the token in {token}. The traffic is not encrypted"
+                ),
+            }
             Some(tcp)
         }
         _ => None,

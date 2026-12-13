@@ -4101,7 +4101,7 @@ agent = "clerk"
         temet_work::token::make(&tcp_file, false).expect("tcp token");
         let tcp_token = temet_work::token::read(&tcp_file).expect("tcp token");
         let local = socket::listen(&sock, &file).expect("listen");
-        let tcp = socket::listen_tcp("127.0.0.1:0".parse().expect("an address"), &tcp_file)
+        let tcp = socket::listen_tcp("127.0.0.1:0".parse().expect("an address"), &tcp_file, None)
             .expect("it listens");
         let at = tcp.listener.local_addr().expect("bound");
         let over_tcp = socket::listen_tcp_on(tcp, temet_work::BUILD, &file);
@@ -6409,6 +6409,10 @@ fn agents_and_persons_are_told_apart_on_every_transport() {
 #[test]
 fn the_daemon_answers_over_tcp_only_a_right_token_at_its_build() {
     checks![
+        tcp::a_tls_client_with_the_right_fingerprint_runs_status,
+        tcp::a_client_given_another_fingerprint_is_refused_before_its_hello,
+        tcp::a_plain_tcp_client_on_a_tls_listener_gets_nothing_back,
+        tcp::a_new_certificate_is_served_without_a_restart,
         tcp::a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_delivered,
         tcp::a_connection_that_sends_no_first_line_in_time_is_closed_with_nothing_sent,
         tcp::listening_is_refused_in_one_line_naming_a_missing_token_file_an_open_one_or_a_taken_address,

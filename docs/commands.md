@@ -3238,9 +3238,17 @@ When `--build` is missing or names another build, it does not send the request a
 with a refusal that names the daemon's build:
 `temet-work on NAME is build X, the daemon is build Y: update it`. A daemon too old to
 answer the question is not sent the request either, and the refusal says to restart it.
-`tcp://HOST:PORT` (an IPv6 address in brackets, `tcp://[fd7a::1]:7420`) connects to the
-address the daemon's machine file names in `listen` (`docs/configuration.md`, "Reaching
-the daemon over TCP"). Each command opens one connection and sends two lines: a hello,
+
+`tcps://HOST:PORT?sha256=HEX` connects over TLS to the address in `listen`. The client
+checks the SHA-256 fingerprint before sending its hello. Without the query, the client
+takes the fingerprint from `tls-fingerprint` beside its token file.
+`temet-work token --tls` creates the daemon's certificate and key and prints their paths
+and the fingerprint. `temet-work token --tls --new` replaces both for the next connection.
+See [Reaching the daemon over TCP](configuration.md#reaching-the-daemon-over-tcp).
+
+`tcp://HOST:PORT` uses plain TCP. Use it only on a private network that encrypts traffic.
+Both forms take IPv6 addresses in brackets, for example `tcps://[fd7a::1]:7420`.
+Each command opens one connection and sends two lines: a hello,
 `{"token":"TOKEN","build":"BUILD","host":"NAME"}`, with the token, the client's build and
 its machine name, and then the request. The token is `TEMET_WORK_TOKEN` when it is set,
 else the token file, `$XDG_CONFIG_HOME/temet-work/token` or `~/.config/temet-work/token`;
@@ -3255,9 +3263,8 @@ none, gets the relay's refusal, `temet-work on NAME is build X, the daemon is bu
 update it`, and its request goes nowhere. The token admits the connection and nothing more:
 each request on it is judged as on the socket, so a command that names an agent needs that
 agent's secret, and one that names no agent and changes something needs the person token.
-A connect gets 10 s and the whole command 60 s, as over SSH. The
-token proves who the client is and nothing more: the traffic is not encrypted, so use it
-on a private network such as a tailnet.
+A connect gets 10 s and the whole command 60 s, as over SSH.
+
 `temet-work token` makes the token file on the daemon's machine: 256 random bits as 64 hex
 digits, mode 0600, in a folder it makes when missing. It prints the file's path, not the
 token, and refuses to replace a file already there; `temet-work token --new` replaces it,

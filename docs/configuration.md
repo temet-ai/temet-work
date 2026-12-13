@@ -1949,8 +1949,8 @@ name it was started with.
 
 A save that changes `listen` applies at the next start: the daemon keeps listening where it
 started, and prints `listen changed in PATH; it applies when the daemon starts again`. A new
-token from `temet-work token --new` needs no restart: the daemon reads the token file for each
-connection.
+token from `temet-work token --new` or a new certificate and key from
+`temet-work token --tls --new` takes effect on the next connection without a restart.
 
 Changing the file is not the only way. A person's `temet-work project remove|set`,
 `group add|remove|set` and `agent add|remove|set`, their MCP tools, and the Manage view of the
@@ -2199,43 +2199,59 @@ To send one command from your own shell the same way: `TEMET_WORK_DAEMON=ssh://h
 
 ## Reaching the daemon over TCP
 
-A client on another machine can reach the daemon over TCP instead of SSH, on a private
-network such as a tailnet. Prefer it for a machine that sends many commands, such as a
-desktop whose app and TemeT ask the daemon several times a minute: over SSH each command
-starts its own `ssh` process and a `temet-work relay` on the daemon's machine, with its own
-connection and its own sign-in, while over TCP each command is one connection and two
-lines, with no process started on either side. To set it up:
+Each TCP command opens a connection to the daemon without starting an SSH process. Use
+TLS to encrypt the tokens, requests and replies. The daemon keeps its local socket open
+and handles commands from both in the same loop.
 
-```toml
-# ~/.config/temet-work/config.toml, on the daemon's machine
-listen = "100.64.0.2:7420"  # an address and port the daemon also listens on for clients holding its token; only on a private network such as a tailnet: the traffic is not encrypted
-```
+1. On the daemon's machine, run `temet-work token` if you need a TCP token. It writes
+   256 random bits as hex to `~/.config/temet-work/token`, mode 0600. If you set
+   `XDG_CONFIG_HOME`, use `$XDG_CONFIG_HOME/temet-work/` for all the files here.
+2. Run `temet-work token --tls` on that machine. It writes a self-signed certificate
+   (`tls.crt`) and its private key (`tls.key`) beside the token, both in PEM format
+   with mode 0600. It prints the certificate's SHA-256 fingerprint and a `listen` line.
+3. Put that line at the top level of the daemon's machine file, replacing any existing
+   `listen`. Substitute the daemon's IP address and port for `HOST:PORT`, then restart
+   the daemon. For example, with the default configuration folder you can use
 
-1. On the daemon's machine, run `temet-work token`. It writes 256 random bits as hex to
-   `~/.config/temet-work/token` (`$XDG_CONFIG_HOME/temet-work/token`), mode 0600, and prints
-   that path, not the token. It refuses to replace a file already there; `--new` does.
-2. Set `listen` to the daemon machine's address on the private network and a port, and start
-   the daemon again. It listens there as well as on its socket, and both answer the same loop.
-   Without `listen` it opens no TCP port.
-3. On the client's machine, copy the token to its own `~/.config/temet-work/token` with mode
-   0600, or give it in `TEMET_WORK_TOKEN`, which wins when both are there, and set
-   `TEMET_WORK_DAEMON=tcp://100.64.0.2:7420`.
+   ```toml
+   listen = { address = "100.64.0.2:7420", certificate = "~/.config/temet-work/tls.crt", key = "~/.config/temet-work/tls.key" }
+   ```
 
-`listen` takes an IP address and a port, such as `100.64.0.2:7420` or `[fd7a::1]:7420`; a
-host name is refused. The daemon does not start, and says why in one line, when it cannot
-listen on the address, when the token file is missing (the line says to run `temet-work
-token`), or when others than its user can read or change it. A change to `listen` applies at
-the next start.
+4. Use a trusted channel to copy the TCP token to the client's own token file, mode
+   0600, and give the client the fingerprint printed on the daemon's machine. Keep
+   `tls.key` on the daemon. The client takes `TEMET_WORK_TOKEN` in preference to its file.
+5. On the client, replace `HEX` with the fingerprint and run
 
-The token proves who the client is and nothing more: the traffic, the token and the agents'
-secrets in it are not encrypted, so the address belongs on a private network such as a
-tailnet, never a public one. A client must be at the daemon's build, as over SSH. The token
-admits the connection and does not make the client a person: each command on it is judged as
-on the socket, so an agent's command needs its secret, and a person's command that changes
-something (`hold`, `move` and the rest) needs the person token, the one in the daemon's
-`person-token` file (`docs/commands.md`, "How the daemon knows who sent a command"). An agent
-that reaches the daemon over TCP, such as one on AgentCore, holds the TCP token and never the
-person token. `docs/commands.md` says what goes over the connection.
+   ```sh
+   export TEMET_WORK_DAEMON='tcps://100.64.0.2:7420?sha256=HEX'
+   temet-work status
+   ```
+
+You can also put the fingerprint alone in `tls-fingerprint` beside the client's token
+file and use `tcps://100.64.0.2:7420`. A fingerprint in the address takes precedence.
+Use 64 hex digits in either case, optionally separating pairs with colons. The client
+checks the certificate and the daemon's handshake signature before sending the token.
+If the fingerprints differ, verify the new value on the daemon's machine before
+changing the client's copy.
+
+To rotate the certificate, run `temet-work token --tls --new` on the daemon's machine
+and give each client the new fingerprint. The daemon reads both files for every new
+connection. Existing connections stay open. To rotate the TCP token independently,
+run `temet-work token --new` and copy the new token to each client.
+
+The listener takes an IP address with a port, including IPv6 in brackets such as
+`[fd7a::1]:7420`. The daemon refuses a host name, a missing or mismatched certificate
+and key, and a token or private key open to other users. A table requires both files
+and accepts only TLS. Changing the address or the file paths requires a restart.
+
+The string form `listen = "100.64.0.2:7420"` and `tcp://100.64.0.2:7420` use plain
+TCP. Use them only on a private network that encrypts the traffic, such as a tailnet.
+A plain client sends its tokens in cleartext even if the listener rejects it.
+
+Both transports require the daemon's build. The TCP token admits the connection.
+Each agent command still needs the agent's secret, and commands such as `hold` and
+`move` need the person token. Keep the person token off machines used only by agents
+(see [How the daemon knows who sent a command](commands.md#how-the-daemon-knows-who-sent-a-command)).
 
 ## Sending work to one machine
 

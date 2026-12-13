@@ -2,7 +2,7 @@
 //! Unix socket, and over TCP when the machine file sets `listen`, after a first
 //! line that carries the token ([`Hello`]).
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,7 @@ use temet_work_core::follow::{Change, Followed, Following, Key, Snapshot};
 use temet_work_core::host::{Performed, Ticket};
 use temet_work_core::{Host, Peer, Request};
 
+use crate::tls;
 pub use temet_work_core::Reply;
 
 /// A line that asks the socket something about the daemon itself, such as
@@ -271,20 +272,30 @@ pub struct Listening {
     /// The token file, read again for each connection, so a token made anew
     /// with `temet-work token --new` counts from the next connection.
     pub token: PathBuf,
+    /// The TLS files and the fingerprint at bind time.
+    pub tls: Option<(tls::Files, String)>,
     /// How long a connection has to send its hello; [`HELLO_WITHIN`].
     pub hello_within: Duration,
 }
 
-/// Binds `address` (`listen` in the machine file) for clients holding the token in
-/// the file at `token`. Refused, in one line naming the cause, when the token file is
-/// missing or open to others, or when the address cannot be bound.
-pub fn listen_tcp(address: std::net::SocketAddr, token: &Path) -> Result<Listening, String> {
-    crate::token::read(token).map_err(|e| format!("listen is set to {address}, but {e}"))?;
+/// Binds a TCP listener after checking its token and any TLS files.
+pub fn listen_tcp(
+    address: std::net::SocketAddr,
+    token: &Path,
+    tls: Option<tls::Files>,
+) -> Result<Listening, String> {
+    let refused = |e| format!("listen is set to {address}, but {e}");
+    crate::token::read(token).map_err(refused)?;
+    let tls = tls
+        .map(|files| files.load().map(|(_, fingerprint)| (files, fingerprint)))
+        .transpose()
+        .map_err(refused)?;
     let listener = TcpListener::bind(address)
         .map_err(|e| format!("cannot listen on {address}, as listen says: {e}"))?;
     Ok(Listening {
         listener,
         token: token.to_path_buf(),
+        tls,
         hello_within: HELLO_WITHIN,
     })
 }
@@ -309,8 +320,10 @@ fn accept_tcp(
     let Listening {
         listener,
         token,
+        tls,
         hello_within,
     } = tcp;
+    let files = tls.map(|(files, _)| Arc::new(files));
     let token: Arc<Path> = token.into();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -321,18 +334,100 @@ fn accept_tcp(
                 Arc::clone(&token),
                 Arc::clone(&person),
             );
+            let files = files.clone();
             std::thread::spawn(move || {
+                let tls = match files.as_deref().map(tls::Server::open).transpose() {
+                    Ok(tls) => tls,
+                    Err(e) => {
+                        eprintln!("temet-workd: a TLS connection was closed unanswered: {e}");
+                        return;
+                    }
+                };
+                let stream = Channel {
+                    io: TimedSocket {
+                        stream,
+                        until: None,
+                    },
+                    tls,
+                };
                 serve_tcp(stream, &token, &person, hello_within, &build, &tx, views);
             });
         }
     });
 }
 
+/// A socket with one deadline across all reads and writes, including TLS records.
+struct TimedSocket {
+    stream: TcpStream,
+    until: Option<Instant>,
+}
+
+impl TimedSocket {
+    fn remaining(until: Instant) -> io::Result<Duration> {
+        until
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or(io::ErrorKind::TimedOut.into())
+    }
+}
+
+impl Read for TimedSocket {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(until) = self.until {
+            self.stream
+                .set_read_timeout(Some(Self::remaining(until)?))?;
+        }
+        self.stream.read(buf)
+    }
+}
+
+impl Write for TimedSocket {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(until) = self.until {
+            self.stream
+                .set_write_timeout(Some(Self::remaining(until)?))?;
+        }
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+/// One half of a plain or encrypted TCP connection.
+struct Channel {
+    io: TimedSocket,
+    tls: Option<tls::Server>,
+}
+
+impl Read for Channel {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match &self.tls {
+            Some(tls) => tls.read(&mut self.io, buf),
+            None => self.io.read(buf),
+        }
+    }
+}
+
+impl Write for Channel {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match &self.tls {
+            Some(tls) => tls.write(&mut self.io, buf),
+            None => self.io.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.io.flush()
+    }
+}
+
 /// One TCP connection: its first line must be a [`Hello`] with the token, within
 /// `within` and [`HELLO_LIMIT`], or it closes with nothing sent; a client at another
 /// build gets the relay's refusal. Each request is judged by [`peer_of`], as relayed.
 fn serve_tcp(
-    mut stream: TcpStream,
+    mut stream: Channel,
     token: &Path,
     person: &Path,
     within: Duration,
@@ -340,8 +435,16 @@ fn serve_tcp(
     tx: &Sender<Pending>,
     views: Option<crate::daemon::Views>,
 ) {
-    let Ok(read) = stream.try_clone() else { return };
-    let mut reader = BufReader::new(read);
+    let Ok(read) = stream.io.stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(Channel {
+        io: TimedSocket {
+            stream: read,
+            until: None,
+        },
+        tls: stream.tls.clone(),
+    });
     let Some(line) = first_line(&mut reader, within, HELLO_LIMIT) else {
         return;
     };
@@ -358,7 +461,10 @@ fn serve_tcp(
     if crate::token::digest(&hello.token) != crate::token::digest(&expected) {
         return;
     }
-    if stream.set_read_timeout(None).is_err() {
+    reader.get_mut().io.until = None;
+    if stream.io.stream.set_read_timeout(None).is_err()
+        || stream.io.stream.set_write_timeout(None).is_err()
+    {
         return;
     }
     if hello.build.as_deref() != Some(build) {
@@ -374,20 +480,16 @@ fn serve_tcp(
         return;
     }
     serve(reader, &mut stream, person, true, build, tx, views);
-    let _ = stream.shutdown(std::net::Shutdown::Both);
+    let _ = stream.io.stream.shutdown(std::net::Shutdown::Both);
 }
 
 /// The first line `reader` sends within `within`, without its newline: `None`
 /// when it sends none in time, closes first, or sends more than `limit` bytes
 /// before a newline.
-fn first_line(reader: &mut BufReader<TcpStream>, within: Duration, limit: usize) -> Option<String> {
-    let until = Instant::now() + within;
+fn first_line(reader: &mut BufReader<Channel>, within: Duration, limit: usize) -> Option<String> {
+    reader.get_mut().io.until = Some(Instant::now() + within);
     let mut line = Vec::new();
     loop {
-        let left = until
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())?;
-        reader.get_ref().set_read_timeout(Some(left)).ok()?;
         let buf = match reader.fill_buf() {
             Ok(buf) => buf,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -525,6 +627,12 @@ impl Connection for TcpStream {
         Ok(Arc::new(move || {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }))
+    }
+}
+
+impl Connection for Channel {
+    fn disconnect_handle(&self) -> io::Result<crate::listeners::Disconnect> {
+        self.io.stream.disconnect_handle()
     }
 }
 
@@ -781,14 +889,14 @@ fn follow_summary(
 
 /// The variable that picks how a request reaches the daemon: unset or empty is
 /// the local socket, `ssh://[USER@]HOST[:PORT][/SOCKET/PATH]` is SSH, and
-/// `tcp://HOST:PORT` is TCP with the token.
+/// `tcp://HOST:PORT` or `tcps://HOST:PORT` is TCP with the token, plain or with TLS.
 pub const DAEMON_VAR: &str = "TEMET_WORK_DAEMON";
 
 /// How a request gets to the daemon and its reply back. The command line and the
 /// MCP server send through this and nothing else.
 pub trait Transport {
     /// Where it goes, for tests and messages: `local:PATH`, the ssh target and
-    /// port, or `tcp://HOST:PORT`.
+    /// port, or the TCP address including its scheme.
     fn describe(&self) -> (String, Option<String>);
 
     /// Sends one request and returns the daemon's reply. An `Err` is a failure to
@@ -1018,26 +1126,29 @@ pub const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(SSH_CONNECT_TIMEOU
 
 /// The daemon on another machine, reached over TCP at its machine file's `listen`, one
 /// connection per request after a [`Hello`], within [`TCP_CONNECT_TIMEOUT`] and
-/// `deadline`. The token proves who the client is; the traffic is not encrypted.
+/// `deadline`. With a fingerprint it uses TLS before sending the hello.
 pub struct Tcp {
     /// `HOST:PORT`, as written after `tcp://`; an IPv6 address in brackets.
     pub address: String,
     /// The token; `None` reads it when a request is sent, from
     /// [`crate::token::TOKEN_VAR`] or else the token file ([`crate::token::for_client`]).
     pub token: Option<String>,
+    /// The daemon's pinned certificate for `tcps://`, or plain TCP when absent.
+    pub tls: Option<tls::Fingerprint>,
     /// How long the whole hop may take; [`SSH_DEADLINE`].
     pub deadline: Duration,
 }
 
 impl Tcp {
     fn hop(&self, what: &str) -> String {
-        format!("tcp://{}: {what}", self.address)
+        format!("{}: {what}", self.describe().0)
     }
 }
 
 impl Transport for Tcp {
     fn describe(&self) -> (String, Option<String>) {
-        (format!("tcp://{}", self.address), None)
+        let scheme = if self.tls.is_some() { "tcps" } else { "tcp" };
+        (format!("{scheme}://{}", self.address), None)
     }
 
     fn send(&self, request: &Request) -> Result<Reply, String> {
@@ -1061,19 +1172,34 @@ impl Transport for Tcp {
                 Err(e) => failed = Some(e),
             }
         }
-        let mut stream = stream.ok_or_else(|| {
+        let stream = stream.ok_or_else(|| {
             self.hop(&format!(
                 "could not connect: {}",
                 failed.map_or_else(|| "the name has no address".into(), |e| e.to_string())
             ))
         })?;
-        let left = until
-            .saturating_duration_since(Instant::now())
-            .max(Duration::from_millis(1));
-        stream
-            .set_read_timeout(Some(left))
-            .and_then(|()| stream.set_write_timeout(Some(left)))
-            .map_err(|e| self.hop(&e.to_string()))?;
+        let stream = TimedSocket {
+            stream,
+            until: Some(until),
+        };
+        match &self.tls {
+            Some(pin) => {
+                let tls = tls::connect(stream, pin.clone())
+                    .map_err(|e| self.hop(&format!("TLS handshake failed: {e}")))?;
+                self.exchange(tls, token, request)
+            }
+            None => self.exchange(stream, token, request),
+        }
+    }
+}
+
+impl Tcp {
+    fn exchange(
+        &self,
+        mut stream: impl Read + Write,
+        token: String,
+        request: &Request,
+    ) -> Result<Reply, String> {
         let hello = Hello {
             token,
             build: Some(crate::BUILD.to_string()),
@@ -1102,8 +1228,9 @@ impl Transport for Tcp {
             _ => self.hop(&e.to_string()),
         };
         stream.write_all(lines.as_bytes()).map_err(failed)?;
+        stream.flush().map_err(failed)?;
         let mut reply = String::new();
-        let read = BufReader::new(&stream)
+        let read = BufReader::new(stream)
             .read_line(&mut reply)
             .map_err(failed)?;
         if read == 0 {
@@ -1151,13 +1278,30 @@ pub fn transport_for(value: Option<&str>, socket: PathBuf) -> Result<Box<dyn Tra
     };
     let refused = || {
         format!(
-            "{DAEMON_VAR}={value} is not understood: leave it unset for the local socket, write ssh://[USER@]HOST[:PORT], optionally followed by the daemon's socket path there, as ssh://HOST/run/user/1000/temet-work/daemon.sock, or write tcp://HOST:PORT for the address the daemon's listen names, as tcp://100.64.0.2:7420 or tcp://[::1]:7420"
+            "{DAEMON_VAR}={value} is not understood: leave it unset for the local socket, write ssh://[USER@]HOST[:PORT], optionally followed by the daemon's socket path there, as ssh://HOST/run/user/1000/temet-work/daemon.sock, or write tcps://HOST:PORT?sha256=HEX for TLS or tcp://HOST:PORT for plain TCP"
         )
     };
-    if let Some(rest) = value.strip_prefix("tcp://") {
-        let address = tcp_address(rest).ok_or_else(refused)?;
+    if let Some(rest) = value
+        .strip_prefix("tcps://")
+        .or_else(|| value.strip_prefix("tcp://"))
+    {
+        let (host, query) = rest
+            .split_once("?sha256=")
+            .map_or((rest, None), |(h, q)| (h, Some(q)));
+        let address = tcp_address(host).ok_or_else(refused)?;
+        let tls = if value.starts_with("tcps://") {
+            Some(
+                tls::Fingerprint::for_client(query)
+                    .map_err(|e| format!("tcps://{address}: {e}"))?,
+            )
+        } else if query.is_some() {
+            return Err(refused());
+        } else {
+            None
+        };
         return Ok(Box::new(Tcp {
             address,
+            tls,
             token: None,
             deadline: SSH_DEADLINE,
         }));
@@ -2978,12 +3122,9 @@ fn changed_setting(
 }
 
 #[cfg(test)]
-#[path = "../tests/short_dir/mod.rs"]
-mod short_dir;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::short_dir;
 
     fn target(value: Option<&str>) -> Result<(String, Option<String>), String> {
         transport_for(value, PathBuf::from("/s")).map(|t| t.describe())
@@ -3889,10 +4030,28 @@ mod tests {
             target(Some("tcp://hex.example.com:7420")),
             Ok(("tcp://hex.example.com:7420".into(), None))
         );
+        let address = "tcps://[::1]:7420";
+        let pin = "ab".repeat(32);
+        assert_eq!(
+            target(Some(&format!("{address}?sha256={pin}"))),
+            Ok((address.into(), None))
+        );
+        for bad in [
+            "",
+            "aa",
+            &format!(":{pin}"),
+            &format!("{pin}:"),
+            &"zz".repeat(32),
+        ] {
+            let error = target(Some(&format!("{address}?sha256={bad}"))).expect_err(bad);
+            assert!(error.contains("fingerprint"), "{bad}: {error}");
+        }
     }
 
     fn tcp_without_a_port_or_a_host_or_with_a_path_is_refused_naming_the_forms() {
         for bad in [
+            "tcps://[::1]:7420?other=aa",
+            "tcp://100.64.0.2:7420?sha256=aa",
             "tcp://100.64.0.2",
             "tcp://100.64.0.2:",
             "tcp://:7420",

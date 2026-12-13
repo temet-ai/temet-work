@@ -21,6 +21,10 @@ pub(crate) fn run_cases(cases: &[(&str, fn())]) {
     assert!(failed.is_empty(), "failed cases: {failed:?}");
 }
 
+#[cfg(test)]
+#[path = "../tests/short_dir/mod.rs"]
+mod short_dir;
+
 pub mod briefs;
 pub mod check;
 #[cfg(feature = "store")]
@@ -48,6 +52,7 @@ pub mod shared;
 pub mod socket;
 pub mod stagecheck;
 pub mod starts;
+pub mod tls;
 pub mod token;
 pub mod watch;
 pub mod web;

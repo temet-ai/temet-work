@@ -589,22 +589,24 @@ fn relay(args: &[String]) -> ExitCode {
     }
 }
 
-/// `temet-work token [--person] [--new]`: makes the token a TCP client presents, or
-/// with `--person` the person token, and prints its file's path, never the token.
-/// Refuses, exiting 1, to replace a file already there without `--new`.
+/// Makes the TCP token, person token or TLS certificate and key.
+/// Replaces existing files only with `--new`.
 fn token(args: &[String]) -> ExitCode {
-    let (mut person, mut new) = (false, false);
+    let (mut person, mut tls, mut new) = (false, false, false);
     for flag in args {
         match flag.as_str() {
-            "--person" if !person => person = true,
+            "--person" if !person && !tls => person = true,
+            "--tls" if !tls && !person => tls = true,
             "--new" if !new => new = true,
             _ => {
-                eprintln!("usage: temet-work token [--person] [--new]");
+                eprintln!("usage: temet-work token [--person | --tls] [--new]");
                 return ExitCode::from(2);
             }
         }
     }
-    let made = if person {
+    let made = if tls {
+        temet_work::tls::make(&temet_work::token::path(), new)
+    } else if person {
         temet_work::token::make_person(&temet_work::token::person_path(), new)
     } else {
         temet_work::token::make(&temet_work::token::path(), new)
