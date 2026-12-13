@@ -1093,6 +1093,7 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
         w.apply(&Event::IssueSynced {
             issue: id.clone(),
             title: "Light lamps".into(),
+            labels: None,
             milestone: None,
             depends_on: Vec::new(),
             order: 1,

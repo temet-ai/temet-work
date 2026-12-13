@@ -1227,6 +1227,7 @@ impl World {
                     send_backs: 0,
                     escalations: Vec::new(),
                     renewed_at: None,
+                    publication: Default::default(),
                     started_by: None,
                     measured: None,
                     outcomes: Vec::new(),
