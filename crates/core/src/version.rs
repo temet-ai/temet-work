@@ -15,6 +15,8 @@ use crate::{Command, World};
 pub enum Version {
     /// An issue, run or workflow revision.
     Revision(u64),
+    /// A saved list's revision and the tracker repository to read for its members.
+    Order { revision: u64, repo: String },
     /// A revision bound to a setting or mirror object.
     Token(String),
 }
@@ -22,7 +24,7 @@ pub enum Version {
 impl std::fmt::Display for Version {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Revision(revision) => revision.fmt(f),
+            Self::Revision(revision) | Self::Order { revision, .. } => revision.fmt(f),
             Self::Token(token) => token.fmt(f),
         }
     }
@@ -107,6 +109,11 @@ pub enum Target {
         project: ProjectId,
         milestone: MilestoneId,
     },
+    /// The saved milestone list, or one milestone's issue list.
+    Order {
+        project: ProjectId,
+        milestone: Option<u64>,
+    },
     /// The workflow held for an issue.
     Workflow { issue: IssueId },
 }
@@ -181,7 +188,7 @@ pub fn mirror_mark(value: &serde_json::Value, object: MirrorObject) -> String {
             .collect::<Vec<_>>(),
     ) {
         Version::Token(token) => token,
-        Version::Revision(_) => unreachable!("the hash is a token"),
+        Version::Revision(_) | Version::Order { .. } => unreachable!("the hash is a token"),
     }
 }
 
@@ -212,6 +219,10 @@ impl Command {
             }),
             Self::Move { issue, .. } => Some(Target::Issue {
                 issue: issue.clone(),
+            }),
+            Self::Order { project, edit, .. } => Some(Target::Order {
+                project: project.clone(),
+                milestone: edit.list(),
             }),
             Self::SetWorkflow { issue, .. } | Self::PlanStages { issue, .. } => {
                 Some(Target::Workflow {
@@ -338,7 +349,7 @@ impl Command {
             | Self::StopMilestone { guard, .. }
             | Self::CancelMilestoneAt { guard, .. }
             | Self::Write { guard, .. } => guard.clone(),
-            Self::PlanStages { expect, .. } => Guard {
+            Self::PlanStages { expect, .. } | Self::Order { expect, .. } => Guard {
                 expect: expect.map(Version::Revision),
                 force: false,
             },
@@ -373,6 +384,15 @@ impl Command {
                     );
                 };
                 *expect = Some(version);
+                return Ok(());
+            }
+            Self::Order { expect, .. } => {
+                let (Some(Version::Revision(revision)), false) =
+                    (replacement.expect, replacement.force)
+                else {
+                    return Err("order needs the list version it read".into());
+                };
+                *expect = Some(revision);
                 return Ok(());
             }
             Self::SetWorkflow { expect, force, .. } => {
@@ -451,6 +471,7 @@ impl World {
                 }
                 Version::Revision(self.updated.revision(issue))
             }
+            Target::Order { project, milestone } => self.order_version(by, project, *milestone)?,
             Target::Workflow { issue } => {
                 if !self.issues.contains_key(issue) {
                     return Err(format!("there is no issue {issue}"));
@@ -521,8 +542,14 @@ impl World {
         }
         let current = match target {
             Target::Workflow { issue } => self.workflow_version(&issue),
-            _ => self.version(by, &target)?,
+            _ => match self.version(by, &target)? {
+                Version::Order { revision, .. } => Version::Revision(revision),
+                version => version,
+            },
         };
+        if matches!(command, Command::Order { expect: None, .. }) {
+            return Err("order needs the list version it read".into());
+        }
         command.guard().expect("guarded command").check(current)
     }
 

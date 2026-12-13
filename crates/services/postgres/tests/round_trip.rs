@@ -26,6 +26,7 @@ fn what_one_daemon_commits_loads_back() {
         ),
         ("a variant round trips", variant_round_trips),
         ("personal schedules and pending runs survive reload",schedules_round_trip),
+        ("saved orders remain editable", saved_orders_remain_editable_after_load),
         ("launch reservations and quota recovery survive reload", launch_safety_round_trips),
         ("write order survives pruning and upgrade", write_order_after_upgrade),
         (
@@ -1677,4 +1678,87 @@ fn schedules_round_trip(db: &Db) {
     assert!(w.personal_schedules.is_empty());
     assert!(w.schedule_queues[&project].entries.is_empty());
     assert_eq!(w.schedule_due_ms(), None);
+}
+
+fn saved_orders_remain_editable_after_load(db: &Db) {
+    use serde_json::json;
+    use store::core::records::{Order, Position};
+    use store::core::{Command, Host, Reply};
+    let store = db.store("vimes");
+    let project = ProjectId::new("ankh");
+    let (initial, world) = made(batches());
+    block_on(store.commit(initial)).unwrap();
+    let mut host = Host::new(world, Vec::new());
+    for (key, body) in [
+        ("issues/2", json!(["9", 77, 12, 9])),
+        ("milestones", json!(["none", "2", 8, "Hogswatch", 3])),
+        ("issues/3", json!([null, 7])),
+    ] {
+        let command = Command::SetRecord {
+            project: project.clone(),
+            kind: "order".into(),
+            key: key.into(),
+            version: Some(0),
+            body,
+        };
+        let reply = host
+            .record_command(1_700_000_180_000, None, &command)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(reply, Reply::Records { .. }), "{reply:?}");
+    }
+    let other = Command::SetRecord {
+        project: project.clone(),
+        kind: "view".into(),
+        key: "milestones".into(),
+        body: json!([true]),
+        version: Some(0),
+    };
+    let reply = host
+        .record_command(1_700_000_180_000, None, &other)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(reply, Reply::Records { .. }), "{reply:?}");
+    block_on(store.commit(vec![host.flush(1_700_000_181_000).unwrap().batch])).unwrap();
+    drop(store);
+    let mut w = loaded(&db.store("vimes")).unwrap();
+    assert_eq!(w.order_lists.len(), 2);
+    assert!(
+        w.record(&project, "view", "milestones")
+            .unwrap()
+            .body
+            .is_none()
+    );
+    assert_eq!(w.order_bodies.len(), 3);
+    let change = |milestone, issue, position, members, expect| Command::Order {
+        project: project.clone(),
+        edit: Order {
+            milestone,
+            issue,
+            position,
+            members,
+        },
+        expect: Some(expect),
+    };
+    for (command, expected) in [
+        (
+            change(2, Some(12), Position::Before(9), vec![9, 12], 1),
+            json!([12, 9, 77]),
+        ),
+        (
+            change(2, None, Position::After(3), vec![2, 3], 2),
+            json!(["none", 8, "Hogswatch", 3, 2]),
+        ),
+    ] {
+        let event = w.record_event(None, &command).unwrap();
+        let Event::RecordSet { record } = &event else {
+            panic!()
+        };
+        assert_eq!(record.body.as_ref(), Some(&expected));
+        w.apply(&event);
+    }
+    let why = w
+        .record_event(None, &change(3, Some(7), Position::End, vec![7], 3))
+        .unwrap_err();
+    assert!(why.contains("malformed"), "{why}");
 }

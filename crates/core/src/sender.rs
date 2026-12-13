@@ -85,6 +85,15 @@ impl World {
                 if matches!(command, Command::Emit { .. }) {
                     return Err(format!("only a person can emit a change: {by} is an agent"));
                 }
+                if matches!(
+                    command,
+                    Command::Order { .. }
+                        | Command::Version {
+                            target: crate::version::Target::Order { .. }
+                        }
+                ) {
+                    return Err(format!("order is a person's alone: {by} is an agent"));
+                }
                 return Err(format!(
                     "{name} is a person's alone: {by} is an agent, and no agent may read or \
                      build eval cases"
@@ -215,6 +224,7 @@ impl Command {
             Self::RenewSteps { .. } => "renew_steps",
             Self::Steps { .. } => "steps",
             Self::ImportSteps { .. } => "import_steps",
+            Self::Order { .. } => "order",
             Self::SetRecord { .. } => "set_record",
             Self::RemoveRecord { .. } => "remove_record",
             Self::Records { .. } => "records",
@@ -317,7 +327,13 @@ impl Command {
     pub fn person_only(&self) -> bool {
         matches!(
             self,
-            Self::Cases { .. } | Self::BuildCases { .. } | Self::Emit { .. }
+            Self::Cases { .. }
+                | Self::BuildCases { .. }
+                | Self::Emit { .. }
+                | Self::Order { .. }
+                | Self::Version {
+                    target: crate::version::Target::Order { .. }
+                }
         )
     }
 

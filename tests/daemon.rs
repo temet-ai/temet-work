@@ -6336,6 +6336,8 @@ fn a_persons_commands_reach_the_daemon_and_change_its_issues() {
         a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_until_a_start,
         a_persons_assign_and_unassign_reach_the_daemon_and_exit_0_and_an_agents_are_refused_with_1,
         settings_commands::two_socket_clients_cannot_both_set_the_record_they_read,
+        #[cfg(feature = "store")]
+        a_saved_list_is_changed_once_on_its_owner_and_requires_a_store,
         settings_commands::set_settings_and_unset_go_through_the_daemon_and_are_events_with_who_made_them,
         settings_commands::a_refiners_plan_model_leaves_the_persons_reviewer_model,
         settings_commands::a_value_of_the_wrong_kind_an_unknown_key_or_an_adapter_the_build_lacks_is_refused_with_why,
@@ -6602,3 +6604,115 @@ mod review_facts;
 
 #[path = "daemon/work_health.rs"]
 mod work_health;
+
+#[cfg(feature = "store")]
+fn a_saved_list_is_changed_once_on_its_owner_and_requires_a_store() {
+    use temet_work::daemon::{Daemon, Input};
+    use temet_work::socket::{Local, Transport, listen_on};
+    use temet_work_core::ids::ProjectId;
+    use temet_work_core::records::{Order, Position};
+    use temet_work_core::version::Version;
+    use temet_work_core::{Event, Reply};
+    let project = ProjectId::new("watch");
+    let (initial, world) = store::tests::made(vec![vec![Event::ProjectAdded {
+        project: project.clone(),
+        tracker: "fake".into(),
+        name: "city/watch".into(),
+        code_host: Some("other".into()),
+        repo: Some("city/code".into()),
+    }]]);
+    let fake = store::Fake::default();
+    let keep = temet_work::Keep::store(std::sync::Arc::new(fake.clone()));
+    store::block_on(keep.commit(initial)).unwrap();
+    let intent = Command::Order {
+        project: project.clone(),
+        edit: Order {
+            milestone: 2,
+            issue: Some(12),
+            position: Position::Before(9),
+            members: vec![9, 12],
+        },
+        expect: Some(0),
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_time()
+        .build()
+        .unwrap();
+    let dir = socket_folder();
+    let start = |name: &str, keep, times| {
+        let path = dir.path().join(name);
+        let pending = listen_on(
+            temet_work::socket::bind(&path).unwrap(),
+            &person_file(&path),
+        );
+        let daemon = Daemon::new(Host::new(world.clone(), vec![]), keep, || 42);
+        let inbox = daemon.inbox();
+        runtime.spawn(daemon.run());
+        let relay = std::thread::spawn(move || {
+            for _ in 0..times {
+                let p = pending
+                    .recv_timeout(std::time::Duration::from_secs(3))
+                    .unwrap();
+                assert!(matches!(p.peer, Peer::Person));
+                inbox.blocking_send(Input::Request(Box::new(p))).unwrap();
+            }
+        });
+        (path, relay)
+    };
+    let (path, relay) = start("owner.sock", keep, 4);
+    let first = Local { path: path.clone() };
+    let second = Local { path };
+    let send = |client: &Local, command| {
+        let mut req = Request::new(None, command);
+        req.person = Some(PERSON.into());
+        client.send(&req).unwrap()
+    };
+    for client in [&first, &second] {
+        let reply = send(
+            client,
+            Command::Version {
+                target: intent.version_target().unwrap(),
+            },
+        );
+        assert_eq!(
+            reply,
+            Reply::Version {
+                version: Version::Order {
+                    revision: 0,
+                    repo: "fake:city/watch".into()
+                }
+            }
+        );
+    }
+    let won = send(&first, intent.clone());
+    assert!(
+        matches!(&won,Reply::Records{records,..} if records[0].version==1 && records[0].body==Some(serde_json::json!([12,9]))),
+        "{won:?}"
+    );
+    let stale = send(&second, intent.clone());
+    assert!(matches!(stale,Reply::Refused{conflict:Some(c),..} if c.current==Version::Revision(1)));
+    relay.join().unwrap();
+    let events = fake.events();
+    let committed: Vec<_> = events
+        .iter()
+        .filter(|(_, e)| matches!(e, Event::RecordSet { .. }))
+        .collect();
+    assert_eq!(committed.len(), 1);
+    assert!(
+        !events
+            .iter()
+            .any(|(_, e)| matches!(e, Event::WriteAsked { .. }))
+    );
+    let (at, event) = committed[0];
+    let mut follower = Host::new(world.clone(), vec![]);
+    follower.follow(*at, event).unwrap();
+    assert_eq!(
+        follower.world().order_bodies[&(project, "issues/2".into())],
+        (1, serde_json::json!([12, 9]))
+    );
+    let (path, relay) = start("volatile.sock", temet_work::Keep::nothing(), 1);
+    let reply = send(&Local { path }, intent);
+    assert!(matches!(reply,Reply::Refused{why,..} if why.contains("no store")));
+    relay.join().unwrap();
+}

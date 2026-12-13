@@ -314,6 +314,7 @@ fn a_paused_milestone_starts_nothing_new_a_run_stops_at_its_stage_a_hold_wins_an
 
 #[test]
 fn issues_start_in_the_kept_order_and_a_time_set_for_an_action_takes_effect_once_until_cancelled() {
+    numbered_order_selects_the_first_ready_issue_without_moving_a_dependency();
     let mut w = city(3);
     w.apply(&ran(Action::Pause, None));
     for (key, order) in [("1", 1), ("2", 2), ("3", 3)] {
@@ -467,4 +468,73 @@ fn a_milestone_command_is_a_persons_and_refused_where_it_changes_nothing() {
             .expect_err("stopped")
             .contains("already stopped")
     );
+}
+
+fn numbered_order_selects_the_first_ready_issue_without_moving_a_dependency() {
+    use crate::records::{Order, Position};
+    for depends in [false, true] {
+        let mut w = city(if depends { 1 } else { 2 });
+        w.projects.get_mut(&pid()).unwrap().name = WATCH.into();
+        w.apply(&ran(Action::Pause, None));
+        w.apply(&wsync("9", "Hogswatch", 1));
+        let mut second = wsync("12", "Hogswatch", 2);
+        if depends && let Event::IssueSynced { depends_on, .. } = &mut second {
+            depends_on.push(wi("9"));
+        }
+        w.apply(&second);
+        let cmd = crate::Command::Order {
+            project: pid(),
+            edit: Order {
+                milestone: 2,
+                issue: Some(12),
+                position: Position::Before(9),
+                members: vec![9, 12],
+            },
+            expect: Some(0),
+        };
+        let event = w.record_event(None, &cmd).unwrap();
+        assert!(w.apply(&event).is_empty());
+        assert_eq!(
+            w.order_bodies[&(pid(), "issues/2".into())].1,
+            serde_json::json!([12, 9])
+        );
+        let milestones = crate::Command::Order {
+            project: pid(),
+            edit: Order {
+                milestone: 9,
+                issue: None,
+                position: Position::Before(12),
+                members: vec![12, 9],
+            },
+            expect: Some(0),
+        };
+        w.apply(&w.record_event(None, &milestones).unwrap());
+        assert_eq!(w.kept_place(&w.issues[&wi("12")]), 0);
+        assert_eq!(
+            w.apply(&ran(Action::Resume, None)),
+            if depends {
+                vec![wrefiner("9")]
+            } else {
+                vec![wrefiner("12"), wrefiner("9")]
+            }
+        );
+    }
+    let mut w = city(1);
+    w.projects.get_mut(&pid()).unwrap().name = WATCH.into();
+    w.apply(&Event::Held);
+    w.apply(&wsync("9", "Soul Cake", 1));
+    w.apply(&wsync("12", "Hogswatch", 2));
+    let saved = crate::Command::Order {
+        project: pid(),
+        edit: Order {
+            milestone: 9,
+            issue: None,
+            position: Position::Before(12),
+            members: vec![12, 9],
+        },
+        expect: Some(0),
+    };
+    w.apply(&w.record_event(None, &saved).unwrap());
+    assert_eq!(w.kept_place(&w.issues[&wi("9")]), usize::MAX);
+    assert_eq!(w.apply(&Event::Resumed), vec![wrefiner("12")]);
 }

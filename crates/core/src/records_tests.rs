@@ -623,3 +623,207 @@ fn a_watcher_hears_a_set_a_removal_and_a_keep_without_its_text_in_the_contracts_
         assert_eq!(serde_json::to_string(&reply).unwrap(), line);
     }
 }
+
+fn ordering(
+    milestone: u64,
+    issue: Option<u64>,
+    position: super::Position,
+    members: &[u64],
+    expect: Option<u64>,
+) -> Command {
+    Command::Order {
+        project: ankh(),
+        edit: super::Order {
+            milestone,
+            issue,
+            position,
+            members: members.to_vec(),
+        },
+        expect,
+    }
+}
+
+#[test]
+fn order_preserves_unseen_entries_and_edits_each_key_at_its_own_version() {
+    use super::Position::*;
+    for (milestone, issue, key) in [(12, None, "milestones"), (2, Some(12), "issues/2")] {
+        for (position, expected) in [
+            (Before(9), json!([12, 9, 17])),
+            (After(9), json!([9, 12, 17])),
+            (End, json!([9, 17, 12])),
+        ] {
+            let mut w = world();
+            let cmd = ordering(milestone, issue, position, &[9, 12, 17, 9], Some(0));
+            let event = run(&mut w, &cmd).unwrap();
+            let Some(Reply::Records {
+                records,
+                next: None,
+            }) = news(&event)
+            else {
+                panic!("{key} {position:?}");
+            };
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].key, key);
+            assert_eq!(records[0].version, 1);
+            assert_eq!(records[0].body, Some(expected), "{key} {position:?}");
+        }
+    }
+    let mut w = world();
+    run(
+        &mut w,
+        &set("issues/2", json!(["09", 50, 9, "12", 50]), Some(0)),
+    )
+    .unwrap();
+    run(
+        &mut w,
+        &set(
+            "milestones",
+            json!(["none", "Hogswatch", "2", 2, "Hogswatch"]),
+            Some(0),
+        ),
+    )
+    .unwrap();
+    let issue = ordering(2, Some(12), Before(9), &[9, 12, 17, 12], Some(1));
+    assert!(issue.changes() && issue.person_only());
+    let mut follower = w.clone();
+    let event = run(&mut w, &issue).unwrap();
+    let Some(Reply::Records { records, .. }) = news(&event) else {
+        panic!()
+    };
+    assert_eq!(records[0].body, Some(json!([12, 9, 50, 17])));
+    assert_eq!(records[0].key, "issues/2");
+    follower.apply(&event);
+    assert_eq!(follower.order_bodies, w.order_bodies);
+    assert_eq!(follower.order_lists, w.order_lists);
+    run(&mut w, &ordering(2, None, After(3), &[2, 3, 4], Some(2))).unwrap();
+    run(&mut w, &ordering(2, Some(9), End, &[9, 12], Some(3))).unwrap();
+    let list = |key: &str| w.order_bodies[&(ankh(), key.into())].clone();
+    assert_eq!(
+        list("milestones"),
+        (4, json!(["none", "Hogswatch", 3, 2, 4]))
+    );
+    assert_eq!(list("issues/2"), (5, json!([12, 50, 17, 9])));
+    assert_eq!(w.order_lists.len(), 1);
+    let mut other = set("issues/2", json!(true), Some(0));
+    if let Command::SetRecord { kind, .. } = &mut other {
+        *kind = "view".into();
+    }
+    run(&mut w, &other).unwrap();
+    w.apply(&Event::RecordRemoved {
+        project: ankh(),
+        kind: "view".into(),
+        key: "issues/2".into(),
+        version: 6,
+        at_ms: T0,
+    });
+    assert_eq!(w.order_lists.len(), 1);
+    assert_eq!(w.order_bodies.len(), 2);
+    run(&mut w, &remove("issues/2", Some(5))).unwrap();
+    assert!(w.order_lists.is_empty());
+    assert_eq!(w.order_bodies.len(), 1);
+    run(&mut w, &ordering(2, Some(9), After(12), &[9, 12], Some(0))).unwrap();
+    assert_eq!(
+        w.order_bodies[&(ankh(), "issues/2".into())].1,
+        json!([12, 9])
+    );
+}
+
+#[test]
+fn order_checks_the_read_before_the_digest_and_leaves_no_write_on_refusal() {
+    use super::Position::*;
+    use crate::version::Version;
+    let mut host = Host::new(world(), Vec::new());
+    let move_item = |position, expect| ordering(2, Some(12), position, &[9, 12], expect);
+    let first = move_item(Before(9), Some(0));
+    let target = first.version_target().unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            host.world().version(None, &target),
+            Ok(Version::Order {
+                revision: 0,
+                repo: "fake:city/ankh".into()
+            })
+        );
+    }
+    let send =
+        |host: &mut Host, cmd: &Command| host.record_command(T0, None, cmd).unwrap().unwrap();
+    let reply = send(&mut host, &first);
+    assert!(matches!(&reply, Reply::Records{records, ..} if records[0].version == 1));
+    assert_eq!(send(&mut host, &move_item(Before(9), Some(1))), reply);
+    for stale in [first.clone(), move_item(End, Some(0))] {
+        assert!(
+            matches!(send(&mut host, &stale),Reply::Refused{conflict:Some(c),..} if c.current==Version::Revision(1))
+        );
+    }
+    assert!(matches!(
+        send(&mut host, &move_item(End, None)),
+        Reply::Refused { why, conflict: None } if why == "order needs the list version it read"
+    ));
+    for bad in [
+        move_item(Before(12), Some(1)),
+        move_item(After(44), Some(1)),
+        ordering(2, Some(88), End, &[9, 12], Some(1)),
+        ordering(2, None, End, &[2, 0], Some(0)),
+    ] {
+        assert!(matches!(
+            send(&mut host, &bad),
+            Reply::Refused { conflict: None, .. }
+        ));
+    }
+    let mut local = first.clone();
+    if let Command::Order { project, .. } = &mut local {
+        *project = ProjectId::new("");
+    }
+    assert!(matches!(
+        send(&mut host, &local),
+        Reply::Refused { conflict: None, .. }
+    ));
+    let commands = host.flush(T0).unwrap().batch.events.into_iter();
+    assert_eq!(
+        commands
+            .filter(|(_, e)| matches!(e, Event::RecordSet { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        host.world().order_bodies[&(ankh(), "issues/2".into())].1,
+        json!([12, 9])
+    );
+    for body in [
+        json!({}),
+        json!(["Hogswatch"]),
+        json!([null]),
+        json!([true]),
+        json!([0]),
+        json!([4.5]),
+        json!([-1]),
+    ] {
+        let mut w = world();
+        run(&mut w, &set("issues/2", body.clone(), Some(0))).unwrap();
+        assert!(
+            w.record_event(None, &move_item(End, Some(1)))
+                .unwrap_err()
+                .contains("malformed")
+        );
+        assert_eq!(w.order_bodies[&(ankh(), "issues/2".into())].1, body);
+    }
+    let mut w = world();
+    let too_many: Vec<u64> = (1..20000).collect();
+    assert!(
+        w.record_event(None, &ordering(2, None, End, &too_many, Some(0)))
+            .unwrap_err()
+            .contains("bytes")
+    );
+    w.claims = Some(Claims {
+        daemon: "carrot".into(),
+        others: [(Stream::Project(ankh()), "vimes".into())].into(),
+        ..Claims::default()
+    });
+    assert!(w.record_event(None, &first).unwrap_err().contains("vimes"));
+    assert!(
+        w.record_event(Some(&AgentId::new("carrot")), &first)
+            .unwrap_err()
+            .contains("agent")
+    );
+    assert!(w.order_bodies.is_empty());
+}

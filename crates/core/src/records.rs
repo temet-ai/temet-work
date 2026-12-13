@@ -1,8 +1,11 @@
 //! A client's records and texts, one copy kept by the daemon; project `""` is the machine's
 //! own, on the global stream. Each write names the version it read, 0 for none, and is
-//! refused when the one kept is another; the world keeps each version and time, never the body.
+//! refused when the one kept is another. Only editable order lists keep bodies in memory.
 
 use serde::{Deserialize, Serialize};
+
+mod order;
+pub use order::{Order, Position};
 
 use crate::command::Command;
 use crate::event::Event;
@@ -44,8 +47,7 @@ pub struct Record {
     pub version: u64,
     /// When the daemon kept the write, in milliseconds since 1970.
     pub at_ms: u64,
-    /// The body; none in the world, which keeps no body, and in the news of
-    /// a removal.
+    /// The body, absent from world metadata and removal news.
     pub body: Option<serde_json::Value>,
 }
 
@@ -208,9 +210,51 @@ impl World {
         self.texts.get(&(project.clone(), key.to_string()))
     }
 
-    /// The event a `set_record`, `remove_record` or `keep_text` from `by`
-    /// makes, or why it is refused. A set's record carries its body.
+    /// The event for a record or text write. A set's record carries its body.
     pub fn record_event(&self, by: Option<&AgentId>, command: &Command) -> Result<Event, String> {
+        self.record_change(by, command)
+            .map_err(|refusal| refusal.why)
+    }
+
+    fn record_change(
+        &self,
+        by: Option<&AgentId>,
+        command: &Command,
+    ) -> Result<Event, crate::version::Refusal> {
+        if let Command::Order {
+            project,
+            edit,
+            expect,
+        } = command
+        {
+            self.check_version(by, command)?;
+            let key = edit.key();
+            let saved = match self.record(project, ORDER_KIND, &key) {
+                None => None,
+                Some(kept) => {
+                    let (_, body) = self
+                        .order_bodies
+                        .get(&(project.clone(), key.clone()))
+                        .filter(|(version, _)| *version == kept.version)
+                        .ok_or("the saved list body is unavailable")?;
+                    Some(body)
+                }
+            };
+            return Ok(self.record_write(
+                by,
+                &Command::SetRecord {
+                    project: project.clone(),
+                    kind: ORDER_KIND.to_owned(),
+                    key,
+                    body: edit.body(saved)?,
+                    version: *expect,
+                },
+            )?);
+        }
+        Ok(self.record_write(by, command)?)
+    }
+
+    fn record_write(&self, by: Option<&AgentId>, command: &Command) -> Result<Event, String> {
         let at_ms = self.clock.now_ms;
         match command {
             Command::SetRecord {
@@ -347,19 +391,31 @@ impl World {
         let at = (project.clone(), kind.to_string(), key.to_string());
         if self.records.get(&at).is_some_and(|r| r.version <= version) {
             self.records.remove(&at);
-            self.order_lists.remove(&(project.clone(), key.to_string()));
+            if kind == ORDER_KIND {
+                let at = (project.clone(), key.to_owned());
+                self.order_bodies.remove(&at);
+                self.order_lists.remove(&at);
+            }
         }
     }
 
-    /// Reads the issue numbers of an `order` record of `issues/…` into [`World::order_lists`]: a
-    /// body that is no list of numbers or words keeps none.
+    /// Keeps the exact list for editing and a tolerant issue projection for scheduling.
     pub(crate) fn keep_order_list(&mut self, record: &Record) {
-        if record.kind != ORDER_KIND || !record.key.starts_with(ORDER_ISSUES) {
+        let issues = record.key.starts_with(ORDER_ISSUES);
+        if record.kind != ORDER_KIND || (!issues && record.key != "milestones") {
             return;
         }
+        let at = (record.project.clone(), record.key.clone());
         let Some(body) = &record.body else {
+            self.order_bodies.remove(&at);
+            self.order_lists.remove(&at);
             return;
         };
+        self.order_bodies
+            .insert(at.clone(), (record.version, body.clone()));
+        if !issues {
+            return;
+        }
         let list: Vec<String> = body
             .as_array()
             .map(|items| {
@@ -373,10 +429,7 @@ impl World {
                     .collect()
             })
             .unwrap_or_default();
-        self.order_lists.insert(
-            (record.project.clone(), record.key.clone()),
-            (record.version, list),
-        );
+        self.order_lists.insert(at, (record.version, list));
     }
 
     /// Keeps a text's version and time, unless a newer one is kept.
@@ -455,7 +508,7 @@ pub fn news(event: &Event) -> Option<Reply> {
 }
 
 impl crate::Host {
-    /// Answers `set_record`, `remove_record` and `keep_text` from `by`, or none for
+    /// Answers a record or text write from `by`, or none for
     /// another command; a kept write's body goes to the store with the next batch.
     /// The error stops the daemon: an event could not be logged.
     pub fn record_command(
@@ -466,21 +519,19 @@ impl crate::Host {
     ) -> Option<Result<Reply, String>> {
         if !matches!(
             command,
-            Command::SetRecord { .. } | Command::RemoveRecord { .. } | Command::KeepText { .. }
+            Command::Order { .. }
+                | Command::SetRecord { .. }
+                | Command::RemoveRecord { .. }
+                | Command::KeepText { .. }
         ) {
             return None;
         }
-        let event = match self.world().record_event(by, command) {
+        let event = match self.world().record_change(by, command) {
             Ok(event) => event,
-            Err(why) => {
-                return Some(Ok(Reply::Refused {
-                    conflict: None,
-                    why,
-                }));
-            }
+            Err(refusal) => return Some(Ok(Reply::version_refused(refusal))),
         };
-        let digest = match command {
-            Command::SetRecord { body, .. } => Some(body_digest(body)),
+        let digest = match &event {
+            Event::RecordSet { record } => record.body.as_ref().map(body_digest),
             _ => None,
         };
         if let (Event::RecordSet { record }, Some(digest)) = (&event, digest) {

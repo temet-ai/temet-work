@@ -452,6 +452,15 @@ message carries the feedback or outcome fields.
 
 A step's corpus manifest and an agent's are read at their start. The config half lists the files the runtime loads from its config folder on the agent's machine (the folder the start program names, else the runtime's default): CLAUDE.md, rules, memory, skills, agent files, commands, hooks and settings for Claude Code; AGENTS.md, config, prompts and skills for Codex. The work half lists the project's AGENTS.md, CLAUDE.md and the runtime's folder in the repository, read from the code host's copy at the base commit. The ignored instruction files copied from a checkout into its worktrees and the readers' folder before an agent starts there are on the agent's machine only and are not in it. Each agent's own start also keeps its effort, its runtime, model and session id, the keys of its launch text and of its issue's text, and its base commit, in its row in `temet_work.agents`; where each passage of that launch text lies in it is kept as a text of its own beside it, under the launch text's key followed by `/spans`: a JSON list of each passage's name and two byte offsets, none of the brief's text, written once when the launch text marks any passages, with a `TextKept` event that holds only its project, key, version and time and marks it on every daemon; a work folder's row keeps the commit its HEAD was at when it was prepared. The text of the person's own instruction files (CLAUDE.md, rules, memory, skills, agent files, settings and the project's AGENTS.md), of each stage brief and launch text and of each issue's text is kept whole in the database, in `temet_work.texts`, under the issue's project and its `sha256:` key (the SHA-256 of its bytes, so each distinct text is kept once). It is never deleted, and it is read by whoever sends `text` on the daemon's socket, through `temet-work relay` or over TCP with the token: anyone who can reach the socket or the relay can read it. It is in no event and in no log: an event holds paths, hashes and sizes only. The immutable text mark uses version 1 and timestamp 0; the step and agent retain the time of the run. Such a key is the daemon's own: `keep_text` refuses it, no event goes with the text, and no claim covers its row. Every daemon on the database keeps a mark of each in memory.
 
+For `temet-work order`, the client asks the daemon once for the version of one
+project's saved list. The answer includes the tracker repository name. The client
+then requests one ordinary `repo` snapshot through the same authenticated transport.
+That reply can include issue text and recently closed issues. The edit sends only the
+project, numbered move, position, member numbers, expected version and the usual
+identity and progress fields. The daemon makes no tracker write. There is no polling
+or new idle request. The existing record storage, event log, follower access and
+retention rules below apply to the saved list.
+
 A client's records and texts (`set_record` and `keep_text`, `docs/commands.md`) are stored in
 the database. A record is one row in `temet_work.records`: its project (empty for the
 machine's own), its kind and key as the client named them, its version, when it was set, and
@@ -466,8 +475,10 @@ time, without the text. A later set replaces a record's row and `remove_record` 
 a later keep replaces a text's row, and nothing deletes it. Every daemon on the database
 loads each record's and text's project, kind, key, version and time, and keeps them in
 memory until it stops, so that memory grows with every key a client has kept (a removed
-record's goes); it keeps no body or text in memory, and reads them from the database for
-each `records` and `text`. They go to whoever sends `records` or `text` on the daemon's socket,
+record's goes). The daemon retains the exact bodies and versions of `order` records at
+`milestones` and `issues/…` for editing. It also keeps the issue numbers for scheduling.
+It loads other records without bodies and texts without content. It reads the database
+for each `records` and `text`. They go to whoever sends `records` or `text` on the daemon's socket,
 through `temet-work relay` or over TCP with the token: anyone who can reach the socket or the
 relay can read them. A record goes, with its body, to every client that follows the view
 (`watch`) when it is set, and without its body when it is removed; a text's project, key and

@@ -264,6 +264,8 @@ pub struct World {
     /// How a person ran each milestone ([`crate::milestone_run`]), by project or area and name. A
     /// milestone not listed is worked with its group. A hold wins over any of them.
     pub milestone_runs: BTreeMap<(ProjectId, MilestoneId), crate::milestone_run::MilestoneRun>,
+    /// Editable saved lists, with their exact body and version.
+    pub order_bodies: BTreeMap<(ProjectId, String), (u64, serde_json::Value)>,
     /// The issue numbers each `order` record of `issues/…` keeps, by project and key, with the
     /// record's version: the order a person gave the issues of a milestone ([`World::kept_place`]).
     pub order_lists: BTreeMap<(ProjectId, String), (u64, Vec<String>)>,
@@ -3364,6 +3366,7 @@ impl World {
                 self.milestone_runs.retain(|(project, _), _| *project != p);
                 self.schedule_plans.remove(&p);
                 self.schedule_queues.remove(&p);
+                self.order_bodies.retain(|(project, _), _| *project != p);
                 self.order_lists.retain(|(project, _), _| *project != p);
                 self.gone.insert(p.clone(), left);
             }

@@ -565,11 +565,12 @@ fn variant(command: &Command) -> usize {
         Command::ReadTracker { .. } => 93,
         Command::Pulls { .. } => 94,
         Command::PlanStages { .. } => 95,
+        Command::Order { .. } => 96,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 96;
+const VARIANTS: usize = 97;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -1054,6 +1055,16 @@ fn one_of_each() -> Vec<Command> {
             issue: IssueId::new("ankh", "2"),
             plan: Default::default(),
             stages: vec![serde_json::json!({"name":"implement"})],
+            expect: Some(0),
+        },
+        Command::Order {
+            project: ProjectId::new("ankh"),
+            edit: temet_work_core::records::Order {
+                milestone: 2,
+                issue: None,
+                position: temet_work_core::records::Position::End,
+                members: vec![2],
+            },
             expect: Some(0),
         },
     ];
