@@ -695,6 +695,10 @@ fn default_flow_plan_review_starts_both_reviewers_in_readers_folder_and_waits_fo
     );
     assert!(w.issues[&twelve].pulls.is_empty());
     assert!(w.issues[&twelve].checks_ok.is_none());
+    assert_eq!(
+        w.next_start_machine(&w.issues[&twelve]),
+        Some(MachineId::new(crate::world::LOCAL))
+    );
     assert!(
         w.folders
             .values()

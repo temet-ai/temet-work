@@ -332,7 +332,6 @@ fn one_session_hands_off_after_the_idle_holder_ends_and_the_author_can_fix() {
             planned("1"),
             started("author-1", Role::Author, "1", LOCAL),
             ready("1"),
-            passed("1"),
         ],
     );
     let stop = |name| Effect::StopAgent {
@@ -340,6 +339,21 @@ fn one_session_hands_off_after_the_idle_holder_ends_and_the_author_can_fix() {
     };
     assert!(reviews(&w.missing().start).is_empty());
     w.apply(&changed("author-1", AgentState::Idle));
+    let mut outside = sync("2", 2);
+    if let Event::IssueSynced { from_outside, .. } = &mut outside {
+        *from_outside = true;
+    }
+    w.apply(&outside);
+    for id in ["1", "2"] {
+        assert!(w.capacity_waits(&w.issues[&issue(id)]).is_empty(), "{id}");
+    }
+    assert!(!w.missing().start.contains(&stop("author-1")));
+    w.apply(&passed("1"));
+    assert!(
+        w.capacity_waits(&w.issues[&issue("1")])
+            .iter()
+            .any(|s| s.contains("author-1"))
+    );
     assert!(w.missing().start.contains(&stop("author-1")));
     assert!(!w.slot_free(&machine(LOCAL)));
     w.apply(&changed("author-1", AgentState::Ended));
@@ -357,6 +371,119 @@ fn one_session_hands_off_after_the_idle_holder_ends_and_the_author_can_fix() {
     assert!(authors(&w.missing().start).contains(&issue("1")));
 }
 
+fn tree(name: &str, on: &str) -> Event {
+    let mut e = folder(name, on);
+    if let Event::FolderAdded { kind, .. } = &mut e {
+        *kind = crate::model::FolderKind::Worktree {
+            checkout: "/srv/watch".into(),
+        };
+    }
+    e
+}
+
+#[test]
+fn pending_authors_use_one_place_each_until_their_sessions_start() {
+    for (limit, other, expected) in [
+        (Some(2), LOCAL, [Some("f1"), Some("f2"), None]),
+        (None, LOCAL, [Some("f1"), Some("f2"), Some("f3")]),
+        (Some(1), MAC, [Some("f1"), Some("f3"), None]),
+    ] {
+        let mut w = World::default();
+        let mut events = vec![
+            group(),
+            slots(LOCAL, limit),
+            slots(MAC, Some(1)),
+            tree("f1", LOCAL),
+            tree("f2", LOCAL),
+            tree("f3", other),
+            sync("1", 1),
+            sync("2", 2),
+            sync("3", 3),
+            Event::Held,
+            planned("1"),
+            planned("2"),
+            planned("3"),
+        ];
+        apply_all(&mut w, &events);
+        events.push(Event::Resumed);
+        let starts = w.apply(&Event::Resumed);
+        assert_eq!(
+            starts
+                .iter()
+                .filter(|e| matches!(e, Effect::Prepare { .. }))
+                .count(),
+            expected.iter().flatten().count(),
+            "{limit:?} {other} {starts:?}"
+        );
+        let folders = |w: &World| ["1", "2", "3"].map(|key| w.issues[&issue(key)].folder.clone());
+        let placed = expected.map(|f| f.map(FolderId::new));
+        assert_eq!(folders(&w), placed, "{limit:?} {other}");
+        assert_eq!(folders(&World::replay(&events).0), placed);
+        assert_eq!(w.slots_in_use(&machine(LOCAL)), 0);
+        assert_eq!(w.slots_in_use(&machine(MAC)), 0);
+        assert_eq!(
+            stage(&w, "3"),
+            if limit.is_some() {
+                Stage::Ready
+            } else {
+                Stage::Working
+            }
+        );
+        if let Some(n) = limit {
+            let first = Effect::StartAgent {
+                group: GroupId::new("watch"),
+                role: Role::Author,
+                issue: issue("1"),
+                folder: Some(FolderId::new("f1")),
+            };
+            let s = w.slot_for(&first).unwrap();
+            w.apply(&Event::SlotRequested {
+                slot: s.clone(),
+                ticket: 0,
+            });
+            assert_eq!(w.pending_authors(&machine(LOCAL)).count(), n - 1);
+            assert_eq!(w.slots_in_use(&machine(LOCAL)), 1);
+            w.apply(&started("author-1", Role::Author, "1", LOCAL));
+            w.apply(&Event::SlotReleased { slot: s, ticket: 0 });
+            assert_eq!(w.pending_authors(&machine(LOCAL)).count(), n - 1);
+            assert_eq!(folders(&w), placed);
+            w.apply(&ready("1"));
+            assert_eq!(stage(&w, "3"), Stage::Ready);
+            w.apply(&changed("author-1", AgentState::Ended));
+            assert_eq!(
+                w.issues[&issue("3")].folder,
+                Some(FolderId::new(if other == LOCAL { "f3" } else { "f2" }))
+            );
+        }
+    }
+    let mut w = World::default();
+    apply_all(
+        &mut w,
+        &[
+            group(),
+            slots(LOCAL, Some(1)),
+            tree("f1", LOCAL),
+            tree("f2", LOCAL),
+            sync("1", 1),
+            planned("1"),
+            sync("2", 2),
+            planned("2"),
+        ],
+    );
+    assert_eq!(stage(&w, "2"), Stage::Ready);
+    assert!(
+        w.capacity_waits(&w.issues[&issue("2")])
+            .iter()
+            .any(|s| s.contains("ankh#1 pending author"))
+    );
+    w.held = true;
+    assert!(w.author_room(&machine(LOCAL)));
+    w.held = false;
+    w.stopped_issues
+        .insert(issue("1"), AgentId::new("author-1"));
+    assert!(w.author_room(&machine(LOCAL)));
+}
+
 #[test]
 fn a_project_counts_issues_in_worktrees_until_release_across_machines() {
     let scope = Scope::Project(ProjectId::new("ankh"));
@@ -369,15 +496,6 @@ fn a_project_counts_issues_in_worktrees_until_release_across_machines() {
     };
     for remove in [false, true] {
         let mut w = World::default();
-        let tree = |name: &str, on: &str| {
-            let mut e = folder(name, on);
-            if let Event::FolderAdded { kind, .. } = &mut e {
-                *kind = crate::model::FolderKind::Worktree {
-                    checkout: "/srv/watch".into(),
-                };
-            }
-            e
-        };
         let mut second = tree("f3", MAC);
         let other = ProjectId::new("guild");
         if let Event::FolderAdded { project, .. } = &mut second {
@@ -413,6 +531,18 @@ fn a_project_counts_issues_in_worktrees_until_release_across_machines() {
                 .any(|s| s.contains("worktree_cap"))
         );
         w.apply(&ready("1"));
+        let stop = Effect::StopAgent {
+            agent: AgentId::new("author-1"),
+        };
+        w.apply(&slots(MAC, Some(1)));
+        w.apply(&started("author-1", Role::Author, "1", MAC));
+        w.apply(&changed("author-1", AgentState::Idle));
+        assert_eq!(
+            w.capacity_waits(&w.issues[&issue("2")]),
+            ["ankh worktree_cap of 1 reached"]
+        );
+        assert!(!w.missing().start.contains(&stop));
+        w.apply(&changed("author-1", AgentState::Ended));
         assert_eq!(stage(&w, "2"), Stage::Ready);
         assert_eq!(w.folders[&FolderId::new("f3")].holder, None);
         if remove {

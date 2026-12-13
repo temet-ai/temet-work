@@ -169,31 +169,32 @@ impl World {
         if self.waits_for_disk(e) {
             return false;
         }
+        if let Some(p) = self.slot_project(e, s) {
+            return self.accepts(&s.machine, &p);
+        }
+        match e {
+            Effect::Run { launch, .. } => self.accepts_group(&s.machine, &launch.group),
+            Effect::Investigate { group } | Effect::Analyse { group } => {
+                self.accepts_group(&s.machine, group)
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn slot_project(&self, e: &Effect, s: &Slot) -> Option<ProjectId> {
         match e {
             Effect::PrepareReview { repo, .. } | Effect::RunMergeCheck { repo, .. } => {
-                self.accepts(&s.machine, repo)
+                Some(repo.clone())
             }
-            Effect::Prepare { folder, .. } => self
-                .folders
-                .get(folder)
-                .is_some_and(|f| self.accepts(&s.machine, &f.project)),
+            Effect::Prepare { folder, .. } => Some(self.folders.get(folder)?.project.clone()),
             _ => match &s.owner {
-                Stream::Issue(i) => self.accepts(
-                    &s.machine,
-                    &self
-                        .issues
+                Stream::Issue(i) => Some(
+                    self.issues
                         .get(i)
                         .map_or_else(|| i.project.clone(), |i| self.folders_of(i)),
                 ),
-                Stream::Project(p) => self.accepts(&s.machine, p),
-                Stream::Global => {
-                    let group = match e {
-                        Effect::Run { launch, .. } => &launch.group,
-                        Effect::Investigate { group } | Effect::Analyse { group } => group,
-                        _ => return true,
-                    };
-                    self.accepts_group(&s.machine, group)
-                }
+                Stream::Project(p) => Some(p.clone()),
+                Stream::Global => None,
             },
         }
     }
@@ -278,17 +279,17 @@ impl World {
     pub(crate) fn idle_for_capacity(&self) -> Vec<Effect> {
         let mut full = BTreeSet::new();
         for m in self.slots.keys().filter(|m| !self.slot_free(m)) {
-            if self
-                .requests
-                .keys()
-                .any(|s| !s.command && &s.machine == m && !self.granted(s))
-                || self.issues.values().any(|i| {
-                    !self.paused(i)
-                        && self.next_start_machine(i).as_ref() == Some(m)
-                        && self.accepts(m, &self.folders_of(i))
-                        && (i.stage != crate::model::Stage::Ready || self.waits_for_author(i))
-                })
-            {
+            if self.requests.keys().any(|s| {
+                !s.command
+                    && &s.machine == m
+                    && !self.granted(s)
+                    && !matches!(s.owner, Stream::Issue(_))
+            }) || self.issues.values().any(|i| {
+                self.disk_short(m).is_none()
+                    && self.next_start_machine(i).as_ref() == Some(m)
+                    && self.accepts(m, &self.folders_of(i))
+                    && (i.stage != crate::model::Stage::Ready || self.waits_for_author(i))
+            }) {
                 full.insert(m.clone());
             }
         }

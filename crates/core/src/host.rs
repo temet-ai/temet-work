@@ -1312,36 +1312,50 @@ impl Host {
 
     fn keep_place(
         &mut self,
-        slot: Option<crate::capacity::Slot>,
+        slot: &mut Option<crate::capacity::Slot>,
         outcome: &Outcome,
-        stack: &mut Vec<Step>,
-    ) -> Option<crate::capacity::Slot> {
-        let s = slot?;
+    ) -> Option<Event> {
+        let s = slot.as_ref()?;
         if let Outcome::Later { events, .. } = outcome
             && !events
                 .iter()
                 .any(|e| matches!(e, Event::AgentStarted { .. }))
         {
             self.world.active_slots.insert(s.clone());
-            if (self.world.claims.is_some() || s.limit(&self.world).is_some())
-                && !self.world.requests.contains_key(&s)
-            {
-                stack.push(Step::Event(Event::SlotRequested {
-                    slot: s.clone(),
-                    ticket: 0,
-                }));
-            }
-            return Some(s);
+            return ((self.world.claims.is_some() || s.limit(&self.world).is_some())
+                && !self.world.requests.contains_key(s))
+            .then(|| Event::SlotRequested {
+                slot: s.clone(),
+                ticket: 0,
+            });
         }
+        let s = slot.take()?;
         self.world.active_slots.remove(&s);
-        let handoff = matches!(outcome,Outcome::Done{effects,..} if effects.iter().any(|e| matches!(e,Effect::Run{..}) && self.world.slot_for(e).as_ref()==Some(&s)));
-        if !handoff
-            && let Some(&ticket) = self.world.requests.get(&s)
-            && self.world.writes(&s.owner)
+        if let Outcome::Done { effects, .. } = outcome
+            && effects.iter().any(|e| {
+                matches!(e, Effect::Run { .. }) && self.world.slot_for(e).as_ref() == Some(&s)
+            })
         {
-            stack.push(Step::Event(Event::SlotReleased { slot: s, ticket }));
+            return None;
         }
-        None
+        let ticket = *self.world.requests.get(&s)?;
+        self.world
+            .writes(&s.owner)
+            .then_some(Event::SlotReleased { slot: s, ticket })
+    }
+
+    fn push_events(stack: &mut Vec<Step>, mut events: Vec<Event>, change: Option<Event>) {
+        if let Some(change) = change {
+            let at = match &change {
+                Event::SlotReleased { slot, .. } if !slot.command => events
+                    .iter()
+                    .position(|e| matches!(e, Event::AgentStarted { .. }))
+                    .map_or(0, |i| i + 1),
+                _ => 0,
+            };
+            events.insert(at, change);
+        }
+        stack.extend(events.into_iter().rev().map(Step::Event));
     }
 
     fn settle_places(&mut self, now: u64, effects: &[Effect]) -> Result<(), String> {
@@ -1421,39 +1435,29 @@ impl Host {
             Err(why) => return Ok(Performed::Now(Err(why))),
         };
         let (part, outcome) = self.offer(effect, now_ms);
-        let mut releases = Vec::new();
-        let slot = self.keep_place(slot, &outcome, &mut releases);
-        self.run(now_ms, releases)?;
-        match outcome {
-            Outcome::Done { events, effects } => {
-                self.problems.remove(&effect.describe());
-                let mut stack: Vec<Step> = effects.into_iter().rev().map(Step::Effect).collect();
-                stack.extend(events.iter().cloned().rev().map(Step::Event));
-                self.run(now_ms, stack)?;
-                self.investigations(now_ms, false)?;
-                Ok(Performed::Now(Ok(events)))
-            }
-            Outcome::Failed(why) => Ok(Performed::Now(Err(why))),
-            Outcome::NotMine => Ok(Performed::Now(Err(no_part(effect)))),
-            later @ Outcome::Later { .. } => {
-                self.tickets += 1;
-                let ticket = Ticket(self.tickets);
-                self.performing.insert(ticket, Vec::new());
-                let origin = Origin {
-                    slot,
-                    checking: None,
-                    effect: Some(effect.describe()),
-                    ticket: Some(ticket),
-                };
-                let mut stack = Vec::new();
-                self.take(&mut stack, part, origin, later);
-                self.run(now_ms, stack)?;
-                self.investigations(now_ms, false)?;
-                match self.answered.iter().position(|(t, _)| *t == ticket) {
-                    Some(i) => Ok(Performed::Now(self.answered.remove(i).1)),
-                    None => Ok(Performed::Later(ticket)),
-                }
-            }
+        let outcome = match outcome {
+            Outcome::NotMine => Outcome::Failed(no_part(effect)),
+            other => other,
+        };
+        let failed = matches!(outcome, Outcome::Failed(_));
+        self.tickets += 1;
+        let ticket = Ticket(self.tickets);
+        self.performing.insert(ticket, Vec::new());
+        let origin = Origin {
+            slot,
+            checking: None,
+            effect: Some(effect.describe()),
+            ticket: Some(ticket),
+        };
+        let mut stack = Vec::new();
+        self.take(&mut stack, part, origin, outcome);
+        self.run(now_ms, stack)?;
+        if !failed {
+            self.investigations(now_ms, false)?;
+        }
+        match self.answered.iter().position(|(t, _)| *t == ticket) {
+            Some(i) => Ok(Performed::Now(self.answered.remove(i).1)),
+            None => Ok(Performed::Later(ticket)),
         }
     }
 
@@ -1791,7 +1795,6 @@ impl Host {
                         continue;
                     };
                     let (part, mut outcome) = self.offer(&effect, now_ms);
-                    let slot = self.keep_place(slot, &outcome, &mut stack);
                     let reads = self.stamp_start(&effect, &mut outcome, now_ms);
                     stack.extend(reads.into_iter().rev().map(Step::Effect));
                     let mut origin = Origin {
@@ -1813,6 +1816,7 @@ impl Host {
                     if let Effect::RunSchedule { project, run } = &effect
                         && matches!(outcome, Outcome::NotMine | Outcome::Failed(_))
                     {
+                        let change = self.keep_place(&mut origin.slot, &outcome);
                         stack.push(Step::Event(Event::ScheduleChanged {
                             project: project.clone(),
                             name: run.name.clone(),
@@ -1825,10 +1829,14 @@ impl Host {
                                 },
                             }),
                         }));
+                        stack.extend(change.map(Step::Event));
                         continue;
                     }
                     match outcome {
                         Outcome::NotMine if effect.needs_a_part() => {
+                            stack.extend(
+                                self.keep_place(&mut origin.slot, &outcome).map(Step::Event),
+                            );
                             self.problems.insert(
                                 effect.describe(),
                                 "no part in this build does this".into(),
@@ -1872,7 +1880,6 @@ impl Host {
         mut outcome: Outcome,
         now_ms: u64,
     ) {
-        origin.slot = self.keep_place(origin.slot.take(), &outcome, stack);
         if let Some(effect) = origin.checking.take()
             && let Effect::Run { launch, .. } = effect.as_ref()
         {
@@ -1887,9 +1894,10 @@ impl Host {
         &mut self,
         stack: &mut Vec<Step>,
         part: &'static str,
-        origin: Origin,
+        mut origin: Origin,
         outcome: Outcome,
     ) {
+        let change = self.keep_place(&mut origin.slot, &outcome);
         if origin.effect.is_none() && origin.ticket.is_none() {
             self.from_due += match &outcome {
                 Outcome::Done { events, .. } | Outcome::Later { events, .. } => events.len(),
@@ -1898,6 +1906,7 @@ impl Host {
         }
         match outcome {
             Outcome::NotMine => {
+                stack.extend(change.map(Step::Event));
                 if let Some(ticket) = origin.ticket {
                     let events = self.performing.remove(&ticket).unwrap_or_default();
                     self.answered.push((ticket, Ok(events)));
@@ -1913,7 +1922,7 @@ impl Host {
                     self.answered.push((ticket, Ok(all)));
                 }
                 stack.extend(effects.into_iter().rev().map(Step::Effect));
-                stack.extend(events.into_iter().rev().map(Step::Event));
+                Self::push_events(stack, events, change);
             }
             Outcome::Later { events, work } => {
                 if let Some(ticket) = origin.ticket
@@ -1927,23 +1936,26 @@ impl Host {
                 } else {
                     stack.push(Step::Settle(job));
                 }
-                stack.extend(events.into_iter().rev().map(Step::Event));
+                Self::push_events(stack, events, change);
             }
-            Outcome::Failed(why) => match (origin.ticket, &origin.effect) {
-                (Some(ticket), _) => {
-                    self.performing.remove(&ticket);
-                    self.answered.push((ticket, Err(why)));
-                }
-                (None, Some(d)) => {
-                    if why.starts_with("context_budget ") {
-                        self.refused_prompts.insert(d.clone(), self.world.applied);
+            Outcome::Failed(why) => {
+                stack.extend(change.map(Step::Event));
+                match (origin.ticket, &origin.effect) {
+                    (Some(ticket), _) => {
+                        self.performing.remove(&ticket);
+                        self.answered.push((ticket, Err(why)));
                     }
-                    self.problems.insert(d.clone(), why);
+                    (None, Some(d)) => {
+                        if why.starts_with("context_budget ") {
+                            self.refused_prompts.insert(d.clone(), self.world.applied);
+                        }
+                        self.problems.insert(d.clone(), why);
+                    }
+                    (None, None) => {
+                        self.problems.insert(format!("{part}: work"), why);
+                    }
                 }
-                (None, None) => {
-                    self.problems.insert(format!("{part}: work"), why);
-                }
-            },
+            }
         }
     }
 

@@ -330,14 +330,50 @@ impl World {
         (held.len() as u64 >= cap).then_some(cap)
     }
 
+    pub(crate) fn pending_authors<'a>(
+        &'a self,
+        machine: &'a MachineId,
+    ) -> impl Iterator<Item = &'a IssueId> {
+        self.issues
+            .values()
+            .filter(move |i| {
+                i.stage == Stage::Working
+                    && i.folder
+                        .as_ref()
+                        .and_then(|f| self.folders.get(f))
+                        .is_some_and(|f| &f.machine == machine)
+                    && !self.paused(i)
+                    && !self.stopped_issues.contains_key(&i.id)
+                    && !self.stopping(&i.id, Role::Author)
+                    && self.running(&i.id, Role::Author).is_none()
+                    && !self.held_slots().any(|s| {
+                        !s.command
+                            && &s.machine == machine
+                            && matches!(&s.owner, crate::Stream::Issue(id) if id == &i.id)
+                            && s.job == format!("{} author", i.id)
+                    })
+            })
+            .map(|i| &i.id)
+    }
+
+    pub(crate) fn author_room(&self, machine: &MachineId) -> bool {
+        self.slots
+            .get(machine)
+            .and_then(|l| l.sessions)
+            .is_none_or(|n| self.slots_in_use(machine) + self.pending_authors(machine).count() < n)
+    }
+
+    pub(crate) fn worktree_allowed(&self, f: &crate::model::Folder) -> bool {
+        !matches!(f.kind, FolderKind::Worktree { .. }) || self.worktree_full(&f.project).is_none()
+    }
+
     pub(crate) fn author_folders(&self, issue: &Issue) -> Option<Vec<FolderId>> {
         let repos = self.repos_of(issue);
         let first = repos.first()?;
         let room = |f: &crate::model::Folder| {
             self.accepts(&f.machine, &f.project)
-                && (&f.project != first || self.slot_free(&f.machine))
-                && (!matches!(f.kind, crate::model::FolderKind::Worktree { .. })
-                    || self.worktree_full(&f.project).is_none())
+                && (&f.project != first || self.author_room(&f.machine))
+                && self.worktree_allowed(f)
         };
         if let Some(machine) = self.machine_for(&issue.id, Role::Author) {
             return self.free_folders(&repos, |f| f.machine == machine && room(f));

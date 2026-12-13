@@ -6120,47 +6120,50 @@ impl World {
         out
     }
 
+    pub(crate) fn next_refiners(&self, group: &Group) -> Vec<IssueId> {
+        let refining = self
+            .issues
+            .values()
+            .filter(|i| i.group.as_ref() == Some(&group.id) && i.stage == Stage::Refining)
+            .count();
+        if refining >= group.refining_at_once {
+            return Vec::new();
+        }
+        let mut new: Vec<&Issue> = self
+            .issues
+            .values()
+            .filter(|i| i.stage == Stage::New && i.group.is_none() && !i.from_outside)
+            .filter(|i| self.takes(group, i))
+            .filter(|i| !self.stopped_issues.contains_key(&i.id))
+            .filter(|i| !self.milestone_blocks(i))
+            .collect();
+        let order = self.order(group);
+        new.sort_by_key(|i| (order.get(&i.id).copied().unwrap_or(usize::MAX), &i.id));
+        new.iter()
+            .take(group.refining_at_once.saturating_sub(refining))
+            .map(|i| i.id.clone())
+            .collect()
+    }
+
     /// Takes the new issues `group` covers for refining, as many as its
     /// `refining_at_once` leaves room for, and starts their refiners: in the
     /// group's order, each after the issues it depends on.
     fn take_for_refining(&mut self, group: &Group) -> Vec<Effect> {
         let mut out = Vec::new();
-        {
-            let refining = self
-                .issues
-                .values()
-                .filter(|i| i.group.as_ref() == Some(&group.id) && i.stage == Stage::Refining)
-                .count();
-            let mut new: Vec<&Issue> = self
-                .issues
-                .values()
-                .filter(|i| i.stage == Stage::New && i.group.is_none() && !i.from_outside)
-                .filter(|i| self.takes(group, i))
-                .filter(|i| !self.stopped_issues.contains_key(&i.id))
-                .filter(|i| !self.milestone_blocks(i))
-                .collect();
-            let order = self.order(group);
-            new.sort_by_key(|i| (order.get(&i.id).copied().unwrap_or(usize::MAX), &i.id));
-            let take: Vec<IssueId> = new
-                .iter()
-                .take(group.refining_at_once.saturating_sub(refining))
-                .map(|i| i.id.clone())
-                .collect();
-            for id in take {
-                if let Some(i) = self.issues.get_mut(&id) {
-                    i.group = Some(group.id.clone());
-                    i.stage = Stage::Refining;
-                    if self.initial_command(&id) {
-                        continue;
-                    }
-                    self.start_session(&id, Step::Refine);
-                    out.push(Effect::StartAgent {
-                        group: group.id.clone(),
-                        role: Role::Refiner,
-                        issue: id,
-                        folder: None,
-                    });
+        for id in self.next_refiners(group) {
+            if let Some(i) = self.issues.get_mut(&id) {
+                i.group = Some(group.id.clone());
+                i.stage = Stage::Refining;
+                if self.initial_command(&id) {
+                    continue;
                 }
+                self.start_session(&id, Step::Refine);
+                out.push(Effect::StartAgent {
+                    group: group.id.clone(),
+                    role: Role::Refiner,
+                    issue: id,
+                    folder: None,
+                });
             }
         }
         out
