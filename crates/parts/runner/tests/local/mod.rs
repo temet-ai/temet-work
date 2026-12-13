@@ -119,6 +119,11 @@ impl Repos {
     /// commit holds a README, a `.gitignore` of `target/` and `src/watch.txt`
     /// saying broken.
     pub fn new(file: &str, case: &str) -> Self {
+        Self::with_files(file, case, &[])
+    }
+
+    /// Adds or replaces files in the seed commit before either clone is made.
+    pub fn with_files(file: &str, case: &str, files: &[(&str, &str)]) -> Self {
         let scratch = Scratch::new(file, case);
         let root = scratch.0.clone();
         let r = Repos {
@@ -132,6 +137,9 @@ impl Repos {
         put(&r.seed, "README", "The Night Watch\n");
         put(&r.seed, ".gitignore", "target/\n");
         put(&r.seed, "src/watch.txt", "broken\n");
+        for (path, contents) in files {
+            put(&r.seed, path, contents);
+        }
         git(&r.seed, &["add", "."]);
         git(&r.seed, &["commit", "--quiet", "-m", "The watch house"]);
         git(

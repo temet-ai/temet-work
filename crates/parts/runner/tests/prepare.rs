@@ -481,15 +481,7 @@ fn an_issue_gets_its_own_worktree_on_its_branch_where_the_project_says_set_up_ke
     );
 
     let head = r.push_to_origin("Nobby was here\n");
-    git(
-        &r.seed,
-        &[
-            "push",
-            "--quiet",
-            "../origin.git",
-            "main:refs/heads/issue-13",
-        ],
-    );
+    git(&r.origin, &["branch", "issue-13", &head]);
     r.push_to_origin("Colon was here\n");
     assert_eq!(prepare_for(&mut part, &w, "13", 2), prepared_for("13"));
     let other = issue_worktree(&r, "issue-13");
@@ -1740,14 +1732,15 @@ fn readers_move_to_a_newer_head_while_in_use(r: &Repos) {
 
 #[test]
 fn a_work_folder_gets_the_instruction_files_its_checkout_ignores_and_nothing_else() {
-    let r = repos("instructions");
-    put(&r.seed, "AGENTS.md", "How the Watch works\n");
-    put(&r.seed, ".claude/rules/oath.md", "Keep the peace\n");
-    put(&r.seed, ".gitignore", "target/\nCLAUDE.local.md\n");
-    git(&r.seed, &["add", "."]);
-    git(&r.seed, &["commit", "--quiet", "-m", "Write the oath down"]);
-    git(&r.seed, &["push", "--quiet", "../origin.git", "main"]);
-    git(&r.watch, &["pull", "--quiet", "--ff-only"]);
+    let r = Repos::with_files(
+        "prepare",
+        "instructions",
+        &[
+            ("AGENTS.md", "How the Watch works\n"),
+            (".claude/rules/oath.md", "Keep the peace\n"),
+            (".gitignore", "target/\nCLAUDE.local.md\n"),
+        ],
+    );
     put(
         &r.watch,
         ".git/info/exclude",
