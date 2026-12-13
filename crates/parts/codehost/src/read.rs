@@ -1447,3 +1447,51 @@ fn excerpts(copy: &Copy<'_>, touched: &TouchedFunctions) -> Result<String, Strin
     }
     Ok(out)
 }
+
+pub(crate) fn docs(
+    copies: Arc<Copies>,
+    repo: Repo,
+    deadline: std::time::Instant,
+) -> Result<String, String> {
+    use temet_work_core::project_reads::{Document, Documents};
+    copies.with_deadline(&repo.host, &repo.name, &repo.url, Some(deadline), |copy| {
+        let head = copy.resolve(&Point::Default, &repo.what())?;
+        let tree = copy.bounded_read(&["ls-tree", "-r", "-z", &head], None, 32 * 1024 * 1024)?;
+        let mut list = Documents {
+            project: repo.project.clone(),
+            documents: Vec::new(),
+            errors: Vec::new(),
+        };
+        let mut bytes = 0;
+        for entry in tree.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+            let Some((mode, path)) = std::str::from_utf8(entry)
+                .ok()
+                .and_then(|s| s.split_once('\t'))
+            else {
+                if list.errors.is_empty() {
+                    list.errors
+                        .push("repository: skipped unreadable paths".into());
+                }
+                continue;
+            };
+            if (mode.starts_with("100644 blob ") || mode.starts_with("100755 blob "))
+                && (path.starts_with("docs/")
+                    || (!path.contains('/')
+                        && (path.eq_ignore_ascii_case("README")
+                            || path.to_ascii_lowercase().ends_with(".md"))))
+            {
+                bytes += path.len() + 32;
+                if bytes > 512 * 1024 {
+                    list.errors
+                        .push("repository: document list truncated".into());
+                    break;
+                }
+                list.documents.push(Document {
+                    path: path.into(),
+                    machine: None,
+                });
+            }
+        }
+        list.encode()
+    })
+}

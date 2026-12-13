@@ -2863,7 +2863,33 @@ impl CodeHosts {
                     read::offers(copies, repo, runtimes, hide)
                 })))
             }
-            Command::Show { project, path, at } => {
+            Command::Docs { project } => {
+                let route = self.host_for(world, project)?;
+                let copies = self.shared_copies()?;
+                let project = project.clone();
+                Ok(Answer::Later(Box::new(move || {
+                    let (send, receive) = std::sync::mpsc::sync_channel(1);
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    std::thread::Builder::new()
+                        .spawn(move || {
+                            let result = repo_of(&route, &project)
+                                .and_then(|repo| read::docs(copies, repo, deadline));
+                            let _ = send.send(result);
+                        })
+                        .map_err(|e| e.to_string())?;
+                    receive
+                        .recv_timeout(std::time::Duration::from_secs(20))
+                        .map_err(|_| {
+                            "document snapshot did not finish within 20 seconds".to_owned()
+                        })?
+                })))
+            }
+            Command::Show {
+                project,
+                path,
+                at,
+                on: None,
+            } => {
                 let route = self.host_for(world, project)?;
                 let (aim, words) = Self::aim(world, project, at.as_ref())?;
                 let copies = self.shared_copies()?;

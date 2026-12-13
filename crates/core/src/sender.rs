@@ -110,7 +110,12 @@ impl World {
             if let Some(by) = sender.by.as_ref().or(carried.map(|a| &a.id)) {
                 if matches!(
                     command,
-                    Command::Called { .. } | Command::Points { .. } | Command::ResumeAgent { .. }
+                    Command::Docs { .. }
+                        | Command::Sessions { .. }
+                        | Command::Show { on: Some(_), .. }
+                        | Command::Called { .. }
+                        | Command::Points { .. }
+                        | Command::ResumeAgent { .. }
                 ) {
                     return Err(format!("{name} is a person's command: {by} is an agent"));
                 }
@@ -244,6 +249,8 @@ impl Command {
             Self::Change { .. } => "change",
             Self::ProjectOf { .. } => "project-of",
             Self::Offers { .. } => "offers",
+            Self::Docs { .. } => "docs",
+            Self::Sessions { .. } => "sessions",
             Self::Show { .. } => "show",
             Self::Search { .. } | Self::SearchIssues { .. } => "search",
             Self::Code { .. } => "code",
@@ -356,6 +363,8 @@ impl Command {
                 | Self::Change { .. }
                 | Self::ProjectOf { .. }
                 | Self::Offers { .. }
+                | Self::Docs { .. }
+                | Self::Sessions { .. }
                 | Self::Show { .. }
                 | Self::Search { .. }
                 | Self::Code { .. }
@@ -394,6 +403,9 @@ impl Command {
         matches!(
             self,
             Self::Preview { .. }
+                | Self::Docs { .. }
+                | Self::Sessions { .. }
+                | Self::Show { on: Some(_), .. }
                 | Self::StartStage { .. }
                 | Self::Called { .. }
                 | Self::Points { .. }
@@ -416,7 +428,8 @@ impl Command {
         matches!(
             self,
             Self::Change { .. }
-                | Self::Show { .. }
+                | Self::Show { on: None, .. }
+                | Self::Docs { .. }
                 | Self::Search { .. }
                 | Self::Code { .. }
                 | Self::Offers { .. }
@@ -427,6 +440,7 @@ impl Command {
     /// Whether a part answers a code, folder, issue, repository or pull request read.
     pub fn read_by_a_part(&self) -> bool {
         self.reads_code()
+            || matches!(self, Self::Sessions { .. } | Self::Show { on: Some(_), .. })
             || matches!(
                 self,
                 Self::Preview { .. }

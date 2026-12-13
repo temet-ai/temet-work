@@ -196,9 +196,17 @@ pub enum Command {
         #[serde(skip)]
         hide: Vec<String>,
     },
+    Docs {
+        project: ProjectId,
+    },
+    Sessions {
+        project: ProjectId,
+    },
     /// A file of a project's repository at a point, or a directory's entries.
     /// It changes nothing.
     Show {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<MachineId>,
         /// The project.
         project: ProjectId,
         /// The path in the repository; empty for its top.
@@ -1339,6 +1347,8 @@ impl Command {
             | Self::Screen { .. }
             | Self::ProjectOf { .. }
             | Self::Offers { .. }
+            | Self::Docs { .. }
+            | Self::Sessions { .. }
             | Self::Show { .. }
             | Self::Search { .. }
             | Self::Code { .. }
@@ -2956,6 +2966,8 @@ impl World {
                 return Ok(None);
             }
             Command::Pulls { project }
+            | Command::Docs { project }
+            | Command::Sessions { project }
             | Command::Show { project, .. }
             | Command::Offers { project, .. }
             | Command::Search { project, .. }
@@ -2972,6 +2984,20 @@ impl World {
                             known.join(", ")
                         }
                     ));
+                }
+                if let Command::Show {
+                    on: Some(machine),
+                    at,
+                    path,
+                    ..
+                } = command
+                {
+                    if at.is_some() {
+                        return Err("show takes either --on or --at".into());
+                    }
+                    if machine.0.trim().is_empty() || path.is_empty() {
+                        return Err("show --on needs a machine and a path".into());
+                    }
                 }
                 if let Command::Show {
                     at: Some(At::Issue(issue)),

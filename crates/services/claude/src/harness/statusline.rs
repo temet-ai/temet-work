@@ -48,7 +48,20 @@ pub fn cost_file(state: &Path, id: &str) -> Option<PathBuf> {
 
 /// The cost of the session `id`, in cents, as its status line last kept it.
 pub fn cost_cents(state: &Path, id: &str) -> Option<u64> {
-    let text = std::fs::read_to_string(cost_file(state, id)?).ok()?;
+    use std::io::Read;
+    let path = cost_file(state, id)?;
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(4097)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() > 4096 {
+        return None;
+    }
     let usd = serde_json::from_str::<Value>(&text).ok()?["cost_usd"].as_f64()?;
     (usd >= 0.0).then(|| (usd * 100.0).round() as u64)
 }

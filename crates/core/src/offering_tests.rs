@@ -1124,11 +1124,13 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
             json: false,
         },
         crate::Command::Show {
+            on: None,
             project: ankh(),
             path: "crates/core/src/scores.rs".into(),
             at: None,
         },
         crate::Command::Show {
+            on: None,
             project: ankh(),
             path: format!("tests/case_{}.rs", k.holdout),
             at: None,

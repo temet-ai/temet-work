@@ -50,6 +50,7 @@ pub mod outage;
 mod outcome;
 pub mod pane;
 pub mod placement;
+pub mod project_reads;
 pub mod prompt;
 pub mod public;
 pub mod question;
@@ -277,6 +278,14 @@ pub trait Part: Send {
     /// reads them. It changes nothing.
     fn read(&mut self, world: &World, command: &Command) -> Option<Result<Answer, String>> {
         let _ = (world, command);
+        None
+    }
+
+    fn local_documents(
+        &self,
+        _world: &World,
+        _project: &ids::ProjectId,
+    ) -> Option<project_reads::LocalDocuments> {
         None
     }
 

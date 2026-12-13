@@ -52,6 +52,7 @@ pub struct Copy<'a> {
     copies: &'a Copies,
     dir: PathBuf,
     url: String,
+    deadline: Option<std::time::Instant>,
 }
 
 /// How a git command ended: its exit code (none when a signal stopped it) and
@@ -104,6 +105,17 @@ impl Copies {
         url: &str,
         read: impl FnOnce(&Copy<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.with_deadline(host, repo, url, None, read)
+    }
+
+    pub(crate) fn with_deadline<T>(
+        &self,
+        host: &str,
+        repo: &str,
+        url: &str,
+        deadline: Option<std::time::Instant>,
+        read: impl FnOnce(&Copy<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut dir = self.root.join(host);
         for part in repo.split('/') {
             if part.is_empty() || part == "." || part == ".." {
@@ -128,7 +140,9 @@ impl Copies {
             copies: self,
             dir,
             url: url.to_string(),
+            deadline,
         };
+        copy.remaining(CLONE_WITHIN)?;
         if !copy.dir.join("HEAD").is_file() {
             copy.clone_it()?;
         }
@@ -311,6 +325,16 @@ impl Copy<'_> {
         Ok(())
     }
 
+    fn remaining(&self, limit: Duration) -> Result<Duration, String> {
+        match self.deadline {
+            None => Ok(limit),
+            Some(end) => end
+                .checked_duration_since(std::time::Instant::now())
+                .map(|left| left.min(limit))
+                .ok_or_else(|| "document snapshot timed out".into()),
+        }
+    }
+
     fn clone_it(&self) -> Result<(), String> {
         self.may_reach()?;
         let parent = self.dir.parent().unwrap_or(&self.dir);
@@ -328,7 +352,7 @@ impl Copy<'_> {
                 &self.url,
                 &part.to_string_lossy(),
             ],
-            CLONE_WITHIN,
+            self.remaining(CLONE_WITHIN)?,
         )?;
         if !ran.ok {
             let _ = std::fs::remove_dir_all(&part);
@@ -339,7 +363,8 @@ impl Copy<'_> {
 
     /// Runs git in the copy.
     fn git(&self, args: &[&str], within: Duration) -> Result<Ran, String> {
-        self.copies.git(Some(&self.dir), args, within)
+        self.copies
+            .git(Some(&self.dir), args, self.remaining(within)?)
     }
 
     fn fetch(&self, refspec: &str) -> Result<(), String> {
@@ -434,9 +459,13 @@ impl Copy<'_> {
         input: Option<Vec<u8>>,
         limit: usize,
     ) -> Result<Vec<u8>, String> {
-        let ran = self
-            .copies
-            .run_git(Some(&self.dir), args, READ_WITHIN, input, limit)?;
+        let ran = self.copies.run_git(
+            Some(&self.dir),
+            args,
+            self.remaining(READ_WITHIN)?,
+            input,
+            limit,
+        )?;
         if ran.ok { Ok(ran.out) } else { Err(ran.err) }
     }
 

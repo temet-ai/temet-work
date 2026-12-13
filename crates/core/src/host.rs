@@ -1329,11 +1329,27 @@ impl Host {
             return self.preview(issue, stage, *json);
         }
         let world = &self.world;
+        if let crate::Command::Docs { project } = command
+            && let Some(local) = self
+                .parts
+                .iter()
+                .find_map(|p| p.local_documents(world, project))
+        {
+            let repository = self
+                .parts
+                .iter_mut()
+                .find_map(|p| p.read(world, command))
+                .unwrap_or_else(|| Err("repository reads unavailable".into()));
+            return Ok(crate::project_reads::Documents::compose(repository, local));
+        }
         self.parts
             .iter_mut()
             .find_map(|p| p.read(world, command))
             .unwrap_or_else(|| {
                 Err(match command {
+                    crate::Command::Sessions { .. } | crate::Command::Show { on: Some(_), .. } => {
+                        "this build cannot read project machines".into()
+                    }
                     crate::Command::SearchIssues { .. } => {
                         "no tracker part in this build searches open issues".into()
                     }

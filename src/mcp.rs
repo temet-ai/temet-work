@@ -301,14 +301,27 @@ fn tools() -> Vec<Tool> {
             schema: json!({"type":"object","properties":{"project":{"type":"string","description":"The project id."}},"required":["project"]}),
         },
         Tool {
+            name: "docs",
+            description: "List repository documents and ignored instructions on project machines. Requires a person token.",
+            acts: false,
+            schema: json!({"type":"object","properties":{"project":{"type":"string"}},"required":["project"]}),
+        },
+        Tool {
+            name: "sessions",
+            description: "List personal and agent sessions in project folders, including first prompts. Requires a person token.",
+            acts: false,
+            schema: json!({"type":"object","properties":{"project":{"type":"string"}},"required":["project"]}),
+        },
+        Tool {
             name: "show",
             description: "A file of a project's repository, or a folder's entries (a slash after each folder), at the default branch's head, at the head of an issue's pull request, or at a commit. A path, commit or pull request the repository does not have is refused with the reason.",
             acts: false,
             schema: json!({"type": "object", "properties": {
                 "project": {"type": "string", "description": "The project id."},
                 "path": {"type": "string", "description": "The path in the repository; empty for its top folder."},
-                "at": at_field()
-            }, "required": ["project"]}),
+                "at": at_field(),
+                "on": {"type":"string","description":"Machine from docs for a local instruction path. Requires a person token."}
+            }, "required": ["project"], "not":{"required":["at","on"]}, "dependentRequired":{"on":["path"]}}),
         },
         Tool {
             name: "search",
@@ -855,7 +868,25 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             project: ProjectId::new(text(args, "project")?),
             hide: Vec::new(),
         },
+        "docs" => Command::Docs {
+            project: ProjectId::new(text(args, "project")?),
+        },
+        "sessions" => Command::Sessions {
+            project: ProjectId::new(text(args, "project")?),
+        },
+        "show" if args.get("on").is_some() && args.get("at").is_some() => {
+            return Err("show takes either on or at".into());
+        }
         "show" => Command::Show {
+            on: if args.get("on").is_some() {
+                let machine = text(args, "on")?;
+                if machine.trim().is_empty() || text(args, "path")?.is_empty() {
+                    return Err("show on needs a machine and a path".into());
+                }
+                Some(MachineId::new(machine))
+            } else {
+                None
+            },
             project: ProjectId::new(text(args, "project")?),
             path: args
                 .get("path")
@@ -1470,6 +1501,58 @@ mod tests {
         ];
     }
 
+    #[test]
+    fn project_reads_match_cli_and_mcp() {
+        for (words, args) in [
+            (vec!["docs", "watch"], json!({"project":"watch"})),
+            (vec!["sessions", "watch"], json!({"project":"watch"})),
+            (
+                vec!["show", "watch", "CLAUDE.md", "--on", "ankh"],
+                json!({"project":"watch","path":"CLAUDE.md","on":"ankh"}),
+            ),
+        ] {
+            let name = words[0];
+            let line = words.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            let cli = crate::cli::request(&line, None, |_| panic!()).unwrap();
+            assert!(
+                cli.command.person_only() && cli.command.read_by_a_part() && !cli.command.changes()
+            );
+            assert_eq!(serde_json::to_value(&cli.command).unwrap()["command"], name);
+            let msg = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+            let mut calls = 0;
+            handle(
+                &msg,
+                Level::Read,
+                None,
+                None,
+                Some("watch-token"),
+                &mut |r| {
+                    calls += 1;
+                    assert_eq!(r.command, cli.command);
+                    assert_eq!(r.person.as_deref(), Some("watch-token"));
+                    Ok(Reply::Done { text: "ok".into() })
+                },
+            )
+            .unwrap();
+            assert_eq!(calls, 1, "{name}");
+        }
+        assert!(
+            command(
+                "show",
+                &json!({"project":"watch","path":"CLAUDE.md","on":"ankh","at":"abc"})
+            )
+            .is_err()
+        );
+        assert!(
+            crate::cli::request(
+                &["show", "watch", "CLAUDE.md", "--on", "ankh", "--at", "abc"].map(str::to_owned),
+                None,
+                |_| panic!()
+            )
+            .is_err()
+        );
+    }
+
     fn the_read_level_lists_only_the_views_and_the_reads_of_code() {
         let mut read = names(Level::Read);
         read.sort();
@@ -1482,6 +1565,7 @@ mod tests {
                 "closed",
                 "code",
                 "decisions",
+                "docs",
                 "experiments",
                 "issue",
                 "notes",
@@ -1494,6 +1578,7 @@ mod tests {
                 "scores",
                 "screen",
                 "search",
+                "sessions",
                 "settings",
                 "show",
                 "status",
@@ -1503,7 +1588,7 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 63);
+        assert_eq!(names(Level::Act).len(), 65);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
@@ -1699,6 +1784,7 @@ mod tests {
                 "show",
                 json!({"project": "watch", "path": "src/rota.rs", "at": "watch#12"}),
                 Command::Show {
+                    on: None,
                     project: ProjectId::new("watch"),
                     path: "src/rota.rs".into(),
                     at: Some(At::Issue(IssueId::new("watch", "12"))),
@@ -1708,6 +1794,7 @@ mod tests {
                 "show",
                 json!({"project": "watch"}),
                 Command::Show {
+                    on: None,
                     project: ProjectId::new("watch"),
                     path: String::new(),
                     at: None,

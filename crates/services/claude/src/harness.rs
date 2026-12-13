@@ -183,6 +183,20 @@ impl Harness for Claude {
         Some(Program { argv, env })
     }
 
+    fn project_sessions(
+        &self,
+        roots: &::harness::history::Roots,
+    ) -> Option<Result<::harness::history::History, String>> {
+        Some(
+            usage::home()
+                .ok_or_else(|| "runtime home unavailable".to_owned())
+                .and_then(|home| {
+                    let state = statusline::state_folder(|key| std::env::var(key).ok());
+                    usage::project_sessions(&home, roots, state.as_deref())
+                }),
+        )
+    }
+
     fn transcript(&self) -> Option<::harness::transcript::Adapter> {
         Some(transcript::adapter())
     }

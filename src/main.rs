@@ -50,6 +50,15 @@ fn main() -> ExitCode {
                 }
             };
         }
+        Some("project-read") if args.len() == 2 => {
+            return match temet_work::project_read(&args[1]) {
+                Ok(json) => output(&json),
+                Err(why) => {
+                    eprintln!("{why}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Some("agent-usage") => return agent_usage(&args[1..]),
         Some("statusline") => return statusline(&args[1..]),
         Some("hook") => return hook(&args[1..]),

@@ -1719,6 +1719,7 @@ name = "runner"
 version = "0.0.1"
 dependencies = [
  "jiff",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",

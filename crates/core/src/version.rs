@@ -283,6 +283,8 @@ impl Command {
             | Self::Screen { .. }
             | Self::Change { .. }
             | Self::Show { .. }
+            | Self::Docs { .. }
+            | Self::Sessions { .. }
             | Self::Search { .. }
             | Self::Code { .. }
             | Self::Ci { .. }

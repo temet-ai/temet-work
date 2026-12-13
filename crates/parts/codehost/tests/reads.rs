@@ -138,6 +138,7 @@ fn show(project: &str, path: &str, at: Option<At>) -> Command {
         project: ProjectId::new(project),
         path: path.into(),
         at,
+        on: None,
     }
 }
 
@@ -210,6 +211,67 @@ fn watch(dir: &Path) -> Watch {
         night: ids[2].clone(),
         moved: ids[3].clone(),
     }
+}
+
+#[test]
+fn docs_lists_default_head_without_a_checkout() {
+    let dir = scratch("docs");
+    let repo = watch(&dir);
+    repo.origin.import(&[
+        (
+            Some(&repo.moved),
+            &[
+                ("README", "Watch"),
+                ("AGENTS.md", "Rota"),
+                ("docs/guide.md", "Guide"),
+                ("docs/maps/yard.txt", "Yard"),
+                ("src/notes.md", "Notes"),
+                ("bell.txt", "Bell"),
+            ],
+            "Watch notes",
+            "refs/heads/main",
+        ),
+        (
+            Some(&repo.night),
+            &[("night.md", "Night")],
+            "Night notes",
+            "refs/pull/57/head",
+        ),
+    ]);
+    let mut part = codehosts(&dir, &[("ankh-morpork/watch", &repo.origin)]);
+    let w = world(&[("watch", "ankh-morpork/watch")]);
+    let reply = read(
+        &mut part,
+        &w,
+        Command::Docs {
+            project: ProjectId::new("watch"),
+        },
+    )
+    .unwrap();
+    let list: temet_work_core::project_reads::Documents = serde_json::from_str(&reply).unwrap();
+    assert!(list.errors.is_empty());
+    assert!(list.documents.iter().all(|doc| doc.machine.is_none()));
+    assert_eq!(
+        list.documents
+            .iter()
+            .map(|d| d.path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "AGENTS.md",
+            "README",
+            "README.md",
+            "docs/guide.md",
+            "docs/maps/yard.txt"
+        ]
+    );
+    assert_eq!(count(&part, "ls-tree"), 1);
+    assert_eq!(
+        git(
+            &dir.join("copies/fake/ankh-morpork/watch.git"),
+            &["rev-parse", "--is-bare-repository"]
+        ),
+        "true"
+    );
 }
 
 /// The watch repository, watch#12 in review with pull request 57 on it, and one
