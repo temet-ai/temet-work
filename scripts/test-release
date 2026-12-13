@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Exercise the release job with stand-ins for the two compiled programs.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+
+version=0.1.0-alpha.1
+target=x86_64-unknown-linux-gnu
+mkdir bin
+program() {
+    cat > "bin/$1" <<EOF
+#!/bin/sh
+test "\$1" = --version || exit 1
+echo "$1 $2 (test)"
+EOF
+    chmod +x "bin/$1"
+}
+
+package() {
+    "$root/scripts/package-release" "$version" "$target" bin dist
+}
+
+refuse() {
+    if package > /dev/null 2>&1; then
+        echo "packaged $1" >&2
+        exit 1
+    fi
+}
+
+program temet-work "$version"
+refuse "a missing daemon"
+program temet-workd "${version}0"
+refuse "a daemon with a longer version"
+program temet-workd "$version"
+program temet-work 0.0.1
+refuse "a client at a different version"
+program temet-work "$version"
+package > contents
+printf '%s\n' temet-work temet-workd LICENSE THIRD-PARTY-NOTICES.md > expected
+diff -u expected contents
+tar -xzf "dist/temet-work-v$version-$target.tar.gz"
+for item in temet-work temet-workd; do
+    test -x "$item"
+    cmp "bin/$item" "$item"
+done
+cmp "$root/LICENSE" LICENSE
+cmp "$root/THIRD-PARTY-NOTICES.md" THIRD-PARTY-NOTICES.md
+
+for platform in {aarch64,x86_64}-{apple-darwin,unknown-linux-gnu}; do
+    printf '%064d  ./temet-work-v%s-%s.tar.gz\n' 1 "$version" "$platform"
+done > checksums.txt
+"$root/scripts/render-homebrew-formula" "$version" ankh-morpork/watch checksums.txt > formula.rb
+grep -Fxq '    bin.install "temet-work", "temet-workd"' formula.rb
+grep -Fxq '    prefix.install "LICENSE", "THIRD-PARTY-NOTICES.md"' formula.rb
+for item in temet-work temet-workd; do
+    grep -Fq "shell_output(\"#{bin}/$item --version\")" formula.rb
+done
+echo "Release package and formula passed."

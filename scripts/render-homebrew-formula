@@ -3,8 +3,8 @@
 
 usage: render-homebrew-formula VERSION OWNER/REPO checksums.txt > Formula/temet-work.rb
 
-The archives are named <name>-v<version>-<target>.tar.gz and hold the binary,
-LICENSE and THIRD-PARTY-NOTICES.md.
+The archives are named <name>-v<version>-<target>.tar.gz and hold both
+temet-work and temet-workd, LICENSE and THIRD-PARTY-NOTICES.md.
 """
 
 import argparse
@@ -77,12 +77,13 @@ def main() -> None:
   end
 
   def install
-    bin.install "{NAME}"
+    bin.install "{NAME}", "{NAME}d"
     prefix.install "LICENSE", "THIRD-PARTY-NOTICES.md"
   end
 
   test do
     assert_match version.to_s, shell_output("#{{bin}}/{NAME} --version")
+    assert_match version.to_s, shell_output("#{{bin}}/{NAME}d --version")
   end
 end'''
     )

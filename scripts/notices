@@ -21,5 +21,5 @@ cargo about generate --locked about.hbs -o "$work/rust.md"
     echo "software below, each under its own licence, reproduced here."
     echo
     cat "$work/rust.md"
-} | tr -d "\r" > THIRD-PARTY-NOTICES.md
+} | tr -d "\r" | sed -e 's/[[:blank:]]*$//' -e '${/^$/d;}' > THIRD-PARTY-NOTICES.md
 echo "THIRD-PARTY-NOTICES.md: $(grep -c '^### ' THIRD-PARTY-NOTICES.md) entries"
