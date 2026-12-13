@@ -1126,7 +1126,6 @@ impl World {
                 issue.plan = Some(plan);
             }
         }
-        w.rebuild_plans();
         for (id, kept) in rounds {
             if let Some(issue) = w.issues.get_mut(&id) {
                 issue.reviews = kept.into_values().collect();
