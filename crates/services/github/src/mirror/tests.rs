@@ -47,6 +47,9 @@ struct State {
     next_label_id: u64,
     next_git_id: u64,
     lose: bool,
+    lose_link: bool,
+    refuse_link: bool,
+    linked: bool,
     race_ref_once: bool,
     conflict_put_once: bool,
     contents_miss_once: bool,
@@ -224,6 +227,9 @@ impl Stand {
             next_label_id: 7,
             next_git_id: 0,
             lose: false,
+            lose_link: false,
+            refuse_link: false,
+            linked: false,
             race_ref_once: false,
             conflict_put_once: false,
             contents_miss_once: false,
@@ -680,6 +686,31 @@ fn route(
             }
             (204, ReplyBody::Empty)
         }
+        ("POST", ["issues", "21", "dependencies", "blocked_by"]) => {
+            if body != &json!({"issue_id":707}) {
+                return missing;
+            }
+            if state.refuse_link {
+                return (
+                    422,
+                    ReplyBody::Json(json!({"message":"cannot link this blocker"})),
+                );
+            }
+            state.linked = true;
+            state.lose = state.lose_link;
+            (201, ReplyBody::Json(json!({"number":7})))
+        }
+        ("GET", ["issues", "21", "dependencies", "blocked_by"])
+            if state.linked || state.refuse_link =>
+        {
+            let repo = if state.linked { REPO } else { "klatch/watch" };
+            (
+                200,
+                ReplyBody::Json(
+                    json!([{"number":7,"repository_url":format!("https://example.com/repos/{repo}")}]),
+                ),
+            )
+        }
         ("GET", ["issues", _, "dependencies", "blocked_by"]) => (
             200,
             ReplyBody::Json(json!([
@@ -1093,6 +1124,40 @@ impl Harness for Stand {
 
 #[test]
 fn passes_the_mirror_contract_on_a_stand_in() {
+    for (lost, refused) in [(false, false), (true, false), (false, true)] {
+        let stand = Stand::new();
+        {
+            let mut state = stand.state.lock().unwrap();
+            state.lose = lost;
+            state.lose_link = lost;
+            state.refuse_link = refused;
+            let mut blocker = issue(7, "Mend the grate", "open", None);
+            blocker["id"] = json!(707);
+            state.issues.push(blocker);
+        }
+        contract::issue_write(Arc::new(stand.github()), REPO, lost, refused).unwrap();
+        let seen = stand.seen();
+        let count = |method: &str, suffix: &str| {
+            seen.iter()
+                .filter(|s| {
+                    s.method == method && s.path.split('?').next().unwrap().ends_with(suffix)
+                })
+                .count()
+        };
+        assert_eq!(count("POST", "/issues"), 1, "{seen:?}");
+        assert_eq!(count("GET", "/issues/7"), 1, "{seen:?}");
+        assert_eq!(
+            count("POST", "/issues/21/dependencies/blocked_by"),
+            1,
+            "{seen:?}"
+        );
+        assert_eq!(
+            count("GET", "/issues/21/dependencies/blocked_by"),
+            usize::from(lost || refused),
+            "{seen:?}"
+        );
+        assert_eq!(stand.state.lock().unwrap().linked, !refused);
+    }
     let mut stand = Stand::new();
     let github = Arc::new(stand.github());
     assert_eq!(contract::check(github.clone(), &mut stand), Ok(()));
@@ -1109,6 +1174,8 @@ fn passes_the_mirror_contract_on_a_stand_in() {
         image_branch: None,
     };
     let ask = |name: &str| Write::Issue {
+        depends_on: Vec::new(),
+        workflow: None,
         title: "Polish boots".into(),
         body: String::new(),
         labels: vec![],
@@ -1550,6 +1617,8 @@ fn an_issue_made_by_another_user_or_before_the_write_is_not_found() {
     let github = stand.github();
     let ctx = WriteContext::default();
     let old = Write::Issue {
+        depends_on: Vec::new(),
+        workflow: None,
         milestone_name: None,
         title: "Sam Vimes's boots let the rain in".into(),
         body: "Depends on #2\nRelated: #3".into(),
@@ -1661,6 +1730,8 @@ fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
     let made = wait(github.write(
         REPO,
         &Write::Issue {
+            depends_on: Vec::new(),
+            workflow: None,
             milestone_name: None,
             title: "Nobby's ferret".into(),
             body: "It bit the Patrician.".into(),
@@ -2539,6 +2610,8 @@ fn compact_writes_while_the_lists_lag() {
     let write =
         |change: Write| wait(service.write(REPO, &change, &WriteContext::default())).unwrap();
     let create = Write::Issue {
+        depends_on: Vec::new(),
+        workflow: None,
         milestone_name: None,
         title: "New kettle".into(),
         body: "private notes".into(),
@@ -2630,6 +2703,8 @@ fn compact_writes_while_the_lists_lag() {
     );
     stand.catch_up();
     let recovered = Write::Issue {
+        depends_on: Vec::new(),
+        workflow: None,
         milestone_name: None,
         title: "Lost reply".into(),
         body: "private note".into(),

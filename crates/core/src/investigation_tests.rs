@@ -1536,13 +1536,164 @@ fn investigating() -> World {
     w
 }
 
+const BODY: &str = "Filed by session watch-12.\n## What it is for\n## What changes\n## Done when\n## Out of scope\nWind it";
+
+#[test]
+fn project_issue_format_applies_to_file_and_issue_write() {
+    use crate::flow::tests::format_file;
+    let me = AgentId::new("investigator-1");
+    let mut base = investigating();
+    base.agents.get_mut(&me).unwrap().session_id = None;
+    let write = |body: &str| Command::Write {
+        id: "boots".into(),
+        repo: "FAKE:CITY/Ankh".into(),
+        guard: Default::default(),
+        write: crate::write::Write::Issue {
+            title: "Boots".into(),
+            body: body.into(),
+            labels: vec![],
+            milestone: None,
+            milestone_name: None,
+            workflow: None,
+            depends_on: vec![],
+        },
+    };
+    for (input, valid) in [
+        (serde_json::json!({"depends_on":[0]}), false),
+        (serde_json::json!({"workflow":{"until":""}}), false),
+        (serde_json::json!({"workflow":{"stages":[]}}), false),
+        (
+            serde_json::json!({"workflow":{"stages":[{"name":"plan","after":["missing"]}]}}),
+            false,
+        ),
+        (
+            serde_json::json!({"depends_on":[],"workflow":{"runs":true}}),
+            true,
+        ),
+    ] {
+        let mut command = write(BODY);
+        if let Command::Write { write, .. } = &mut command {
+            let mut raw = serde_json::to_value(&*write).unwrap();
+            raw.as_object_mut()
+                .unwrap()
+                .extend(input.as_object().unwrap().clone());
+            *write = serde_json::from_value(raw).unwrap();
+        }
+        assert_eq!(base.events(None, &command).is_ok(), valid, "{input}");
+        if valid {
+            assert!(World::default().events(None, &command).is_err());
+            let mut ambiguous = base.clone();
+            ambiguous.apply(&project("watch", "city/ankh"));
+            assert!(
+                ambiguous
+                    .events(None, &command)
+                    .unwrap_err()
+                    .contains("more than one")
+            );
+        }
+    }
+    let file_with = |text: &str| {
+        let mut command = file("ankh", "Wind the clock", None);
+        if let Command::File { body, .. } = &mut command {
+            *body = text.into();
+        }
+        command
+    };
+    let required = "issue_sections=['Done when']";
+    for (settings, body, missing) in [
+        (required, "Wind it", Some("## Done when")),
+        (required, "~~~\n## Done when\n~~~", Some("## Done when")),
+        (required, "### DONE when:", None),
+        ("", "Wind it", None),
+        ("filed_by=true", "Wind it", Some("Filed by session")),
+        (
+            "filed_by=true",
+            "Filed by session .",
+            Some("Filed by session"),
+        ),
+        (
+            "filed_by=true",
+            "~~~\nFiled by session x.\n~~~",
+            Some("Filed by session"),
+        ),
+        ("filed_by=true", "Filed by session watch-12.\nWind it", None),
+    ] {
+        let mut w = base.clone();
+        w.apply(&format_file("ankh", settings));
+        let filed = w.filing(Some(&me), &file_with(body));
+        let asked = w.events(None, &write(body));
+        let case = format!("{settings} {body:?}");
+        if let Some(missing) = missing {
+            assert!(filed.unwrap_err().contains(missing), "{case}");
+            assert!(asked.unwrap_err().contains(missing), "{case}");
+        } else {
+            assert!(
+                matches!(filed,Ok(Effect::File{body:b,..}) if b==body),
+                "{case}"
+            );
+            let events = asked.unwrap();
+            assert!(matches!(&events[..], [Event::WriteAsked { .. }]), "{case}");
+            w.apply(&events[0]);
+            w.apply(&format_file("ankh", "issue_sections=['Why']"));
+            assert!(w.events(None, &write(body)).unwrap().is_empty(), "{case}");
+            assert!(
+                w.events(None, &write("Changed"))
+                    .unwrap_err()
+                    .contains("another write"),
+                "{case}"
+            );
+        }
+    }
+    let check_missing = |text: &str, missing: &str| {
+        let expected = format!("the issue lacks {missing}");
+        assert_eq!(
+            base.filing(Some(&me), &file_with(text)).unwrap_err(),
+            expected,
+            "File {text:?}"
+        );
+        assert_eq!(
+            base.events(None, &write(text)).unwrap_err(),
+            expected,
+            "Write {text:?}"
+        );
+    };
+    for name in crate::flow::default_facts().issue_sections {
+        let heading = format!("## {name}");
+        check_missing(&BODY.replace(&heading, "text"), &heading);
+    }
+    let all = "## What it is for, ## What changes, ## Done when, ## Out of scope";
+    check_missing("Wind it", all);
+    check_missing(&format!("```\n{BODY}\n```"), all);
+    check_missing(
+        &BODY.replace("## Done when\n", "~~~\n## Done when\n~~~\n"),
+        "## Done when",
+    );
+    base.apply(&format_file("ankh", "filed_by=true"));
+    base.agents.get_mut(&me).unwrap().session_id = Some("watch-12".into());
+    let mut cmd = file("ankh", "Wind the clock", None);
+    for text in ["Wind it", "Filed by session watch-12.\n\nWind it"] {
+        if let Command::File { body, .. } = &mut cmd {
+            *body = text.into()
+        }
+        assert!(
+            matches!(base.filing(Some(&me),&cmd),Ok(Effect::File{body,..}) if body=="Filed by session watch-12.\n\nWind it"),
+            "{text}"
+        );
+    }
+    assert!(
+        base.issue_format(&ankh())
+            .issue_body("Filed by session other.", Some("watch-12"))
+            .is_err()
+    );
+}
+
 fn file(project: &str, title: &str, milestone: Option<&str>) -> Command {
     Command::File {
         labels: Vec::new(),
         part_of: None,
         project: ProjectId::new(project),
         title: title.into(),
-        body: "Wind it".into(),
+        body: BODY.into(),
         milestone: milestone.map(String::from),
         depends_on: vec![IssueId::new("ankh", "1")],
     }
@@ -1567,7 +1718,7 @@ fn file_takes_the_groups_last_milestone_by_default() {
             agent: me.clone(),
             source: ankh(),
             title: "Wind the clock".into(),
-            body: "Wind it".into(),
+            body: BODY.into(),
             milestone: Some(MilestoneId::new("Second")),
             depends_on: vec![IssueId::new("ankh", "1")],
         })
@@ -1666,7 +1817,7 @@ fn file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name()
         part_of: None,
         project: ankh(),
         title: "Wind the clock".into(),
-        body: String::new(),
+        body: BODY.into(),
         milestone: None,
         depends_on: vec![IssueId::new("ankh", "1"), IssueId::new("ankh", "1")],
     };
@@ -1679,7 +1830,7 @@ fn file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name()
         part_of: None,
         project: ankh(),
         title: "Wind the clock".into(),
-        body: String::new(),
+        body: BODY.into(),
         milestone: None,
         depends_on: vec![IssueId::new("pseudopolis", "4")],
     };
@@ -1793,7 +1944,7 @@ fn file_is_refused_for_a_milestone_the_group_does_not_take() {
         labels: Vec::new(),
         project: ankh(),
         title: "Wind the clock".into(),
-        body: "Wind it".into(),
+        body: BODY.into(),
         milestone,
         depends_on: vec![],
         part_of: Some(parent.clone()),

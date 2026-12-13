@@ -2448,6 +2448,8 @@ agent = "clerk"
                 id: "vimes".into(),
                 repo: repo.into(),
                 write: Write::Issue {
+                    depends_on: Vec::new(),
+                    workflow: None,
                     title: "Lamp".into(),
                     body: "private oil".into(),
                     labels: Vec::new(),

@@ -132,6 +132,7 @@ impl World {
             | E::Unassigned { issue: i, .. }
             | E::Briefed { issue: i, .. }
             | E::PullConflicts { issue: i, .. }
+            | E::InitialWorkflowRefused { issue: i, .. }
             | E::IssueFiled { issue: i, .. }
             | E::DependencyLinked { issue: i, .. }
             | E::IssueBranchesRead { issue: i, .. }
@@ -267,6 +268,7 @@ impl World {
             | E::OfferingLessonSent { .. }
             | E::OfferingLessonFailed { .. }
             | E::OfferingOverturned { .. }
+            | E::WriteAdvanced { .. }
             | E::WriteAsked { .. }
             | E::WriteDone { .. }
             | E::WriteFailed { .. }

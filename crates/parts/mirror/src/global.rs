@@ -45,8 +45,13 @@ impl GlobalWrites {
         world
             .writes
             .values()
-            .filter(|w| w.progress == Progress::Pending && w.asked_ms < gained)
-            .map(|w| w.asked_ms.saturating_add(WRITE_TIMEOUT_MS))
+            .filter(|w| w.progress == Progress::Pending)
+            .filter_map(|w| {
+                w.dispatched_ms
+                    .or_else(|| w.creation.is_none().then_some(w.asked_ms))
+            })
+            .filter(|at| *at < gained)
+            .map(|at| at.saturating_add(WRITE_TIMEOUT_MS))
             .max()
             .unwrap_or(0)
     }
@@ -118,6 +123,9 @@ impl Part for GlobalWrites {
     }
 
     fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
+        if !world.writes(&Stream::Global) {
+            return Outcome::done();
+        }
         self.inner.settled(note, world, now_ms)
     }
 
@@ -157,6 +165,10 @@ impl Part for GlobalWrites {
         rows: bool,
     ) -> Option<Result<temet_work_core::list::Source, String>> {
         self.inner.listing_source(world, project, rows)
+    }
+
+    fn mirror_repo(&self, repo: &str) -> Option<String> {
+        self.inner.mirror_repo(repo)
     }
 
     fn mirror_mark(
@@ -199,6 +211,8 @@ mod tests {
 
     fn kettle() -> Write {
         Write::Issue {
+            depends_on: Vec::new(),
+            workflow: None,
             milestone_name: None,
             title: "The Watch needs a new kettle".into(),
             body: "Nobby broke it.".into(),
@@ -212,12 +226,16 @@ mod tests {
     fn round(part: &mut GlobalWrites, world: &mut World, now_ms: u64) -> Vec<Event> {
         let due = part.due(world, now_ms);
         let mut events = due.events;
+        for e in &events {
+            world.apply_at(now_ms, e);
+        }
+        let reported = events.len();
         for work in due.work {
             if let Outcome::Done { events: more, .. } = part.settled(work.wait(), world, now_ms) {
                 events.extend(more);
             }
         }
-        for e in &events {
+        for e in &events[reported..] {
             world.apply_at(now_ms, e);
         }
         events
@@ -359,6 +377,124 @@ mod tests {
         assert!(idle.work.is_empty() && idle.events.is_empty());
         assert_eq!(fake.made().len(), made_before);
         assert_eq!(fake.finds(), finds_before + 1);
+        split_creation();
+    }
+
+    fn split_creation() {
+        use temet_work_core::Host;
+        use temet_work_core::ids::IssueId;
+        let fake = Arc::new(FakeMirror::default());
+        let holder = || {
+            let service = fake.clone();
+            GlobalWrites::new(move || {
+                let mut m = Mirrors::default();
+                m.add(service.clone());
+                m
+            })
+        };
+        let project = ProjectId::new("watch");
+        let issue = IssueId::new("watch", "1");
+        let mut w = World {
+            claims: Some(Claims {
+                global: true,
+                daemon: "vimes".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        w.apply(&Event::ProjectAdded {
+            project: project.clone(),
+            tracker: "fake".into(),
+            name: REPO.into(),
+            code_host: None,
+            repo: None,
+        });
+        let write:Write=serde_json::from_value(serde_json::json!({
+          "kind":"issue","title":"Boots","depends_on":[7,7],"workflow":{"runs":false,"until":"plan-review"},
+          "body":"Filed by session watch-12.\n## What it is for\n## What changes\n## Done when\n## Out of scope"
+        })).unwrap();
+        let command = Command::Write {
+            repo: REPO.into(),
+            id: "boots".into(),
+            guard: Default::default(),
+            write,
+        };
+        for event in w.events(None, &command).unwrap() {
+            w.apply_at(1000, &event);
+        }
+        let mut first = holder();
+        round(&mut first, &mut w, 1000);
+        assert_eq!(fake.made().len(), 1);
+        let mut global = holder();
+        let mut restart = World::from_loaded(w.objects(), Default::default());
+        restart.claims = w.claims.clone();
+        let dispatch = global.due(&restart, 90000);
+        assert_eq!(dispatch.work.len(), 1);
+        for event in dispatch.events {
+            restart.apply_at(90000, &event);
+        }
+        assert!(global.due(&restart, 91000).work.is_empty());
+        let before = restart.clone();
+        let answer = dispatch.work.into_iter().next().unwrap().wait();
+        let Outcome::Done { events, .. } = global.settled(answer, &restart, 92000) else {
+            panic!()
+        };
+        for e in events {
+            restart.apply_at(92000, &e);
+        }
+        assert_eq!(restart.writes["boots"].next_blocker(), None);
+        global.reloaded(&restart, &before);
+        let mut restart = before;
+        let mut takeover = holder();
+        assert_eq!(takeover.due(&restart, 100000).next_ms, Some(150000));
+        round(&mut takeover, &mut restart, 150000);
+        assert_eq!(fake.block_calls(), 1);
+        assert_eq!(restart.writes["boots"].next_blocker(), None);
+        let mut global = Host::new(restart.clone(), vec![Box::new(takeover)]);
+        assert!(global.flush(151000).unwrap().batch.events.is_empty());
+        assert_eq!(global.world().writes["boots"].progress, Progress::Pending);
+        let synced = Event::IssueSynced {
+            issue: issue.clone(),
+            title: "Boots".into(),
+            depends_on: vec![IssueId::new("watch", "7")],
+            labels: None,
+            milestone: None,
+            order: 1,
+            from_outside: false,
+            closed: false,
+        };
+        global.follow(152000, &synced).unwrap();
+        assert!(global.flush(152000).unwrap().batch.events.is_empty());
+        restart.apply_at(152000, &synced);
+        restart.claims = Some(Claims {
+            daemon: "carrot".into(),
+            issues: [issue.clone()].into(),
+            ..Default::default()
+        });
+        let mut owner = Host::new(restart.clone(), vec![]);
+        let saved = owner.flush(153000).unwrap().batch;
+        let [(_, Event::WorkflowSet { workflow })] = saved.events.as_slice() else {
+            panic!("{saved:?}")
+        };
+        assert_eq!(workflow.until.as_deref(), Some("plan-review"));
+        assert!(!workflow.runs);
+        assert!(owner.flush(154000).unwrap().batch.events.is_empty());
+        let mut later = workflow.clone();
+        later.at_ms += 1;
+        later.until = None;
+        restart.apply(&Event::WorkflowSet {
+            workflow: later.clone(),
+        });
+        let mut newer = Host::new(restart, vec![]);
+        assert!(newer.flush(155000).unwrap().batch.events.is_empty());
+        assert_eq!(newer.world().workflows[&issue], later);
+        global.follow(153000, &saved.events[0].1).unwrap();
+        assert!(matches!(
+            global.flush(155000).unwrap().batch.events.as_slice(),
+            [(_, Event::WriteDone { .. })]
+        ));
+        assert!(global.flush(156000).unwrap().batch.events.is_empty());
+        assert_eq!((fake.made().len(), fake.block_calls()), (1, 1));
     }
 
     /// A write the last holder asked for that is followed only after the gain

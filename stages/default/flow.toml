@@ -10,6 +10,8 @@
 # folder the role files are in. A project may also set build, test, check and setup
 # commands; by default there are none.
 [project]
+issue_sections = ["What it is for", "What changes", "Done when", "Out of scope"]
+filed_by = true
 branch = "issue-{n}"
 worktrees = ".claude/worktrees"
 agents = ".claude/agents"

@@ -44,6 +44,19 @@ fn read(files: &[(String, String)]) -> Event {
     }
 }
 
+pub(crate) fn format_file(project: &str, settings: &str) -> Event {
+    Event::ProjectFileRead {
+        project: ProjectId::new(project),
+        commit: "decaf123456".into(),
+        text: None,
+        briefs: [(
+            FILE.into(),
+            format!("[project]\n{settings}\n[[stage]]\nname='land'\nmerge=true\n"),
+        )]
+        .into(),
+    }
+}
+
 fn own() -> Vec<(String, String)> {
     vec![(FILE.to_string(), OWN.to_string())]
 }

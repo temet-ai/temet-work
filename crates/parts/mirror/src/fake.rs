@@ -55,6 +55,8 @@ struct FakeMilestone {
 
 #[derive(Default)]
 struct State {
+    links: Vec<(String, u64, u64)>,
+    block_calls: usize,
     listings: BTreeMap<String, OpenRows>,
     closed: BTreeMap<(String, u64, u64), Result<Vec<IssueRow>, Failure>>,
     open_reads: usize,
@@ -293,6 +295,11 @@ impl FakeMirror {
         self.state().contexts.clone()
     }
 
+    /// How many dependency posts reached the fake.
+    pub fn block_calls(&self) -> usize {
+        self.state().block_calls
+    }
+
     /// How many recovery lookups were asked.
     pub fn finds(&self) -> usize {
         self.state().finds
@@ -524,6 +531,26 @@ impl Mirror for FakeMirror {
         })
     }
 
+    fn block<'a>(&'a self, repo: &'a str, issue: u64, blocker: u64, verify: bool) -> Call<'a, ()> {
+        Box::pin(async move {
+            let mut s = self.state();
+            let edge = (repo.to_string(), issue, blocker);
+            if verify && s.links.contains(&edge) {
+                return Ok(());
+            }
+            s.block_calls += 1;
+            if !s.fail.is_empty() {
+                return Err(s.fail.remove(0));
+            }
+            s.links.push(edge);
+            if s.lose > 0 {
+                s.lose -= 1;
+                return Err(Failure::new(After::Unknown, "lost answer", None));
+            }
+            Ok(())
+        })
+    }
+
     fn write<'a>(
         &'a self,
         repo: &'a str,
@@ -566,6 +593,7 @@ impl Mirror for FakeMirror {
                     labels,
                     milestone,
                     milestone_name,
+                    ..
                 } => {
                     let milestone = if let Some(name) = milestone_name {
                         Some(

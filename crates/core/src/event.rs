@@ -1451,6 +1451,15 @@ pub enum Event {
         /// The write.
         write: crate::write::Write,
     },
+    WriteAdvanced {
+        id: String,
+        step: crate::write::Checkpoint,
+    },
+    InitialWorkflowRefused {
+        id: String,
+        issue: IssueId,
+        why: String,
+    },
     /// A write is done.
     WriteDone {
         /// The client's id.
@@ -1822,6 +1831,8 @@ kinds!(
     PullClosed,
     MergeRefused,
     WriteAsked,
+    WriteAdvanced,
+    InitialWorkflowRefused,
     WriteDone,
     NoteWritten,
     WriteFailed,

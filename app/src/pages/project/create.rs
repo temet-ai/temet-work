@@ -156,6 +156,8 @@ impl Project {
                 let milestone = draft.milestone;
                 let labels = draft.labels;
                 let write = Write::Issue {
+                    depends_on: Vec::new(),
+                    workflow: None,
                     title,
                     body,
                     labels,

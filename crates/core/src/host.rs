@@ -368,6 +368,8 @@ pub struct Host {
     tickets: u64,
     /// The events each waiting command has led to so far.
     performing: BTreeMap<Ticket, Vec<Event>>,
+    creation_reads: BTreeSet<String>,
+    workflow_checks: BTreeMap<Ticket, String>,
     /// Waiting commands whose work has come back, with their result.
     answered: Vec<Answer>,
     /// How many events work that a part's `due` asked for has led to.
@@ -549,6 +551,8 @@ impl Host {
             schedule_zones: Default::default(),
             tickets: 0,
             performing: BTreeMap::new(),
+            creation_reads: Default::default(),
+            workflow_checks: Default::default(),
             answered: Vec::new(),
             from_due: 0,
             notices: false,
@@ -962,6 +966,19 @@ impl Host {
             .filter(|p| self.world.keeps_leases(p))
             .cloned()
             .collect();
+        if self.world.claims != claims {
+            self.creation_reads.retain(|id| {
+                self.world
+                    .writes
+                    .get(id)
+                    .and_then(|w| w.created_issue())
+                    .is_some_and(|i| {
+                        claims
+                            .as_ref()
+                            .is_none_or(|c| c.decides(&crate::Stream::Project(i.project)))
+                    })
+            });
+        }
         self.schedules_changed |= self.world.claims != claims;
         if self.world.claims != claims
             && self.world.projects.keys().any(|p| {
@@ -1077,6 +1094,11 @@ impl Host {
         else {
             return true;
         };
+        if matches!(write, crate::write::Write::Issue { .. })
+            && let Some(resolved) = self.parts.iter().find_map(|p| p.mirror_repo(repo))
+        {
+            *repo = resolved;
+        }
         let Some(object) = crate::version::MirrorObject::edited(write) else {
             return true;
         };
@@ -1605,7 +1627,17 @@ impl Host {
         }
         self.run(now_ms, stack)?;
         self.investigations(now_ms, false)?;
-        Ok(std::mem::take(&mut self.answered))
+        let mut answers = Vec::new();
+        for (ticket, result) in std::mem::take(&mut self.answered) {
+            if let Some(id) = self.workflow_checks.remove(&ticket) {
+                if let Err(why) = result {
+                    self.refuse_initial(now_ms, &id, why)?;
+                }
+            } else {
+                answers.push((ticket, result));
+            }
+        }
+        Ok(answers)
     }
 
     /// Logs and applies what the clock makes due at `now_ms`: investigations
@@ -2201,6 +2233,100 @@ impl Host {
         self.problems.retain(|key, _| of_ended(key) != Some(true));
     }
 
+    fn refuse_initial(&mut self, now_ms: u64, id: &str, why: String) -> Result<(), String> {
+        if let Some(w) = self.world.writes.get(id)
+            && self.world.pending_creations.contains(id)
+            && w.workflow_status(&self.world) == Ok(false)
+            && let Some(issue) = w.created_issue()
+            && self.world.decides(&crate::Stream::Issue(issue.clone()))
+        {
+            self.handle(
+                now_ms,
+                Event::InitialWorkflowRefused {
+                    id: id.into(),
+                    issue,
+                    why,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn initialize_creations(&mut self, now_ms: u64) -> Result<(), String> {
+        self.next.remove("initial-workflow");
+        self.creation_reads
+            .retain(|id| self.world.pending_creations.contains(id));
+        for id in self.world.pending_creations.clone() {
+            let record = &self.world.writes[&id];
+            let Some(issue) = record.created_issue() else {
+                continue;
+            };
+            if !self
+                .world
+                .projects
+                .get(&issue.project)
+                .is_some_and(|p| crate::write::tracks(p, &record.repo))
+            {
+                continue;
+            }
+            if record.next_blocker().is_some() {
+                continue;
+            }
+            if !self.world.issues.contains_key(&issue) {
+                if self
+                    .world
+                    .decides(&crate::Stream::Project(issue.project.clone()))
+                    && self.creation_reads.insert(id)
+                {
+                    self.run_effects(
+                        now_ms,
+                        vec![Effect::ReadIssue {
+                            issue: issue.clone(),
+                        }],
+                    )?;
+                    if self.world.issues.contains_key(&issue) {
+                        self.next.insert("initial-workflow", now_ms);
+                    }
+                }
+                continue;
+            }
+            if record.workflow_status(&self.world) != Ok(false)
+                || !self.world.decides(&crate::Stream::Issue(issue.clone()))
+                || self.workflow_checks.values().any(|x| x == &id)
+            {
+                continue;
+            }
+            let crate::write::Write::Issue {
+                workflow: Some(initial),
+                ..
+            } = &record.write
+            else {
+                continue;
+            };
+            let command = initial.command(issue, now_ms);
+            let result = match self.world.workflow_read_for(None, &command) {
+                Ok(Some(read)) => {
+                    match self.perform(now_ms, &Effect::CheckWorkflow(Box::new(read)))? {
+                        Performed::Later(ticket) => {
+                            self.workflow_checks.insert(ticket, id);
+                            continue;
+                        }
+                        Performed::Now(result) => result.map(|_| ()),
+                    }
+                }
+                Ok(None) => match self.world.checked_workflow(&command) {
+                    Ok(event) => self.handle(now_ms, event),
+                    Err(why) => Err(why),
+                },
+                Err(why) => Err(why),
+            };
+            if let Err(why) = result {
+                self.refuse_initial(now_ms, &id, why)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Asks each part what is due ([`crate::Part::due`]) and handles the events
     /// it reports, then starts the agents issues are missing and lists what is
     /// wrong. Returns how many events the parts reported.
@@ -2218,6 +2344,7 @@ impl Host {
         )?;
         let probes = self.world.quota_events(now_ms);
         self.run(now_ms, probes.into_iter().rev().map(Step::Event).collect())?;
+        self.initialize_creations(now_ms)?;
         let before = self.from_due;
         let mut seen = Vec::new();
         let mut jobs = Vec::new();
@@ -2476,6 +2603,8 @@ impl Host {
     /// failed, keeping what no event carries. Returns the work decided on since
     /// the last flush, which must not run.
     pub fn reload(&mut self, mut world: World) -> Vec<Job> {
+        self.creation_reads.clear();
+        self.workflow_checks.clear();
         self.refused_prompts.clear();
         let now = &self.world;
         world.checking = now.checking.keys().cloned().map(|id| (id, None)).collect();

@@ -1190,69 +1190,72 @@ pub const RECONNECT_UP_TO: Duration = Duration::from_secs(30);
 /// something, such as `move` or `refine`, before it counts the command as unanswered.
 pub const COMMAND_DEADLINE: Duration = Duration::from_secs(30);
 
-/// The headings a session's filed issue must have, from the project's issue template.
-pub const ISSUE_SECTIONS: [&str; 4] = [
-    "What it is for",
-    "What changes",
-    "Done when",
-    "Out of scope",
-];
-
-/// The headings of [`ISSUE_SECTIONS`] that `body` lacks. A heading is a line of `##` or `###`
-/// and the name, in any case, with an optional trailing colon; lines inside a fenced code
-/// block are not headings.
-pub fn missing_issue_sections(body: &str) -> Vec<&'static str> {
-    let mut found: Vec<String> = Vec::new();
-    let mut fence: Option<char> = None;
-    for line in body.lines() {
-        let t = line.trim();
-        if let Some(c) = t
-            .chars()
-            .next()
-            .filter(|c| matches!(c, '`' | '~') && t.starts_with(&c.to_string().repeat(3)))
-        {
-            fence = match fence {
-                None => Some(c),
-                Some(open) if open == c => None,
-                other => other,
-            };
-            continue;
+impl crate::flow::Facts {
+    pub(crate) fn issue_body(&self, body: &str, session: Option<&str>) -> Result<String, String> {
+        if self.issue_sections.is_empty() && !self.filed_by {
+            return Ok(body.into());
         }
-        if fence.is_some() {
-            continue;
+        let mut attribution = None;
+        let mut found: Vec<String> = Vec::new();
+        let mut fence: Option<char> = None;
+        for line in body.lines() {
+            let t = line.trim();
+            if let Some(c) = t
+                .chars()
+                .next()
+                .filter(|c| matches!(c, '`' | '~') && t.starts_with(&c.to_string().repeat(3)))
+            {
+                fence = match fence {
+                    None => Some(c),
+                    Some(open) if open == c => None,
+                    other => other,
+                };
+                continue;
+            }
+            if fence.is_some() {
+                continue;
+            }
+            if self.filed_by
+                && let Some(s) = t.strip_prefix("Filed by session ")
+            {
+                let id = s.trim().trim_end_matches('.').trim();
+                if id.is_empty()
+                    || id.chars().any(char::is_whitespace)
+                    || attribution.replace(id).is_some()
+                {
+                    return Err("give one standalone Filed by session ID. line".into());
+                }
+            }
+            let name = t
+                .strip_prefix("### ")
+                .or_else(|| t.strip_prefix("## "))
+                .map(|h| h.trim().trim_end_matches(':').trim().to_lowercase());
+            found.extend(name);
         }
-        let name = t
-            .strip_prefix("### ")
-            .or_else(|| t.strip_prefix("## "))
-            .map(|h| h.trim().trim_end_matches(':').trim().to_lowercase());
-        found.extend(name);
+        let missing: Vec<_> = self
+            .issue_sections
+            .iter()
+            .filter(|name| !found.contains(&name.to_lowercase()))
+            .map(|name| format!("## {name}"))
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!("the issue lacks {}", missing.join(", ")));
+        }
+        if self.filed_by {
+            match (
+                session.map(str::trim).filter(|s| !s.is_empty()),
+                attribution,
+            ) {
+                (Some(id), None) => return Ok(format!("Filed by session {id}.\n\n{body}")),
+                (Some(id), Some(other)) if id != other => {
+                    return Err("Filed by session must name the filing session".into());
+                }
+                (None, None) => return Err("the issue needs a Filed by session ID. line".into()),
+                _ => {}
+            }
+        }
+        Ok(body.to_owned())
     }
-    ISSUE_SECTIONS
-        .into_iter()
-        .filter(|name| !found.contains(&name.to_lowercase()))
-        .collect()
-}
-
-/// The body a filing session's issue gets: its text, led by `Filed by session ID.` unless it
-/// already says `Filed by session`, refused, naming the sections missing, unless it holds
-/// every section of [`ISSUE_SECTIONS`]. With no `session` the body is left as it is.
-pub fn body_filed_by(body: &str, session: Option<&str>) -> Result<String, String> {
-    let Some(id) = session.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(body.to_string());
-    };
-    let missing = missing_issue_sections(body);
-    if !missing.is_empty() {
-        let list: Vec<String> = missing.iter().map(|m| format!("## {m}")).collect();
-        return Err(format!(
-            "the issue lacks {}; file it in the issue format: What it is for, What changes, \
-             Done when, Out of scope",
-            list.join(", ")
-        ));
-    }
-    if body.contains("Filed by session") {
-        return Ok(body.to_string());
-    }
-    Ok(format!("Filed by session {id}.\n\n{body}"))
 }
 
 impl Command {
@@ -2418,7 +2421,10 @@ impl World {
             agent: by.cloned().unwrap_or_else(|| AgentId::new(PERSON)),
             source: project.clone(),
             title: title.to_string(),
-            body: body.clone(),
+            body: self.issue_format(project).issue_body(
+                body,
+                by.and_then(|id| self.agents.get(id)?.session_id.as_deref()),
+            )?,
             milestone,
             depends_on: depends,
             part_of: part_of.clone(),
@@ -2653,6 +2659,20 @@ impl World {
                     return Err(format!(
                         "write {id} was sent before with another write; an id names one write"
                     ));
+                }
+                if let crate::write::Write::Issue { body, workflow, .. } = write {
+                    let project = self.issue_target(repo)?;
+                    if let Some(project) = &project {
+                        self.issue_format(project).issue_body(body, None)?;
+                    }
+                    if let Some(initial) = workflow {
+                        let project = project.ok_or_else(|| {
+                            format!("a workflow needs an active project tracking {repo}")
+                        })?;
+                        self.validate_initial_workflow(
+                            &initial.command(IssueId::new(project.0, ""), self.clock.now_ms),
+                        )?;
+                    }
                 }
                 if matches!(write, crate::write::Write::Image { .. }) {
                     self.image_branch_for(repo)?;
@@ -3749,9 +3769,6 @@ mod tests {
         IssueId::new("ankh", "1")
     }
 
-    const WATCH_BODY: &str = "## What it is for\nSam Vimes needs WATCH-12.\n\n## What changes\nx\n\n\
-        ## Done when\n- it works\n\n## Out of scope\nnothing\n";
-
     #[test]
     fn a_pull_request_page_needs_a_repository_and_a_commit() {
         let world = World::default();
@@ -3775,43 +3792,6 @@ mod tests {
         );
         assert!(!pull("a/b", "c0ffee1").changes());
         assert!(pull("a/b", "c0ffee1").read_by_a_part());
-    }
-
-    #[test]
-    fn missing_sections_are_named_and_refuse_a_session_filing_but_not_a_persons() {
-        {
-            assert!(missing_issue_sections(WATCH_BODY).is_empty());
-        }
-        {
-            for name in ISSUE_SECTIONS {
-                let body = WATCH_BODY.replace(&format!("## {name}"), "text");
-                assert_eq!(missing_issue_sections(&body), [name], "{name}");
-            }
-            assert_eq!(missing_issue_sections("Wind it").len(), 4);
-        }
-        {
-            let body = WATCH_BODY.replace("## Done when", "### Done when:");
-            assert!(missing_issue_sections(&body).is_empty());
-            let fenced = format!("```\n{WATCH_BODY}```\n");
-            assert_eq!(missing_issue_sections(&fenced).len(), 4);
-            let partly = WATCH_BODY.replace("## Done when\n", "~~~\n## Done when\n~~~\n");
-            assert_eq!(missing_issue_sections(&partly), ["Done when"]);
-        }
-        {
-            let why = body_filed_by("Wind it", Some("s-1")).unwrap_err();
-            assert!(
-                why.contains("## What it is for, ## What changes, ## Done when, ## Out of scope"),
-                "{why}"
-            );
-            let body = body_filed_by(WATCH_BODY, Some("s-1")).unwrap();
-            assert_eq!(body, format!("Filed by session s-1.\n\n{WATCH_BODY}"));
-            let said = format!("Filed by session other.\n{WATCH_BODY}");
-            assert_eq!(body_filed_by(&said, Some("s-1")).unwrap(), said);
-        }
-        {
-            assert_eq!(body_filed_by("Wind it", None).unwrap(), "Wind it");
-            assert_eq!(body_filed_by("Wind it", Some(" ")).unwrap(), "Wind it");
-        }
     }
 
     fn plan() -> Plan {

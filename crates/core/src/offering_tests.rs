@@ -1039,8 +1039,33 @@ fn a_variant_that_names_a_scorers_source_file_is_refused() {
 fn the_analysts_brief_names_its_reads_and_no_stage_change() {
     let mut w = world(500);
     analysing(&mut w);
+    w.apply(&crate::flow::tests::format_file(
+        "ankh",
+        "issue_sections=['Why','Check']",
+    ));
+    let other = ProjectId::new("klatch");
+    w.apply(&Event::ProjectAdded {
+        project: other.clone(),
+        tracker: "fake".into(),
+        name: "desert/klatch".into(),
+        code_host: None,
+        repo: None,
+    });
+    w.groups.get_mut(&watch()).unwrap().projects.push(other);
+    w.apply(&crate::flow::tests::format_file(
+        "klatch",
+        "issue_sections=['Evidence']",
+    ));
     let launch = w.launch_analyst(&watch()).expect("a launch");
     let task = launch.brief.task;
+    assert!(
+        task.contains("For ankh, include these headings in the issue body: ## Why, ## Check."),
+        "{task}"
+    );
+    assert!(
+        task.contains("For klatch, include these headings in the issue body: ## Evidence."),
+        "{task}"
+    );
     for read in [
         "temet-work scores --by stage",
         "temet-work steps N",
@@ -1196,8 +1221,23 @@ fn a_code_variant_files_one_issue_and_is_kept_when_it_merges() {
     let mut w = world(500);
     let agent = analysing(&mut w);
     let k = keys();
-    let text = "## What it is for\n\nx\n\n## What changes\n\nx\n\n## Done when\n\nx\n\n## Out of \
-                scope\n\nx\n";
+    w.apply(&crate::flow::tests::format_file(
+        "ankh",
+        "issue_sections=['Why','Check']",
+    ));
+    let text = "## Why\nRota\n## Check\nCount the shifts.";
+    let wrong = offer(
+        Change::Code {
+            title: "Rota".into(),
+            text: "## Evidence".into(),
+        },
+        &k.working[..1],
+    );
+    assert!(
+        w.offer_offering(Some(&agent), &wrong, NOW)
+            .unwrap_err()
+            .contains("## Why, ## Check")
+    );
     let e = w
         .offer_offering(
             Some(&agent),

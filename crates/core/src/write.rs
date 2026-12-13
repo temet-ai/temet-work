@@ -9,6 +9,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::ids::{IssueId, ProjectId};
 use crate::settings::{DEFAULT_IMAGE_BRANCH, Level, Scope};
 use crate::world::World;
 
@@ -107,6 +108,17 @@ pub enum LabelAction {
     Delete,
 }
 
+/// Controls for a new issue, before its tracker assigns a number.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InitialWorkflow {
+    #[serde(default = "crate::workflow::automatic")]
+    pub runs: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stages: Option<Vec<serde_json::Value>>,
+}
+
 /// One write, as the client sends it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -127,6 +139,10 @@ pub enum Write {
         /// Its milestone by name, when no number was given.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         milestone_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        depends_on: Vec<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workflow: Option<InitialWorkflow>,
     },
     /// Make a milestone.
     Milestone {
@@ -233,6 +249,9 @@ impl Write {
     /// Why the write cannot be sent as it is, if it cannot.
     pub fn refusal(&self) -> Option<String> {
         match self {
+            Self::Issue { depends_on, .. } if depends_on.contains(&0) => {
+                Some("depends_on takes positive issue numbers".into())
+            }
             Self::Issue { title, .. } if title.trim().is_empty() => {
                 Some("an issue needs a title".into())
             }
@@ -587,12 +606,71 @@ pub enum Progress {
         why: String,
         /// The service's HTTP status, when it answered.
         status: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
     },
+}
+
+/// The issue returned by the tracker and the outcomes of its dependency calls.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Creation {
+    pub issue: u64,
+    pub url: String,
+    pub links: Vec<Link>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub blocker: u64,
+    pub error: Option<String>,
+    pub status: Option<u16>,
+}
+
+/// A checkpoint of a multi-step issue write.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Checkpoint {
+    Dispatch { at_ms: u64 },
+    Retry { after_ms: u64, unanswered: u32 },
+    Created { issue: u64, url: String },
+    Linked(Link),
+}
+
+impl InitialWorkflow {
+    pub(crate) fn command(&self, issue: IssueId, now: u64) -> crate::Command {
+        crate::Command::SetWorkflow {
+            issue,
+            stages: self.stages.clone(),
+            runs: self.runs,
+            until: self.until.clone(),
+            planned: false,
+            at_ms: now.max(1),
+            expect: Some(0),
+            force: false,
+        }
+    }
+}
+
+impl Write {
+    pub fn compound(&self) -> bool {
+        matches!(self,Self::Issue{depends_on,workflow,..} if !depends_on.is_empty() || workflow.is_some())
+    }
 }
 
 /// One write the world knows of.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WriteRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation: Option<Creation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatched_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<(u64, u32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_error: Option<String>,
     /// The repository, as the client named it (`OWNER/NAME`).
     pub repo: String,
     /// The write.
@@ -614,6 +692,95 @@ pub struct WriteRecord {
     pub finished_ms: Option<u64>,
 }
 
+impl WriteRecord {
+    pub fn next_blocker(&self) -> Option<u64> {
+        let creation = self.creation.as_ref()?;
+        let Write::Issue { depends_on, .. } = &self.write else {
+            return None;
+        };
+        depends_on
+            .iter()
+            .copied()
+            .find(|n| !creation.links.iter().any(|l| l.blocker == *n))
+    }
+
+    pub fn created_issue(&self) -> Option<IssueId> {
+        Some(IssueId::new(
+            self.project.as_ref()?.0.clone(),
+            self.creation.as_ref()?.issue.to_string(),
+        ))
+    }
+
+    pub(crate) fn checkpoint(&mut self, step: &Checkpoint) {
+        match step {
+            Checkpoint::Dispatch { at_ms } => {
+                self.dispatched_ms = Some(*at_ms);
+                return;
+            }
+            Checkpoint::Retry {
+                after_ms,
+                unanswered,
+            } => {
+                self.retry = Some((*after_ms, *unanswered));
+                return;
+            }
+            Checkpoint::Created { issue, url } => {
+                self.creation = Some(Creation {
+                    issue: *issue,
+                    url: url.clone(),
+                    links: Vec::new(),
+                });
+            }
+            Checkpoint::Linked(link) => {
+                if let Some(c) = &mut self.creation {
+                    c.links.push(link.clone())
+                }
+            }
+        }
+        self.retry = None;
+        self.dispatched_ms = None;
+    }
+
+    pub fn workflow_status(&self, world: &World) -> Result<bool, String> {
+        let Some(issue) = self.created_issue() else {
+            return Ok(true);
+        };
+        if !matches!(
+            self.write,
+            Write::Issue {
+                workflow: Some(_),
+                ..
+            }
+        ) {
+            return Ok(true);
+        }
+        if world.workflows.contains_key(&issue) {
+            return Ok(true);
+        }
+        if let Some(why) = &self.workflow_error {
+            return Err(why.clone());
+        }
+        if !world
+            .projects
+            .get(&issue.project)
+            .is_some_and(|p| tracks(p, &self.repo))
+        {
+            return Err(format!(
+                "the project for {issue} no longer tracks {}",
+                self.repo
+            ));
+        }
+        if world
+            .issues
+            .get(&issue)
+            .is_some_and(|i| i.stage == crate::model::Stage::Done)
+        {
+            return Err(format!("{issue} closed before its workflow was set"));
+        }
+        Ok(false)
+    }
+}
+
 pub(crate) fn tracks(p: &crate::model::Project, repo: &str) -> bool {
     let (service, name) = repo
         .split_once(':')
@@ -625,6 +792,14 @@ pub(crate) fn tracks(p: &crate::model::Project, repo: &str) -> bool {
 }
 
 impl World {
+    pub(crate) fn issue_target(&self, repo: &str) -> Result<Option<ProjectId>, String> {
+        let mut matches = self.projects.values().filter(|p| tracks(p, repo));
+        let project = matches.next().map(|p| p.id.clone());
+        if matches.next().is_some() {
+            return Err(format!("more than one active project tracks {repo}"));
+        }
+        Ok(project)
+    }
     /// The image branch for `repo`, matching active projects case-insensitively
     /// and respecting an explicit `SERVICE:` prefix. Refuses conflicting overrides.
     pub fn image_branch_for(&self, repo: &str) -> Result<String, String> {
@@ -715,6 +890,8 @@ mod tests {
         for (write, line) in [
             (
                 Write::Issue {
+                    depends_on: Vec::new(),
+                    workflow: None,
                     milestone_name: None,
                     title: "Nobby's ferret".into(),
                     body: "It bit the Patrician.".into(),
@@ -821,6 +998,8 @@ mod tests {
         assert_eq!(
             w,
             Write::Issue {
+                depends_on: Vec::new(),
+                workflow: None,
                 milestone_name: None,
                 title: "Vimes".into(),
                 body: String::new(),
@@ -887,6 +1066,8 @@ mod tests {
             kind: "merge".into(),
             why: "Pull Request is not mergeable".into(),
             status: Some(405),
+            issue: None,
+            url: None,
         };
         let line = r#"{"state":"failed","kind":"merge","why":"Pull Request is not mergeable","status":405}"#;
         assert_eq!(serde_json::to_string(&failed).expect("json"), line);
@@ -972,6 +1153,8 @@ mod tests {
             (
                 "ambiguous milestone",
                 Write::Issue {
+                    depends_on: Vec::new(),
+                    workflow: None,
                     title: "Boots".into(),
                     body: String::new(),
                     labels: vec![],
@@ -982,6 +1165,8 @@ mod tests {
             (
                 "blank name",
                 Write::Issue {
+                    depends_on: Vec::new(),
+                    workflow: None,
                     title: "Boots".into(),
                     body: String::new(),
                     labels: vec![],
@@ -992,6 +1177,8 @@ mod tests {
             (
                 "blank issue title",
                 Write::Issue {
+                    depends_on: Vec::new(),
+                    workflow: None,
                     milestone_name: None,
                     title: " ".into(),
                     body: String::new(),

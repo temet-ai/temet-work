@@ -286,6 +286,11 @@ pub trait Part: Send {
         None
     }
 
+    /// The service and repository selected for a create.
+    fn mirror_repo(&self, _repo: &str) -> Option<String> {
+        None
+    }
+
     /// The canonical repository and latest observation of its editable object.
     fn mirror_mark(
         &self,

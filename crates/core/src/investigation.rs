@@ -361,6 +361,10 @@ impl World {
                 sandbox: self.sandbox_at(&scope, Role::Investigator, folder.as_deref(), &repos),
                 ..brief::investigate(
                     &brief::Investigating {
+                        formats: sources
+                            .iter()
+                            .map(|p| (p.clone(), self.issue_format(p)))
+                            .collect(),
                         group: g,
                         covered,
                         closed,

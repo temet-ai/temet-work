@@ -1312,6 +1312,10 @@ impl World {
                 sandbox: self.sandbox_at(&scope, Role::Analyst, folder.as_deref(), &repos),
                 ..crate::brief::analyse(
                     &crate::brief::Analysing {
+                        formats: repos
+                            .iter()
+                            .map(|p| (p.clone(), self.issue_format(p)))
+                            .collect(),
                         group: g,
                         analysis,
                         trend,
@@ -1779,19 +1783,17 @@ impl World {
             })?;
             replayed.variant_file()?;
         }
-        match &offer.change {
+        let change = match &offer.change {
             Change::Code { title, text } => {
                 if title.trim().is_empty() {
                     return Err("a code change needs a title".into());
                 }
-                let session = analyst.and_then(|a| a.session_id.as_deref());
-                if session.is_none() {
-                    return Err(
-                        "the analyst's session is not known, so its code change cannot name it"
-                            .into(),
-                    );
+                Change::Code {
+                    title: title.trim().into(),
+                    text: self
+                        .issue_format(&offer.project)
+                        .issue_body(text, analyst.and_then(|a| a.session_id.as_deref()))?,
                 }
-                crate::command::body_filed_by(text, session)?;
             }
             Change::Lesson { lesson_kind, text } => {
                 if !self.takes_lessons {
@@ -1813,17 +1815,8 @@ impl World {
                         offer.project
                     ));
                 }
+                offer.change.clone()
             }
-            Change::Pieces { .. } | Change::Agent { .. } => {}
-        }
-        let change = match &offer.change {
-            Change::Code { title, text } => Change::Code {
-                title: title.trim().to_string(),
-                text: crate::command::body_filed_by(
-                    text,
-                    analyst.and_then(|a| a.session_id.as_deref()),
-                )?,
-            },
             other => other.clone(),
         };
         let scope = self.agent_scope(&analysis.group, None);

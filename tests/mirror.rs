@@ -42,6 +42,8 @@ fn kettle() -> Command {
         repo: REPO.into(),
         id: "omit-1796201000000-4211".into(),
         write: Write::Issue {
+            depends_on: Vec::new(),
+            workflow: None,
             milestone_name: None,
             title: "The Watch needs a new kettle".into(),
             body: "Nobby broke it.".into(),
@@ -170,6 +172,37 @@ fn list_reads_on_the_receiving_daemon_and_guards_the_next_edit() {
 }
 
 fn a_write_is_pending_at_once_then_done_once_and_the_state_holds_it() {
+    let mut configured = World::default();
+    for service in ["fake", "clacks"] {
+        configured.apply(&temet_work_core::Event::ProjectAdded {
+            project: ProjectId::new(service),
+            tracker: service.to_uppercase(),
+            name: REPO.to_uppercase(),
+            code_host: None,
+            repo: None,
+        });
+    }
+    let (mut routed, tracker) = host_with(configured, "fake");
+    assert!(
+        matches!(ask(&mut routed,1000,kettle()),Reply::Refused{why,..} if why.contains("## Done when"))
+    );
+    let mut valid = kettle();
+    if let Command::Write {
+        write: Write::Issue { body, .. },
+        ..
+    } = &mut valid
+    {
+        *body="Filed by session watch-12.\n## What it is for\n## What changes\n## Done when\n## Out of scope".into();
+    }
+    assert!(matches!(
+        ask(&mut routed, 1001, valid),
+        Reply::Write {
+            progress: Progress::Pending,
+            ..
+        }
+    ));
+    assert!(tracker.made().is_empty());
+
     let (mut host, fake) = host();
     host.advance(1_000).expect("first call");
     let reply = ask(&mut host, 2_000, kettle());

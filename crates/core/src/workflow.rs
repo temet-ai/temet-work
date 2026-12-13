@@ -260,6 +260,10 @@ impl World {
         ))
     }
 
+    pub(crate) fn validate_initial_workflow(&self, command: &Command) -> Result<(), String> {
+        self.workflow_draft(command).map(|_| ())
+    }
+
     fn workflow_draft(&self, command: &Command) -> Result<(IssueWorkflow, Renames), String> {
         if let Command::PlanStages { issue, stages, .. } = command {
             return self.planned_workflow(issue, stages);
