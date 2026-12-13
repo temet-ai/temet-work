@@ -102,6 +102,7 @@ fn world(change: Change) -> World {
             kind: FolderKind::default(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("ankh", "1"),
             title: "The rota".into(),
             milestone: None,

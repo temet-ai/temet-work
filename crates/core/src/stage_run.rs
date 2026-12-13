@@ -358,6 +358,7 @@ mod tests {
                 pulls: Default::default(),
                 replies: vec![],
                 tests: Some(crate::tests_changed::ReadyTests {
+                    paths: Default::default(),
                     head: head.into(),
                     base: "base".into(),
                     preparation: vec![],

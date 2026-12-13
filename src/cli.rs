@@ -40,6 +40,7 @@ temet-work brief check PROJECT [--at COMMIT]  the conflicts between the stages o
                                             files at COMMIT
 temet-work runs ISSUE                       the issue's runs by stage, as JSON: who ran each, on which
                                             machine and model, from when to when
+temet-work merged PROJECT [--label L] [--file F]   merged pulls, newest first, as JSON
 temet-work scores [--by brief|agent|stage|workflow|project|lessons|corpus|piece] [--since YYYY-MM-DD]
                                             issues and steps scored from what happened to them
 temet-work decisions ISSUE                  the decisions made on an issue, done or open
@@ -1327,6 +1328,18 @@ pub fn request_in_session(
                 format!("{s} is not an issue; write project#key, such as radar#44")
             })?;
             Command::Runs { issue }
+        }
+        "merged" => {
+            let (rest, label) = take(args, "--label")?;
+            let (rest, file) = take(&rest, "--file")?;
+            if rest.len() != 2 || rest[1].starts_with('-') {
+                return Err("usage: merged PROJECT [--label L] [--file F]".into());
+            }
+            Command::Merged {
+                project: ProjectId::new(rest[1].as_str()),
+                label,
+                file,
+            }
         }
         "scores" => {
             let (rest, by) = take(args, "--by")?;

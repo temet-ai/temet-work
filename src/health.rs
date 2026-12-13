@@ -329,6 +329,7 @@ mod tests {
         let issue = IssueId::new("watch", "1");
         let world = World::replay(&[
             Event::IssueSynced {
+                labels: None,
                 issue: issue.clone(),
                 title: "Light the lamps".into(),
                 milestone: None,

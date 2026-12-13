@@ -818,6 +818,7 @@ fn a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a
     });
     let city = IssueId::new("city", "CITY-1");
     rig.w.apply(&Event::IssueSynced {
+        labels: None,
         issue: city.clone(),
         title: "The clacks carry the rota".into(),
         milestone: None,

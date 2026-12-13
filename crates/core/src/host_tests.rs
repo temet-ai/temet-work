@@ -137,6 +137,7 @@ fn setup(refining_at_once: usize) -> Vec<Event> {
 
 fn synced(key: &str) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("ankh", key),
         title: format!("Mend clock {key}"),
         milestone: Some(MilestoneId::new("m1")),
@@ -194,6 +195,7 @@ fn each_event_is_applied_at_the_time_it_is_logged_with() {
     h.handle(7_000, synced("1")).expect("handle");
     assert_eq!(h.world().updated.at(&issue), Some(5_000));
     let renamed = Event::IssueSynced {
+        labels: None,
         issue: issue.clone(),
         title: "Mend the clock tower".into(),
         milestone: Some(MilestoneId::new("m1")),
@@ -838,6 +840,7 @@ fn stop_problem_goes_when_the_agent_ends() {
     feed(
         &mut h,
         [Event::IssueSynced {
+            labels: None,
             issue: ankh_one(),
             title: "Mend clock 1".into(),
             milestone: Some(MilestoneId::new("m1")),
@@ -1556,6 +1559,7 @@ fn notifying() -> Vec<Event> {
 
 fn sync_in_m1(key: &str, closed: bool) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("ankh", key),
         title: format!("Mend clock {key}"),
         milestone: Some(MilestoneId::new("m1")),
@@ -1639,6 +1643,7 @@ fn new_to_done() -> Vec<Event> {
             on_main: Vec::new(),
         },
         Event::Merged {
+            snapshot: None,
             commit: None,
             issue: IssueId::new("ankh", "1"),
             repo: None,
@@ -2784,6 +2789,7 @@ fn a_filed_issue_whose_variant_was_withdrawn_while_nobody_held_it_is_closed_by_i
             crate::offering::OfferingState::Checking,
         ),
         Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: "Check the rota".into(),
             milestone: None,

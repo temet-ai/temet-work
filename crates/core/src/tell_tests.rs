@@ -117,6 +117,7 @@ fn in_review_with(refiner_runtime: &str) -> (World, Vec<Event>) {
             kind: Default::default(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: watch_12(),
             title: "A night shift rota".into(),
             milestone: None,
@@ -496,6 +497,7 @@ fn a_tell_resuming_nothing_from_a_wrong_sender_or_that_cannot_be_delivered_is_re
 
     let thirteen = IssueId::new("watch", "13");
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: thirteen.clone(),
         title: "Polish the badges".into(),
         milestone: None,
@@ -756,6 +758,7 @@ fn peer_questions_link_replies_on_the_same_issue() {
         Event::IssueSynced {
             issue: other.clone(),
             title: "Check the lamps".into(),
+            labels: None,
             milestone: None,
             depends_on: vec![],
             order: 2,

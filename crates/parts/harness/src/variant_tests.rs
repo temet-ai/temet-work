@@ -65,6 +65,7 @@ fn world(part: &Harnesses, account: bool, pieces: Vec<Piece>) -> World {
         w.catalog.insert(c.key.clone(), c);
     }
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("ankh", "1"),
         title: "issue 1".into(),
         milestone: None,

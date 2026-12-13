@@ -195,6 +195,7 @@ fn world_with(file: Option<&str>, briefs: &BTreeMap<String, String>) -> World {
             briefs: briefs.clone(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("temet-work", "12"),
             title: "Mend the clock".into(),
             milestone: Some(MilestoneId::new("Next")),

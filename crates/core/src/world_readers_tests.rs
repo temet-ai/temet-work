@@ -75,6 +75,7 @@ fn every_reader_role_starts_while_author_1_holds_the_only_work_folder() {
     let mut w = author_1_holds_the_only_folder();
     let watch_13 = IssueId::new("watch", "13");
     let effects = w.apply(&Event::IssueSynced {
+        labels: None,
         issue: watch_13.clone(),
         title: "A rota for the day shift".into(),
         milestone: None,

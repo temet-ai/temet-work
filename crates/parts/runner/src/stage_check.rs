@@ -197,6 +197,7 @@ pub(crate) mod tests {
             briefs: [(temet_work_core::flow::FILE.into(), file)].into(),
         });
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: id.clone(),
             title: "Repair the clock".into(),
             milestone: None,

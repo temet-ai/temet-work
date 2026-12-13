@@ -48,6 +48,7 @@ fn world() -> Vec<(u64, Event)> {
             agents: [(Role::Author, spec)].into_iter().collect(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: "Wind the clock of the Tower of Art".into(),
             milestone: Some(MilestoneId::new("m1")),

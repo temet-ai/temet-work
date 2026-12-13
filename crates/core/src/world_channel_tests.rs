@@ -58,6 +58,7 @@ fn a_channel_report_changes_no_issue_and_replays_to_the_same_state() {
     let events = [
         added("watch"),
         Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("watch", "12"),
             title: "The night watch keeps the rota".into(),
             milestone: None,

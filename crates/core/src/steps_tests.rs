@@ -30,6 +30,7 @@ fn world() -> World {
     let mut events = Vec::new();
     for (project, key) in [("ankh", "6"), ("ankh", "7"), ("quirm", "1")] {
         events.push(Event::IssueSynced {
+            labels: None,
             issue: issue(project, key),
             title: format!("The lamp on Treacle Mine Road {key}"),
             milestone: None,
@@ -1081,6 +1082,7 @@ fn a_step_written_while_its_issues_events_wait_for_its_rows_is_refused() {
     let seven = issue("ankh", "7");
     let mut w = world();
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: seven.clone(),
         title: "The lamp on Treacle Mine Road 7".into(),
         milestone: None,
@@ -1094,6 +1096,7 @@ fn a_step_written_while_its_issues_events_wait_for_its_rows_is_refused() {
     host.handle(
         T0,
         Event::IssueSynced {
+            labels: None,
             issue: seven.clone(),
             title: "The lamp on Treacle Mine Road 7".into(),
             milestone: None,
@@ -1127,6 +1130,7 @@ fn a_done_issues_steps_are_imported_and_changed_under_its_projects_holder_and_no
     let ankh = ProjectId::new("ankh");
     let mut w = world();
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: seven.clone(),
         title: "The lamp on Treacle Mine Road 7".into(),
         milestone: None,
@@ -1438,6 +1442,7 @@ fn an_open_step_on_a_done_issue_ends_as_lost_under_its_projects_holder_alone() {
     let ankh = ProjectId::new("ankh");
     let mut w = world();
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: seven.clone(),
         title: "The lamp on Treacle Mine Road 7".into(),
         milestone: None,
@@ -2240,6 +2245,7 @@ fn sessions_and_outcomes_due_are_listed_only_where_this_daemon_keeps_the_steps()
     assert_eq!(numbers(w.sessions_to_read().collect()), vec![1]);
     assert_eq!(numbers(w.outcomes_to_send().collect()), Vec::<u32>::new());
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: six.clone(),
         title: "The lamp on Treacle Mine Road 6".into(),
         milestone: None,

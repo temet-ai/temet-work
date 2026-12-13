@@ -63,6 +63,7 @@ fn folder(id: &str) -> Event {
 
 fn sync(key: &str, milestone: &str, order: u64, deps: &[&str]) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: issue(key),
         title: format!("issue {key}"),
         milestone: Some(MilestoneId::new(milestone)),
@@ -141,6 +142,7 @@ fn refines_one_issue_at_a_time_in_milestone_then_tracker_order_dependencies_firs
     assert_eq!(effects, vec![refiner("2"), refiner("3"), refiner("1")]);
 
     let none = Event::IssueSynced {
+        labels: None,
         issue: issue("3"),
         title: "issue 3".into(),
         milestone: None,
@@ -176,6 +178,7 @@ fn refines_one_issue_at_a_time_in_milestone_then_tracker_order_dependencies_firs
 
 fn no_milestone(key: &str, deps: &[&str]) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: issue(key),
         title: format!("issue {key}"),
         milestone: None,
@@ -219,6 +222,7 @@ fn refines_and_starts_a_dependency_first_even_one_another_group_takes() {
         agents: Default::default(),
     };
     let needs = Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("klatch", "3"),
         title: "issue 3".into(),
         milestone: Some(MilestoneId::new("m1")),
@@ -256,6 +260,7 @@ fn refines_and_starts_a_dependency_first_even_one_another_group_takes() {
 #[test]
 fn starts_authors_in_scope_on_a_free_folder_one_issue_to_a_folder_once_dependencies_are_done() {
     let other_project = Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("unseen", "9"),
         title: "elsewhere".into(),
         milestone: Some(MilestoneId::new("m1")),
@@ -496,6 +501,7 @@ merge = "squash"
     assert_eq!(prep_or_author(&w.missing().start), 0);
 
     let dep_closed = w.apply(&Event::IssueSynced {
+        labels: None,
         issue: issue("7"),
         title: "issue 7".into(),
         milestone: Some(MilestoneId::new("m1")),
@@ -654,6 +660,7 @@ merge = "squash"
     assert_eq!(prep_or_author(&w.missing().start), 0);
 
     let dep8_closed = w.apply(&Event::IssueSynced {
+        labels: None,
         issue: issue("8"),
         title: "issue 8".into(),
         milestone: Some(MilestoneId::new("m1")),
@@ -845,6 +852,7 @@ fn merges_once_review_and_checks_pass_closes_and_frees_the_folder_and_failures_o
     }
     assert_eq!(
         w.apply(&Event::Merged {
+            snapshot: None,
             commit: None,
             issue: issue("1"),
             repo: None
@@ -1127,6 +1135,7 @@ fn overturning_a_decision_moves_its_issue_by_its_stage_and_a_repeat_or_unknown_o
             });
         }
         w.apply(&Event::Merged {
+            snapshot: None,
             commit: None,
             issue: issue("1"),
             repo: None,
@@ -1192,6 +1201,7 @@ fn overturning_a_decision_moves_its_issue_by_its_stage_and_a_repeat_or_unknown_o
 fn closing_an_issue_frees_its_folder_or_finishes_it_and_the_same_events_give_the_same_state() {
     let mut w = working_on_one();
     let closed = Event::IssueSynced {
+        labels: None,
         issue: issue("1"),
         title: "issue 1".into(),
         milestone: Some(MilestoneId::new("m1")),
@@ -1212,6 +1222,7 @@ fn closing_an_issue_frees_its_folder_or_finishes_it_and_the_same_events_give_the
     w.apply(&started("author-1", Role::Author, "1"));
     assert!(!w.issues[&issue("1")].has_merged);
     let effects = w.apply(&Event::IssueSynced {
+        labels: None,
         issue: issue("1"),
         title: "issue 1".into(),
         milestone: Some(MilestoneId::new("m1")),
@@ -1474,6 +1485,7 @@ fn watch_12_working() -> World {
             kind: Default::default(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: watch_12(),
             title: "A night shift rota".into(),
             milestone: None,
@@ -2740,6 +2752,7 @@ fn the_newest_agent_hears_a_closed_issue_frees_its_folder_once_its_agents_end_an
     w.apply(&planned("2"));
     assert_eq!(stage(&w, "2"), Stage::Ready, "waiting for a folder");
     let close = Event::IssueSynced {
+        labels: None,
         issue: issue("1"),
         title: "issue 1".into(),
         milestone: Some(MilestoneId::new("m1")),
@@ -2861,6 +2874,7 @@ fn an_author_hears_its_fixes_until_it_has_a_new_one_in_its_brief_and_a_reopened_
     assert!(w.issues[&issue("1")].told, "starting it told it");
 
     let reopen = |closed| Event::IssueSynced {
+        labels: None,
         issue: issue("1"),
         title: "issue 1".into(),
         milestone: Some(MilestoneId::new("m1")),
@@ -2879,6 +2893,7 @@ fn an_author_hears_its_fixes_until_it_has_a_new_one_in_its_brief_and_a_reopened_
         i.stage = Stage::Merging;
     }
     w.apply(&Event::Merged {
+        snapshot: None,
         commit: None,
         issue: issue("1"),
         repo: None,
@@ -3550,6 +3565,7 @@ fn a_lost_merge_is_asked_for_again_and_a_tracker_close_while_merging_does_not_fi
         i.stage = Stage::Merging;
     }
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: issue("1"),
         title: "issue 1".into(),
         milestone: Some(MilestoneId::new("m1")),
@@ -3576,6 +3592,7 @@ fn an_older_log_replays_as_done_at_the_merge_and_an_ended_agent_stays_ended_afte
         verdict(1, Verdict::Approve),
         checks(true),
         Event::Merged {
+            snapshot: None,
             commit: None,
             issue: issue("1"),
             repo: None,
@@ -3587,6 +3604,7 @@ fn an_older_log_replays_as_done_at_the_merge_and_an_ended_agent_stays_ended_afte
             output: "the clock struck twelve".into(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: issue("1"),
             title: "issue 1".into(),
             milestone: Some(MilestoneId::new("m1")),
@@ -3678,6 +3696,7 @@ fn area_events() -> Vec<Event> {
 
 fn area_issue(source: &str, key: &str) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: IssueId::new(source, key),
         title: format!("{source} {key}"),
         milestone: None,
@@ -3785,6 +3804,7 @@ fn ready_both(w: &mut World) -> Vec<Effect> {
 
 fn merged(w: &mut World, repo: &str) -> Vec<Effect> {
     w.apply(&Event::Merged {
+        snapshot: None,
         commit: None,
         issue: gld(),
         repo: Some(pid(repo)),
@@ -3914,6 +3934,7 @@ fn an_issue_holds_and_its_author_is_told_a_folder_per_repository_and_a_close_rel
     let mut w = two_repos_planned();
     plan_two(&mut w);
     let effects = w.apply(&Event::IssueSynced {
+        labels: None,
         issue: gld(),
         title: "x".into(),
         milestone: None,
@@ -4098,6 +4119,7 @@ fn merges_go_in_the_plans_order_keep_a_refused_one_on_record_and_resume_after_a_
             on_main: Vec::new(),
         },
         Event::Merged {
+            snapshot: None,
             commit: None,
             issue: gld(),
             repo: Some(pid("ui")),
@@ -4143,6 +4165,7 @@ fn old_single_pull_events_read_as_the_first_repositorys_and_the_text_lists_each_
         on_main: Vec::new(),
     });
     w.apply(&Event::Merged {
+        snapshot: None,
         commit: None,
         issue: gld(),
         repo: None,
@@ -4189,6 +4212,7 @@ fn a_new_pull_request_in_a_merged_repository_merges_again_and_a_close_after_the_
         reason: "conflicts".into(),
     });
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: gld(),
         title: "x".into(),
         milestone: None,

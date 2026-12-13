@@ -279,6 +279,7 @@ impl World {
             | ObjectKey::Variant(_)
             | ObjectKey::Experiment(_)
             | ObjectKey::Write(_) => Stream::Global,
+            ObjectKey::Merge(key) => key.stream(),
             ObjectKey::Launches(key) => key.stream(),
             ObjectKey::Record(p, _, _) | ObjectKey::RecordTop(p) | ObjectKey::Text(p, _) => {
                 crate::records::stream_of(p)

@@ -2673,6 +2673,7 @@ pub(crate) mod tests {
         let id = IssueId::new("ankh", "1");
         let mut world = World::default();
         world.apply(&Event::IssueSynced {
+            labels: None,
             issue: id.clone(),
             title: "Mend the clock".into(),
             milestone: None,
@@ -2716,6 +2717,7 @@ pub(crate) mod tests {
         let id = IssueId::new("ankh", "1");
         let mut world = World::default();
         world.apply(&Event::IssueSynced {
+            labels: None,
             issue: id.clone(),
             title: "Mend the clock".into(),
             milestone: None,
@@ -2967,6 +2969,7 @@ pub(crate) mod tests {
         let request = w.change_request(&w.issues[&id], "review", 2).unwrap();
         assert_eq!(request.previous_head(&project), Some("f00d"));
         let change = Change {
+            files: Some(vec!["watch.rs".into()]),
             project: project.clone(),
             base: "cafe".into(),
             head: "beef".into(),
@@ -2991,8 +2994,72 @@ pub(crate) mod tests {
         };
         w.apply(&budget(3500));
         let launch = |w: &World, role| w.launch(&GroupId::new("watch"), role, &id, None).unwrap();
+        let mut prior = w.snapshot_merge(
+            &w.issues[&id],
+            &project,
+            "49",
+            "",
+            Some(vec!["watch.rs".into()]),
+        );
+        prior.issue = IssueId::new("watch", "9");
+        prior.title = "Light the lamps".into();
+        prior.labels = Some(vec!["lamps".into()]);
+        prior.at_ms = 1;
+        w.remember(prior.clone(), false);
+        assert!(
+            !launch(&w, Role::Refiner)
+                .brief
+                .task
+                .contains("earlier merged issues")
+        );
+        w.apply(&budget(28000));
+        let full = launch(&w, Role::Reviewer);
+        assert!(
+            full.brief
+                .task
+                .contains("watch#9 — Light the lamps (watch:watch.rs)")
+        );
+        w.apply(&budget(3500));
         let review = launch(&w, Role::Reviewer);
         let prompt = &review.prompts.fresh;
+        let mut related = w.clone();
+        related.issues.get_mut(&id).unwrap().labels = prior.labels.clone();
+        assert!(
+            launch(&related, Role::Refiner)
+                .brief
+                .task
+                .contains("watch#9 — Light the lamps")
+        );
+        let mut other = prior.clone();
+        other.repo = ProjectId::new("guild");
+        let mut isolated = w.clone();
+        isolated.history.clear();
+        isolated.remember(other, false);
+        assert!(
+            !launch(&isolated, Role::Reviewer)
+                .brief
+                .task
+                .contains("earlier merged issues")
+        );
+        for n in 10..=21 {
+            let mut r = prior.clone();
+            r.issue = IssueId::new("watch", n.to_string());
+            r.at_ms = n;
+            related.remember(r, false);
+        }
+        let lines = related.related(&related.issues[&id], Role::Refiner, &[]);
+        assert_eq!(lines.len(), 10);
+        assert!(lines[0].starts_with("watch#21 ") && lines[9].starts_with("watch#11 "));
+        assert!(!lines.concat().contains("watch#12 "));
+        let short = fit::layout(
+            related.evidence(&related.issues[&id], Role::Refiner, None, &[]),
+            350,
+        )
+        .text();
+        assert!(
+            short.contains("earlier merged issues: ") && short.contains("older entries omitted"),
+            "{short}"
+        );
         let task = &review.brief.task;
         assert_eq!(prompt.text(), *task);
         assert_eq!(prompt.tokens, task.len().div_ceil(4));
@@ -3063,6 +3130,7 @@ pub(crate) mod tests {
         let id = IssueId::new("watch", "7");
         let mut world = World::default();
         world.apply(&Event::IssueSynced {
+            labels: None,
             issue: id.clone(),
             title: "Ring the bell at midnight".into(),
             milestone: None,
@@ -3206,6 +3274,7 @@ pub(crate) mod tests {
         let id = IssueId::new("watch", "12");
         let mut world = World::default();
         world.apply(&Event::IssueSynced {
+            labels: None,
             issue: id.clone(),
             title: "Shut the gate at dusk".into(),
             milestone: None,
@@ -3273,6 +3342,7 @@ pub(crate) mod tests {
         let id = IssueId::new("watch", "31");
         let mut world = World::default();
         world.apply(&Event::IssueSynced {
+            labels: None,
             issue: id.clone(),
             title: "A lamp with no oil: refuse it, or list it under Problems".into(),
             milestone: None,
@@ -3350,6 +3420,7 @@ pub(crate) mod tests {
         let id = IssueId::new("watch", "12");
         let mut world = World::default();
         world.apply(&Event::IssueSynced {
+            labels: None,
             issue: id.clone(),
             title: "Shut the gate at dusk".into(),
             milestone: None,
@@ -4486,6 +4557,7 @@ pub(crate) mod tests {
             if held {
                 let issue = IssueId::new("ankh", "1");
                 world.apply(&Event::IssueSynced {
+                    labels: None,
                     issue: issue.clone(),
                     title: "Mend the clock".into(),
                     milestone: Some(MilestoneId::new("First")),
@@ -4917,6 +4989,7 @@ pub(crate) mod tests {
         let id = IssueId::new("watch", "31");
         let mut world = World::default();
         world.apply(&Event::IssueSynced {
+            labels: None,
             issue: id.clone(),
             title: "Light the lamps".into(),
             milestone: None,

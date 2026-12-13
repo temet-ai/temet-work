@@ -174,6 +174,7 @@ impl World {
 /// Everything the loop knows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct World {
+    pub history: BTreeMap<crate::history::Key, crate::history::Record>,
     pub gathered: BTreeMap<(IssueId, String), crate::prompt::Gather>,
     pub reads_issue_branches: bool,
     pub branch_holds: BTreeMap<(FolderId, IssueId), crate::model::BranchHold>,
@@ -981,12 +982,22 @@ impl World {
                 text,
                 briefs,
             } => self.read_project_file(project, commit, text.as_deref(), briefs),
-            Event::Landed { project, upto, .. } => {
+            Event::Landed {
+                project,
+                upto,
+                history,
+                baseline,
+                ..
+            } => {
                 if self.projects.contains_key(project) {
-                    self.project_files
-                        .entry(project.clone())
-                        .or_default()
-                        .landed = Some(upto.clone());
+                    let state = self.project_files.entry(project.clone()).or_default();
+                    state.landed = Some(upto.clone());
+                    if let Some(head) = baseline {
+                        state.history_from = Some(head.clone());
+                    }
+                    for record in history {
+                        self.remember(record.clone(), true);
+                    }
                 }
             }
             Event::AreaDefined {
@@ -1104,6 +1115,7 @@ impl World {
                 );
             }
             Event::IssueSynced {
+                labels,
                 issue,
                 title,
                 milestone,
@@ -1114,6 +1126,8 @@ impl World {
             } => {
                 let entry = self.issues.entry(issue.clone()).or_insert_with(|| Issue {
                     id: issue.clone(),
+                    labels: None,
+                    paths: Vec::new(),
                     title: String::new(),
                     milestone: None,
                     depends_on: Vec::new(),
@@ -1168,6 +1182,9 @@ impl World {
                 });
                 entry.was_open |= !*closed;
                 entry.title = title.clone();
+                if labels.is_some() {
+                    entry.labels.clone_from(labels);
+                }
                 entry.milestone = milestone.clone();
                 entry.depends_on = depends_on.clone();
                 entry.order = *order;
@@ -1180,6 +1197,7 @@ impl World {
                     entry.pieces.clear();
                     entry.review_ok = false;
                     entry.forget_checks();
+                    entry.paths.clear();
                     entry.pulls.clear();
                     entry.merged.clear();
                     entry.branches.clear();
@@ -1949,6 +1967,7 @@ impl World {
                 if let Some(i) = self.issues.get_mut(issue)
                     && !i.preparation.pending()
                 {
+                    i.paths = tests.as_ref().map(|t| t.paths.clone()).unwrap_or_default();
                     if i.block_to_answer().is_some()
                         && let Some(r) = i
                             .block_to_answer_index()
@@ -2518,6 +2537,7 @@ impl World {
                 out.extend(self.after_merge_ran(project, commit, key.as_deref(), *passed, tail));
             }
             Event::Merged {
+                snapshot,
                 issue,
                 repo,
                 commit,
@@ -2535,6 +2555,7 @@ impl World {
                 }
                 let person = self.person_merges(issue);
                 let overturned = self.overturned_on(issue);
+                let at_ms = at;
                 let at = self.applied;
                 if self
                     .issues
@@ -2543,6 +2564,16 @@ impl World {
                 {
                     let project = repo.as_ref().unwrap_or(&issue.project);
                     if !self.issues[issue].merged.contains(project) {
+                        if let Some(record) = snapshot
+                            && &record.issue == issue
+                            && &record.repo == project
+                            && self.issues[issue].pulls.get(project) == Some(&record.pull)
+                        {
+                            let mut record = *record.clone();
+                            record.at_ms = at_ms;
+                            record.commit.clone_from(commit);
+                            self.remember(record, false);
+                        }
                         self.queue_after_merge(
                             issue,
                             project,

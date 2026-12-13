@@ -381,6 +381,7 @@ impl Range {
 /// One commit of a [`Range`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewCommit {
+    pub files: Option<Vec<String>>,
     /// Its id.
     pub commit: String,
     /// Its committer time, in milliseconds since 1970.
@@ -515,19 +516,30 @@ fn list_landed(
     let Some(upto) = taken.last() else {
         return Ok(Range::at(head));
     };
-    let log = text(copy.read(&[
-        "log",
-        "-z",
-        "--topo-order",
-        "--reverse",
-        "--format=%H%n%ct%n%B",
-        "--end-of-options",
-        &format!("{from}..{upto}"),
-        "--",
-    ])?);
+    let log = copy.bounded_read(
+        &[
+            "log",
+            "-z",
+            "--diff-merges=first-parent",
+            "--name-only",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--topo-order",
+            "--reverse",
+            "--format=%x00%H%n%ct%n%B",
+            "--end-of-options",
+            &format!("{from}..{upto}"),
+            "--",
+        ],
+        None,
+        64 * 1024 * 1024,
+    )?;
+    let log = String::from_utf8_lossy(&log);
     let mut commits = Vec::new();
-    for entry in log.split('\0') {
-        let mut lines = entry.trim_start_matches('\n').splitn(3, '\n');
+    for entry in log.split("\0\0") {
+        let mut fields = entry.trim_start_matches('\0').split('\0');
+        let mut lines = fields.next().unwrap_or_default().splitn(3, '\n');
         let (Some(id), Some(at)) = (lines.next(), lines.next()) else {
             continue;
         };
@@ -543,7 +555,18 @@ fn list_landed(
         if !landed && reverts.is_empty() {
             continue;
         }
+        let files = (entry.len() <= TEXT_BYTES && !entry.contains('\u{fffd}')).then(|| {
+            temet_work_core::history::names(fields.enumerate().filter_map(|(n, path)| {
+                let path = if n == 0 {
+                    path.strip_prefix('\n').unwrap_or(path)
+                } else {
+                    path
+                };
+                (!path.is_empty()).then(|| path.to_owned())
+            }))
+        });
         commits.push(NewCommit {
+            files,
             commit: id.to_string(),
             at_ms: at.trim().parse::<u64>().unwrap_or(0).saturating_mul(1000),
             landed,
@@ -612,6 +635,7 @@ fn under(path: &str, folder: &str) -> bool {
 /// What a pull request's change does under a folder, as read at one commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TouchedAt {
+    pub paths: Option<Vec<String>>,
     /// The default branch head used to find the merge base.
     pub main: String,
     /// The commit at the pull request's head when it was read.
@@ -644,20 +668,30 @@ pub fn touched(copies: Arc<Copies>, pull: Pull, folder: &str) -> Result<TouchedA
         })?)
         .trim()
         .to_string();
-        let listed = text(copy.read(&[
-            "diff",
-            "--name-status",
-            "--no-renames",
-            "--no-ext-diff",
-            "-z",
-            &base,
-            &head,
-            "--",
-            folder,
-        ])?);
+        let listed = copy.bounded_read(
+            &[
+                "diff",
+                "--name-status",
+                "--no-renames",
+                "--no-ext-diff",
+                "-z",
+                &base,
+                &head,
+                "--",
+            ],
+            None,
+            64 * 1024 * 1024,
+        )?;
+        let listed = String::from_utf8_lossy(&listed);
+        let mut paths = (listed.len() <= TEXT_BYTES
+            && matches!(listed, std::borrow::Cow::Borrowed(_)))
+        .then(Vec::new);
         let mut fields = listed.split('\0');
         let mut found = Vec::new();
         while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+            if let Some(paths) = &mut paths {
+                paths.push(path.to_owned());
+            }
             if !under(path, folder) {
                 continue;
             }
@@ -669,6 +703,7 @@ pub fn touched(copies: Arc<Copies>, pull: Pull, folder: &str) -> Result<TouchedA
             found.push((path.to_string(), touch));
         }
         Ok(TouchedAt {
+            paths: paths.map(|p| temet_work_core::history::names(p.into_iter())),
             main,
             head,
             base,
@@ -1303,9 +1338,12 @@ pub(crate) fn gather(
                 let range = format!("{base}..{head}");
                 let commits = read(&["log", "--reverse", "--format=%H %s", &range, "--"]);
                 let patch = diff(&base);
-                let functions = function_reads::changes_at(copy, base.clone(), head.clone(), &[])
-                    .and_then(|touched| excerpts(copy, &touched));
+                let mut files = None;
+                let functions =
+                    function_reads::changes_at(copy, base.clone(), head.clone(), &[], &mut files)
+                        .and_then(|touched| excerpts(copy, &touched));
                 temet_work_core::prompt::Change {
+                    files,
                     project: project.clone(),
                     head: head.clone(),
                     base,

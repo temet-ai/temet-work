@@ -61,6 +61,7 @@ fn each_guarded_command_checks_the_version_before_it_makes_any_event() {
                 repo: None,
             },
             Event::IssueSynced {
+                labels: None,
                 issue: issue.clone(),
                 title: "Mend the clock".into(),
                 milestone: Some(milestone.clone()),

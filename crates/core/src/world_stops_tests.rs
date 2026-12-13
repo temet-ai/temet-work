@@ -91,6 +91,7 @@ fn started(id: &str, role: Role, issue: Option<IssueId>, folder: Option<&str>) -
 
 fn synced(issue: IssueId, closed: bool) -> Event {
     Event::IssueSynced {
+        labels: None,
         title: format!("issue {issue}"),
         issue,
         milestone: None,
@@ -271,6 +272,7 @@ fn twelve_merging_by_ruling() -> Logged {
 
 fn merged_12() -> Event {
     Event::Merged {
+        snapshot: None,
         commit: None,
         issue: watch("12"),
         repo: None,

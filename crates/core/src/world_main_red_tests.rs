@@ -91,6 +91,7 @@ fn a_check_failing_on_main_holds_the_issue_and_files_one_issue_for_all_that_repo
     );
 
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: filed.clone(),
         title: "Main is red: test".into(),
         milestone: None,

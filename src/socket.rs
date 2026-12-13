@@ -2104,6 +2104,18 @@ fn answer_here(
                 text: temet_work_core::text::issue(host.world(), issue, &host.issue_text(issue))
                     .unwrap_or_default(),
             },
+            temet_work_core::Command::Merged {
+                project,
+                label,
+                file,
+            } => {
+                let records =
+                    host.world()
+                        .merged(project, &hidden, label.as_deref(), file.as_deref());
+                Reply::Done {
+                    text: serde_json::to_string_pretty(&records).map_err(|e| e.to_string())?,
+                }
+            }
             temet_work_core::Command::Closed { group } => Reply::Done {
                 text: temet_work_core::text::closed(host.world(), group).unwrap_or_default(),
             },
@@ -3471,6 +3483,7 @@ mod tests {
 
         let ankh = ProjectId::new("ankh");
         let sync = |closed| Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("ankh", "3"),
             title: "Wind the clock".into(),
             milestone: None,
@@ -4145,6 +4158,7 @@ mod tests {
                 agents: Default::default(),
             },
             Event::IssueSynced {
+                labels: None,
                 issue: watch_12(),
                 title: "A night shift on the rota".into(),
                 milestone: None,
@@ -4740,6 +4754,7 @@ mod tests {
                     .handle(
                         2,
                         Event::IssueSynced {
+                            labels: None,
                             issue: watch_12(),
                             title: "Changed rota".into(),
                             milestone: None,
@@ -5225,6 +5240,7 @@ mod tests {
             repo: None,
         });
         world.apply(&Event::IssueSynced {
+            labels: None,
             issue: temet_work_core::ids::IssueId::new("watch", "12"),
             title: "Lamp".into(),
             milestone: None,
@@ -5359,6 +5375,7 @@ mod tests {
                 repo: None,
             },
             Event::IssueSynced {
+                labels: None,
                 issue: issue.clone(),
                 title: "Mend the clock".into(),
                 milestone: None,
@@ -5388,7 +5405,45 @@ mod tests {
             world.apply(&event);
         }
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut holdout = temet_work_core::cases::Case::listed(&ankh, "9", None, 9);
+        holdout.side = temet_work_core::cases::Side::Holdout;
+        world.cases.insert((ankh.clone(), "9".into()), holdout);
+        let mut prior = world.snapshot_merge(
+            &world.issues[&issue],
+            &ankh,
+            "57",
+            "",
+            Some(vec!["watch.rs".into()]),
+        );
+        prior.issue = IssueId::new("ankh", "9");
+        world.apply(&Event::Landed {
+            project: ankh.clone(),
+            upto: "feed".into(),
+            baseline: None,
+            commits: vec![],
+            history: vec![prior],
+        });
         let mut host = Host::new(world, vec![Box::new(Reads(seen.clone()))]);
+        for (by, count) in [(Some(AgentId::new("analyst-1")), 0), (None, 1)] {
+            let request = Request::new(
+                by,
+                Command::Merged {
+                    project: ankh.clone(),
+                    label: None,
+                    file: None,
+                },
+            );
+            let Reply::Done { text } = answer(&mut host, 0, &request, &Peer::Person).unwrap()
+            else {
+                panic!("merge records")
+            };
+            assert_eq!(
+                serde_json::from_str::<Vec<serde_json::Value>>(&text)
+                    .unwrap()
+                    .len(),
+                count
+            );
+        }
         let change = |by: Option<&str>| {
             Request::new(
                 by.map(AgentId::new),

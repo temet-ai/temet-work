@@ -98,6 +98,28 @@ The check matches text patterns. It can miss a secret in another format or
 one split over several events. It leaves commands and repository contents
 alone. Keep credentials out of messages and notes.
 
+## Merged pulls
+
+The daemon stores tracker label names with synced issues. Jira returns labels
+in the existing issue search. Ready checks keep repository-relative file names
+with the pull number and head commit. The daemon reads those paths from the
+local Git copy, including deleted files and both names of a move.
+
+The event log and database keep a snapshot per issue, repository and pull
+from each confirming stream. It includes the issue key, title and labels,
+changed paths, structured plan (including settings and bug test), final review
+round, verdict, points and latest result note for that round, merge time and
+commit when known. These snapshots remain after the issue closes. The daemon
+redacts credentials in snapshot text and omits labels and paths that redaction
+would change. If a path list is too large or cannot be read as UTF-8, the daemon
+reports the omission in Problems.
+
+`temet-work merged` returns the combined records over the daemon socket.
+Analysts cannot see held-out issues. A stage brief can send the session runtime
+the keys, titles and repository-qualified paths of up to ten earlier issues
+in the same project sharing a label or a path in the same repository. The
+brief budget drops older matches first.
+
 ## Where it sends data
 
 Local agent programs receive an empty `TEMET_WORK_DAEMON` and the absolute pathname

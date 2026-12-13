@@ -5805,6 +5805,7 @@ mod tests {
             kind: Default::default(),
         });
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("ankh", "1"),
             title: "Mend the clock".into(),
             milestone: None,
@@ -6722,6 +6723,7 @@ mod tests {
             agents: Default::default(),
         });
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("ankh", "2"),
             title: "Ring the bell".into(),
             milestone: None,
@@ -12469,6 +12471,7 @@ mod tests {
                 kind: Default::default(),
             },
             Event::IssueSynced {
+                labels: None,
                 issue: IssueId::new("ankh", "1"),
                 title: "Mend the clock".into(),
                 milestone: Some(MilestoneId::new("m1")),
@@ -13087,6 +13090,7 @@ mod tests {
             },
         ];
         events.extend(keys.iter().map(|key| Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("ankh", *key),
             title: format!("Mend clock {key}"),
             milestone: None,

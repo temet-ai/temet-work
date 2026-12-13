@@ -74,6 +74,7 @@ fn run_step(host: &mut Host, step: IssueStep) -> Event {
 
 fn synced(closed: bool) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: ankh(),
         title: "Mend the tower clock".into(),
         milestone: None,

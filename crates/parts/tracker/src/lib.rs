@@ -1318,6 +1318,7 @@ pub fn changes(world: &World, project: &ProjectId, open: &[TrackedIssue]) -> Vec
         let synced = synced(world, project, t);
         let Event::IssueSynced {
             issue,
+            labels,
             milestone,
             depends_on,
             ..
@@ -1327,6 +1328,7 @@ pub fn changes(world: &World, project: &ProjectId, open: &[TrackedIssue]) -> Vec
         };
         let same = world.issues.get(issue).is_some_and(|i| {
             i.title == t.title
+                && (labels.is_none() || &i.labels == labels)
                 && &i.milestone == milestone
                 && &i.depends_on == depends_on
                 && i.order == t.order
@@ -1344,6 +1346,7 @@ pub fn changes(world: &World, project: &ProjectId, open: &[TrackedIssue]) -> Vec
             && !open_keys.contains(i.id.key.as_str())
         {
             out.push(Event::IssueSynced {
+                labels: None,
                 issue: i.id.clone(),
                 title: i.title.clone(),
                 milestone: i.milestone.clone(),
@@ -1403,6 +1406,10 @@ pub fn synced(world: &World, project: &ProjectId, t: &TrackedIssue) -> Event {
         .map(|k| dependency(world, project, k))
         .collect();
     Event::IssueSynced {
+        labels: t
+            .meta
+            .as_ref()
+            .map(|m| temet_work_core::history::names(m.labels.iter().map(|l| l.name.clone()))),
         issue: IssueId::new(project.0.clone(), t.key.as_str()),
         title: t.title.clone(),
         milestone: t.milestone.clone().map(MilestoneId::new),
@@ -2657,6 +2664,7 @@ impl Trackers {
                     .is_none_or(|t| t.contains_key(&issue.key));
             match closed {
                 Ok(true) => events.push(Event::IssueSynced {
+                    labels: None,
                     issue,
                     title: String::new(),
                     milestone: None,
@@ -3070,8 +3078,41 @@ mod tests {
         ));
         apply(&mut w, &changed);
         assert!(due_here(&mut part, &w, 180_000).events.is_empty());
+        for (minute, labels, count) in [
+            (4, Some(vec!["night", "lamps", "lamps"]), 1),
+            (5, Some(vec!["lamps", "night"]), 0),
+            (6, Some(vec![]), 1),
+            (7, Some(vec!["lamps"]), 1),
+            (8, None, 0),
+        ] {
+            shared.fake().issues[1].1.meta = labels.map(|names| IssueMeta {
+                labels: names
+                    .into_iter()
+                    .map(|name| Label {
+                        name: name.into(),
+                        colour: String::new(),
+                    })
+                    .collect(),
+                ..Default::default()
+            });
+            let events = due_here(&mut part, &w, minute * 60_000).events;
+            assert_eq!(events.len(), count, "minute {minute}");
+            apply(&mut w, &events);
+            if minute == 6 {
+                assert_eq!(w.issues[&two].labels, Some(vec![]));
+            }
+        }
         shared.fake().issues[1].1.closed = true;
-        let closed = due_here(&mut part, &w, 240_000).events;
+        let closed = due_here(&mut part, &w, 540_000).events;
+        apply(&mut w, &closed);
+        assert_eq!(w.issues[&two].labels, Some(vec!["lamps".into()]));
+        assert_eq!(
+            shared
+                .fake()
+                .conditional
+                .load(std::sync::atomic::Ordering::SeqCst),
+            9
+        );
         assert!(matches!(
             closed.as_slice(),
             [Event::IssueSynced { issue, from_outside: true, closed: true, .. }] if *issue == two
@@ -3720,6 +3761,7 @@ mod tests {
         part.add(Box::new(fake()));
         let two = IssueId::new("ankh", "2");
         let synced = |closed| Event::IssueSynced {
+            labels: None,
             issue: two.clone(),
             title: "Feed the dragons".into(),
             milestone: None,
@@ -4052,6 +4094,7 @@ mod tests {
             events,
             [
                 Event::IssueSynced {
+                    labels: None,
                     issue: issue.clone(),
                     title: "Wind the clock".into(),
                     milestone: Some(MilestoneId::new("Watch")),
@@ -4799,6 +4842,7 @@ mod tests {
                     kind: Default::default(),
                 },
                 Event::IssueSynced {
+                    labels: None,
                     issue: ankh_1.clone(),
                     title: "Mend the clock".into(),
                     milestone: None::<MilestoneId>,
@@ -4857,6 +4901,7 @@ mod tests {
             ],
         );
         let effects = w.apply(&Event::Merged {
+            snapshot: None,
             commit: None,
             issue: ankh_1.clone(),
             repo: None,

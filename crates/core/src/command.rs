@@ -799,6 +799,11 @@ pub enum Command {
         /// The issue.
         issue: IssueId,
     },
+    Merged {
+        project: ProjectId,
+        label: Option<String>,
+        file: Option<String>,
+    },
     /// Scores of issues and steps, read from the whole log and grouped
     /// ([`crate::scores`]). Anyone may ask; it changes nothing.
     Scores {
@@ -1341,6 +1346,7 @@ impl Command {
             | Self::RenewLease { .. }
             | Self::GiveLease { .. }
             | Self::Leases { .. }
+            | Self::Merged { .. }
             | Self::Scores { .. }
             | Self::BuildCases { .. }
             | Self::Cases { .. }
@@ -2723,6 +2729,12 @@ impl World {
                 at(issue)?;
                 return Ok(None);
             }
+            Command::Merged { project, .. } => {
+                if !self.projects.contains_key(project) && !self.areas.contains_key(project) {
+                    return Err(format!("unknown project {project}"));
+                }
+                return Ok(None);
+            }
             Command::Scores { since, .. } => {
                 if let Some(date) = since {
                     crate::scores::since_ms(date, 0)?;
@@ -3822,6 +3834,7 @@ mod tests {
                 agents: Default::default(),
             },
             Event::IssueSynced {
+                labels: None,
                 issue: issue(),
                 title: "Mend the clock".into(),
                 milestone: None,
@@ -3884,6 +3897,7 @@ mod tests {
                 repo: None,
             },
             Event::IssueSynced {
+                labels: None,
                 issue: issue(),
                 title: "Mend the clock".into(),
                 milestone: None,
@@ -5271,6 +5285,7 @@ mod plan_settings {
                 agents: Default::default(),
             },
             Event::IssueSynced {
+                labels: None,
                 issue: issue(),
                 title: "Mend the clock".into(),
                 milestone: None,
@@ -6593,6 +6608,7 @@ mod ready_in_several_repositories {
             agents: Default::default(),
         });
         events.push(Event::IssueSynced {
+            labels: None,
             issue: gld(),
             title: "t".into(),
             milestone: None,

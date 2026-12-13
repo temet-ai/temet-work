@@ -96,6 +96,7 @@ fn task(w: &World, role: Role, folder: Option<&str>) -> String {
 
 fn sync() -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: six(),
         title: "Ring the bell at midnight".into(),
         milestone: Some(MilestoneId::new("m1")),
@@ -571,6 +572,7 @@ fn default_flow_plan_review_starts_both_reviewers_in_readers_folder_and_waits_fo
     w.readers = Some(std::path::PathBuf::from("/srv/readers"));
     w.apply(&Event::LoopRulesChanged);
     let synced = w.apply(&Event::IssueSynced {
+        labels: None,
         issue: twelve.clone(),
         title: "Light the watch lanterns".into(),
         milestone: Some(MilestoneId::new("m1")),
@@ -1059,6 +1061,7 @@ fn an_issue_gets_its_own_worktree_where_the_project_says_and_it_is_removed_once_
             on_main: Vec::new(),
         });
         let merged = w.apply(&Event::Merged {
+            snapshot: None,
             commit: None,
             issue: six(),
             repo: None,
@@ -2041,6 +2044,7 @@ fn saved_stages_run_beside_the_project_flow() {
         [("plan", 1), ("implement", 1), ("merge", 1)]
     );
     let done = Event::Merged {
+        snapshot: None,
         issue: id.clone(),
         repo: Some(ankh()),
         commit: None,

@@ -373,6 +373,7 @@ fn an_issue_reaching_done_lists_the_project_again_for_its_case() {
             .any(|e| matches!(e, Effect::ListCases { .. }))
     );
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("ankh", "40"),
         title: "Mend the clacks".into(),
         milestone: None,
@@ -388,6 +389,7 @@ fn an_issue_reaching_done_lists_the_project_again_for_its_case() {
             .any(|e| matches!(e, Effect::ListCases { .. }))
     );
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("ankh", "40"),
         title: "Mend the clacks".into(),
         milestone: None,
@@ -442,6 +444,7 @@ fn a_case_takes_a_free_slot_no_issue_holds_or_wants_gives_it_up_to_an_issue_and_
     });
     let fifty = IssueId::new("ankh", "50");
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: fifty.clone(),
         title: "Wind the clock".into(),
         milestone: None,
@@ -475,6 +478,7 @@ fn a_case_takes_a_free_slot_no_issue_holds_or_wants_gives_it_up_to_an_issue_and_
     });
     let fifty = IssueId::new("ankh", "50");
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: fifty.clone(),
         title: "Wind the clock".into(),
         milestone: None,

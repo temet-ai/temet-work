@@ -42,6 +42,7 @@ fn world() -> World {
     for (key, number) in [("1", "57"), ("2", "58"), ("3", "59")] {
         let issue = IssueId::new("ankh", key);
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: format!("issue {key}"),
             milestone: None,
@@ -216,6 +217,7 @@ fn an_issue_that_enters_review_or_a_new_round_while_connected_is_read_at_once() 
     channel.connect(REPO);
     read_at(&mut part, &reads, &mut w, 0);
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("ankh", "4"),
         title: "issue 4".into(),
         milestone: None,

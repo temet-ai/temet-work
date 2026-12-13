@@ -36,6 +36,7 @@ fn issue(key: &str) -> IssueId {
 /// The night watch with two new issues, each waiting for a refiner.
 fn setup() -> Vec<Event> {
     let synced = |key: &str, order| Event::IssueSynced {
+        labels: None,
         issue: issue(key),
         title: format!("Gaspode's lamp {key}"),
         milestone: None,
@@ -869,6 +870,7 @@ fn a_done_third(fake: &Fake, note: &temet_work_core::model::Note) {
 /// The sync of the third issue, open or closed in its tracker.
 fn synced_three(closed: bool) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: issue("3"),
         title: "Gaspode's lamp 3".into(),
         milestone: None,
@@ -1232,6 +1234,7 @@ fn a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue() {
         .handle(
             NOW + 2,
             Event::IssueSynced {
+                labels: None,
                 issue: issue("2"),
                 title: "Gaspode's lamp 2, mended".into(),
                 milestone: None,
@@ -1288,6 +1291,7 @@ fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts
             .handle(
                 NOW + 2,
                 Event::IssueSynced {
+                    labels: None,
                     issue: issue("2"),
                     title: title.into(),
                     milestone: None,
@@ -1360,6 +1364,7 @@ fn a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload() {
         .handle(
             NOW + 2,
             Event::IssueSynced {
+                labels: None,
                 issue: issue("2"),
                 title: "Gaspode's lamp 2, mended".into(),
                 milestone: None,

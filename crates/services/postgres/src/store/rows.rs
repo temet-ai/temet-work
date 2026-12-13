@@ -77,6 +77,7 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ObjectKey::Gone(p) => fact("gone", p),
         ObjectKey::Area(p) => fact("area", p),
         ObjectKey::ProjectFile(p) => fact("project_file", p),
+        ObjectKey::Merge(k) => fact("merge", serde_json::to_string(k).unwrap_or_default()),
         ObjectKey::RepositoryFeed(p) => fact("repository_feed", p),
         ObjectKey::Milestones(p) => fact("milestones", p),
         ObjectKey::Channel(p) => fact("channel", p),
@@ -216,6 +217,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Project(v) | Object::Gone(v) => to(v)?,
         Object::Area(v) => to(v)?,
         Object::ProjectFile(v) => to(v)?,
+        Object::Merge(v) => to(v)?,
         Object::RepositoryFeed(v) => to(v)?,
         Object::Milestones(v) => to(v)?,
         Object::Channel(v) => to(v)?,
@@ -307,6 +309,10 @@ pub(crate) fn get(
         ("facts", "area") => (
             ObjectKey::Area(ProjectId::new(key)),
             Object::Area(from::<Area>(v)?),
+        ),
+        ("facts", "merge") => (
+            ObjectKey::Merge(serde_json::from_str(key).map_err(|e| e.to_string())?),
+            Object::Merge(from(v)?),
         ),
         ("facts", "repository_feed") => (
             ObjectKey::RepositoryFeed(ProjectId::new(key)),
@@ -552,6 +558,8 @@ mod tests {
         let twelve = IssueId::new("ankh", "nowhere#12");
         let world = ::store::core::World::default();
         let mut issue = ::store::core::model::Issue {
+            labels: Some(vec!["lamps".into()]),
+            paths: vec![],
             pieces: Vec::new(),
             id: twelve.clone(),
             title: "Find who rang the bell".into(),
@@ -611,8 +619,31 @@ mod tests {
             selection: Default::default(),
         };
         issue.plan = None;
-        let _ = world;
+        let snapshot =
+            world.snapshot_merge(&issue, &ankh, "57", "feed", Some(vec!["watch.rs".into()]));
+        let mut world = world;
+        world.apply(&::store::core::Event::ProjectAdded {
+            project: ankh.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        });
+        world.apply(&::store::core::Event::Landed {
+            project: ankh.clone(),
+            upto: "feed".into(),
+            baseline: None,
+            commits: vec![],
+            history: vec![snapshot],
+        });
+        let merge = world
+            .objects()
+            .objects
+            .into_iter()
+            .find(|(k, _)| matches!(k, ObjectKey::Merge(_)))
+            .unwrap();
         vec![
+            merge,
             (ObjectKey::Log, Object::Log(Some("log-1".into()))),
             (ObjectKey::Held, Object::Held(true)),
             (ObjectKey::HeldSince, Object::HeldSince(Some(5))),
@@ -666,6 +697,7 @@ mod tests {
             (
                 ObjectKey::ProjectFile(ankh.clone()),
                 Object::ProjectFile(ProjectFileState {
+                    history_from: None,
                     commit: "abc".into(),
                     applied: Some("abc".into()),
                     error: None,

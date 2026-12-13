@@ -475,6 +475,7 @@ fn both_watch_forms_deliver_ordered_progress_without_waiting_for_a_view() {
 #[cfg(feature = "store")]
 fn watch_lamp(issue: &temet_work_core::ids::IssueId) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: issue.clone(),
         title: "Repair the watch house lamp".into(),
         milestone: None,
@@ -607,6 +608,7 @@ fn a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole
     let at = path("summary");
     let twelve = IssueId::new("ankh", "12");
     let synced = Event::IssueSynced {
+        labels: None,
         issue: twelve.clone(),
         title: "The lamp on Treacle Mine Road".into(),
         milestone: None,
@@ -879,6 +881,7 @@ fn a_follower_hears_a_workflow_another_client_set() {
     let at = path("workflow");
     let six = IssueId::new("ankh", "6");
     let synced = Event::IssueSynced {
+        labels: None,
         issue: six.clone(),
         title: "The lamp on Treacle Mine Road".into(),
         milestone: None,
@@ -972,6 +975,7 @@ fn a_follower_hears_a_step_another_client_started() {
     let at = path("steps");
     let six = IssueId::new("ankh", "6");
     let synced = Event::IssueSynced {
+        labels: None,
         issue: six.clone(),
         title: "The lamp on Treacle Mine Road".into(),
         milestone: None,
@@ -1023,6 +1027,7 @@ fn a_follower_hears_a_note_another_client_wrote() {
     let at = path("notes");
     let twelve = IssueId::new("ankh-morpork/watch", "12");
     let synced = Event::IssueSynced {
+        labels: None,
         issue: twelve.clone(),
         title: "The lamp on Treacle Mine Road".into(),
         milestone: None,
@@ -1257,6 +1262,7 @@ fn an_archived_agents_issue_is_read_once_before_resume_is_validated() {
             lost: false,
         },
         Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("ankh", "12"),
             title: "The Watch clock".into(),
             milestone: None,

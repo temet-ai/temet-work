@@ -59,6 +59,7 @@ fn review_events(with_agents: bool) -> World {
     }];
     for key in ["1", "2"] {
         events.push(Event::IssueSynced {
+            labels: None,
             issue: ankh(key),
             title: format!("The lamp on Treacle Mine Road {key}"),
             milestone: None,
@@ -448,6 +449,7 @@ fn each_brief_says_how_to_record_each_kind_of_note_never_in_a_file_and_the_last_
 
 fn synced(key: &str, closed: bool) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: ankh(key),
         title: format!("The lamp on Treacle Mine Road {key}"),
         milestone: None,

@@ -46,6 +46,7 @@ fn the_issue_view_says_why_its_text_was_not_read() {
     let mut host = Host::new(World::default(), temet_work::parts());
     let issue = IssueId::new("ankh", "1");
     let synced = Event::IssueSynced {
+        labels: None,
         issue: issue.clone(),
         title: "Mend the clock".into(),
         milestone: None,

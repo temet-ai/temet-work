@@ -19,6 +19,7 @@ fn events() -> Vec<Event> {
         repo: None,
     };
     let synced = |issue: IssueId, title: &str| Event::IssueSynced {
+        labels: None,
         issue,
         title: title.into(),
         milestone: None,
