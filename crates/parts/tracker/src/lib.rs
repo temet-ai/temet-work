@@ -3777,11 +3777,14 @@ mod tests {
                 .count(),
             1
         );
-        assert!(
-            !observed
-                .iter()
-                .any(|e| matches!(e, Event::IssueSynced { .. }))
-        );
+        assert!(observed.iter().any(|e| matches!(
+            e,
+            Event::IssueSynced {
+                issue,
+                labels: Some(labels),
+                ..
+            } if issue == &id("1") && labels == &["night"]
+        )));
         assert!(
             w.issues[&id("1")]
                 .publication
