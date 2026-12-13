@@ -48,7 +48,7 @@ impl Stage {
         let f = &self.form;
         let mut value = json!({
             "name": self.name, "key": self.key, "kind": f.explicit_kind.then_some(self.kind),
-            "agent": f.agent, "brief": self.brief,
+            "agent": f.agent, "brief": self.brief, "session": self.session,
             "checkout": self.checkout, "color": self.color, "program": self.program,
             "model": self.model, "effort": self.effort, "arbiter": self.arbiter,
             "rounds": self.rounds, "on_revise": self.on_revise, "after_fix": f.after_fix,

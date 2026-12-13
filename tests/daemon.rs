@@ -4349,6 +4349,57 @@ agent = "clerk"
             .expect("hook");
             String::from_utf8(out.bytes).expect("text")
         };
+        let rules = br#"[{"tool":"Bash","match":"sleep","why":"Use the check result"}]"#;
+        let pre = |t: &Counting, command: &str, secret: &str| {
+            let mut out = Ordered {
+                log: &t.log,
+                bytes: vec![],
+            };
+            let input = serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":command}});
+            let report = temet_work::pre_tool(
+                "claude",
+                input.to_string().as_bytes(),
+                rules,
+                &mut out,
+                || temet_work::report_refusal(t, Some("author-1".into()), Some(secret.into())),
+            );
+            (out.bytes, report)
+        };
+        for down in [false, true] {
+            let t = daemon(down);
+            assert!(pre(&t, "gh pr view", "carrot-secret").0.is_empty());
+            assert_eq!(t.sent.get(), 0);
+            let (bytes, report) = pre(&t, "sleep 30 && gh pr view", "carrot-secret");
+            assert_eq!(report.is_err(), down);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["hookSpecificOutput"]
+                    ["permissionDecisionReason"],
+                "Use the check result"
+            );
+            assert_eq!(*t.log.borrow(), ["write", "flush", "refusal"]);
+            assert_eq!(t.sent.get(), 1);
+            assert!(pre(&t, "sleep 30", "badge").1.is_err());
+            t.host
+                .borrow_mut()
+                .handle(
+                    2,
+                    temet_work_core::Event::AgentChanged {
+                        agent: AgentId::new("author-1"),
+                        state: temet_work_core::model::AgentState::Ended,
+                        lost: false,
+                    },
+                )
+                .unwrap();
+            assert!(pre(&t, "sleep 30", "carrot-secret").1.is_err());
+            assert_eq!(
+                t.host.borrow().world().agents[&AgentId::new("author-1")].refusals,
+                u32::from(!down)
+            );
+            assert_eq!(
+                t.host.borrow().world().agents[&AgentId::new("reviewer-1")].refusals,
+                0
+            );
+        }
         let daemon_up = daemon(false);
         daemon_up.tell("Mend the Hogswatch rota");
         daemon_up.log.borrow_mut().clear();

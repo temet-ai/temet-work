@@ -1194,6 +1194,76 @@ An unknown predecessor, a cycle (including one through an omitted `after`),
 a duplicate stage name or a malformed value such as `after = ""` appears in
 Problems. The project runs on the default stages until the file is corrected.
 
+### What a stage loads
+
+Leave out `[stage.session]` to keep the runtime's usual loading defaults. Add
+the table under a session or review stage in `.temet/flow.toml` to select what
+loads on each fresh start and resume. The reviewers and the arbiter use the
+same table. In a table, an omitted list means the same as an empty list.
+This example gives the author the local `ask` server with the `code` kit,
+one skill and no plugins.
+
+```toml
+[[stage]]
+name = "implement"
+checkout = "worktree"
+program = "claude"
+
+[stage.session]
+mcp = ["ask"]
+plugins = []
+skills = ["rota"]
+kits = ["code"]
+
+[[stage.session.refuse]]
+tool = "Bash"
+match = '^sleep\s+[0-9]+\s*&&\s*gh pr view'
+why = "Read the check result when it arrives."
+```
+
+Use literal names. Claude reads a strict MCP file with just the selected
+servers. For each name the folder's personal entry wins, followed by the
+project's `.mcp.json`, then the global personal entry. A project server needs
+trust and approval. A missing, disabled or unapproved entry holds the start.
+`kits` takes ask-kit domains or their aliases and needs `ask` in `mcp`.
+Use installed plugin names including the marketplace, such as
+`guild@watch`, and list plugin skills separately, such as `guild:ink`.
+The check looks in the plugin's default folders and the skill directories
+its manifest lists. It denies other skills by name, with and without
+arguments. A plugin with its own servers, an implicit root skill, custom
+command paths or skills the check cannot inventory holds the start.
+The sandbox, existing denials, status line and team message hook still apply.
+
+Each `refuse` rule matches the exact tool name and a Rust regular expression
+in the Bash command or, for other tools, the compact JSON input. The first
+match denies the call and gives the agent `why`. An unreadable rules file
+also denies the call. An unmatched call passes silently. The project
+supplies all rules.
+
+Only Claude supports these session keys. A bad key, value or expression,
+or a runtime that cannot apply the table, appears in Problems with the flow
+file, stage and runtime. Correct the table or change that stage's runtime.
+The next launch uses the correction. Running agents keep their settings.
+
+### Waiting for a session to start
+
+Even without a table, Claude, Codex, Gemini and OpenCode check the endpoint
+on the selected machine with the launch account, folder and environment.
+The check connects to the configured provider or its proxy, respecting
+`NO_PROXY`. It allows one second for the connection, then up to ten seconds
+per named MCP server for initialization and a tool list. The server must
+negotiate MCP `2025-06-18`, identify itself, advertise tools and return a
+list whose entries have names and object input schemas. An empty list is
+valid. The whole check has thirty seconds. A resume that falls back to a
+fresh session checks the program it will start once.
+
+If a target fails, the issue shows the target and when the daemon will try
+again. That launch waits one minute, then two, four, eight, sixteen and
+at most thirty minutes between attempts. Editing an issue title keeps
+the same deadline. Other launches can proceed.
+A failed check uses no start and leaves account health unchanged.
+Restarting the daemon clears these waits.
+
 ### Review stages
 
 Put a review between the plan and the first session with `checkout = "worktree"`

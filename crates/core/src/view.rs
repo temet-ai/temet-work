@@ -440,6 +440,7 @@ pub struct Group {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitKind {
+    Readiness,
     OutOfScope,
     Blocker,
     Milestone,
@@ -1015,9 +1016,15 @@ impl From<Stage> for StageWord {
     }
 }
 
+fn no_refusals(n: &u32) -> bool {
+    *n == 0
+}
+
 /// One agent session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
+    #[serde(default, skip_serializing_if = "no_refusals")]
+    pub refusals: u32,
     /// Its id.
     pub id: AgentId,
     /// The group it belongs to.
@@ -1767,6 +1774,7 @@ fn stage_state(
 
 fn agent(world: &World, a: &model::Agent) -> Agent {
     Agent {
+        refusals: a.refusals,
         id: a.id.clone(),
         group: a.group.clone(),
         role: a.role.name().into(),

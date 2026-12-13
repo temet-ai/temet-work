@@ -1283,6 +1283,7 @@ impl World {
             .cloned();
         Some(Launch {
             initial: None,
+            check: None,
             agent: analysis.agent.clone(),
             group: group.clone(),
             machine,

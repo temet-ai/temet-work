@@ -37,3 +37,54 @@ pub fn run(input: &[u8], hear: &mut dyn FnMut() -> Option<String>) -> String {
         _ => String::new(),
     }
 }
+
+pub(super) fn pre_tool(input: &[u8], rules: &[u8]) -> String {
+    let deny = |why: &str| {
+        serde_json::json!({"hookSpecificOutput":{
+            "hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":why
+        }})
+        .to_string()
+    };
+    let Ok(rules) = serde_json::from_slice::<Vec<::harness::session::Refusal>>(rules) else {
+        return deny("Cannot read the session rules file. Restore it before continuing.");
+    };
+    let Ok(call) = serde_json::from_slice::<Value>(input) else {
+        return deny("Cannot read the tool call.");
+    };
+    if call["hook_event_name"] != "PreToolUse" {
+        return String::new();
+    }
+    let Some(tool) = call["tool_name"].as_str() else {
+        return deny("Missing tool name.");
+    };
+    let data = &call["tool_input"];
+    let text = if tool == "Bash" {
+        data["command"].as_str().unwrap_or_default().to_string()
+    } else {
+        data.to_string()
+    };
+    for rule in rules {
+        match rule.matches(tool, &text) {
+            Ok(true) => return deny(&rule.why),
+            Err(_) => return deny("Invalid session rules file. Restore it before continuing."),
+            _ => {}
+        }
+    }
+    String::new()
+}
+
+#[test]
+fn pre_tool_applies_the_first_matching_rule() {
+    let rules = br#"[{"tool":"Bash","match":"^sleep +[0-9]+","why":"Read the check result"},{"tool":"Bash","match":"gh pr","why":"Use the tracker"},{"tool":"Write","match":"rota","why":"Read only"}]"#;
+    let polling = br#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"sleep 30 && gh pr view"}}"#;
+    let write = br#"{"hook_event_name":"PreToolUse","tool_name":"Write","tool_input":{"file_path":"rota"}}"#;
+    for (call, why) in [
+        (polling.as_slice(), "Read the check result"),
+        (write.as_slice(), "Read only"),
+    ] {
+        assert_eq!(pre_tool(call,rules),serde_json::json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":why}}).to_string());
+        assert!(pre_tool(call, b"[]").is_empty());
+        assert!(pre_tool(call, b"").contains("rules file"));
+    }
+    assert!(pre_tool(br#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"pwd"}}"#,rules).is_empty());
+}

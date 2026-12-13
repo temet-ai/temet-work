@@ -761,6 +761,42 @@ with at most one in flight per issue. On refusal the app requests one fresh issu
 detail and holds the unsent fields in memory without retrying the write.
 Opening a previous-brief comparison reads the stored text by its content key once.
 
+## Stage sessions and readiness
+
+Before a start or resume the daemon sends the selected machine the launch
+settings, names and rules. The machine reads its local runtime configuration
+and opens a TCP connection to the provider or proxy. This sends no model
+request. For each named MCP server it starts the configured local command or
+contacts the configured HTTP or SSE URL with its configured headers. It
+sends the MCP initialization, initialized notification and tool list request.
+It invokes no tools. Before writing Claude's strict file or probing HTTP
+and SSE servers, the check replaces references to protected credentials
+such as `HTTPS_PROXY`, `ANTHROPIC_AUTH_TOKEN` and `NPM_TOKEN` with empty
+strings, even when the reference gives a fallback. The proxy still routes
+requests. Other variables such as `API_KEY` can supply a server credential.
+The server and proxy can log the connection. Waits show the host and port
+or the server name. They omit URL credentials, paths, headers and replies.
+
+A Claude stage with a session table gets a private directory under
+`/tmp/temet-work-session-<uuid>` on that machine. Its `mcp.json` contains only
+the chosen entries, which can include command arguments, environment values,
+URLs and secrets. `settings.json` holds the launch permissions, sandbox,
+plugin and skill settings and hooks. `ask-kit/config.json`, when present,
+holds the filtered domains, aliases and other ask-kit settings.
+`rules.json` holds any refusal rules. The directory is created with mode
+0700 and files with mode 0600. The runner requests removal after a failed
+or cancelled check or when the agent ends. An interruption or failed
+cleanup can leave a directory behind. Once the agent has stopped, the
+account owner can remove it. A stage without a table creates none of these
+files.
+
+The pre-tool hook matches arguments locally. Only a denial sends an
+authenticated count report. The report carries no tool name, arguments,
+rule or reason. Each accepted report adds an event to the agent's history
+and one refusal to its step. These survive replay and have the same
+retention as the agent history. If the report cannot reach the daemon the
+hook gives a diagnostic and the call stays denied. Its count can be lost.
+
 ## Where it writes files
 
 | Where | What | Moved by |

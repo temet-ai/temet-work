@@ -273,19 +273,28 @@ fn harnesses_with(extensions: &ext::Extensions) -> Result<harness::Harnesses, St
     #[allow(unused_mut)]
     let mut part = harness::Harnesses::default();
     #[cfg(feature = "harness-claude")]
-    part.add(Box::new(claude::harness::Claude));
+    part.add_checked(
+        Box::new(claude::harness::Claude),
+        claude::harness::readiness(),
+    );
     #[cfg(feature = "harness-claude")]
     part.add_status_lines(Box::new(claude::harness::Claude));
     #[cfg(feature = "harness-claude")]
     part.add_corpus(Box::new(claude::harness::Claude));
     #[cfg(feature = "harness-codex")]
-    part.add(Box::new(codex::harness::Codex));
+    part.add_checked(Box::new(codex::harness::Codex), codex::harness::readiness());
     #[cfg(feature = "harness-codex")]
     part.add_corpus(Box::new(codex::harness::Codex));
     #[cfg(feature = "harness-gemini")]
-    part.add(Box::new(gemini::harness::Gemini));
+    part.add_checked(
+        Box::new(gemini::harness::Gemini),
+        gemini::harness::readiness(),
+    );
     #[cfg(feature = "harness-opencode")]
-    part.add(Box::new(opencode::harness::Opencode));
+    part.add_checked(
+        Box::new(opencode::harness::Opencode),
+        opencode::harness::readiness(),
+    );
     #[cfg(feature = "harness-bridge")]
     for r in &extensions.runtimes {
         let id = harness::Harness::id(r);
@@ -526,6 +535,78 @@ pub fn state_dir() -> std::path::PathBuf {
 #[cfg(feature = "harness")]
 pub fn status_line(runtime: &str, input: &[u8]) -> Result<harness::StatusLine, String> {
     harnesses().status_line(runtime, input, &state_dir(), now_ms())
+}
+
+pub fn readiness(runtime: &str) -> Result<(), String> {
+    #[cfg(feature = "harness")]
+    {
+        harnesses().readiness(runtime)
+    }
+    #[cfg(not(feature = "harness"))]
+    {
+        Err(format!("no runtime {runtime} in this build"))
+    }
+}
+
+pub fn discard_session(id: &str) -> Result<(), String> {
+    #[cfg(feature = "harness")]
+    {
+        harness::session::discard(id)
+    }
+    #[cfg(not(feature = "harness"))]
+    {
+        let _ = id;
+        Err("built without runtimes".into())
+    }
+}
+
+pub fn report_refusal(
+    transport: &dyn socket::Transport,
+    by: Option<String>,
+    secret: Option<String>,
+) -> bool {
+    let (Some(by), Some(secret)) = (by, secret) else {
+        return false;
+    };
+    let request = temet_work_core::Request {
+        secret: Some(secret),
+        ..temet_work_core::Request::new(
+            Some(temet_work_core::ids::AgentId::new(by)),
+            temet_work_core::Command::Refusal,
+        )
+    };
+    matches!(
+        socket::send_request(transport, &request),
+        Ok(socket::Reply::Done { .. })
+    )
+}
+
+pub fn pre_tool(
+    runtime: &str,
+    input: &[u8],
+    rules: &[u8],
+    out: &mut dyn std::io::Write,
+    report: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    #[cfg(feature = "harness")]
+    {
+        let printed = harnesses().pre_tool(runtime, input, rules)?;
+        if printed.is_empty() {
+            return Ok(());
+        }
+        out.write_all(printed.as_bytes())
+            .and_then(|()| out.flush())
+            .map_err(|_| "cannot write refusal")?;
+        if !report() {
+            return Err("call denied but the daemon could not record the refusal".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(feature = "harness"))]
+    {
+        let _ = (input, rules, out, report);
+        Err(format!("no runtime {runtime} in this build"))
+    }
 }
 
 /// Writes to `out` what the hook of `runtime` prints for `input` when agent `by` runs it: the

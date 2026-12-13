@@ -8,6 +8,7 @@ use ::harness::{Brief, Harness, Program, Reading, Session, Takes};
 
 pub mod hook;
 pub mod input;
+mod session;
 pub mod statusline;
 pub mod usage;
 
@@ -33,6 +34,10 @@ pub const PERMISSIONS: [&str; 6] = [
 /// The Claude Code service.
 #[derive(Default)]
 pub struct Claude;
+
+pub fn readiness() -> ::harness::session::Adapter {
+    session::adapter()
+}
 
 impl Claude {
     fn fresh(brief: &Brief) -> Program {
@@ -699,7 +704,7 @@ fn trust_folder(folder: &Path, file: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn temp_home(name: &str) -> std::path::PathBuf {
+    pub(super) fn temp_home(name: &str) -> std::path::PathBuf {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../target/tw-test")
             .join(format!("claude-{name}-{}", std::process::id()));
@@ -821,7 +826,7 @@ mod tests {
         );
     }
 
-    fn brief() -> Brief {
+    pub(super) fn brief() -> Brief {
         use ::harness::{IssueId, Role};
         Brief {
             role: Role::Author,

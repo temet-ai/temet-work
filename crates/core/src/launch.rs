@@ -271,6 +271,14 @@ pub enum Fresh {
     UnknownDuration,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Readiness {
+    pub program: Program,
+    pub resuming: Option<Program>,
+    pub cleanup: Option<Program>,
+    pub session: Option<serde_json::Value>,
+}
+
 /// An agent about to start: who it is, where it runs, and its brief. The loop
 /// makes one from its decision to start an agent ([`crate::World::launch`]).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -278,6 +286,8 @@ pub struct Launch {
     /// How to deliver the fresh brief separately from the program.
     #[serde(skip)]
     pub initial: Option<InitialInput>,
+    #[serde(skip)]
+    pub check: Option<Box<Readiness>>,
     /// Its id.
     pub agent: crate::ids::AgentId,
     /// Its group.

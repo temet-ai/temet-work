@@ -86,7 +86,9 @@ pub enum Command {
         what: crate::follow::Followed,
     },
     /// Open milestones and issues of a configured project.
-    List { project: ProjectId },
+    List {
+        project: ProjectId,
+    },
     /// A repository's state as the part that holds repositories keeps it, as
     /// JSON, for an outside client that would otherwise read the service
     /// itself (`docs/commands.md`, "Repositories for other clients").
@@ -95,7 +97,9 @@ pub enum Command {
         repo: String,
     },
     /// Open and recently closed pull requests with their linked issues.
-    Pulls { project: ProjectId },
+    Pulls {
+        project: ProjectId,
+    },
     /// One pull request's page at one head commit, as the part that holds
     /// repositories reads it once per head: its files, commits, reviews,
     /// comments, how far it is behind its base, and its failed checks' lines.
@@ -386,6 +390,7 @@ pub enum Command {
     /// goes on. The reply is their text and numbers, empty when none waits; none becomes
     /// heard until [`Command::Heard`] confirms it.
     Hear,
+    Refusal,
     /// An agent confirms it printed the messages `messages` of its issue, which
     /// [`Command::Hear`] handed out; each still waiting becomes heard.
     Heard {
@@ -435,7 +440,10 @@ pub enum Command {
         step: Option<u32>,
     },
     /// The original result texts delivered to a step.
-    NotesAsRead { issue: IssueId, step: u32 },
+    NotesAsRead {
+        issue: IssueId,
+        step: u32,
+    },
     /// The notes on an issue, oldest first, or with `search` the notes across
     /// issues whose words match, newest first. A page at a time: `after` is
     /// where the last page ended.
@@ -948,7 +956,9 @@ pub enum Command {
         send: bool,
     },
     /// A person asks for the project's tracker to be read now.
-    ReadTracker { project: ProjectId },
+    ReadTracker {
+        project: ProjectId,
+    },
     /// A person holds the daemon: nothing new starts, and agents at work finish
     /// their turn ([`World::held`]).
     Hold,
@@ -1299,6 +1309,7 @@ impl Command {
             | Self::StopMilestone { .. }
             | Self::CancelMilestoneAt { .. }
             | Self::Hear
+            | Self::Refusal
             | Self::Heard { .. }
             | Self::Resume
             | Self::RenewSteps { .. }
@@ -2507,6 +2518,19 @@ impl World {
                 self.emit(project, detail)?
             }
             Command::ReadRepo { .. } => return Ok(None),
+            Command::Refusal => {
+                let a = by
+                    .and_then(|id| self.agents.get(id))
+                    .filter(|a| {
+                        a.state != crate::model::AgentState::Ended
+                            && a.secret_digest.is_some()
+                            && a.issue.is_some()
+                    })
+                    .ok_or("a refusal needs a signed-in live agent on an issue")?;
+                Event::AgentRefusal {
+                    agent: a.id.clone(),
+                }
+            }
             Command::Hear | Command::Heard { .. } => {
                 return match by {
                     Some(_) => Ok(None),

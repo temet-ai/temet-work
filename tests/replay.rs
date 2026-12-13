@@ -26,10 +26,10 @@ fn a_replay_on_an_in_process_host_scores_its_arms_under_their_config_within_its_
  {
     each::cases!(
         an_implement_replay_scores_a_passing_and_a_failing_run,
-        each_arm_starts_under_its_cases_recorded_config_files,
+        runs_alternate_under_each_cases_recorded_config_files,
         a_plan_replays_scorer_runs_under_todays_config,
         nothing_reaches_the_fake_code_hosts_write_side,
-        runs_alternate_and_a_run_over_its_limit_fails,
+        a_run_over_its_limit_fails,
         a_replay_stops_at_its_budget,
         a_replay_at_replay_budget_0_starts_no_agent_and_says_why,
         a_second_replay_on_the_machine_is_refused,
@@ -485,7 +485,7 @@ fn opts(dir: &Path, checkout: &Path, spawner: Arc<dyn Spawner>) -> Opts {
         checkout: checkout.to_path_buf(),
         machine: MachineId::new("replay-host"),
         stop: Arc::new(AtomicBool::new(false)),
-        tick: Duration::from_millis(5),
+        tick: Duration::ZERO,
         spawner,
         workshop: Arc::new(temet_work::replay::work::Git),
     }
@@ -679,7 +679,7 @@ fn stage_under(stage: &str, key: &str, text: &str) -> IssueStep {
     .expect("a step")
 }
 
-fn each_arm_starts_under_its_cases_recorded_config_files() {
+fn runs_alternate_under_each_cases_recorded_config_files() {
     let dir = folder("recorded");
     let (base, head) = plain_commits();
     let mut source = Fixture::new(&["1", "2"], &base, &head, "");
@@ -698,7 +698,34 @@ fn each_arm_starts_under_its_cases_recorded_config_files() {
     }]);
     let mut sessions = scripted(Box::new(done));
     let started = sessions.started.clone();
-    let report = run(&o, &mut source, &mut sessions, &mut InProcess::new());
+    o.runs = 2;
+    let mut daemon = InProcess::new();
+    let report = run(&o, &mut source, &mut sessions, &mut daemon);
+    assert_eq!(report.variant.runs, 4, "{}", report.text());
+    let arms: Vec<(String, String)> = daemon
+        .bodies()
+        .iter()
+        .map(|b| {
+            (
+                b["replay"]["case"].as_str().unwrap_or_default().to_string(),
+                b["replay"]["arm"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    let of = |case: &str| -> Vec<&str> {
+        arms.iter()
+            .filter(|(c, _)| c == case)
+            .map(|(_, a)| a.as_str())
+            .collect()
+    };
+    for case in ["1", "2"] {
+        assert_eq!(
+            of(case),
+            ["variant", "control", "variant", "control"],
+            "{arms:?}"
+        );
+    }
+
     let launches = started.lock().expect("started").clone();
     let watch = |l: &Launch| -> Option<String> {
         l.pieces
@@ -1011,43 +1038,12 @@ fn nothing_reaches_the_fake_code_hosts_write_side() {
     assert!(file.contains("repo = \"local:"), "{file}");
 }
 
-fn runs_alternate_and_a_run_over_its_limit_fails() {
-    let dir = folder("alternate");
+fn a_run_over_its_limit_fails() {
     let (base, head) = plain_commits();
-    let mut source = Fixture::new(&["1", "2"], &base, &head, "");
-    let mut o = plain_opts(&dir);
-    o.runs = 2;
-    let mut sessions = scripted(Box::new(done));
-    let mut daemon = InProcess::new();
-    let report = run(&o, &mut source, &mut sessions, &mut daemon);
-    assert_eq!(report.variant.runs, 4, "{}", report.text());
-    let arms: Vec<(String, String)> = daemon
-        .bodies()
-        .iter()
-        .map(|b| {
-            (
-                b["replay"]["case"].as_str().unwrap_or_default().to_string(),
-                b["replay"]["arm"].as_str().unwrap_or_default().to_string(),
-            )
-        })
-        .collect();
-    let of = |case: &str| -> Vec<&str> {
-        arms.iter()
-            .filter(|(c, _)| c == case)
-            .map(|(_, a)| a.as_str())
-            .collect()
-    };
-    for case in ["1", "2"] {
-        assert_eq!(
-            of(case),
-            ["variant", "control", "variant", "control"],
-            "{arms:?}"
-        );
-    }
-
     let dir = folder("limit");
     let mut source = Fixture::new(&["3", "4"], &base, &head, "");
     let mut o = plain_opts(&dir);
+    o.tick = Duration::from_millis(5);
     o.limit = Some(Duration::from_millis(50));
     let mut sessions = scripted(Box::new(|launch: &Launch| Script {
         states: if launch.case == "3" {

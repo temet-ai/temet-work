@@ -2,6 +2,8 @@
 //! host: a Rust project with Cargo.lock and a GitHub workflow, a Python one with
 //! uv.lock and a workflow, and one with neither.
 
+mod each;
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -210,7 +212,6 @@ fn add(dir: &Path, a: AddAnswers, host: &Fake, print: bool) -> Result<Added, Str
 
 /// One `rota` repository with Cargo.lock and a workflow serves add from its checkout,
 /// then add given its address and a path to clone into.
-#[test]
 fn a_rust_project_with_ci_gets_ci_and_no_setup_and_a_pull_request_adds_its_file_and_given_a_repository_add_clones_it_where_the_answer_says()
  {
     let dir = folder("rust");
@@ -305,7 +306,6 @@ fn a_rust_project_with_ci_gets_ci_and_no_setup_and_a_pull_request_adds_its_file_
 
 /// One `ledger` repository with uv.lock and a workflow serves `add --print` from its
 /// checkout, `add --print` from its address alone, and the window's add project.
-#[test]
 fn a_python_project_with_uv_lock_gets_uv_sync_as_its_setup_print_reads_a_repository_with_no_checkout_here_and_the_windows_add_project_writes_what_add_writes()
  {
     let dir = folder("python");
@@ -417,7 +417,6 @@ fn a_python_project_with_uv_lock_gets_uv_sync_as_its_setup_print_reads_a_reposit
     );
 }
 
-#[test]
 fn a_project_with_neither_gets_no_ci_and_no_setup() {
     let dir = folder("neither");
     let clocks = fixture(&dir, "clocks", &[("notes.txt", "tick\n")]);
@@ -468,7 +467,6 @@ impl Ask for Scripted {
     }
 }
 
-#[test]
 fn a_repository_whose_default_branch_has_its_file_gets_no_pull_request() {
     let dir = folder("has-file");
     let rota = fixture(
@@ -491,7 +489,6 @@ fn a_repository_whose_default_branch_has_its_file_gets_no_pull_request() {
     assert!(host.opened.borrow().is_empty());
 }
 
-#[test]
 fn new_creates_the_repository_with_its_file_as_the_first_commit() {
     let dir = folder("new");
     let host = Fake {
@@ -532,7 +529,6 @@ fn new_creates_the_repository_with_its_file_as_the_first_commit() {
 
 /// One `lilac` repository with no lock file and no workflow serves the refused new agent,
 /// `--no-group`, and `--no-group` refused beside a group flag.
-#[test]
 fn a_new_agent_the_build_would_refuse_is_refused_before_anything_is_written_and_no_group_writes_no_group_or_is_refused_beside_a_group_flag()
  {
     let dir = folder("no-effort");
@@ -665,7 +661,6 @@ fn a_new_agent_the_build_would_refuse_is_refused_before_anything_is_written_and_
 
 /// One `rota` repository with uv.lock serves the questions add asks at a terminal, add
 /// given only the repository's address, and the daemon's read repo answer.
-#[test]
 fn at_a_terminal_add_asks_in_order_with_each_keys_comment_given_a_repository_and_no_path_asks_for_the_checkout_and_the_daemons_read_repo_answer_carries_the_group_and_agent_ids()
  {
     let dir = folder("asked");
@@ -796,7 +791,6 @@ fn at_a_terminal_add_asks_in_order_with_each_keys_comment_given_a_repository_and
     );
 }
 
-#[test]
 fn without_a_terminal_add_and_new_refuse_naming_the_flags_they_lack_and_new_asks_what_add_asks_in_order_at_a_terminal()
  {
     let dir = folder("new-asks");
@@ -876,4 +870,24 @@ fn without_a_terminal_add_and_new_refuse_naming_the_flags_they_lack_and_new_asks
     )
     .expect_err("a new agent");
     assert!(why.contains("--runtime, --model"), "{why}");
+}
+
+#[test]
+fn project_files_follow_the_repository_contents() {
+    each::cases!(
+        a_rust_project_with_ci_gets_ci_and_no_setup_and_a_pull_request_adds_its_file_and_given_a_repository_add_clones_it_where_the_answer_says,
+        a_python_project_with_uv_lock_gets_uv_sync_as_its_setup_print_reads_a_repository_with_no_checkout_here_and_the_windows_add_project_writes_what_add_writes,
+        a_project_with_neither_gets_no_ci_and_no_setup,
+        a_repository_whose_default_branch_has_its_file_gets_no_pull_request,
+    );
+}
+
+#[test]
+fn new_and_add_validate_the_answers_and_only_prompt_at_a_terminal() {
+    each::cases!(
+        new_creates_the_repository_with_its_file_as_the_first_commit,
+        a_new_agent_the_build_would_refuse_is_refused_before_anything_is_written_and_no_group_writes_no_group_or_is_refused_beside_a_group_flag,
+        at_a_terminal_add_asks_in_order_with_each_keys_comment_given_a_repository_and_no_path_asks_for_the_checkout_and_the_daemons_read_repo_answer_carries_the_group_and_agent_ids,
+        without_a_terminal_add_and_new_refuse_naming_the_flags_they_lack_and_new_asks_what_add_asks_in_order_at_a_terminal,
+    );
 }

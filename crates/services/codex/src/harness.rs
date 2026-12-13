@@ -90,6 +90,12 @@ impl Codex {
     }
 }
 
+mod endpoint;
+
+pub fn readiness() -> ::harness::session::Adapter {
+    ::harness::session::Adapter::endpoint(endpoint::resolve)
+}
+
 impl Harness for Codex {
     fn id(&self) -> &'static str {
         "codex"

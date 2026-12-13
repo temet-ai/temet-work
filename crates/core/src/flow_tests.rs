@@ -364,6 +364,41 @@ fn flow_health_limits_are_project_facts() {
 #[test]
 fn a_flow_or_stage_file_runs_its_own_stages_in_order_and_none_runs_the_default_set() {
     saved_stages_run_beside_the_project_flow();
+    let sessions = parse(
+        r#"
+[[stage]]
+name = "plan"
+[stage.session]
+[[stage]]
+name = "write"
+checkout = "worktree"
+[stage.session]
+names = ["Vimes"]
+[[stage]]
+name = "read"
+reviewers = ["Carrot"]
+[stage.session]
+rules = [{a = 2}, {a = 1}]
+[[stage]]
+name = "land"
+merge = true
+"#,
+    )
+    .unwrap();
+    assert!(sessions.unread.is_empty());
+    let table = |role| {
+        sessions
+            .stage_of(Step::of(role))
+            .unwrap()
+            .session
+            .clone()
+            .unwrap()
+    };
+    assert_eq!(table(Role::Refiner), serde_json::json!({}));
+    assert_eq!(table(Role::Author)["names"][0], "Vimes");
+    assert_eq!(table(Role::Reviewer), table(Role::Arbiter));
+    assert_eq!(table(Role::Reviewer)["rules"][0]["a"], 2);
+    assert_eq!(sessions.stages.last().unwrap().session, None);
     let default = parse(DEFAULT_FLOW).unwrap();
     assert!(default.unread.is_empty());
     assert!(default.merge_check().is_none());
