@@ -85,6 +85,9 @@ pub struct Pull {
     /// Whether it is a draft, which its code host will not merge until its author
     /// marks it ready for review.
     pub draft: bool,
+    /// Whether the source branch belongs to another repository.
+    #[serde(default)]
+    pub from_fork: bool,
     /// The branch it merges from; empty when the code host gave none.
     pub branch: String,
     /// The commit at its head; empty when the code host gave none.
@@ -198,6 +201,13 @@ fn not_offered() -> CodeHostError {
 /// Whether `e` is [`NOT_OFFERED`].
 pub fn is_not_offered(e: &CodeHostError) -> bool {
     matches!(e, CodeHostError::Other(why) if why == NOT_OFFERED)
+}
+
+/// Same-repository branches in the order the code host lists them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IssueBranches {
+    pub pulls: Vec<String>,
+    pub linked: Vec<String>,
 }
 
 /// A merged pull request that closed an issue, as
@@ -357,6 +367,12 @@ pub trait CodeHost: Send + Sync {
         Box::pin(std::future::ready(Ok(runs)))
     }
 
+    /// Open pull request heads and branches linked to this issue in the repository.
+    fn linked_branches<'a>(&'a self, repo: &'a str, issue: &'a str) -> Call<'a, IssueBranches> {
+        let _ = (repo, issue);
+        Box::pin(std::future::ready(Err(not_offered())))
+    }
+
     /// Each merged pull request into the default branch that closed an issue of the
     /// repository, one entry per pull request and issue; with `since_ms`, only issues
     /// changed since then. A code host that cannot say answers [`NOT_OFFERED`].
@@ -489,6 +505,11 @@ pub trait BlockingCodeHost: Send {
         Ok(runs)
     }
 
+    fn linked_branches(&mut self, repo: &str, issue: &str) -> Result<IssueBranches, CodeHostError> {
+        let _ = (repo, issue);
+        Err(not_offered())
+    }
+
     /// See [`CodeHost::merged_closers`].
     fn merged_closers(
         &mut self,
@@ -591,6 +612,9 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
     fn logs(&mut self, repo: &str, runs: Vec<CheckRun>) -> Result<Vec<CheckRun>, CodeHostError> {
         (**self).logs(repo, runs)
     }
+    fn linked_branches(&mut self, repo: &str, issue: &str) -> Result<IssueBranches, CodeHostError> {
+        (**self).linked_branches(repo, issue)
+    }
     fn merged_closers(
         &mut self,
         repo: &str,
@@ -682,6 +706,9 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for &mut T {
     }
     fn logs(&mut self, repo: &str, runs: Vec<CheckRun>) -> Result<Vec<CheckRun>, CodeHostError> {
         (**self).logs(repo, runs)
+    }
+    fn linked_branches(&mut self, repo: &str, issue: &str) -> Result<IssueBranches, CodeHostError> {
+        (**self).linked_branches(repo, issue)
     }
     fn merged_closers(
         &mut self,
@@ -830,6 +857,10 @@ impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
         Box::pin(async move { self.now(|h| h.logs(repo, runs)) })
     }
 
+    fn linked_branches<'a>(&'a self, repo: &'a str, issue: &'a str) -> Call<'a, IssueBranches> {
+        Box::pin(async move { self.now(|h| h.linked_branches(repo, issue)) })
+    }
+
     fn merged_closers<'a>(&'a self, repo: &'a str, since_ms: Option<u64>) -> Call<'a, Vec<Closer>> {
         Box::pin(async move { self.now(|h| h.merged_closers(repo, since_ms)) })
     }
@@ -856,8 +887,13 @@ impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
     }
 }
 
+pub type LinkedAnswers =
+    Arc<Mutex<BTreeMap<(String, String), Result<IssueBranches, CodeHostError>>>>;
+
 /// A code host in memory, for tests.
 pub struct FakeCodeHost {
+    pub linked: LinkedAnswers,
+    pub linked_asked: Arc<Mutex<Vec<(String, String)>>>,
     pub compared: Comparisons,
     pub range: Option<Result<RangeRead, CodeHostError>>,
     /// Its id.
@@ -1014,6 +1050,8 @@ impl FakeCodeHost {
             commit_pulls: Arc::default(),
             commits_asked: Arc::default(),
             closers: Arc::default(),
+            linked: Arc::default(),
+            linked_asked: Arc::default(),
             closers_asked: Arc::default(),
             merged_pulls: Arc::default(),
             commit_reads: Arc::default(),
@@ -1276,6 +1314,20 @@ impl BlockingCodeHost for FakeCodeHost {
         }
     }
 
+    fn linked_branches(&mut self, repo: &str, issue: &str) -> Result<IssueBranches, CodeHostError> {
+        let key = (repo.to_string(), issue.to_string());
+        self.linked_asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(key.clone());
+        self.linked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| Err(not_offered()))
+    }
+
     fn merged_closers(
         &mut self,
         repo: &str,
@@ -1402,6 +1454,8 @@ fn merge_retry_delay(failures: u32) -> u64 {
 /// in plan order, reads each project's file, and refuses `.temet-work/` changes at ready and merge.
 #[derive(Default)]
 pub struct CodeHosts {
+    reading_branches: BTreeSet<(IssueId, ProjectId)>,
+    branches_failed: BTreeMap<(IssueId, ProjectId), (String, u64)>,
     inbox: changes::Inbox,
     adapters: Vec<Adapter>,
     /// The issues whose pull requests are being read, so a second read does
@@ -2879,8 +2933,12 @@ impl CodeHosts {
             }
             let number = &number;
             let mut pull = pull?;
-            if !pull.branch.is_empty() && issue.branches.get(&repo) != Some(&pull.branch) {
+            if !pull.branch.is_empty()
+                && (issue.branches.get(&repo) != Some(&pull.branch)
+                    || issue.fork_pulls.contains(&repo) != pull.from_fork)
+            {
                 events.push(Event::PullBranch {
+                    from_fork: pull.from_fork,
                     issue: issue.id.clone(),
                     repo: repo.clone(),
                     number: number.clone(),
@@ -4127,9 +4185,29 @@ fn reads_pulls(world: &World, i: &Issue) -> bool {
             && i.pulls.keys().any(|p| !i.merged.contains(p)))
 }
 
+const READ_BRANCHES_AGAIN_MS: u64 = 60_000;
+
+struct BranchesRead((IssueId, ProjectId), Result<IssueBranches, CodeHostError>);
+
+fn branches_read((issue, project): (IssueId, ProjectId), branches: IssueBranches) -> Outcome {
+    Outcome::Done {
+        events: vec![Event::IssueBranchesRead {
+            issue,
+            project,
+            pulls: branches.pulls,
+            linked: branches.linked,
+        }],
+        effects: vec![],
+    }
+}
+
 impl Part for CodeHosts {
     fn id(&self) -> &'static str {
         "codehost"
+    }
+
+    fn reads_issue_branches(&self) -> bool {
+        true
     }
 
     fn due(&mut self, world: &World, now_ms: u64) -> Due {
@@ -4153,6 +4231,16 @@ impl Part for CodeHosts {
         let mut work = Vec::new();
         self.drain_changes(world, &mut events, &mut work);
         let mut next_ms: Option<u64> = None;
+        self.branches_failed.retain(|(issue, project), (_, at)| {
+            let needed = world
+                .issues
+                .get(issue)
+                .is_some_and(|i| i.stage != Stage::Done && !i.branches_checked.contains(project));
+            if needed && *at > now_ms {
+                next_ms = Some(next_ms.map_or(*at, |n| n.min(*at)));
+            }
+            needed
+        });
         for i in waiting {
             let issue = i.id.clone();
             if self.reading.contains(&issue) {
@@ -4409,6 +4497,7 @@ impl Part for CodeHosts {
                     Some((n, at)) if *n > 1 => format!("{why}; read failed {n} time(s), next attempt at {at} ms"),
                     _ => why.clone(),
                 })
+                .chain(self.branches_failed.iter().map(|((issue, project), (why, at))| format!("{issue}: reading branches in {project} failed: {why}; next attempt at {at} ms")))
                 .chain(no_run.map(|((issue, repo, number), _)| {
                     format!(
                         "{issue}: still no CI run on pull request {number} in {repo}; set ci to \
@@ -4447,6 +4536,25 @@ impl Part for CodeHosts {
     }
 
     fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
+        let note = match note.downcast::<BranchesRead>() {
+            Ok(read) => {
+                let BranchesRead(key, result) = *read;
+                self.reading_branches.remove(&key);
+                self.branches_failed.remove(&key);
+                return match result {
+                    Ok(branches) => branches_read(key, branches),
+                    Err(e) if is_not_offered(&e) => branches_read(key, IssueBranches::default()),
+                    Err(e) => {
+                        self.branches_failed.insert(
+                            key,
+                            (e.to_string(), now_ms.saturating_add(READ_BRANCHES_AGAIN_MS)),
+                        );
+                        Outcome::done()
+                    }
+                };
+            }
+            Err(note) => note,
+        };
         let note = match note.downcast::<WorkflowRead>() {
             Ok(result) => {
                 let WorkflowRead(read, found) = *result;
@@ -4609,6 +4717,37 @@ impl Part for CodeHosts {
     }
 
     fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
+        if let Effect::ReadIssueBranches { issue, project } = effect {
+            let key = (issue.clone(), project.clone());
+            if world
+                .issues
+                .get(issue)
+                .is_some_and(|i| i.branches_checked.contains(project))
+                || self.reading_branches.contains(&key)
+                || self
+                    .branches_failed
+                    .get(&key)
+                    .is_some_and(|(_, at)| now_ms < *at)
+            {
+                return Outcome::done();
+            }
+            let Ok((host, _, repo)) = self.host_for(world, project) else {
+                return branches_read(key, IssueBranches::default());
+            };
+            if project != &issue.project || repo.is_empty() {
+                return branches_read(key, IssueBranches::default());
+            }
+            self.reading_branches.insert(key.clone());
+            let lost = key.clone();
+            return Outcome::later(work(
+                host.blocks(),
+                async move {
+                    let branches = host.linked_branches(&repo, &key.0.key).await;
+                    BranchesRead(key, branches)
+                },
+                move |why| BranchesRead(lost, Err(CodeHostError::Other(why))),
+            ));
+        }
         if let Effect::CheckWorkflow(read) = effect {
             let project = &read.issue.project;
             let setup = self.shared_copies().and_then(|copies| {
@@ -4764,6 +4903,7 @@ mod tests {
             checks: Some(checks),
             conflicting: false,
             draft: false,
+            from_fork: false,
             branch: String::new(),
             head: String::new(),
             runs: None,
@@ -4816,6 +4956,85 @@ mod tests {
             }
         }
         w
+    }
+
+    #[test]
+    fn reads_issue_branches_once_and_backs_off_on_error() {
+        let mut world = in_review();
+        let host = fake();
+        let answers = host.linked.clone();
+        let asked = host.linked_asked.clone();
+        let mut part = CodeHosts::default();
+        part.add(Box::new(host));
+        assert!(part.reads_issue_branches());
+        let issue = IssueId::new("ankh", "1");
+        let project = issue.project.clone();
+        let key = ("city/ankh".to_string(), issue.key.clone());
+        let read = Effect::ReadIssueBranches {
+            issue: issue.clone(),
+            project: project.clone(),
+        };
+        answers
+            .lock()
+            .unwrap()
+            .insert(key.clone(), Err(CodeHostError::Other("busy".into())));
+        let Outcome::Later { work, .. } = part.carry_out(&read, &world, 0) else {
+            panic!("no read")
+        };
+        assert_eq!(part.carry_out(&read, &world, 0), Outcome::done());
+        assert_eq!(part.settled(work.wait(), &world, 0), Outcome::done());
+        assert!(part.problem().unwrap().contains("busy"));
+        assert_eq!(
+            carry_out_here(&mut part, &read, &world, READ_BRANCHES_AGAIN_MS - 1),
+            Outcome::done()
+        );
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        let branches = IssueBranches {
+            pulls: vec!["vimes/lamps".into()],
+            linked: vec!["carrot/watch".into()],
+        };
+        answers
+            .lock()
+            .unwrap()
+            .insert(key.clone(), Ok(branches.clone()));
+        let event = Event::IssueBranchesRead {
+            issue: issue.clone(),
+            project: project.clone(),
+            pulls: branches.pulls,
+            linked: branches.linked,
+        };
+        assert_eq!(
+            carry_out_here(&mut part, &read, &world, READ_BRANCHES_AGAIN_MS),
+            Outcome::Done {
+                events: vec![event.clone()],
+                effects: vec![]
+            }
+        );
+        assert!(part.problem().is_none());
+        world.apply(&event);
+        assert_eq!(
+            carry_out_here(&mut part, &read, &world, 2 * READ_BRANCHES_AGAIN_MS),
+            Outcome::done()
+        );
+        assert_eq!(*asked.lock().unwrap(), [key.clone(), key]);
+        let issue = IssueId::new("ankh", "2");
+        let read = Effect::ReadIssueBranches {
+            issue: issue.clone(),
+            project: project.clone(),
+        };
+        assert_eq!(
+            carry_out_here(&mut part, &read, &world, 0),
+            Outcome::Done {
+                events: vec![Event::IssueBranchesRead {
+                    issue,
+                    project,
+                    pulls: vec![],
+                    linked: vec![]
+                }],
+                effects: vec![]
+            }
+        );
+        assert_eq!(asked.lock().unwrap().len(), 3);
     }
 
     /// A code host whose every `pull` waits until `wanted` are in flight at
@@ -5687,6 +5906,7 @@ mod tests {
         let read = due_here(&mut part, &w, 0);
         assert!(
             read.events.contains(&Event::PullBranch {
+                from_fork: false,
                 issue: watch_12(),
                 repo: ProjectId::new("watch"),
                 number: "58".into(),
@@ -5742,6 +5962,7 @@ mod tests {
         };
         let reported = |branch: &str| {
             vec![Event::PullBranch {
+                from_fork: false,
                 issue: watch_12(),
                 repo: ProjectId::new("watch"),
                 number: "57".into(),
@@ -5803,6 +6024,7 @@ mod tests {
             read.events,
             vec![
                 Event::PullBranch {
+                    from_fork: false,
                     issue: watch_12(),
                     repo: ProjectId::new("watch"),
                     number: "57".into(),
@@ -7154,6 +7376,7 @@ mod tests {
 
         fn branch() -> Event {
             Event::PullBranch {
+                from_fork: false,
                 issue: watch_12(),
                 repo: ProjectId::new("watch"),
                 number: "57".into(),

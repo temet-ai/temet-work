@@ -234,6 +234,7 @@ impl World {
         i.pulls.clear();
         i.merged.clear();
         i.branches.clear();
+        i.fork_pulls.clear();
         i.closed.clear();
         i.fix.clear();
         i.told = false;

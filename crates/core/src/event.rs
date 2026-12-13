@@ -1351,6 +1351,12 @@ pub enum Event {
         /// When, in milliseconds since the Unix epoch.
         at_ms: u64,
     },
+    IssueBranchesRead {
+        issue: IssueId,
+        project: ProjectId,
+        pulls: Vec<String>,
+        linked: Vec<String>,
+    },
     /// The code host read the branch of one of an issue's pull requests. Logged
     /// the first time a read finds it, and again only when it changes.
     PullBranch {
@@ -1362,6 +1368,8 @@ pub enum Event {
         number: String,
         /// Its branch.
         branch: String,
+        #[serde(default)]
+        from_fork: bool,
     },
     /// The code host read the commit at the head of one of an issue's pull
     /// requests. Logged the first time a read finds it, and again only when it
@@ -1764,6 +1772,7 @@ kinds!(
     OfferingLessonSent,
     OfferingLessonFailed,
     OfferingOverturned,
+    IssueBranchesRead,
     PullBranch,
     PullHead,
     PullClosed,

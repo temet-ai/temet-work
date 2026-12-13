@@ -56,6 +56,7 @@ impl BlockingCodeHost for Local {
             checks: ci.then_some(Checks::None),
             conflicting: false,
             draft: false,
+            from_fork: false,
             branch: p.branch,
             head: p.head,
             runs: None,

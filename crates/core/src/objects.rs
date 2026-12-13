@@ -584,6 +584,8 @@ impl World {
             readings: _,
             usage_programs: _,
             disk_limits: _,
+            reads_issue_branches: _,
+            branch_holds: _,
             disk_free: _,
             tree_sizes: _,
             sign_in_programs: _,

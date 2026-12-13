@@ -334,6 +334,7 @@ fn in_review() -> Logged {
     l.apply(ci_passed());
     l.apply(started("reviewer-1", Role::Reviewer, twelve(), None));
     l.apply(Event::PullBranch {
+        from_fork: false,
         issue: twelve(),
         repo: pid("watch"),
         number: "57".into(),

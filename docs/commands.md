@@ -406,6 +406,7 @@ with a single string or `null`. Several reasons can apply at once.
 | `out_of_scope`, `no_group` | The group no longer covers the issue or no group does its next stage. |
 | `person_intake`, `person_merge` | A person must take in an outside issue or merge a pull request. |
 | `blocker` | An open dependency holds up an author. The words name the path to it. |
+| `branch_in_use` | Another folder has the selected branch checked out. The words name both, for example `branch issue-12 is checked out in /work/watch`. Switch that folder to another branch to release it. |
 | `slot`, `disk` | A machine has no free build slot or too little disk space. The words name the machine and the slot holders or the free space and limit. |
 | `bug_test`, `main_red` | The review needs a bug test result or a check on the default branch failed. |
 

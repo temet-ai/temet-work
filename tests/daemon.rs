@@ -129,6 +129,7 @@ fn replayed(host: &Host) -> World {
 fn parts_put_in(world: &mut World, from: &World) {
     world.instruction_rules = from.instruction_rules.clone();
     world.cost_runtimes = from.cost_runtimes.clone();
+    world.reads_issue_branches = from.reads_issue_branches;
     world.takes_lessons = from.takes_lessons;
     world.takes_replays = from.takes_replays;
 }
@@ -349,6 +350,7 @@ fn host_on_trackers(
                     checks: Some(Checks::Passed),
                     conflicting: false,
                     draft: false,
+                    from_fork: false,
                     branch: String::new(),
                     head: String::new(),
                     runs: None,
@@ -3178,6 +3180,7 @@ agent = "clerk"
             checks: Some(checks),
             conflicting: false,
             draft: false,
+            from_fork: false,
             branch: String::new(),
             head: String::new(),
             runs: None,
@@ -4966,6 +4969,7 @@ mod reads {
                     }),
                     conflicting: false,
                     draft: false,
+                    from_fork: false,
                     branch: "ankh-1-clock".into(),
                     head: String::new(),
                     runs: None,

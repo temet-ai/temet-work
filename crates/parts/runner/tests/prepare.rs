@@ -240,6 +240,156 @@ fn at_once(part: &mut Runners, w: &World, effects: &[Effect]) -> Vec<Outcome> {
 }
 
 #[test]
+fn issue_worktree_picks_open_pull_or_linked_branch_and_skips_forks() {
+    let r = repos("issue-branches");
+    let head = r.origin_main();
+    let main = r.push_to_origin("New watch house");
+    let linked = "vimes/linked-lamps";
+    let pull = "vimes/fix-lamps";
+    let mut part = part(Local::new(&r.root));
+    let wt = issue_worktree(&r, "issue-12");
+    for (case, recorded, open, link, expected) in [
+        ("default", Some(true), false, false, "issue-12"),
+        ("remote", Some(true), false, false, "issue-12"),
+        ("linked", None, false, true, linked),
+        ("fork and link", Some(true), false, true, linked),
+        ("open and link", None, true, true, pull),
+        ("recorded", Some(false), false, true, pull),
+    ] {
+        let mut w = worktree_world(&r, 1, LOCAL, None);
+        if case != "default" {
+            git(
+                &r.origin,
+                &["update-ref", &format!("refs/heads/{expected}"), &head],
+            );
+        }
+        if let Some(from_fork) = recorded {
+            w.issues
+                .get_mut(&issue())
+                .unwrap()
+                .pulls
+                .insert(issue().project, "57".into());
+            w.apply(&Event::PullBranch {
+                issue: issue(),
+                repo: issue().project,
+                number: "57".into(),
+                branch: if from_fork { "carrot/fork" } else { pull }.into(),
+                from_fork,
+            });
+        }
+        w.apply(&Event::IssueBranchesRead {
+            issue: issue(),
+            project: issue().project,
+            pulls: open.then(|| pull.to_string()).into_iter().collect(),
+            linked: link.then(|| linked.to_string()).into_iter().collect(),
+        });
+        let commit = if case == "default" { &main } else { &head };
+        assert_eq!(
+            prepare_raw(&mut part, &w, 0),
+            prepared_at(Some(commit.clone())),
+            "{case}"
+        );
+        assert_eq!(git(&wt, &["branch", "--show-current"]), expected, "{case}");
+        assert_eq!(git(&wt, &["rev-parse", "HEAD"]), *commit, "{case}");
+        assert_eq!(
+            carry_out_here(&mut part, &remove(LOCAL, &r.watch, &wt), &w, 0),
+            removed(),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn held_branch_waits_naming_folder_and_prepares_once_released() {
+    use temet_work_core::view::{View, Wait, WaitKind};
+    let r = repos("branch-held");
+    let local = Local::new(&r.root);
+    let mut part = part(local.clone());
+    let mut w = worktree_world(&r, 1, LOCAL, None);
+    w.folders.get_mut(&folder()).unwrap().holder = Some(issue());
+    let item = w.issues.get_mut(&issue()).unwrap();
+    item.folder = Some(folder());
+    item.stage = temet_work_core::model::Stage::Working;
+    git(&r.watch, &["switch", "-c", "issue-12"]);
+    git(&r.watch, &["commit", "--allow-empty", "-m", "Local lamps"]);
+    let local_commit = git(&r.watch, &["rev-parse", "HEAD"]);
+    assert_eq!(prepare(&mut part, &w, 0), Outcome::done());
+    assert!(part.problem().is_none());
+    assert!(!issue_worktree(&r, "issue-12").exists());
+    w.branch_holds = part.branch_holds();
+    let waits = |w: &World| View::new(w, &Default::default()).issues.remove(0).waits;
+    let held = Wait {
+        kind: WaitKind::BranchInUse,
+        words: format!(
+            "branch issue-12 is checked out in {}",
+            r.watch.canonicalize().unwrap().display()
+        ),
+    };
+    assert!(waits(&w).contains(&held));
+    assert_eq!(part.due(&w, 0).next_ms, Some(PREPARE_AGAIN_MS));
+    assert_eq!(
+        prepare(&mut part, &w, PREPARE_AGAIN_MS - 1),
+        Outcome::done()
+    );
+    assert_eq!(local.runs(), 1);
+    git(&r.watch, &["switch", "main"]);
+    assert_eq!(
+        prepare_raw(&mut part, &w, PREPARE_AGAIN_MS),
+        prepared_at(Some(local_commit))
+    );
+    assert_eq!(local.runs(), 2);
+    w.branch_holds = part.branch_holds();
+    assert!(w.branch_holds.is_empty() && !waits(&w).contains(&held));
+    assert!(part.problem().is_none());
+
+    let (fake, mut part) = done_on_mac();
+    let w = worktree_on_mac(None);
+    for release in [switch_back_on_mac(), remove_on_mac()] {
+        let path = match &release {
+            Effect::SwitchBack { path, .. } | Effect::RemoveWorktree { path, .. } => path,
+            _ => unreachable!(),
+        };
+        let before = execs(&fake).len();
+        fake.print_next(&format!("held issue-12 {path}"));
+        assert_eq!(prepare(&mut part, &w, 0), Outcome::done());
+        assert!(matches!(
+            carry_out_here(&mut part, &release, &w, 1),
+            Outcome::Done { .. }
+        ));
+        assert_eq!(prepare(&mut part, &w, 2), prepared(), "{release:?}");
+        assert_eq!(execs(&fake).len(), before + 3, "{release:?}");
+    }
+}
+
+#[test]
+fn fetch_retries_held_ref_lock_before_counting_failure() {
+    let lock = "ref_lock git fetch origin in /watch exited 1\nref lock: /watch/.git/refs/remotes/origin/main.lock";
+    let busy = "failed git fetch origin in /watch exited 1\ncannot lock ref 'refs/remotes/origin/main': Unable to create 'main.lock': File exists";
+    let denied = "failed git fetch origin in /watch exited 1\npermission denied";
+    for (case, first, later, attempts, success) in [
+        ("released", busy, "done", 2, true),
+        ("persistent", lock, lock, 4, false),
+        ("denied", denied, "done", 1, false),
+    ] {
+        let fake = FakeRunner::default().prints("-c", later);
+        fake.print_next(first);
+        let mut part = part(fake.clone()).fetch_lock_waits([std::time::Duration::ZERO; 3]);
+        let result = prepare(&mut part, &worktree_on_mac(None), 0);
+        assert_eq!(execs(&fake).len(), attempts, "{case}");
+        if success {
+            assert_eq!(result, prepared(), "{case}");
+            assert!(part.problem().is_none(), "{case}");
+        } else {
+            assert!(failed(result).contains("git fetch"), "{case}");
+            assert!(
+                part.problem().unwrap().contains("failed 1 time(s)"),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_issue_gets_its_own_worktree_on_its_branch_where_the_project_says_set_up_kept_and_removed() {
     let r = repos("worktree");
     git(&r.watch, &["remote", "set-head", "origin", "--delete"]);
@@ -824,7 +974,8 @@ fn a_folder_on_another_machine_is_prepared_switched_back_and_removed_there() {
     for command in [
         r#"git -C "$checkout" worktree prune"#,
         r#"git -C "$checkout" worktree add -B "$branch" "$path" "$start""#,
-        r#"git -C "$checkout" fetch --quiet origin"#,
+        r#"fetch_origin "$checkout""#,
+        r#"git -C "$1" fetch --quiet origin"#,
         "git -C \"$1\" remote set-head origin --auto",
         r#"git -C "$checkout" worktree remove --force "$legacy""#,
     ] {

@@ -375,6 +375,29 @@ mod pulls {
     /// The repository whose closed issues the fake lists for eval cases.
     pub const WATCH: &str = "ankh-morpork/watch";
 
+    fn linked_branches_key(repo: &str, issue: u64) -> String {
+        format!("/graphql branches {repo} {issue}")
+    }
+
+    fn watch_branches() -> Value {
+        let pull = |state: &str, name: &str, fork: bool, repo: &str| {
+            json!({
+                "state": state, "headRefName": name, "isCrossRepository": fork,
+                "headRepository": {"nameWithOwner": repo}
+            })
+        };
+        let linked = |name: &str, repo: &str| json!({"ref": {"name": name, "repository": {"nameWithOwner": repo}}});
+        json!({"data":{"repository":{"issue":{
+            "closedByPullRequestsReferences":{"nodes":[
+                pull("OPEN", "carrot/lamps", true, "carrot/watch"),
+                pull("CLOSED", "vimes/old", false, WATCH),
+                pull("OPEN", "vimes/fix-lamps", false, "Ankh-Morpork/Watch"),
+                pull("OPEN", "vimes/fix-lamps", false, WATCH)
+            ]},
+            "linkedBranches":{"nodes":[linked("carrot/lights", "carrot/watch"), linked("vimes/linked-lamps", WATCH)]}
+        }}}})
+    }
+
     /// The issues of [`WATCH`] a merged pull request into its default branch closed, as
     /// (issue, pull request): one reopened and closed again by a person, one closed by a
     /// commit, and one closed with no closer once its pull request merged.
@@ -615,6 +638,10 @@ mod pulls {
                     }),
                 ),
             );
+            replies.insert(
+                linked_branches_key(WATCH, 12),
+                Reply::Json(200, watch_branches()),
+            );
             for (cursor, page) in watch_pages() {
                 replies.insert(closers_key(WATCH, cursor), Reply::Json(200, page));
             }
@@ -683,6 +710,11 @@ mod pulls {
                 );
                 let cursor = asked["cursor"].as_str();
                 if body["query"]
+                    .as_str()
+                    .is_some_and(|q| q.contains("linkedBranches"))
+                {
+                    linked_branches_key(&repo, asked["number"].as_u64().unwrap_or_default())
+                } else if body["query"]
                     .as_str()
                     .is_some_and(|q| q.contains("closingIssuesReferences"))
                 {

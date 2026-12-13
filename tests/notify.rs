@@ -173,6 +173,7 @@ fn parts(vars: &BTreeMap<String, String>) -> Vec<Box<dyn Part>> {
             checks: Some(codehost::Checks::Passed),
             conflicting: false,
             draft: false,
+            from_fork: false,
             branch: String::new(),
             head: String::new(),
             runs: None,

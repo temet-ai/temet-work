@@ -506,6 +506,7 @@ impl Host {
         world.native_agents = parts.iter().flat_map(|p| p.native_agents()).collect();
         world.takes_lessons = parts.iter().any(|p| p.takes_lessons());
         world.takes_replays = parts.iter().any(|p| p.takes_replays());
+        world.reads_issue_branches = parts.iter().any(|p| p.reads_issue_branches());
         world.takes_stage_checks = parts.iter().any(|p| p.takes_stage_checks());
         let snapshot = Snapshot::of(&world);
         let mut host = Self {
@@ -579,6 +580,7 @@ impl Host {
         let mut clones = BTreeMap::new();
         let mut programs = BTreeMap::new();
         let mut readings = BTreeMap::new();
+        self.world.branch_holds.clear();
         let mut disks = BTreeMap::new();
         let mut trees = BTreeMap::new();
         let mut sign_ins = BTreeMap::new();
@@ -606,6 +608,9 @@ impl Host {
                 if self.world.held_tree(&folder).as_ref() == Some(&sample.tree) {
                     trees.entry(folder).or_insert(sample);
                 }
+            }
+            for (key, hold) in part.branch_holds() {
+                self.world.branch_holds.entry(key).or_insert(hold);
             }
             for (machine, reading) in part.disk_free() {
                 disks.entry(machine).or_insert(reading);
@@ -2033,6 +2038,8 @@ impl Host {
         world.native_agents = now.native_agents.clone();
         world.takes_lessons = now.takes_lessons;
         world.takes_replays = now.takes_replays;
+        world.reads_issue_branches = now.reads_issue_branches;
+        world.branch_holds.clone_from(&now.branch_holds);
         world.takes_stage_checks = now.takes_stage_checks;
         world.addresses = now.addresses.clone();
         world.readers = now.readers.clone();

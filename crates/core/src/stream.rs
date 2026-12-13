@@ -132,6 +132,7 @@ impl World {
             | E::PullConflicts { issue: i, .. }
             | E::IssueFiled { issue: i, .. }
             | E::DependencyLinked { issue: i, .. }
+            | E::IssueBranchesRead { issue: i, .. }
             | E::PullBranch { issue: i, .. }
             | E::PullHead { issue: i, .. }
             | E::PullClosed { issue: i, .. }

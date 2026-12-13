@@ -256,9 +256,11 @@ pub enum Effect {
         /// The agent.
         agent: crate::ids::AgentId,
     },
-    /// Make `folder` ready for `issue`'s author, on its machine: at the head of the default branch
-    /// with nothing uncommitted, and set up. The part reports [`crate::Event::FolderPrepared`];
-    /// while it cannot, it says why, and the loop asks again after each batch.
+    ReadIssueBranches {
+        issue: IssueId,
+        project: ProjectId,
+    },
+    /// Prepare the author's folder and report [`crate::Event::FolderPrepared`].
     Prepare {
         /// The issue.
         issue: IssueId,
@@ -529,6 +531,9 @@ impl Effect {
                 issue,
                 message,
             } => format!("send {agent} message {message} of {issue}"),
+            Self::ReadIssueBranches { issue, project } => {
+                format!("read branches of {issue} in {project}")
+            }
             Self::Prepare { issue, folder } => format!("prepare {folder} for {issue}"),
             Self::SwitchBack { path, .. } => {
                 format!("switch {path} back to its default branch")
