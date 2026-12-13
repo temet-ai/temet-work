@@ -984,7 +984,7 @@ impl Harnesses {
         self.adapters
             .iter()
             .find(|a| a.id() == id)
-            .map(|a| a.as_ref() as &dyn Harness)
+            .map(|a| a.as_ref())
             .ok_or_else(|| {
                 format!(
                     "no runtime \"{id}\" in this build; this build has: {}",

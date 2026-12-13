@@ -86,6 +86,42 @@ fn an_extension_of_the_other_family_is_refused() {
 
 #[test]
 fn the_runtime_makes_its_program_with_the_briefs_model_and_effort() {
+    let current = format!("harness/1.{}", harness::wire::MINOR);
+    let brief_for_run = harness::ScheduleBrief {
+        task: "/lamps\nInspect the clock".into(),
+        permission: "auto".into(),
+        ..Default::default()
+    };
+    for (case, flags, accepted) in [
+        (
+            "one-shot",
+            vec!["--scheduled", "--protocol", "harness/1.12"],
+            false,
+        ),
+        (
+            "transcript",
+            vec!["--scheduled", "--protocol", "harness/1.13"],
+            false,
+        ),
+        ("missing", vec!["--protocol", current.as_str()], false),
+        (
+            "offered",
+            vec!["--scheduled", "--protocol", current.as_str()],
+            true,
+        ),
+    ] {
+        let adapter = bridge::harness::start("nobby", nobby(&flags)).unwrap();
+        let reply = adapter.schedule_program(&brief_for_run);
+        if accepted {
+            assert_eq!(
+                reply.unwrap().argv.last(),
+                Some(&brief_for_run.task),
+                "{case}"
+            );
+        } else {
+            assert!(reply.unwrap_err().contains("schedule_program"), "{case}");
+        }
+    }
     let nobby = bridge::harness::start("nobby", nobby(&[])).expect("starts");
     assert_eq!(nobby.id(), "nobby");
     assert!(nobby.takes_session_id());

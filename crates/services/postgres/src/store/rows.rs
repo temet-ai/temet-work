@@ -597,7 +597,9 @@ pub(crate) fn get(
 }
 
 #[cfg(test)]
-#[path = "../../tests/common/scheduled.rs"]
+use ::store::core as schedule_core;
+#[cfg(test)]
+#[path = "../../../../../tests/common/scheduled.rs"]
 mod scheduled;
 
 #[cfg(test)]
@@ -1051,7 +1053,7 @@ mod tests {
     #[test]
     fn every_kind_of_object_reads_back_as_it_was_put() {
         let mut objects = every_kind();
-        let run = scheduled::live();
+        let (_, run) = scheduled::live();
         objects.push((
             ObjectKey::ScheduleRun(run.window.project.clone(), run.run.id),
             Object::ScheduleRun(Box::new(run)),

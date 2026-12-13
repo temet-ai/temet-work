@@ -15,7 +15,7 @@ pub const MAJOR: u32 = 1;
 
 /// The contract's minor version, raised for any change that is not major, such as an added
 /// method or optional field or a changed description.
-pub const MINOR: u32 = 13;
+pub const MINOR: u32 = 14;
 
 /// The trait methods no request names: the runtime's id, whether it is the
 /// build's default, its input box check, its instruction-file rules and
@@ -42,7 +42,10 @@ pub const IN_PROCESS: &[&str] = &[
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Request {
     /// A single prompt without a terminal, when discovery advertises one_shot.
-    OneShot { model: String, prompt: String },
+    OneShot {
+        model: String,
+        prompt: String,
+    },
     ScheduleProgram {
         brief: crate::ScheduleBrief,
     },

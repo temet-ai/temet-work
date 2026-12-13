@@ -757,11 +757,12 @@ fn variant(command: &Command) -> usize {
         Command::PreviewWorkflow { .. } => 106,
         Command::ApplyWorkflow { .. } => 107,
         Command::StartStage { .. } => 108,
+        Command::RunNote { .. } => 109,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 109;
+const VARIANTS: usize = 110;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -1317,6 +1318,10 @@ fn one_of_each() -> Vec<Command> {
             issue: IssueId::new("ankh", "1"),
             stage: "plan".into(),
             guard: Default::default(),
+        },
+        Command::RunNote {
+            run: "bell".into(),
+            text: "Lanterns are ready".into(),
         },
     ];
     assert_eq!(

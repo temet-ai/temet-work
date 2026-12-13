@@ -19,6 +19,9 @@ use temet_work_core::{Command, Host, Peer, Request, World};
 use tracker::{FakeTracker, TrackedIssue};
 
 mod short_dir;
+use temet_work_core as schedule_core;
+#[path = "common/scheduled.rs"]
+mod scheduled;
 
 #[path = "daemon/routing.rs"]
 mod routing;
@@ -5648,6 +5651,46 @@ mod reads {
         path: &Path,
         requests: &std::sync::mpsc::Receiver<socket::Pending>,
     ) {
+        let (mut w, mut active) = super::scheduled::live();
+        let secret = "secret-of-the-yard";
+        active.secret = Some(temet_work::token::digest(secret));
+        w.apply(&active.event());
+        let mut runs = Host::new(w, vec![]);
+        let mut submit = |id: &str, proof: Option<&str>, text: &str| {
+            let mut request = super::Request::new(
+                None,
+                super::Command::RunNote {
+                    run: id.into(),
+                    text: text.into(),
+                },
+            );
+            request.secret = proof.map(String::from);
+            let reply = socket::answer(&mut runs, 2, &request, &super::Peer::NONE).unwrap();
+            assert!(!format!("{reply:?}").contains(secret));
+            reply
+        };
+        for (id, proof, text) in [
+            ("wrong", Some(secret), "late"),
+            (&active.id, None, "late"),
+            (&active.id, Some("stale"), "late"),
+            (&active.id, Some(secret), secret),
+        ] {
+            assert!(matches!(submit(id, proof, text), Reply::Refused { .. }));
+        }
+        assert!(matches!(
+            submit(&active.id, Some(secret), "lit"),
+            Reply::Done { .. }
+        ));
+        assert!(matches!(
+            submit(&active.id, Some(secret), "changed"),
+            Reply::Refused { .. }
+        ));
+        assert!(runs.world().notes.is_empty());
+        let batch = runs.take_batch();
+        assert!(!format!("{batch:?}").contains(secret));
+        assert!(
+            matches!(batch.changes.put.get(&temet_work_core::ObjectKey::Text(active.window.project.clone(),active.log_key())),Some(temet_work_core::Object::Text(t)) if t.text.as_deref()==Some("lit"))
+        );
         let note = r#"{"by":null,"person":"PERSON","command":{"command":"note","issue":{"project":"ankh-morpork/watch","key":"12"},"id":"0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b","kind":"finding","text":"The clock strikes thirteen"}}"#
             .replace("PERSON", super::PERSON);
         let notes = r#"{"by":null,"command":{"command":"notes","issue":{"project":"ankh-morpork/watch","key":"12"}}}"#;

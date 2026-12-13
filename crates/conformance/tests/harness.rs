@@ -62,6 +62,62 @@ impl harness::Execute for Print<'_> {
 
 #[test]
 fn every_runtime_passes_the_runtime_contract() {
+    use temet_work_core::Part;
+    let mut providers = harness::Harnesses::default();
+    providers.add_checked(Box::new(Claude), claude::harness::readiness());
+    providers.add(Box::new(Codex));
+    let builders = providers.schedule_builders();
+    let mut selection = harness::ScheduleBrief {
+        folder: "/watch".into(),
+        task: "/lanterns\nWatch 12".into(),
+        permission: "auto".into(),
+        account: Some(harness::AgentAccount {
+            name: "vimes".into(),
+            folder: "/work/vimes".into(),
+        }),
+        agent: Some("lamplighter".into()),
+        model: Some("sonnet".into()),
+        effort: Some("high".into()),
+    };
+    let built = builders["claude"](&selection).unwrap();
+    assert!(
+        built
+            .program
+            .argv
+            .windows(2)
+            .any(|a| a == ["--agent", "lamplighter"])
+    );
+    assert!(!built.program.argv.iter().any(|a| a == "--settings"));
+    for program in [
+        &built.program,
+        built.trust.as_ref().unwrap(),
+        built.readiness.as_ref().unwrap(),
+    ] {
+        assert!(
+            program
+                .env
+                .iter()
+                .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v == "/work/vimes")
+        );
+    }
+    assert!(
+        built
+            .readiness
+            .unwrap()
+            .env
+            .iter()
+            .any(|(k, v)| k == "TEMET_WORK_CHECK_CWD" && v == "/watch")
+    );
+    selection.model = None;
+    selection.account = None;
+    assert!(
+        builders["codex"](&selection)
+            .unwrap_err()
+            .contains("agent file")
+    );
+    selection.agent = None;
+    selection.effort = Some("tower".into());
+    assert!(builders["codex"](&selection).unwrap_err().contains("tower"));
     let runtimes: [&dyn Harness; 5] = [&FakeHarness, &Claude, &Codex, &Gemini, &Opencode];
     for runtime in runtimes {
         assert_eq!(check(runtime), Ok(()), "{}", runtime.id());

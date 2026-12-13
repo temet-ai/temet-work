@@ -1,11 +1,11 @@
-use ::store::core::{
+use super::schedule_core::{
     Effect, Event, World,
     ids::{MachineId, ProjectId},
     schedule::{Cause, Change},
     schedule_run::{Execution, Phase, Target},
 };
 
-pub fn live() -> Execution {
+pub fn live() -> (World, Execution) {
     let p = ProjectId::new("watch");
     let mut w = World {
         worktrees: Some("/watch".into()),
@@ -23,7 +23,7 @@ pub fn live() -> Execution {
         commit: "abc123def4567890".into(),
         text: None,
         briefs: [(
-            ::store::core::flow::FILE.into(),
+            super::schedule_core::flow::FILE.into(),
             "[[schedule]]\nname='lamps'\non='closed'\nbrief='Count the lamps'".into(),
         )]
         .into(),
@@ -40,7 +40,7 @@ pub fn live() -> Execution {
         target: Box::new(Target {
             machine: MachineId::new("tower"),
             runner: "watch".into(),
-            account: Some(::store::core::model::Account {
+            account: Some(super::schedule_core::model::Account {
                 machine: MachineId::new("tower"),
                 runtime: "quill".into(),
                 name: None,
@@ -58,6 +58,6 @@ pub fn live() -> Execution {
     e.phase = Phase::Running;
     e.commit = Some("b".repeat(40));
     e.terminal = Some("t8".into());
-    e.secret = Some(::store::core::sender::Digest("a".repeat(64)));
-    e
+    e.secret = Some(super::schedule_core::sender::Digest("a".repeat(64)));
+    (w, e)
 }

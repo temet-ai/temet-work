@@ -2415,6 +2415,11 @@ fn answer_here(
                         });
                     }
                 }
+                temet_work_core::Command::RunNote { run, .. } => {
+                    return Ok(Reply::Done {
+                        text: format!("result recorded for run {run}"),
+                    });
+                }
                 temet_work_core::Command::Note { issue, id, .. } => {
                     return Ok(Reply::Done {
                         text: format!("note {id} is recorded on {issue}"),

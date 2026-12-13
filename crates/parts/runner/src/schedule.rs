@@ -134,9 +134,21 @@ fn output_path(e: &Execution) -> String {
 }
 
 fn command(e: &Execution, script: &str) -> Program {
-    let argv=vec!["temet-work".into(),"schedule-exec".into(),output_path(e),e.run.work.timeout_ms().to_string(),
-        "nice".into(),"-n".into(),"19".into(),"sh".into(),"-c".into(),
-        r#"if command -v ionice >/dev/null 2>&1; then exec ionice -c 3 sh -c "$1"; fi; exec sh -c "$1""#.into(),"sh".into(),script.into()];
+    const PRIORITY: &str = r#"if command -v ionice >/dev/null 2>&1; then exec ionice -c 3 sh -c "$1"; fi; exec sh -c "$1""#;
+    let argv = vec![
+        "temet-work".into(),
+        "schedule-exec".into(),
+        output_path(e),
+        e.run.work.timeout_ms().to_string(),
+        "nice".into(),
+        "-n".into(),
+        "19".into(),
+        "sh".into(),
+        "-c".into(),
+        PRIORITY.into(),
+        "sh".into(),
+        script.into(),
+    ];
     Program {
         argv,
         env: Vec::new(),
@@ -213,21 +225,32 @@ echo done"#,
 impl Preparation {
     fn run(self, r: &dyn Runner, on: Option<&str>) -> Result<(Start, String), String> {
         let e = &self.execution;
-        let address = &self.address;
-        run_step(
-            r,
-            on,
-            prepare::script(
-                r#"if [ -e "$1" ] || [ -L "$1" ]; then
+        let origin = prepare::script(
+            r#"if [ -e "$1" ] || [ -L "$1" ]; then
   [ ! -L "$1" ] && [ -e "$1/.git" ] || fail 'not a checkout'
   remote=$(git -C "$1" remote get-url origin) || fail 'missing origin'
-  [ "${remote%.git}" = "${2%.git}" ] || fail 'checkout has a different origin'
-fi
-echo done"#,
-                &[&e.checkout, address],
-                true,
-            ),
-        )?;
+  printf 'origin %s\n' "$remote"
+else
+  echo missing
+fi"#,
+            &[&e.checkout],
+            true,
+        );
+        let out = r
+            .exec_within(on, &origin, prepare::WITHIN)
+            .map_err(|_| "cannot check checkout origin")?;
+        if out.trim() != "missing" {
+            let remote = out
+                .trim()
+                .strip_prefix("origin ")
+                .ok_or("invalid checkout")?;
+            if remote != self.address
+                && !project_of::key(remote)
+                    .is_some_and(|key| Some(key) == project_of::key(&self.address))
+            {
+                return Err("checkout has a different origin".into());
+            }
+        }
         run_step(r, on, self.clone)?;
         let checkout = e.run.work.option("checkout").unwrap_or("worktree");
         let commit = if checkout == "folder" || self.shared {
@@ -726,7 +749,7 @@ impl Runners {
                 }
                 events.push(e.event());
             }
-            let gone = seen.absent || matches!(seen.status, Some(Status::Gone | Status::Lost));
+            let gone = seen.absent || matches!(seen.status, Some(Status::Gone));
             let limit = e
                 .started_ms
                 .unwrap_or(e.admitted_ms)
@@ -748,7 +771,12 @@ impl Runners {
                 }
             } else if let Some(id) = e.terminal.as_ref() {
                 let terminal = TerminalId(id.clone());
-                if e.phase == Phase::Stopping {
+                if matches!(seen.status, Some(Status::Lost)) {
+                    if !e.command() && e.result.is_none() {
+                        events.extend(e.finish(failure("session lost without a result"), now));
+                    }
+                    Task::Stop(terminal)
+                } else if e.phase == Phase::Stopping {
                     Task::Stop(terminal)
                 } else if now >= limit {
                     if !e.command() {
@@ -930,6 +958,7 @@ mod tests {
                 }),
             );
         }
+        fake.print_next("missing");
         let result = part.carry_out(&effect, &w, 1);
         assert!(settle(&mut w, &mut part, result, 1).is_empty());
         (w, part, fake, key)
@@ -1000,6 +1029,9 @@ mod tests {
                 part.schedules.observe(&w, fake.id(), &updates, None, 3);
                 part.schedules.observe(&w, fake.id(), &updates, None, 3);
             }
+            if lost {
+                tick(&mut w, &mut part, 3);
+            }
             let verdict = Verdict {
                 status: code,
                 cpu_ms: Some(42),
@@ -1039,7 +1071,7 @@ mod tests {
             );
             assert_eq!(
                 calls.iter().filter(|c| matches!(c, Call::Stop(_))).count(),
-                usize::from(hung),
+                usize::from(hung || lost),
                 "{case}"
             );
             assert_eq!(calls.iter().filter(|c|matches!(c,Call::Exec{program,..} if program.argv.last()==Some(&output_path(&run)))).count(),1,"{case}");
@@ -1117,6 +1149,36 @@ mod tests {
                 .count(),
             2
         );
+        for (case, timeout) in [("custom", false), ("expired", true)] {
+            let (mut w, mut part, mut fake, key) = start(options, false);
+            let update = fake.updates().remove(0);
+            part.schedules.observe(&w, fake.id(), &[update], None, 1);
+            for (setting, n) in [("remind_after", 1), ("reminders", 0)] {
+                w.apply(&Event::SettingSet {
+                    scope: Scope::Project(key.0.clone()),
+                    role: None,
+                    key: setting.into(),
+                    value: temet_work_core::settings::Value::Number(n),
+                    by: "file".into(),
+                });
+            }
+            tick(&mut w, &mut part, if timeout { 3_600_001 } else { 60_001 });
+            assert_eq!(w.schedule_runs[&key].phase, Phase::Ended, "{case}");
+            assert!(matches!(
+                w.schedule_runs[&key].result,
+                Some(ResultOfRun::Failed(_))
+            ));
+            assert_eq!(
+                fake.calls()
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|c| matches!(c, Call::Stop(_)))
+                    .count(),
+                1
+            );
+            assert!(fake.typed().lock().unwrap().is_empty());
+        }
         let (mut w, _, fake, key) = start(options, true);
         for delay in [1, 2, 4, 8, 16, 30, 30] {
             let e = &w.schedule_runs[&key];

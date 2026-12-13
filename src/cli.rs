@@ -3697,15 +3697,15 @@ pub(crate) mod tests {
 
     fn a_notes_id_is_a_version_7_uuid_that_sorts_by_when_it_was_made() {
         let args = ["note", "--run", "bell", "-"].map(String::from);
-        let request = request_in_session(&args, None, None, |from| {
+        let note = request(&args, None, |from| {
             assert_eq!(from, Path::new("-"));
             Ok("Watch report\n".into())
         })
         .unwrap();
         assert!(
-            matches!(request.command,Command::RunNote{run,text} if run=="bell" && text=="Watch report\n")
+            matches!(note.command, Command::RunNote { run, text } if run == "bell" && text == "Watch report\n")
         );
-        assert!(request_in_session(&args[..3], None, None, |_| panic!("no input")).is_err());
+        assert!(request(&args[..3], None, |_| panic!("no input")).is_err());
         let first = fresh_id().expect("an id");
         std::thread::sleep(std::time::Duration::from_millis(2));
         let second = fresh_id().expect("an id");

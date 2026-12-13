@@ -431,6 +431,7 @@ fn index(c: &Command) -> usize {
         Command::PreviewWorkflow { .. } => 107,
         Command::ApplyWorkflow { .. } => 108,
         Command::StartStage { .. } => 109,
+        Command::RunNote { .. } => 110,
     }
 }
 
@@ -983,6 +984,10 @@ fn commands() -> Vec<Command> {
             issue: issue(),
             stage: "plan".into(),
             guard: Default::default(),
+        },
+        Command::RunNote {
+            run: "bell".into(),
+            text: "Lanterns are ready".into(),
         },
     ]
 }

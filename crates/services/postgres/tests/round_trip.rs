@@ -3,7 +3,8 @@
 //! alone leaves its plan and review rounds as they were.
 
 mod common;
-#[path = "common/scheduled.rs"]
+use store::core as schedule_core;
+#[path = "../../../../tests/common/scheduled.rs"]
 mod scheduled;
 
 use std::collections::BTreeMap;
@@ -1742,7 +1743,7 @@ fn schedules_round_trip(db: &Db) {
     .unwrap();
     h.handle(1, Event::PersonalSchedulesSet { definitions })
         .unwrap();
-    let run = scheduled::live();
+    let (_, run) = scheduled::live();
     h.handle(1, run.event()).unwrap();
     let batch = h.flush(1).unwrap().batch;
     block_on(store.commit(vec![batch])).unwrap();
