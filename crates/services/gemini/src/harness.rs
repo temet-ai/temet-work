@@ -63,6 +63,27 @@ pub fn readiness() -> ::harness::session::Adapter {
 }
 
 impl Harness for Gemini {
+    fn small_model(&self) -> Option<&str> {
+        Some("flash-lite")
+    }
+
+    fn one_shot(
+        &self,
+        model: &str,
+        prompt: &str,
+        run: &dyn ::harness::Execute,
+    ) -> Result<String, ::harness::Failure> {
+        use ::harness::CommandLine;
+        run.execute(CommandLine {
+            keys: &["GEMINI_API_KEY"],
+            files: &[
+                (".gemini/policies/deny.toml", "[[rule]]\ntoolName = \"*\"\ndecision = \"deny\"\npriority = 999\n"),
+                (".gemini/settings.json", r#"{"hooksConfig":{"enabled":false},"security":{"auth":{"selectedType":"gemini-api-key"}}}"#)
+            ],
+            ..CommandLine::new("gemini", &["--prompt", "Follow the supplied summary format.", "--extensions", "none", "--output-format", "text", "--model", model])
+        }, prompt)
+    }
+
     fn id(&self) -> &'static str {
         "gemini"
     }

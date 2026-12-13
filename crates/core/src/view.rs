@@ -525,6 +525,10 @@ pub struct Dependency {
 /// The view of one issue.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_detail: Option<crate::summary::Summary>,
     /// The revision of the issue shown here.
     #[serde(default)]
     pub version: u64,
@@ -1529,6 +1533,17 @@ fn issue(
     let waits = world.wait_reasons(i, flow);
     let (open_blockers, dependency_chain) = world.dependencies(i);
     Issue {
+        summary: world
+            .summaries
+            .history
+            .get(&i.id)
+            .and_then(|h| h.latest.as_ref())
+            .map(|s| s.line.clone()),
+        summary_detail: world
+            .summaries
+            .history
+            .get(&i.id)
+            .and_then(|h| h.latest.clone()),
         version: world.updated.revision(&i.id),
         work_health,
         choices: world.role_choices(&i.id),
@@ -2533,7 +2548,13 @@ mod tests {
     #[test]
     fn the_view_as_json_is_the_snapshot_and_counts_outcomes_per_role_and_agent() {
         {
-            let w = world();
+            let mut w = world();
+            w.summaries
+                .history
+                .entry(IssueId::new("watch", "12"))
+                .or_default()
+                .latest = Some(crate::summary::example());
+            w.slot_holders = [(IssueId::new("watch", "3"), MachineId::new("pseudopolis"))].into();
             let view = View::new(&w, &problems());
             assert_eq!(view.accounts[0].waiting, 1);
             assert_eq!(view.accounts[0].next_continue_ms, Some(minute(38)));

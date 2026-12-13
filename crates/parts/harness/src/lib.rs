@@ -10,6 +10,10 @@ use temet_work_core::settings::Choice;
 use temet_work_core::{Note, Outcome, Part, Work, World};
 
 pub mod corpus;
+pub mod oneshot;
+pub use oneshot::{CommandLine, Execute, Process};
+pub use temet_work_core::summary::Failure;
+
 pub mod wire;
 
 /// What a service that builds a variant's config folder, and its tests, name
@@ -63,7 +67,15 @@ pub fn task_sha256(task: &str) -> String {
 }
 
 /// One harness, added by a service.
-pub trait Harness: Send {
+pub trait Harness: Send + Sync {
+    fn small_model(&self) -> Option<&str> {
+        None
+    }
+
+    fn one_shot(&self, _model: &str, _prompt: &str, _run: &dyn Execute) -> Result<String, Failure> {
+        Err(Failure::NotOffered)
+    }
+
     /// A short, stable id: the name of the service that adds it (`claude`).
     fn id(&self) -> &'static str;
 
@@ -300,6 +312,13 @@ pub trait Blocking: Harness + Sync {
 struct Shared(std::sync::Arc<dyn Blocking>);
 
 impl Harness for Shared {
+    fn small_model(&self) -> Option<&str> {
+        self.0.small_model()
+    }
+    fn one_shot(&self, model: &str, prompt: &str, run: &dyn Execute) -> Result<String, Failure> {
+        self.0.one_shot(model, prompt, run)
+    }
+
     fn id(&self) -> &'static str {
         self.0.id()
     }
@@ -607,6 +626,16 @@ pub fn passed_on_from(get: impl Fn(&str) -> Option<String>) -> Vec<(String, Stri
 pub struct FakeHarness;
 
 impl Harness for FakeHarness {
+    fn small_model(&self) -> Option<&str> {
+        Some("imp")
+    }
+    fn one_shot(&self, model: &str, prompt: &str, run: &dyn Execute) -> Result<String, Failure> {
+        run.execute(
+            CommandLine::new("fake", &["print", "--model", model]),
+            prompt,
+        )
+    }
+
     fn id(&self) -> &'static str {
         "fake"
     }
@@ -654,7 +683,7 @@ impl Harness for FakeHarness {
 pub struct Harnesses {
     validation: session::Validation,
     checks: BTreeMap<&'static str, session::Adapter>,
-    adapters: Vec<Box<dyn Harness>>,
+    adapters: Vec<std::sync::Arc<dyn Harness>>,
     /// The runtimes' status line commands, by runtime.
     status_lines: Vec<Box<dyn StatusLines>>,
     /// The builders of variants' config folders, by runtime.
@@ -732,7 +761,7 @@ impl Harnesses {
 
     /// Adds a harness. The root package calls this once per compiled-in service.
     pub fn add(&mut self, adapter: Box<dyn Harness>) {
-        self.adapters.push(adapter);
+        self.adapters.push(adapter.into());
     }
 
     pub fn add_checked(&mut self, adapter: Box<dyn Harness>, check: session::Adapter) {
@@ -774,7 +803,7 @@ impl Harnesses {
     /// root package calls this once per runtime extension.
     pub fn add_blocking(&mut self, adapter: std::sync::Arc<dyn Blocking>) {
         self.adapters
-            .push(Box::new(Shared(std::sync::Arc::clone(&adapter))));
+            .push(std::sync::Arc::new(Shared(std::sync::Arc::clone(&adapter))));
         self.blocking.push(adapter);
     }
 
@@ -1098,6 +1127,10 @@ impl Part for Harnesses {
         self.session_problems(world)
     }
 
+    fn summary_model(&self, runtime: &str) -> Option<String> {
+        self.runtime(runtime).ok()?.small_model().map(str::to_owned)
+    }
+
     fn id(&self) -> &'static str {
         "harness"
     }
@@ -1219,6 +1252,34 @@ impl Part for Harnesses {
     /// the runtime the loop chose for it ([`Brief::runtime`]), else this build's
     /// default.
     fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
+        if let Effect::Summarize(request) = effect {
+            let Some(runtime) = self
+                .adapters
+                .iter()
+                .find(|a| a.id() == request.runtime)
+                .cloned()
+            else {
+                return Outcome::NotMine;
+            };
+            let call = request.clone();
+            let lost = request.clone();
+            return Outcome::later(Work::blocking_or(
+                move || {
+                    let deadline = call
+                        .reservation
+                        .started_ms
+                        .saturating_add(temet_work_core::summary::START_WINDOW_MS);
+                    let result = if oneshot::now_ms() > deadline {
+                        Err(Failure::Lost)
+                    } else {
+                        runtime.one_shot(&call.model, &call.prompt, &Process)
+                    };
+                    oneshot::Answer(call, result)
+                },
+                move |_| oneshot::Answer(lost, Err(Failure::Lost)),
+            ));
+        }
+
         if let Effect::ReadCorpus { ask } = effect {
             return self.read_corpus(ask);
         }
@@ -1480,7 +1541,16 @@ impl Part for Harnesses {
 
     /// Takes back a program made away from the loop: the start is no longer in
     /// flight, whatever the work brought, and what it made is run.
-    fn settled(&mut self, note: Note, _world: &World, _now_ms: u64) -> Outcome {
+    fn settled(&mut self, note: Note, world: &World, _now_ms: u64) -> Outcome {
+        let note = match note.downcast::<oneshot::Answer>() {
+            Ok(answer) => {
+                return Outcome::Done {
+                    events: answer.0.finish(world, answer.1).into_iter().collect(),
+                    effects: Vec::new(),
+                };
+            }
+            Err(note) => note,
+        };
         let Ok(made) = note.downcast::<Made>() else {
             return Outcome::done();
         };

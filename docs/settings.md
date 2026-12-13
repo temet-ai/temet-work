@@ -112,6 +112,8 @@ which is the one in effect.
 | `brief` | a person's issue-role setting, or the project file, `[briefs] ROLE`: the text of the file it names | yes | task, project | none | the issue-role text is added to its next launch brief, independently of the project instructions; up to 4,096 UTF-8 bytes |
 | `webhook_channel` | the machine file, `[[project]] webhook_channel` | no | project | none: the project is read every `sync_every` and `ci_every` | the tracker and code-host parts, which read the project when a delivery on the channel says something changed, and not on `sync_every` or `ci_every` while it is connected (`docs/configuration.md`, "A webhook channel") |
 | `notify` | the machine file, `[[project]] notify` | no | project | none: the project sends no notices | the notify part, which posts one text for each of the project's stage changes and decisions, and for each problem line, to the address the variable (`env:NAME`) or file (`file:PATH`) holds, read at each post (`docs/configuration.md`, "Notices to a webhook") |
+| `summary_model` | the machine file, `[settings]` | no | global | the selected runtime's small model | the global claim holder for all projects |
+| `summaries_per_hour` | the machine file, `[settings]` | no | global | 20, or 0 to stop new calls | the shared rolling limit on summary attempts |
 | `keep_agent_changes` | the machine file, `[settings] keep_agent_changes` | no | global | 30 days | the daemon, which once a day deletes the state changes of agents whose issue was done and last changed longer ago than this; the agents themselves stay (`docs/privacy.md`) |
 | `keep_writes` | the machine file, `[settings] keep_writes` | no | global | 30 days | the daemon, which once a day deletes the writes an outside client asked for that finished longer ago than this; the events that asked for and finished them stay (`docs/privacy.md`) |
 | `image_branch` | the project file, `[mirror] image_branch` | no | project | `temet-images` | the daemon, when an outside client submits an `image` `write`: resolves the project's configured branch (refusing conflicting overrides across active projects for the same repository) and snapshots it on the accepted write record so later setting changes or claim takeovers keep the original destination |
@@ -150,6 +152,28 @@ for every project at once, so they are read at the global level alone, and only 
 sets them: `temet-work set global keep_writes 90`. `image_branch` belongs to one repository,
 takes valid git branch syntax (including slash-separated names such as `assets/images`), is
 read at the project level alone, and only a person sets it.
+
+## Issue summaries
+
+Set `summary_model = "codex:gpt-5.4-mini"` under the global `[settings]` to send
+summaries to Codex regardless of which runtime starts agents. A plain model name
+uses the global runtime. With no model set, the defaults are `haiku` for Claude Code,
+`gpt-5.4-mini` for Codex, `flash-lite` for Gemini CLI and `opencode/gpt-5.4-nano`
+for opencode. A bridge advertises its own default. An unavailable runtime or an
+invalid model appears in Problems and leaves the issue queued.
+
+A sync that first supplies the issue body makes it eligible, even if the body is
+empty. A change to the title, full body hash, stage or most recently ended step's
+result replaces a queued request. Closing an issue counts as a stage change.
+The daemon asks about the oldest change first, breaking ties by issue id.
+It runs one call at a time across all projects.
+
+The reservation commits before the call starts. A fingerprint with a reservation
+is never tried again, even after a restart. Each call counts against the limit
+until an hour after it finishes. Work has 30 seconds to start and 30 seconds to
+run. A lost reservation counts until an hour after the daemon records the loss.
+Problems lists failures. A late reply for an earlier fingerprint is discarded.
+While waiting or after a failure the issue keeps its last successful summary.
 
 ## What each runtime takes
 

@@ -181,6 +181,7 @@ pub struct World {
     /// Agent IDs held until settlement, with the launch slot for active checks.
     pub checking: BTreeMap<AgentId, Option<(crate::admission::Key, Option<u32>)>>,
     pub readiness_waits: Vec<crate::admission::ReadinessWait>,
+    pub summaries: crate::summary::Summaries,
     pub personal_schedules: crate::schedule::Personal,
     pub schedule_queues: BTreeMap<ProjectId, crate::schedule::Queue>,
     pub schedule_plans: BTreeMap<ProjectId, crate::schedule::Plan>,
@@ -503,7 +504,8 @@ impl Updated {
 
     /// Marks every issue as it is now, and stamps `at_ms` on each whose mark
     /// changed, when there is a time.
-    fn note(&mut self, issues: &BTreeMap<IssueId, Issue>, at_ms: Option<u64>) {
+    fn note(&mut self, issues: &BTreeMap<IssueId, Issue>, at_ms: Option<u64>) -> BTreeSet<IssueId> {
+        let mut dirty = BTreeSet::new();
         for (id, issue) in issues {
             let m = mark(issue);
             let changed = match self.marks.get_mut(id) {
@@ -519,11 +521,13 @@ impl Updated {
             };
             if changed {
                 self.advance(id);
+                dirty.insert(id.clone());
             }
             if let (true, Some(at)) = (changed, at_ms) {
                 self.at.insert(id.clone(), at);
             }
         }
+        dirty
     }
 }
 
@@ -639,7 +643,8 @@ impl World {
         let before = self.on_limit_before(event);
         let out = self.change(0, event);
         self.note_limit(before, None);
-        self.updated.note(&self.issues, None);
+        let dirty = self.updated.note(&self.issues, None);
+        self.update_summaries(event, 0, dirty);
         self.note_activity(event, None);
         out
     }
@@ -664,7 +669,8 @@ impl World {
         let before = self.on_limit_before(event);
         let mut out = self.change(at_ms, event);
         self.note_limit(before, Some(at_ms));
-        self.updated.note(&self.issues, Some(at_ms));
+        let dirty = self.updated.note(&self.issues, Some(at_ms));
+        self.update_summaries(event, at_ms, dirty);
         self.note_activity(event, Some(at_ms));
         if matches!(
             event,
@@ -825,6 +831,25 @@ impl World {
         let done_before = self.done_in_case_projects();
         let mut out = Vec::new();
         match event {
+            Event::IssueBodyObserved {
+                issue,
+                hash,
+                excerpt,
+            } => {
+                self.summaries.bodies.insert(
+                    issue.clone(),
+                    crate::summary::Body {
+                        hash: hash.clone(),
+                        excerpt: excerpt.clone(),
+                        observed_ms: at,
+                    },
+                );
+            }
+            Event::SummaryStarted { reservation } => self.summaries.reserve(reservation),
+            Event::SummarySettled {
+                reservation,
+                outcome,
+            } => self.summaries.settle(at, reservation, outcome),
             Event::FolderAdded {
                 folder,
                 project,

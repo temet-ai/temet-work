@@ -21,6 +21,10 @@ use crate::write::WriteRecord;
 /// for each single value.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ObjectKey {
+    SummaryHistory(IssueId),
+    SummaryInput(IssueId),
+    SummaryBody(IssueId),
+    SummaryBudget,
     /// The log's id ([`World::log`]).
     Log,
     /// Whether a person held the daemon ([`World::held`]).
@@ -145,6 +149,10 @@ pub enum ObjectKey {
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Object {
+    SummaryHistory(crate::summary::History),
+    SummaryInput(crate::summary::Input),
+    SummaryBody(crate::summary::Body),
+    SummaryBudget(crate::summary::Budget),
     /// [`ObjectKey::Log`].
     Log(Option<String>),
     /// [`ObjectKey::Held`].
@@ -525,6 +533,7 @@ impl World {
         let World {
             checking: _,
             readiness_waits: _,
+            summaries: _,
             log: _,
             projects: _,
             tracker_asks: _,
@@ -623,6 +632,28 @@ impl World {
             gathered: _,
         } = self;
         let mut o = BTreeMap::new();
+        o.insert(
+            ObjectKey::SummaryBudget,
+            Object::SummaryBudget(self.summaries.budget.clone()),
+        );
+        each(&self.summaries.bodies, &mut o, |k, v| {
+            (
+                ObjectKey::SummaryBody(k.clone()),
+                Object::SummaryBody(v.clone()),
+            )
+        });
+        each(&self.summaries.inputs, &mut o, |k, v| {
+            (
+                ObjectKey::SummaryInput(k.clone()),
+                Object::SummaryInput(v.clone()),
+            )
+        });
+        each(&self.summaries.history, &mut o, |k, v| {
+            (
+                ObjectKey::SummaryHistory(k.clone()),
+                Object::SummaryHistory(v.clone()),
+            )
+        });
         o.insert(ObjectKey::Log, Object::Log(self.log.clone()));
         o.insert(ObjectKey::Held, Object::Held(self.held));
         o.insert(ObjectKey::HeldSince, Object::HeldSince(self.held_since));
@@ -871,6 +902,16 @@ impl World {
         let mut tracks = BTreeMap::new();
         for (key, object) in loaded.objects {
             match (key, object) {
+                (ObjectKey::SummaryBudget, Object::SummaryBudget(v)) => w.summaries.budget = v,
+                (ObjectKey::SummaryBody(k), Object::SummaryBody(v)) => {
+                    w.summaries.bodies.insert(k, v);
+                }
+                (ObjectKey::SummaryInput(k), Object::SummaryInput(v)) => {
+                    w.summaries.inputs.insert(k, v);
+                }
+                (ObjectKey::SummaryHistory(k), Object::SummaryHistory(v)) => {
+                    w.summaries.history.insert(k, v);
+                }
                 (ObjectKey::Log, Object::Log(v)) => w.log = v,
                 (ObjectKey::Held, Object::Held(v)) => w.held = v,
                 (ObjectKey::HeldSince, Object::HeldSince(v)) => w.held_since = v,
@@ -1070,6 +1111,7 @@ impl World {
             w.schedule_inputs(&project, 0);
         }
         w.settle_merge_checks(&mut Vec::new());
+        w.index_summaries();
         w
     }
 }
@@ -1141,6 +1183,34 @@ impl Snapshot {
     pub fn diff(&mut self, now: &World) -> Changes {
         let mut c = Changes::default();
         let old = &mut self.0;
+        single(
+            &mut c,
+            ObjectKey::SummaryBudget,
+            &mut old.summaries.budget,
+            &now.summaries.budget,
+            Object::SummaryBudget,
+        );
+        walk(
+            &mut c,
+            &mut old.summaries.bodies,
+            &now.summaries.bodies,
+            |k| ObjectKey::SummaryBody(k.clone()),
+            |v| Object::SummaryBody(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.summaries.inputs,
+            &now.summaries.inputs,
+            |k| ObjectKey::SummaryInput(k.clone()),
+            |v| Object::SummaryInput(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.summaries.history,
+            &now.summaries.history,
+            |k| ObjectKey::SummaryHistory(k.clone()),
+            |v| Object::SummaryHistory(v.clone()),
+        );
         single(&mut c, ObjectKey::Log, &mut old.log, &now.log, Object::Log);
         single(
             &mut c,

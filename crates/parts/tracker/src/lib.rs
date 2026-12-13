@@ -1335,9 +1335,11 @@ pub fn changes(world: &World, project: &ProjectId, open: &[TrackedIssue]) -> Vec
                 && i.from_outside == t.from_outside
                 && (i.stage != Stage::Done || i.closed_by_loop)
         });
+        let observed = world.observe_body(issue, &t.body);
         if !same {
             out.push(synced);
         }
+        out.extend(observed);
     }
     for i in world.issues.values() {
         if &i.id.project == project
@@ -2761,6 +2763,7 @@ impl Trackers {
                             .insert(issue.clone());
                     }
                     let mut events = Vec::new();
+                    let observed = world.observe_body(&issue, &created.body);
                     let filed = Event::IssueFiled {
                         group,
                         agent,
@@ -2779,6 +2782,7 @@ impl Trackers {
                     if part_of.is_none() {
                         events.push(filed);
                     }
+                    events.extend(observed);
                     Outcome::Done {
                         events,
                         effects: Vec::new(),
@@ -2820,11 +2824,17 @@ impl Trackers {
                         *closed = t.closed;
                     }
                     Outcome::Done {
-                        events: vec![event],
+                        events: std::iter::once(event)
+                            .chain(world.observe_body(&issue, &t.body))
+                            .collect(),
                         effects: Vec::new(),
                     }
                 }
-                Ok(_) | Err(TrackerError::NotFound(_)) => Outcome::done(),
+                Ok(Some(t)) => Outcome::Done {
+                    events: world.observe_body(&issue, &t.body).into_iter().collect(),
+                    effects: Vec::new(),
+                },
+                Ok(None) | Err(TrackerError::NotFound(_)) => Outcome::done(),
                 Err(e) => Outcome::Failed(format!("reading {issue} from its tracker: {e}")),
             },
             Called::Retitled {
@@ -3057,7 +3067,15 @@ mod tests {
         part.add(Box::new(shared.clone()));
         let first = due_here(&mut part, &w, 0);
         assert_eq!(first.problem, None);
-        assert_eq!(first.events.len(), 4);
+        assert_eq!(first.events.len(), 6);
+        assert_eq!(
+            first
+                .events
+                .iter()
+                .filter(|e| matches!(e, Event::IssueBodyObserved { .. }))
+                .count(),
+            2
+        );
         apply(&mut w, &first.events);
         assert_eq!(
             due_here(&mut part, &w, 60_000 - 1).events,
@@ -3102,6 +3120,20 @@ mod tests {
                 assert_eq!(w.issues[&two].labels, Some(vec![]));
             }
         }
+        shared.fake().issues[1].1.body = format!("{}é", "a".repeat(8191));
+        let edit = due_here(&mut part, &w, 240_000).events;
+        assert!(
+            matches!(edit.as_slice(), [Event::IssueBodyObserved { issue, excerpt, .. }] if *issue == two && excerpt.len() == 8191)
+        );
+        apply(&mut w, &edit);
+        assert!(due_here(&mut part, &w, 300_000).events.is_empty());
+        assert_eq!(
+            shared
+                .fake()
+                .conditional
+                .load(std::sync::atomic::Ordering::SeqCst),
+            5
+        );
         shared.fake().issues[1].1.closed = true;
         let closed = due_here(&mut part, &w, 540_000).events;
         apply(&mut w, &closed);
@@ -3828,14 +3860,14 @@ mod tests {
         };
         let closed = events(carry_out_here(&mut part, &read("2"), &w, 0));
         assert!(
-            matches!(closed.as_slice(), [Event::IssueSynced { issue, closed: true, .. }] if *issue == two),
+            matches!(closed.as_slice(), [Event::IssueSynced { issue, closed: true, .. }, Event::IssueBodyObserved { issue: body, .. }] if *issue == two && body == issue),
             "{closed:?}"
         );
         let open = events(carry_out_here(&mut part, &read("1"), &w, 0));
         assert!(
             matches!(
                 open.as_slice(),
-                [Event::IssueSynced { closed: false, milestone: Some(m), .. }] if m.0 == "Watch"
+                [Event::IssueSynced { closed: false, milestone: Some(m), .. }, Event::IssueBodyObserved { .. }] if m.0 == "Watch"
             ),
             "{open:?}"
         );
@@ -3844,7 +3876,7 @@ mod tests {
             Outcome::done()
         );
         let mut known = w.clone();
-        known.apply(&closed[0]);
+        apply(&mut known, &closed);
         assert_eq!(
             carry_out_here(&mut part, &read("2"), &known, 0),
             Outcome::done()
@@ -4118,6 +4150,8 @@ mod tests {
                     milestone: Some(MilestoneId::new("Watch")),
                     unlinked: Vec::new(),
                 },
+                w.observe_body(&IssueId::new("ankh", "3"), "Wind it")
+                    .unwrap(),
             ]
         );
         apply(&mut w, &events);
@@ -4239,7 +4273,7 @@ mod tests {
             &events[1],
             Event::IssueFiled { unlinked, .. } if unlinked.is_empty()
         ));
-        assert_eq!(events.len(), 2, "no link was asked for: {events:?}");
+        assert_eq!(events.len(), 3, "no link was asked for: {events:?}");
         let body = shared.fake().issues[2].1.body.clone();
         assert_eq!(body, "Wind it nightly.\n\nDepends on #1, #2");
     }

@@ -61,6 +61,19 @@ impl Event {
 /// One thing that happened.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
+    IssueBodyObserved {
+        issue: IssueId,
+        hash: String,
+        excerpt: String,
+    },
+    SummaryStarted {
+        reservation: crate::summary::Reservation,
+    },
+    SummarySettled {
+        reservation: crate::summary::Reservation,
+        outcome: Option<Result<crate::summary::Summary, crate::summary::Failure>>,
+    },
+
     /// Changes to a project's source observations and delivery aliases.
     RepositoryObserved {
         project: ProjectId,
@@ -1666,6 +1679,9 @@ macro_rules! kinds {
 }
 
 kinds!(
+    IssueBodyObserved,
+    SummaryStarted,
+    SummarySettled,
     RepositoryObserved,
     RepositoryChanged,
     PersonalSchedulesSet,

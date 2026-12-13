@@ -3655,3 +3655,267 @@ fn workflow_project_owner_follows_release_once() {
         [Effect::Close { issue: id }]
     );
 }
+||||||| parent of 141f015d (Summarize changed issues once under the global claim)
+
+#[derive(Clone, Default)]
+struct SummaryCalls(Arc<Mutex<Vec<IssueId>>>);
+
+impl Part for SummaryCalls {
+    fn id(&self) -> &'static str {
+        "scribe"
+    }
+
+    fn choices(&self) -> Vec<crate::settings::Choice> {
+        vec![crate::settings::Choice {
+            key: "runtime".into(),
+            allowed: vec!["scribe".into()],
+            default: Some("scribe".into()),
+            takes: [(
+                "scribe".into(),
+                crate::settings::Takes {
+                    models: vec!["imp*".into()],
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            accounts: vec![],
+            resumes: vec![],
+        }]
+    }
+
+    fn summary_model(&self, runtime: &str) -> Option<String> {
+        (runtime == "scribe").then(|| "imp".into())
+    }
+
+    fn carry_out(&mut self, effect: &Effect, _: &World, _: u64) -> Outcome {
+        let Effect::Summarize(call) = effect else {
+            return Outcome::NotMine;
+        };
+        let calls = self.0.clone();
+        let call = call.clone();
+        Outcome::later(crate::Work::blocking(move || {
+            calls.lock().unwrap().push(call.reservation.issue.clone());
+            call
+        }))
+    }
+
+    fn settled(&mut self, note: Note, world: &World, _: u64) -> Outcome {
+        let Ok(call) = note.downcast::<Box<crate::summary::Request>>() else {
+            return Outcome::done();
+        };
+        let mut summary = crate::summary::example();
+        summary.stages = call
+            .stages
+            .iter()
+            .map(|s| (s.clone(), "Unknown".into()))
+            .collect();
+        summary.line = format!("Clock at {}", call.reservation.started_ms);
+        let reply = if call.prompt.contains("broken clock") {
+            "bad reply".into()
+        } else {
+            serde_json::to_string(&summary).unwrap()
+        };
+        Outcome::Done {
+            events: call.finish(world, Ok(reply)).into_iter().collect(),
+            effects: vec![],
+        }
+    }
+}
+
+impl SummaryCalls {
+    fn host(&self, world: World) -> Host {
+        Host::new(world, vec![Box::new(self.clone())]).defer()
+    }
+
+    fn count(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
+    fn dispatch(&self, host: &mut Host, now: u64) -> Job {
+        let before = self.count();
+        let mut flush = host.flush(now).unwrap();
+        assert_eq!(flush.jobs.len(), 1, "{now}");
+        assert_eq!(self.count(), before);
+        assert_eq!(
+            flush
+                .batch
+                .events
+                .iter()
+                .filter(|(_, e)| matches!(e, Event::SummaryStarted { .. }))
+                .count(),
+            1
+        );
+        let guards = flush.batch.guarded_streams();
+        let issue = &host.world().summaries.budget.active.as_ref().unwrap().issue;
+        assert!(guards.contains(&crate::Stream::Global));
+        assert!(guards.contains(&crate::Stream::Project(issue.project.clone())));
+        assert!(guards.contains(&crate::Stream::Issue(issue.clone())));
+        flush.jobs.pop().unwrap()
+    }
+
+    fn complete(&self, host: &mut Host, now: u64) {
+        let job = self.dispatch(host, now);
+        host.settle(now, job.run()).unwrap();
+        assert_eq!(
+            host.logged()
+                .iter()
+                .filter(|(_, e)| matches!(e, Event::SummarySettled { .. }))
+                .count(),
+            1
+        );
+    }
+}
+
+fn summary_setting(key: &str, value: crate::settings::Value) -> Event {
+    Event::SettingSet {
+        scope: crate::settings::Scope::Global,
+        role: None,
+        key: key.into(),
+        value,
+        by: "person".into(),
+    }
+}
+
+#[test]
+fn summary_fingerprints_call_once() {
+    use crate::model::{Stage, StepResult, StepStart};
+    let calls = SummaryCalls::default();
+    let mut host = calls.host(World::default());
+    let id = IssueId::new("ankh", "1");
+    host.handle(1, synced("1")).unwrap();
+    assert!(host.flush(1).unwrap().jobs.is_empty());
+    let body = host.world().observe_body(&id, "The clock").unwrap();
+    host.handle(2, body).unwrap();
+    let committed = host.world().objects();
+    let failed = calls.dispatch(&mut host, 2);
+    host.reload(World::from_loaded(committed, Default::default()));
+    let (work, back) = failed.split();
+    host.settle(2, back.with(work.lose("commit failed".into())))
+        .unwrap();
+    assert_eq!(calls.count(), 0);
+    calls.complete(&mut host, 3);
+    let mut claims = claims_of("watch", true, &[]);
+    claims
+        .others
+        .insert(crate::Stream::Issue(id.clone()), "guild".into());
+    host.set_claims(Some(claims));
+    let enter = |stage: &str| Event::StageEntered {
+        issue: id.clone(),
+        stage: stage.into(),
+        source_note: None,
+    };
+    for (now, stage) in [(4, "plan"), (5, "implement")] {
+        host.follow(now, &enter(stage)).unwrap();
+        calls.complete(&mut host, now);
+    }
+    assert_eq!(calls.count(), 3);
+    host.follow(6, &enter("plan")).unwrap();
+    host.handle(6, synced("2")).unwrap();
+    host.follow(6, &enter("plan")).unwrap();
+    assert!(host.flush(6).unwrap().jobs.is_empty());
+    let idle = host.flush(7).unwrap();
+    assert!(idle.jobs.is_empty() && idle.batch.is_empty() && idle.next_ms.is_none());
+    let line = |h: &Host| {
+        h.world().summaries.history[&id]
+            .latest
+            .as_ref()
+            .unwrap()
+            .line
+            .clone()
+    };
+    assert_eq!(line(&host), "Clock at 5");
+    let mut title = synced("1");
+    if let Event::IssueSynced { title, .. } = &mut title {
+        *title = "Watch clock".into();
+    }
+    host.handle(8, title).unwrap();
+    let stale = calls.dispatch(&mut host, 8).run();
+    host.handle(9, host.world().observe_body(&id, "broken clock").unwrap())
+        .unwrap();
+    host.settle(9, stale).unwrap();
+    assert_eq!(line(&host), "Clock at 5");
+    calls.complete(&mut host, 10);
+    assert_eq!(line(&host), "Clock at 5");
+    assert!(host.problems()["summary ankh#1"].contains("invalid"));
+    assert!(host.flush(11).unwrap().jobs.is_empty());
+    assert_eq!(calls.count(), 5);
+    let mut steps = World::default();
+    steps.open_loop(&id, None, Stage::Merging, StepStart::Merge, 11);
+    let mut step = steps.steps_on(&id).next().unwrap().clone();
+    step.by_loop = None;
+    step.result = Some(StepResult::Failed("The key broke".into()));
+    step.ended_ms = Some(12);
+    host.follow(12, &Event::StepEnded { step }).unwrap();
+    let lost = calls.dispatch(&mut host, 12);
+    let mut next = calls.host(World::from_loaded(
+        host.world().objects(),
+        Default::default(),
+    ));
+    let due = next.flush(13).unwrap();
+    assert!(due.jobs.is_empty());
+    assert_eq!(due.next_ms, Some(60_012));
+    assert!(next.flush(60_012).unwrap().jobs.is_empty());
+    assert!(next.problems()["summary ankh#1"].contains("lost"));
+    let (work, back) = lost.split();
+    next.settle(60_013, back.with(work.lose("lost".into())))
+        .unwrap();
+    assert!(next.flush(60_014).unwrap().jobs.is_empty());
+    assert_eq!(line(&next), "Clock at 5");
+    assert_eq!(calls.count(), 5);
+}
+
+#[test]
+fn summary_budget_is_shared_and_oldest_first() {
+    use crate::settings::Value;
+    let first = SummaryCalls::default();
+    let mut host = first.host(World::default());
+    let mut order = Vec::new();
+    for n in (0..30).rev() {
+        let mut event = synced(&n.to_string());
+        let id = IssueId::new(if n % 2 == 0 { "ankh" } else { "quirm" }, n.to_string());
+        if let Event::IssueSynced { issue, .. } = &mut event {
+            *issue = id.clone();
+        }
+        host.handle(n, event).unwrap();
+        host.handle(n, host.world().observe_body(&id, "").unwrap())
+            .unwrap();
+        order.push(id);
+    }
+    order.reverse();
+    let limit = |n| summary_setting("summaries_per_hour", Value::Number(n));
+    let model = |name: &str| summary_setting("summary_model", Value::Text(name.into()));
+    host.handle(31, limit(0)).unwrap();
+    assert!(host.flush(31).unwrap().jobs.is_empty());
+    host.handle(32, limit(20)).unwrap();
+    for bad in ["other:imp", "large"] {
+        host.handle(32, model(bad)).unwrap();
+        assert!(host.flush(32).unwrap().jobs.is_empty(), "{bad}");
+        assert!(host.problems().contains_key("issue summaries"), "{bad}");
+    }
+    host.handle(33, model("scribe:imp")).unwrap();
+    for _ in 0..20 {
+        first.complete(&mut host, 100);
+    }
+    let full = host.flush(100).unwrap();
+    assert!(full.jobs.is_empty());
+    assert_eq!(full.next_ms, Some(3_600_100));
+    assert_eq!(*first.0.lock().unwrap(), order[..20]);
+    let second = SummaryCalls::default();
+    let mut next = second.host(World::from_loaded(
+        host.world().objects(),
+        Default::default(),
+    ));
+    host.set_claims(Some(claims_of("watch", false, &[])));
+    next.set_claims(Some(claims_of("guild", true, &[])));
+    let still_full = next.flush(3_600_099).unwrap();
+    assert!(still_full.jobs.is_empty());
+    assert_eq!(still_full.next_ms, full.next_ms);
+    assert!(host.flush(3_600_100).unwrap().jobs.is_empty());
+    for _ in 0..10 {
+        second.complete(&mut next, 3_600_100);
+    }
+    assert_eq!(*second.0.lock().unwrap(), order[20..]);
+    let idle = next.flush(3_600_101).unwrap();
+    assert!(idle.jobs.is_empty() && idle.next_ms.is_none());
+    assert_eq!(first.count(), 20);
+}

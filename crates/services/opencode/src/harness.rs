@@ -68,6 +68,51 @@ pub fn readiness() -> ::harness::session::Adapter {
 }
 
 impl Harness for Opencode {
+    fn small_model(&self) -> Option<&str> {
+        Some("opencode/gpt-5.4-nano")
+    }
+
+    fn one_shot(
+        &self,
+        model: &str,
+        prompt: &str,
+        run: &dyn ::harness::Execute,
+    ) -> Result<String, ::harness::Failure> {
+        use ::harness::CommandLine;
+        let key = provider_variable(model).ok_or(::harness::Failure::Invalid)?;
+        let events = run.execute(
+            CommandLine {
+                keys: &[&key],
+                env: &[
+                    (
+                        CONFIG_VAR,
+                        r#"{"permissions":[{"action":"*","resource":"*","effect":"deny"}]}"#,
+                    ),
+                    ("OPENCODE_DISABLE_DEFAULT_PLUGINS", "true"),
+                ],
+                ..CommandLine::new("opencode", &["run", "--format", "json", "--model", model])
+            },
+            prompt,
+        )?;
+        let mut text = String::new();
+        for line in events.lines() {
+            let event = ::harness::oneshot::json(line)?;
+            match event["type"].as_str() {
+                Some("text") => text.push_str(
+                    event["part"]["text"]
+                        .as_str()
+                        .ok_or(::harness::Failure::Invalid)?,
+                ),
+                Some("error") => return Err(::harness::Failure::Exit),
+                _ => {}
+            }
+        }
+        if text.is_empty() {
+            return Err(::harness::Failure::Invalid);
+        }
+        Ok(text)
+    }
+
     fn id(&self) -> &'static str {
         "opencode"
     }
@@ -107,6 +152,14 @@ impl Harness for Opencode {
     }
 }
 
+fn provider_variable(model: &str) -> Option<String> {
+    let provider = model.split_once('/')?.0;
+    Some(format!(
+        "{}_API_KEY",
+        provider.to_ascii_uppercase().replace(['-', '.'], "_")
+    ))
+}
+
 /// The sign-in of the provider a model names (`openrouter/...` reads
 /// `OPENROUTER_API_KEY`), passed on when the daemon has it. Only that provider's
 /// key is passed on.
@@ -114,11 +167,7 @@ pub fn provider_key(
     model: Option<&str>,
     get: impl Fn(&str) -> Option<String>,
 ) -> Option<(String, String)> {
-    let provider = model?.split_once('/')?.0;
-    let var = format!(
-        "{}_API_KEY",
-        provider.to_ascii_uppercase().replace(['-', '.'], "_")
-    );
+    let var = provider_variable(model?)?;
     let value = get(&var).filter(|v| !v.is_empty())?;
     Some((var, value))
 }

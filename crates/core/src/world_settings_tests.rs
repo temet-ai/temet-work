@@ -1648,7 +1648,14 @@ fn a_setting_is_accepted_at_the_levels_that_read_it() {
         .contains(&spec.key)
         {
             &["project"]
-        } else if ["keep_agent_changes", "keep_writes"].contains(&spec.key) {
+        } else if [
+            "summary_model",
+            "summaries_per_hour",
+            "keep_agent_changes",
+            "keep_writes",
+        ]
+        .contains(&spec.key)
+        {
             &["global"]
         } else {
             &["task", "milestone", "project", "area", "global"]

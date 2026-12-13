@@ -22,6 +22,7 @@ pub const MINOR: u32 = 11;
 /// whether it resumes sessions.
 pub const IN_PROCESS: &[&str] = &[
     "id",
+    "small_model",
     "is_default",
     "input_check",
     "interactive",
@@ -39,6 +40,8 @@ pub const IN_PROCESS: &[&str] = &[
 )]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Request {
+    /// A single prompt without a terminal, when discovery advertises one_shot.
+    OneShot { model: String, prompt: String },
     /// The program that starts an agent with this brief.
     Program {
         /// The brief.
@@ -112,6 +115,8 @@ pub enum Request {
 )]
 #[serde(tag = "method", content = "result", rename_all = "snake_case")]
 pub enum Reply {
+    /// The final text of a one-shot prompt.
+    OneShot(String),
     /// The program.
     Program(Program),
     /// What it takes.
@@ -148,6 +153,11 @@ pub enum Reply {
 /// request on the adapter's side.
 pub fn answer(adapter: &dyn Harness, request: Request) -> Result<Reply, String> {
     Ok(match request {
+        Request::OneShot { model, prompt } => Reply::OneShot(
+            adapter
+                .one_shot(&model, &prompt, &crate::Process)
+                .map_err(|e| e.reason().to_string())?,
+        ),
         Request::Program { brief } => Reply::Program(adapter.program(&brief)),
         Request::Takes => Reply::Takes(adapter.takes()),
         Request::Trust { folder, home } => {

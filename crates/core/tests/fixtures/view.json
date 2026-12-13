@@ -562,6 +562,21 @@
       "messages": []
     },
     {
+      "summary": "Repair the signal shutters",
+      "summary_detail": {
+        "line": "Repair the signal shutters",
+        "sentences": [
+          "The shutters stick in wet weather.",
+          "Replace the hinges."
+        ],
+        "stages": {
+          "implement": "Unknown",
+          "merge": "Unknown",
+          "plan": "Check the hinges",
+          "plan-review": "Unknown",
+          "review": "Unknown"
+        }
+      },
       "version": 4,
       "work_health": {
         "sessions": [],

@@ -66,6 +66,10 @@ pub(crate) fn issue_id(text: &str) -> Result<IssueId, String> {
 /// Where `key` is kept.
 pub(crate) fn place(key: &ObjectKey) -> Place {
     match key {
+        ObjectKey::SummaryBudget => fact("summary_budget", ""),
+        ObjectKey::SummaryBody(i) => fact("summary_body", i),
+        ObjectKey::SummaryInput(i) => fact("summary_input", i),
+        ObjectKey::SummaryHistory(i) => fact("summary_history", i),
         ObjectKey::Log => fact("log", ""),
         ObjectKey::Held => fact("held", ""),
         ObjectKey::HeldSince => fact("held_since", ""),
@@ -211,6 +215,10 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         at.kind = kind;
     }
     let body = match object {
+        Object::SummaryBudget(v) => to(v)?,
+        Object::SummaryBody(v) => to(v)?,
+        Object::SummaryInput(v) => to(v)?,
+        Object::SummaryHistory(v) => to(v)?,
         Object::Log(v) => to(v)?,
         Object::Held(v) => to(v)?,
         Object::HeldSince(v) => to(v)?,
@@ -294,6 +302,19 @@ pub(crate) fn get(
     let v: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
     let bad = || format!("a row of {table} ({kind} {key}) is of no kind this build keeps");
     Ok(match (table, kind) {
+        ("facts", "summary_budget") => (ObjectKey::SummaryBudget, Object::SummaryBudget(from(v)?)),
+        ("facts", "summary_body") => (
+            ObjectKey::SummaryBody(issue_id(key)?),
+            Object::SummaryBody(from(v)?),
+        ),
+        ("facts", "summary_input") => (
+            ObjectKey::SummaryInput(issue_id(key)?),
+            Object::SummaryInput(from(v)?),
+        ),
+        ("facts", "summary_history") => (
+            ObjectKey::SummaryHistory(issue_id(key)?),
+            Object::SummaryHistory(from(v)?),
+        ),
         ("facts", "log") => (ObjectKey::Log, Object::Log(from(v)?)),
         ("facts", "held") => (ObjectKey::Held, Object::Held(from(v)?)),
         ("facts", "held_since") => (ObjectKey::HeldSince, Object::HeldSince(from(v)?)),
@@ -693,6 +714,37 @@ mod tests {
             (
                 ObjectKey::Channel(ankh.clone()),
                 Object::Channel(Channel::Lost),
+            ),
+            (
+                ObjectKey::SummaryBody(twelve.clone()),
+                Object::SummaryBody(::store::core::summary::Body {
+                    hash: "bell".into(),
+                    excerpt: "Wind the clock".into(),
+                    observed_ms: 2,
+                }),
+            ),
+            (
+                ObjectKey::SummaryInput(twelve.clone()),
+                Object::SummaryInput(::store::core::summary::Input {
+                    fingerprint: "bell".into(),
+                    changed_ms: 3,
+                }),
+            ),
+            (
+                ObjectKey::SummaryHistory(twelve.clone()),
+                Object::SummaryHistory(::store::core::summary::History {
+                    attempted: ["bell".into()].into(),
+                    latest: Some(::store::core::summary::Summary {
+                        line: "Repair the clock".into(),
+                        sentences: vec!["The clock stopped.".into(), "Wind it.".into()],
+                        stages: [("plan".into(), "Check the key".into())].into(),
+                    }),
+                    failure: Some(::store::core::summary::Failure::Lost),
+                }),
+            ),
+            (
+                ObjectKey::SummaryBudget,
+                Object::SummaryBudget(Default::default()),
             ),
             (
                 ObjectKey::MilestoneRun(ankh.clone(), MilestoneId::new("Hogswatch")),

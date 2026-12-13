@@ -9,6 +9,7 @@ use crate::model::Role;
 /// One thing for the daemon to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
+    Summarize(Box<crate::summary::Request>),
     RunSchedule {
         project: ProjectId,
         run: Box<crate::schedule::Run>,
@@ -456,7 +457,8 @@ impl Effect {
     pub fn committer_only(&self) -> bool {
         matches!(
             self,
-            Self::RunSchedule { .. }
+            Self::Summarize(_)
+                | Self::RunSchedule { .. }
                 | Self::Analyse { .. }
                 | Self::Replay { .. }
                 | Self::RequestVerdict { .. }
@@ -469,6 +471,7 @@ impl Effect {
     /// The effect in a few words, for a problem report.
     pub fn describe(&self) -> String {
         match self {
+            Self::Summarize(request) => format!("summarize {}", request.reservation.issue),
             Self::RunSchedule { project, run } => {
                 format!("run schedule {} for {project}", run.name)
             }

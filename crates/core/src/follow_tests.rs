@@ -409,7 +409,16 @@ pub(crate) fn editable_workflow_reaches_only_the_followed_issue_detail() {
 
 #[test]
 fn notes_messages_and_reviews_are_heard_only_while_their_issue_is_followed() {
-    let all = Snapshot::of(&view(&[]), 1);
+    let mut original = view(&[]);
+    let summary = crate::summary::example();
+    let row = original
+        .issues
+        .iter_mut()
+        .find(|i| i.id == "watch#12")
+        .unwrap();
+    row.summary = Some(summary.line.clone());
+    row.summary_detail = Some(summary.clone());
+    let all = Snapshot::of(&original, 1);
     let mut following = Following::default();
     let mut sent = all.heard_by(&following);
     let detail = Key::Detail("watch#12".into());
@@ -466,6 +475,12 @@ fn notes_messages_and_reviews_are_heard_only_while_their_issue_is_followed() {
     let Some(Item::Issue(line)) = sent.items.get(&Key::Issue("watch#12".into())) else {
         panic!("watch#12 has a line");
     };
+    assert_eq!(line.issue.summary.as_ref(), Some(&summary.line));
+    assert!(line.issue.summary_detail.is_none());
+    assert_eq!(issue.summary_detail.as_ref(), Some(&summary));
+    assert!(
+        matches!(sent.items.get(&detail), Some(Item::Detail(d)) if d.summary.as_ref() == Some(&summary))
+    );
     assert_eq!(line.issue.column.as_deref(), Some("plan"));
     assert_eq!(line.issue.status, StatusWord::Busy);
     assert!(
