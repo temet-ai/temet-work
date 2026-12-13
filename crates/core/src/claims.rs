@@ -126,7 +126,7 @@ impl World {
             Effect::RequestVerdict { read } => issue(&read.issue),
             Effect::CheckWorkflow(read) => issue(&read.issue),
             Effect::CheckReady { event } => self.decides(&self.stream(event)),
-            Effect::ResumeAgent { agent } => self.decides_manual_agent(agent),
+            Effect::ResumeAgent { agent, .. } => self.decides_manual_agent(agent),
             Effect::StopAgent { agent } => self.looks_after(agent),
             Effect::File {
                 part_of: Some(parent),

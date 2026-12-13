@@ -1116,6 +1116,33 @@ read. It writes no terminal screen to disk. The agent view also includes effort 
 time in milliseconds. A manual resume records `AgentResumeAsked`, `AgentByPerson` and the agent's `by_person`
 flag, alongside the existing start and session-resume events and `resumed_from` lineage.
 
+Only a person token can request `called`, `points` or `resume-agent`, including through
+MCP. The daemon checks the token before reading archived records or contacting the
+runner. Command steps use the result note or failure already stored with the issue.
+After a reader moves, the original step still identifies its session and time range.
+If the reader has ended on an archived issue, the daemon uses its linked steps to
+load that issue's records for this request. The caller receives only the requested
+step's rows.
+
+For a session read the daemon sends the step reference, time range, machine, role,
+runtime, session id, work folder and applicable account or configuration paths to a
+helper on the recorded machine. For a client step these can include named account
+folders on that machine. The helper reads the local transcript on demand. It returns
+agent types, first lines of instructions or prompts, file paths, times and point ids
+as requested. Excerpts can contain private text. Each line is limited to 240 characters.
+The daemon passes these rows to the caller without logging them or adding them to
+the view. Full and followed views include the runner's terminal id while known and
+the daemon's current resume decision. The terminal id comes from the runner feed.
+
+The start record for an agent's stage can include the work folder and configuration
+home. `AgentResumeAsked` keeps the selected point id, which includes a digest of
+the transcript prefix. The runner receives the point, new session id and destination
+home. It copies the prefix locally into the runtime's session storage, with the same
+retention as other sessions. The prefix may include full prompts, replies, tool inputs
+and outputs. It stays on that machine during the copy. A complete copy can remain
+if starting the terminal later fails. The resumed runtime uses its usual service
+and account. The daemon records the new session id and the source agent.
+
 Resuming an archived agent looks up its issue by agent id and reads that issue's stored rows
 into the daemon before validating the request. PostgreSQL uses the agent's primary key;
 this reads one issue rather than loading the history of every ended agent.

@@ -2766,6 +2766,7 @@ fn reviewer_request_budget_is_spent_once_per_round() {
         pair.apply_at(
             11,
             &Event::AgentStage {
+                location: None,
                 agent: reviewer.clone(),
                 stage: "review".into(),
                 execution: 7,

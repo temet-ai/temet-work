@@ -267,6 +267,7 @@ impl World {
             let owns = if by_person {
                 launch.resume.as_ref().is_some_and(|r| {
                     self.acts_on(&crate::Effect::ResumeAgent {
+                        at: None,
                         agent: r.from.clone(),
                     })
                 })

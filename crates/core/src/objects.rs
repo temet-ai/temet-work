@@ -531,6 +531,7 @@ impl World {
     /// keeps, and what [`World::from_loaded`] starts a world from.
     pub fn objects(&self) -> Loaded {
         let World {
+            terminals: _,
             checking: _,
             readiness_waits: _,
             summaries: _,

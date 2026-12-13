@@ -488,10 +488,22 @@ fn tools() -> Vec<Tool> {
             }, "required": ["issue", "stage"]}),
         },
         Tool {
+            name: "called",
+            description: "With a person token, list agent types and first lines or the command result for PROJECT#KEY:N.",
+            acts: false,
+            schema: json!({"type":"object","properties":{"step":{"type":"string"}},"required":["step"]}),
+        },
+        Tool {
+            name: "points",
+            description: "With a person token, list resume point IDs, kinds, times and excerpts for PROJECT#KEY:N.",
+            acts: false,
+            schema: json!({"type":"object","properties":{"step":{"type":"string"}},"required":["step"]}),
+        },
+        Tool {
             name: "resume_agent",
-            description: "A person's: resume an ended agent on its original machine. A session that cannot be resumed starts nothing.",
+            description: "A person's: resume an ended agent on its original machine. A session that cannot be resumed starts nothing. Supply at to resume a copy at a listed point.",
             acts: true,
-            schema: json!({"type": "object", "properties": {"agent": {"type": "string"}}, "required": ["agent"]}),
+            schema: json!({"type": "object", "properties": {"agent": {"type": "string"}, "at":{"type":"string"}}, "required": ["agent"]}),
         },
         Tool {
             name: "stop",
@@ -1199,7 +1211,14 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
         "resume" => Command::Resume,
         "project" | "group" | "agent" => machine(name, args)?,
         name if name.starts_with("milestone_") => milestone(&name["milestone_".len()..], args)?,
+        "called" => Command::Called {
+            step: text(args, "step")?.parse()?,
+        },
+        "points" => Command::Points {
+            step: text(args, "step")?.parse()?,
+        },
         "resume_agent" => Command::ResumeAgent {
+            at: args.get("at").map(|_| text(args, "at")).transpose()?,
             agent: AgentId::new(text(args, "agent")?),
         },
         "stop" => Command::Stop {
@@ -1344,6 +1363,7 @@ pub fn handle(
                         | Reply::Write { .. }
                         | Reply::Workflow { .. }
                         | Reply::Steps { .. }
+                        | Reply::StepSession { .. }
                         | Reply::Runs { .. }
                         | Reply::Notes { .. }
                         | Reply::Records { .. }
@@ -1456,6 +1476,7 @@ mod tests {
         assert_eq!(
             read,
             [
+                "called",
                 "change",
                 "ci",
                 "closed",
@@ -1466,6 +1487,7 @@ mod tests {
                 "notes",
                 "offerings",
                 "offers",
+                "points",
                 "project_of",
                 "questions",
                 "runs",
@@ -1481,7 +1503,7 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 61);
+        assert_eq!(names(Level::Act).len(), 63);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
@@ -2121,6 +2143,19 @@ mod tests {
         assert!(none.is_empty(), "a time that is none is not sent");
     }
 
+    #[test]
+    fn step_session_commands() {
+        for name in ["called", "points"] {
+            let c = command(name, &json!({"step":"watch#12:4"})).unwrap();
+            assert_eq!(c.name(), name);
+            assert!(c.person_only() && !c.changes());
+            assert!(command(name, &json!({"step":"watch#12:0"})).is_err());
+        }
+        assert!(
+            matches!(command("resume_agent",&json!({"agent":"carrot","at":"4-abc"})),Ok(Command::ResumeAgent{at:Some(at),..}) if at=="4-abc")
+        );
+    }
+
     fn stop_and_start_are_offered_at_act_only_and_become_the_command_lines() {
         assert!(command("resume_agent", &json!({})).is_err());
         let mut resumed = Vec::new();
@@ -2133,6 +2168,7 @@ mod tests {
         assert_eq!(
             resumed[0].command,
             Command::ResumeAgent {
+                at: None,
                 agent: AgentId::new("carrot")
             }
         );

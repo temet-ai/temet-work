@@ -595,6 +595,21 @@ impl Host {
         }
     }
 
+    fn put_terminals(&mut self) {
+        for part in &mut self.parts {
+            for (id, address) in part.terminal_changes() {
+                match address {
+                    Some(value) => {
+                        self.world.terminals.insert(id, value);
+                    }
+                    None => {
+                        self.world.terminals.remove(&id);
+                    }
+                }
+            }
+        }
+    }
+
     /// Puts in the world what the parts give that no event carries, the first part to give one
     /// winning: the web addresses of each project and area, each live agent's session reader and
     /// latest reading, and each machine's free disk space. A live agent's reading is not logged.
@@ -641,6 +656,7 @@ impl Host {
         }
         let machines = self.world.disk_machines();
         disks.retain(|m, _| machines.contains(m));
+        self.put_terminals();
         self.world.addresses = all;
         self.world.clone_addresses = clones;
         self.world.usage_programs = programs;
@@ -1157,9 +1173,72 @@ impl Host {
             .unwrap_or_else(|| Err(format!("this build cannot follow lists for {project}")))
     }
 
+    pub fn step_archive(&self, step: &crate::model::StepRef) -> Option<crate::ids::IssueId> {
+        use crate::model::{StepKind, StepResult, StepStart};
+        let s = self.world.steps.get(&(step.issue.clone(), step.step))?;
+        let own = s.by_loop.as_ref();
+        if s.kind == StepKind::Session {
+            let agent = own?.agent.as_ref()?;
+            if self.world.agents.contains_key(agent) {
+                return None;
+            }
+            let last = self
+                .world
+                .steps
+                .values()
+                .filter(|other| {
+                    other.by_loop.as_ref().and_then(|l| l.agent.as_ref()) == Some(agent)
+                })
+                .max_by_key(|other| {
+                    (
+                        other.started_ms,
+                        other.ended_ms.unwrap_or(u64::MAX),
+                        matches!(
+                            other.by_loop.as_ref().map(|l| &l.start),
+                            Some(StepStart::Continued)
+                        ),
+                    )
+                })?;
+            return self
+                .world
+                .done(Some(&last.issue))
+                .then(|| last.issue.clone());
+        }
+        let note = own.and_then(|l| l.note.as_ref()).or(match &s.result {
+            Some(StepResult::Note(id)) => Some(id),
+            _ => None,
+        })?;
+        (self.world.done(Some(&step.issue)) && !self.world.notes.contains_key(note))
+            .then(|| step.issue.clone())
+    }
+
+    pub fn read_step(
+        &self,
+        world: &World,
+        step: &crate::model::StepRef,
+        points: bool,
+    ) -> Result<crate::Answer, String> {
+        if let Some(rows) = world.step_result_line(step, points)? {
+            return Ok(crate::Answer::Now(serde_json::to_string(&rows).unwrap()));
+        }
+        let source = world.session_source(step)?;
+        let program = self
+            .parts
+            .iter()
+            .find_map(|p| p.session_program(&source, points))
+            .ok_or("session reads are not offered")??;
+        self.parts
+            .iter()
+            .find_map(|p| p.read_session(world, &source, &program))
+            .ok_or("no runner for the session")?
+    }
+
     /// The answer to a command that reads code or CI, from the part that reads
     /// it ([`crate::Part::read`]), or why there is none.
     pub fn read(&mut self, command: &crate::Command) -> Result<crate::Answer, String> {
+        if let Some((step, points)) = command.transcript() {
+            return self.read_step(&self.world, step, points);
+        }
         if let crate::Command::Preview { issue, stage, json } = command {
             return self.preview(issue, stage, *json);
         }
@@ -1507,6 +1586,7 @@ impl Host {
                 let ticket = origin.ticket;
                 let outcome = p.settled(note, &self.world, now_ms);
                 self.finish_work(&mut stack, part, origin, outcome, now_ms);
+                self.put_terminals();
                 if let (Some(why), Some(ticket)) = (lost, ticket) {
                     for (t, result) in &mut self.answered {
                         if *t == ticket {
@@ -1596,7 +1676,7 @@ impl Host {
             .iter()
             .filter(|wait| wait.until_ms <= now_ms)
             .filter_map(|wait| wait.resume.clone())
-            .map(|agent| Step::Effect(Effect::ResumeAgent { agent }))
+            .map(|agent| Step::Effect(Effect::ResumeAgent { agent, at: None }))
             .collect();
         self.run(now_ms, retries)?;
         let missing = self.world.missing();
@@ -1819,8 +1899,14 @@ impl Host {
                             continue;
                         }
                     }
-                    let Ok(slot) = self.place(now_ms, &effect) else {
-                        continue;
+                    let slot = match self.place(now_ms, &effect) {
+                        Ok(slot) => slot,
+                        Err(why) => {
+                            if matches!(effect, Effect::ResumeAgent { .. }) {
+                                self.problems.insert(effect.describe(), why);
+                            }
+                            continue;
+                        }
                     };
                     let (part, mut outcome) = self.offer(&effect, now_ms);
                     let reads = self.stamp_start(&effect, &mut outcome, now_ms);
@@ -2189,6 +2275,7 @@ impl Host {
         self.report_blocked();
         self.report_parts();
         self.tell_problems(now_ms)?;
+        self.put_terminals();
         Ok(n + self.from_due - before)
     }
 
@@ -2403,6 +2490,7 @@ impl Host {
         world.branch_holds.clone_from(&now.branch_holds);
         world.takes_stage_checks = now.takes_stage_checks;
         world.addresses = now.addresses.clone();
+        world.terminals = now.terminals.clone();
         world.readers = now.readers.clone();
         world.worktrees = now.worktrees.clone();
         world.daemon_host = now.daemon_host.clone();

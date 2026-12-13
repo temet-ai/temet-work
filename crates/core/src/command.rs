@@ -1067,10 +1067,18 @@ pub enum Command {
         /// The project's stage name or a loop word.
         stage: String,
     },
+    Called {
+        step: crate::model::StepRef,
+    },
+    Points {
+        step: crate::model::StepRef,
+    },
     /// A person resumes an ended agent on its original machine.
     ResumeAgent {
         /// The ended agent whose session to resume.
         agent: AgentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
     },
     /// A person stops one agent and prevents new starts on its issue.
     Stop {
@@ -1356,6 +1364,7 @@ impl Command {
             Self::Notes { issue, .. }
             | Self::Workflow { issue, .. }
             | Self::Steps { issue, .. } => issue.as_ref(),
+            Self::Called { step } | Self::Points { step } => Some(&step.issue),
             Self::Issue { issue, .. }
             | Self::NotesAsRead { issue, .. }
             | Self::Change { issue, .. }
@@ -2816,6 +2825,10 @@ impl World {
                 crate::steps::writer_refusal(by, command)?;
                 return Ok(None);
             }
+            Command::Called { step } | Command::Points { step } => {
+                step.validate()?;
+                return Ok(None);
+            }
             Command::Steps { issue, project, .. } => {
                 crate::steps::read_refusal(issue.as_ref(), project.as_ref())?;
                 return Ok(None);
@@ -3380,12 +3393,16 @@ impl World {
             | Command::ResumeMilestone { .. }
             | Command::StopMilestone { .. }
             | Command::CancelMilestoneAt { .. } => self.check_milestone_run(by, command)?,
-            Command::ResumeAgent { agent } => {
+            Command::ResumeAgent { agent, at } => {
                 if by.is_some() {
                     return Err("resume_agent is a person's command".into());
                 }
                 self.launch_resume(agent)?;
+                if let Some(point) = at {
+                    self.point_source(agent, point)?;
+                }
                 Event::AgentResumeAsked {
+                    at: at.clone(),
                     agent: agent.clone(),
                 }
             }

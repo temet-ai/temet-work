@@ -1125,6 +1125,8 @@ pub enum AgentState {
 /// One agent session.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Agent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<crate::transcript::Location>,
     #[serde(default)]
     pub refusals: u32,
     /// Its id.

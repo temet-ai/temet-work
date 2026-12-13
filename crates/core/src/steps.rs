@@ -232,7 +232,7 @@ fn named(step: &IssueStep) -> String {
 
 impl World {
     /// The issue's step numbered `step`, or why there is none.
-    fn step_on(&self, issue: &IssueId, step: u32) -> Result<&IssueStep, String> {
+    pub(crate) fn step_on(&self, issue: &IssueId, step: u32) -> Result<&IssueStep, String> {
         self.steps
             .get(&(issue.clone(), step))
             .ok_or_else(|| format!("there is no step {step} on {issue}"))

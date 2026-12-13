@@ -82,6 +82,12 @@ impl World {
         if command.person_only() && !analyst_cases {
             let name = command.name();
             if let Some(by) = sender.by.as_ref().or(carried.map(|a| &a.id)) {
+                if matches!(
+                    command,
+                    Command::Called { .. } | Command::Points { .. } | Command::ResumeAgent { .. }
+                ) {
+                    return Err(format!("{name} is a person's command: {by} is an agent"));
+                }
                 if matches!(command, Command::Preview { .. }) {
                     return Err(format!(
                         "only a person can preview a stage prompt: {by} is an agent"
@@ -232,6 +238,8 @@ impl Command {
             Self::EndStep { .. } => "end_step",
             Self::RenewSteps { .. } => "renew_steps",
             Self::Steps { .. } => "steps",
+            Self::Called { .. } => "called",
+            Self::Points { .. } => "points",
             Self::ImportSteps { .. } => "import_steps",
             Self::Order { .. } => "order",
             Self::SetRecord { .. } => "set_record",
@@ -333,6 +341,8 @@ impl Command {
                 | Self::Cases { .. }
                 | Self::Offerings
                 | Self::Preview { .. }
+                | Self::Called { .. }
+                | Self::Points { .. }
                 | Self::BriefParts { .. }
         )
     }
@@ -342,6 +352,9 @@ impl Command {
         matches!(
             self,
             Self::Preview { .. }
+                | Self::Called { .. }
+                | Self::Points { .. }
+                | Self::ResumeAgent { .. }
                 | Self::Cases { .. }
                 | Self::BuildCases { .. }
                 | Self::Emit { .. }
@@ -372,6 +385,8 @@ impl Command {
             || matches!(
                 self,
                 Self::Preview { .. }
+                    | Self::Called { .. }
+                    | Self::Points { .. }
                     | Self::List { .. }
                     | Self::Repo { .. }
                     | Self::Pulls { .. }

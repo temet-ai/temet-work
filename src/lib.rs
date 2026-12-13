@@ -459,6 +459,18 @@ pub fn has_session(runtime: &str, folder: &Path, id: &str) -> Result<(), String>
     }
 }
 
+pub fn step_session(request: &str) -> Result<String, String> {
+    #[cfg(feature = "harness")]
+    {
+        harnesses().step_session(request)
+    }
+    #[cfg(not(feature = "harness"))]
+    {
+        let _ = request;
+        Err("session reads are not offered".into())
+    }
+}
+
 /// An agent's session as `temet-work agent-usage` is told it: what the daemon
 /// knows that finds the session's own file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

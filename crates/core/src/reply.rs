@@ -23,6 +23,9 @@ pub enum ConflictCode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Reply {
+    StepSession {
+        rows: Vec<crate::transcript::Row>,
+    },
     /// One committed change in a followed project.
     RepositoryChange {
         change: Box<crate::repository_change::Change>,
@@ -42,9 +45,14 @@ pub enum Reply {
         conflict: Option<Conflict>,
     },
     /// The version of the record read.
-    Version { version: Version },
+    Version {
+        version: Version,
+    },
     /// A guarded change committed, with the version it produced.
-    Applied { text: String, version: Version },
+    Applied {
+        text: String,
+        version: Version,
+    },
     /// A command transition sent to followers.
     Progress {
         #[serde(flatten)]

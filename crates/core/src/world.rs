@@ -244,6 +244,7 @@ pub struct World {
     /// Each project's and area's web addresses, put in by the host after each batch
     /// from what the parts give. It is not built from events.
     pub addresses: BTreeMap<ProjectId, Addresses>,
+    pub terminals: BTreeMap<AgentId, String>,
     /// The address git clones each project's repository from, put in by the
     /// host after each batch from [`crate::Part::clone_addresses`]. A work folder
     /// whose checkout is missing is cloned from it. It is not built from events.
@@ -1345,6 +1346,7 @@ impl World {
                         briefed: false,
                         unassigned: false,
                         session_id: session_id.clone(),
+                        location: None,
                         resumed_from: None,
                         not_started: false,
                         heard: 0,
@@ -1421,12 +1423,14 @@ impl World {
                 }
             }
             Event::AgentStage {
+                location,
                 agent,
                 stage,
                 execution,
                 seat,
             } => {
                 let target = if let Some(a) = self.agents.get_mut(agent) {
+                    a.location.clone_from(location);
                     let prev_seat = a.stage.clone().zip(a.seat.clone());
                     a.stage = Some(stage.clone());
                     a.execution = Some(*execution);
@@ -1819,7 +1823,8 @@ impl World {
                     a.session_id = Some(session_id.clone());
                 }
             }
-            Event::AgentResumeAsked { agent } => out.push(Effect::ResumeAgent {
+            Event::AgentResumeAsked { agent, at } => out.push(Effect::ResumeAgent {
+                at: at.clone(),
                 agent: agent.clone(),
             }),
             Event::AgentByPerson { agent } => {
@@ -4864,6 +4869,8 @@ impl World {
             fresh,
             account,
             variant,
+            cut: None,
+            config_home: None,
             variant_folder,
             stage: stage_name,
             execution,

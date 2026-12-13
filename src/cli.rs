@@ -58,7 +58,9 @@ temet-work replay --cases PROJECT[:holdout] --stage STAGE --variant FILE --budge
 temet-work closed GROUP                     every issue a person closed where GROUP takes issues from
 temet-work closed PROJECT --milestone M [--days N]
                                             closed issues in milestone M of PROJECT over the last N 24-hour days (default 7), as JSON
-temet-work resume-agent AGENT               a person's: resume an ended session on its original machine
+temet-work called PROJECT#KEY:N             agents called by step N or its command result
+temet-work points PROJECT#KEY:N             resume points for step N
+temet-work resume-agent AGENT [--at POINT]  a person's: resume an ended session on its original machine
 temet-work screen AGENT                     what an agent's terminal shows now
 temet-work change ISSUE [PROJECT] [--by-commit|--json]
                                             each open pull request of the issue whole, from
@@ -1492,13 +1494,32 @@ pub fn request_in_session(
         "resume" => Command::Resume,
         "project" | "group" | "agent" | "machine" => machine_command(name, args)?,
         "milestone" => milestone_command(args, crate::now_ms(), local_offset_secs)?,
-        "stop" | "start" | "resume-agent" if args.len() != 2 => {
+        "stop" | "start" if args.len() != 2 => {
             let what = if name != "start" { "AGENT" } else { "ISSUE" };
             return Err(format!("{name} takes exactly one {what}\n\n{USAGE}"));
         }
-        "resume-agent" => Command::ResumeAgent {
-            agent: AgentId::new(arg(1, "AGENT")?),
-        },
+        "called" | "points" => {
+            if args.len() != 2 {
+                return Err(format!("{name} takes PROJECT#KEY:N"));
+            }
+            let step = arg(1, "STEP")?.parse()?;
+            if name == "called" {
+                Command::Called { step }
+            } else {
+                Command::Points { step }
+            }
+        }
+        "resume-agent" => {
+            let at = match &args[1..] {
+                [_] => None,
+                [_, flag, point] if flag == "--at" && !point.is_empty() => Some(point.clone()),
+                _ => return Err("resume-agent takes AGENT [--at POINT]".into()),
+            };
+            Command::ResumeAgent {
+                agent: AgentId::new(arg(1, "AGENT")?),
+                at,
+            }
+        }
         "stop" => Command::Stop {
             agent: AgentId::new(arg(1, "AGENT")?),
         },
@@ -2711,11 +2732,43 @@ pub(crate) mod tests {
         assert!(USAGE.contains("temet-work hold ") && USAGE.contains("temet-work resume "));
     }
 
+    #[test]
+    fn step_session_commands() {
+        let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
+        let step = temet_work_core::model::StepRef {
+            issue: IssueId::new("watch", "12"),
+            step: 3,
+        };
+        assert_eq!(
+            read("called watch#12:3"),
+            Ok(Command::Called { step: step.clone() })
+        );
+        assert_eq!(read("points watch#12:3"), Ok(Command::Points { step }));
+        for case in [
+            "called watch#12:0",
+            "called watch:3",
+            "points watch#12",
+            "points watch#12:2 a",
+            "points watch#12:2:2",
+            "resume-agent carrot --at",
+        ] {
+            assert!(read(case).is_err(), "{case}")
+        }
+        assert_eq!(
+            read("resume-agent carrot --at 3-abc"),
+            Ok(Command::ResumeAgent {
+                agent: AgentId::new("carrot"),
+                at: Some("3-abc".into())
+            })
+        );
+    }
+
     fn stop_and_start_each_take_exactly_one_argument_and_are_in_the_usage() {
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         assert_eq!(
             read("resume-agent carrot"),
             Ok(Command::ResumeAgent {
+                at: None,
                 agent: AgentId::new("carrot")
             })
         );

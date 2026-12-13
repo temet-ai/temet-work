@@ -270,6 +270,7 @@ fn all_roles_and_resumes_use_the_machine_of_the_launch() {
         ],
     );
     let resume = Effect::ResumeAgent {
+        at: None,
         agent: AgentId::new("author-1"),
     };
     for role in [

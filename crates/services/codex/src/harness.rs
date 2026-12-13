@@ -7,6 +7,7 @@ use std::path::Path;
 use ::harness::{Brief, Harness, Program, Reading, Session, Takes};
 
 pub mod input;
+mod transcript;
 pub mod usage;
 
 /// The models Codex takes, as patterns.
@@ -210,6 +211,10 @@ impl Harness for Codex {
             argv,
             env: ::harness::passed_on_env(),
         })
+    }
+
+    fn transcript(&self) -> Option<::harness::transcript::Adapter> {
+        Some(transcript::adapter())
     }
 
     /// The id is a UUID, and a rollout of it that ran in `folder` is under the
@@ -921,7 +926,7 @@ mod trust_tests {
 
     use super::trust_folder;
 
-    fn temp(name: &str) -> PathBuf {
+    pub(super) fn temp(name: &str) -> PathBuf {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../target/tw-test")
             .join(format!("codex-{name}-{}", std::process::id()));

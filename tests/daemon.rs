@@ -118,6 +118,7 @@ fn replayed(host: &Host) -> World {
         .0;
     world.catalog = host.world().catalog.clone();
     world.addresses = host.world().addresses.clone();
+    world.terminals.clone_from(&host.world().terminals);
     world.worktrees = host.world().worktrees.clone();
     world.clock = host.world().clock;
     parts_put_in(&mut world, host.world());

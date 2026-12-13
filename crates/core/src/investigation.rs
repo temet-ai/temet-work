@@ -341,6 +341,8 @@ impl World {
             resume: None,
             account,
             variant,
+            cut: None,
+            config_home: None,
             variant_folder,
             stage: None,
             execution: None,

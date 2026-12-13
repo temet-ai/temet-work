@@ -44,6 +44,7 @@ impl Checks {
             let previous = &old.launch;
             if old.runtime == runtime
                 && old.runner == runner
+                && previous.cut == launch.cut
                 && previous.same_target(launch)
                 && previous.check.as_ref().map(|c| &c.session)
                     == launch.check.as_ref().map(|c| &c.session)
@@ -145,6 +146,7 @@ impl Checks {
 }
 
 pub(super) struct Attempt {
+    pub cutting: bool,
     pub request: Option<prompt::Request>,
     pub held: Held,
     pub agent: String,
@@ -173,6 +175,12 @@ pub(super) struct Ready {
 impl Attempt {
     pub fn run(self, check: &Readiness) -> ResultOfCheck {
         let machine = self.start.machine.as_deref();
+        if self.cutting
+            && (self.readers.is_some() || self.before.is_some())
+            && let Err(why) = original_folder(&self.held, &self.start)
+        {
+            return ResultOfCheck::CannotResume(why);
+        }
         let mut old = None;
         if let Some(r) = &self.readers {
             match r.run(&self.held, machine, machine.unwrap_or("this machine")) {
@@ -188,6 +196,7 @@ impl Attempt {
             self.before.as_ref(),
             self.resume.as_ref(),
             self.fresh,
+            self.cutting,
         );
         let start = match chosen {
             Ok(s) => s,
@@ -239,10 +248,11 @@ impl Attempt {
 }
 
 impl Runners {
-    fn clean(&self, id: AgentId, cleanup: Cleanup) -> Work {
+    fn clean(&self, id: AgentId, cleanup: Cleanup, failure: Option<String>) -> Work {
         let runner = Arc::clone(&self.adapters[cleanup.runner].runner);
         let agent = id.0;
         let lost = agent.clone();
+        let interrupted = failure.clone();
         Work::blocking_or(
             move || {
                 let ok = runner
@@ -252,9 +262,9 @@ impl Runners {
                         Duration::from_secs(10),
                     )
                     .is_ok();
-                Called::Cleaned(agent, ok)
+                Called::Cleaned(agent, ok, failure)
             },
-            move |_| Called::Cleaned(lost, false),
+            move |_| Called::Cleaned(lost, false, interrupted),
         )
     }
 
@@ -305,7 +315,7 @@ impl Runners {
             .collect();
         for id in ended {
             if let Some(cleanup) = self.checks.files.remove(&id) {
-                work.push(self.clean(id, cleanup));
+                work.push(self.clean(id, cleanup, None));
             }
         }
     }
@@ -350,16 +360,25 @@ impl Runners {
         {
             self.resuming.remove(&agent);
             return cleanup.map_or_else(Outcome::done, |c| {
-                Outcome::later(self.clean(launch.agent.clone(), c))
+                Outcome::later(self.clean(launch.agent.clone(), c, None))
             });
         }
         match result {
+            ResultOfCheck::Failed(why) if launch.cut.is_some() => {
+                self.resuming.remove(&agent);
+                match cleanup {
+                    Some(c) => Outcome::later(self.clean(launch.agent.clone(), c, Some(why))),
+                    None => Outcome::Failed(why),
+                }
+            }
             ResultOfCheck::Failed(why) => {
                 self.resuming.remove(&agent);
                 remember_failure(&mut self.checks.failures, key.clone(), now, &why);
                 let agent = launch.agent.clone();
                 self.checks.waiting.insert(key, target);
-                cleanup.map_or_else(Outcome::done, |c| Outcome::later(self.clean(agent, c)))
+                cleanup.map_or_else(Outcome::done, |c| {
+                    Outcome::later(self.clean(agent, c, None))
+                })
             }
             ResultOfCheck::Unprepared(checkout, why) => {
                 self.resuming.remove(&agent);

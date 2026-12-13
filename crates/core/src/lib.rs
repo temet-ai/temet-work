@@ -83,6 +83,7 @@ pub mod summary;
 mod tell;
 pub mod tests_changed;
 pub mod text;
+pub mod transcript;
 pub mod trend;
 pub mod trial;
 pub mod used;
@@ -251,6 +252,27 @@ pub trait Part: Send {
     fn read(&mut self, world: &World, command: &Command) -> Option<Result<Answer, String>> {
         let _ = (world, command);
         None
+    }
+
+    fn session_program(
+        &self,
+        _source: &transcript::Source,
+        _points: bool,
+    ) -> Option<Result<launch::Program, String>> {
+        None
+    }
+
+    fn read_session(
+        &self,
+        _world: &World,
+        _source: &transcript::Source,
+        _program: &launch::Program,
+    ) -> Option<Result<Answer, String>> {
+        None
+    }
+
+    fn terminal_changes(&mut self) -> std::collections::BTreeMap<ids::AgentId, Option<String>> {
+        Default::default()
     }
 
     /// The local project listing or its generation, without contacting the tracker.

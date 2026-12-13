@@ -1292,6 +1292,8 @@ impl World {
             resume: None,
             account,
             variant: None,
+            cut: None,
+            config_home: None,
             variant_folder: None,
             stage: None,
             execution: None,

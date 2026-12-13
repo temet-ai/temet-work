@@ -1834,6 +1834,8 @@
   "done": 2,
   "agents": [
     {
+      "may_resume": false,
+      "resume_reason": "author-2 is still live",
       "id": "author-2",
       "group": "night-watch",
       "role": "author",
@@ -1894,6 +1896,8 @@
       }
     },
     {
+      "may_resume": false,
+      "resume_reason": "author-4 is still live",
       "id": "author-4",
       "group": "night-watch",
       "role": "author",
@@ -1955,6 +1959,8 @@
       }
     },
     {
+      "may_resume": false,
+      "resume_reason": "author-6 is still live",
       "id": "author-6",
       "group": "night-watch",
       "role": "author",
@@ -2010,6 +2016,8 @@
       "usage": null
     },
     {
+      "may_resume": false,
+      "resume_reason": "refiner-1 is still live",
       "id": "refiner-1",
       "group": "night-watch",
       "role": "refiner",
@@ -2065,6 +2073,8 @@
       "usage": null
     },
     {
+      "may_resume": false,
+      "resume_reason": "reviewer-3 is still live",
       "id": "reviewer-3",
       "group": "night-watch",
       "role": "reviewer",

@@ -419,6 +419,8 @@ pub enum Event {
     /// An agent just started ([`Event::AgentStarted`], in the same batch) belongs
     /// to a flow stage execution and optional reviewer seat.
     AgentStage {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        location: Option<crate::transcript::Location>,
         /// The agent.
         agent: AgentId,
         /// The flow stage name.
@@ -623,6 +625,8 @@ pub enum Event {
     /// A person asks to start an ended agent's session again.
     AgentResumeAsked {
         agent: AgentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
     },
     /// An agent is resumed at a person's request and stays under their control.
     AgentByPerson {

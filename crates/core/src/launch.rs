@@ -295,6 +295,10 @@ pub struct Readiness {
 /// makes one from its decision to start an agent ([`crate::World::launch`]).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Launch {
+    #[serde(skip)]
+    pub cut: Option<Box<(crate::transcript::Source, String)>>,
+    #[serde(skip)]
+    pub config_home: Option<std::path::PathBuf>,
     /// How to deliver the fresh brief separately from the program.
     #[serde(skip)]
     pub initial: Option<InitialInput>,

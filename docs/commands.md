@@ -20,7 +20,9 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work tell ISSUE ROLE -` | an agent working on ISSUE tells another of its roles: `refiner`, `author`, `reviewer` or `arbiter`. Reads the message from standard input; people, investigators and agents of other issues are refused. The message waits for the recipient's turn to end, or resumes its last session when possible. A message moves no stage | any open issue, while its agents are allowed to work |
 | `temet-work closed GROUP` | anyone: every issue a person closed in the projects and areas GROUP takes issues from, one `ID TITLE` line each in the tracker's order, the same issues its investigator's brief lists (as many as fit there). A close counts as a person's by the rule in `docs/configuration.md`. Each title is printed with every control character dropped but the line feed and the tab, and each later line of it indented. A group with none says so in one line, and a group the daemon does not have is refused with its name. Example: `temet-work closed watch` | no issue: any group |
 | `temet-work closed PROJECT --milestone M [--days N]` | anyone: closed issues in milestone `M` (a positive integer) of `PROJECT`'s tracker repository whose `closed_at` falls in the inclusive interval from `now - N * 24 hours` through `now` (where `--days N` counts 24-hour periods, must be positive and representable, and defaults to `7`). Excludes pull requests, reopened issues, missing closure times and closures outside the window. Returns compact JSON rows in `Reply::Done` with `number`, `title`, `milestone` and `closed_at`, leaving out bodies and unrelated fields. Makes one off-loop list read on the receiving daemon and returns a reason on invalid input, service refusal or incomplete data. Wire command: `{"command":"closed_milestone","project":"watch","milestone":2,"days":7}` (`days` defaults to `7` when omitted); `closed GROUP` keeps its unchanged `{"command":"closed","group":"watch"}` form. Examples: `temet-work closed watch --milestone 2`, `temet-work closed watch --milestone 2 --days 10` | no issue: any project or area with a tracker repository |
-| `temet-work resume-agent AGENT` | a person only: resume an ended agent on its original machine through its harness and runner; a failed session check starts nothing | refused for a live agent, unsupported runtime, stopped issue or unavailable machine/folder |
+| `temet-work called PROJECT#KEY:N` | A person can read the agents called by step N or the first result line of a command | any recorded step |
+| `temet-work points PROJECT#KEY:N` | A person can list the points where a session can be copied | Claude Code or Codex session |
+| `temet-work resume-agent AGENT [--at POINT]` | A person can resume an ended agent on its original machine, at the end or from a copy | requires the latest agent of its role and an available session and folder |
 | `temet-work screen AGENT` | anyone: what the agent's terminal shows now | any |
 | `temet-work change ISSUE [PROJECT] [--by-commit]` | anyone: each open pull request of the issue whole, read from the code host without a checkout (see "Reading code and CI") | any |
 | `temet-work project-of MACHINE PATH` | anyone can look up the project of an absolute folder path on one machine | any |
@@ -2734,6 +2736,44 @@ holds the newest 20. To read the previous page, pass the lowest number you have 
 first. On the socket and in the MCP `steps` tool the field is `before`. It takes one issue.
 Use `temet-work steps --project PROJECT` for all its issues or add `--open` for open steps.
 
+Take the step number from `steps`. For example, to inspect step 4 of watch#12, run
+
+```sh
+temet-work called watch#12:4
+temet-work points watch#12:4
+```
+
+Both commands require a person token. The MCP read tools `called` and `points` take the
+same reference as a `step` string. For a command step, `called` prints the first nonempty
+line of the recorded result note or failure. `points` says a command step has no session.
+
+For a Claude Code or Codex session, the daemon asks the machine that ran the step.
+Gemini CLI and opencode do not offer these reads. `called` prints each agent's type and
+the first line of its instructions. `points` prints a point id, UTC time, kind and excerpt
+in transcript order. An empty list prints “No matching records.” The socket reply
+`step_session` has a `rows` array. Each row has `kind` and `text`. A `called` row also
+has `agent_type`, a `result` row holds the command result line, and a `point` row also
+has `id`, `time` and `event` (`prompt`, `agent` or `file`).
+
+If a reader moves to another issue, `called` and `points` on its old step still cover
+the time it worked on that issue. Only points from its current issue can resume it.
+For Codex, a file change belongs to the step when the patch was applied. Its point
+appears once the tool returns successfully and all parallel calls have finished.
+
+To resume, use the step's `by_loop.agent` and copy the point id from the first column.
+Run `temet-work resume-agent AGENT --at POINT`. A prompt point keeps the history
+**before** that prompt. The first prompt starts the session and has no point. An agent
+or file point keeps the call and its result, including the other results of a parallel
+batch. Unfinished calls have no point. The runner copies that history under a new
+session id and leaves the original intact. **Files stay as they are now.** Resuming
+before a write does not undo it. Only agents started by the daemon can be resumed.
+
+The agent view has `terminal` while the runner knows the terminal id. Pair it with
+`machine`. Check `may_resume` and, when false, `resume_reason`. For example, when the
+daemon has removed the folder, the reason is “its folder is gone”. The runner still
+checks the folder and the session on that machine. A point from another step or
+a changed transcript can fail that check.
+
 The loop and clients share one sequence per issue. Each loop agent starts a session
 step named for the project's flow stage, such as `plan`, `implement` or `review`. A merge
 is a command step with no agent. The `by_loop` field holds the agent id, role, phase,
@@ -3457,12 +3497,16 @@ object with an `opened` list from the runtime's session file. `MS` is a Unix tim
 milliseconds; the existing folder and session arguments locate the session. It prints
 nothing when the runtime has no reader or the transcript cannot be read.
 
-`resume_agent` is the MCP form of `temet-work resume-agent AGENT`, available under
-`--allow act`, with an `agent` string. It preserves the session id, runtime, model, effort
+The MCP tool `resume_agent` under `--allow act` takes an `agent` string and an optional
+`at` point id. Like `temet-work resume-agent AGENT`, it resumes the whole session with
+its original id when the point is omitted. Both forms keep the runtime, model, effort
 and account. The resumed session gets a new agent id and secret, and records `resumed_from`.
 A person controls when it stops through Stop; the issue's stage does not stop it or remind
 it. The command records the resume request and acknowledges it as resuming. Validation failures
-return a refusal; a later harness or runner failure appears in status and starts no fresh session.
+return a refusal. A later copy, harness or runner failure appears under Problems in
+`status`. A failed copy starts no terminal and never falls back to the whole session.
+If the machine has no free session slot or the stage lacks a required plugin, request
+the point again once the machine or plugin is available.
 Only the latest agent of its role can be resumed, before a move or unassignment, with the
 daemon running and its original session, runtime and placement still available.
 
