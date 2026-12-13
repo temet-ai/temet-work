@@ -197,6 +197,7 @@ impl World {
             ),
             at: 0,
             heard_by: None,
+            change: None,
             not_heard: None,
         })
     }

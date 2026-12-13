@@ -895,6 +895,36 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query(db: &Db) 
             .unwrap_or_default(),
         ..step(IssueId::new(project, key), n, stage)
     };
+    let mut reader = open("ankh", "12", 6, "build");
+    let key = store::core::records::text_key("Night shift");
+    reader.by_loop = Some(store::core::model::LoopStep {
+        stale: true,
+        agent: Some(AgentId::new("carrot")),
+        role: Some(Role::Author),
+        phase: store::core::model::Stage::Working,
+        round: 1,
+        checks: None,
+        verdict: None,
+        start: store::core::model::StepStart::Unknown,
+        note: None,
+        not_started: false,
+        prompts: vec![store::core::prompt::Receipt {
+            round: 1,
+            heads: Default::default(),
+            delivered: true,
+            alternative: None,
+            parts: vec![store::core::prompt::Reference {
+                source: "recent steps".into(),
+                key: key.clone(),
+                bytes: 11,
+                results: vec![store::core::prompt::ResultRead {
+                    note: "0193a0c4-5b6e-7f00-8000-000000000001".into(),
+                    producer: Some(5),
+                    bytes: 0..11,
+                }],
+            }],
+        }],
+    });
     let mut ended = open("ankh", "12", 5, "plan");
     ended.ended_ms = Some(1_764_770_060_000);
     ended.result = Some(StepResult::Note(
@@ -911,9 +941,7 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query(db: &Db) 
         Event::StepStarted {
             step: open("ankh", "12", 5, "plan"),
         },
-        Event::StepStarted {
-            step: open("ankh", "12", 6, "build"),
-        },
+        Event::StepStarted { step: reader },
         Event::StepStarted {
             step: open("ankh", "13", 1, "plan"),
         },
@@ -972,6 +1000,17 @@ fn steps_survive_a_restart_and_a_projects_open_steps_come_in_one_query(db: &Db) 
     assert_eq!(n, 1, "the load sent {n} statements");
     let mut conn = db.conn();
     assert_eq!(kept.steps, world.steps);
+    let reader = &kept.steps[&(twelve.clone(), 6)];
+    assert!(reader.by_loop.as_ref().unwrap().stale);
+    assert_eq!(reader.first_reads().next().unwrap().0, key);
+    let mut old = serde_json::to_value(reader).unwrap();
+    old["by_loop"].as_object_mut().unwrap().remove("stale");
+    old["by_loop"]["prompts"][0]["parts"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("results");
+    let old: IssueStep = serde_json::from_value(old).unwrap();
+    assert!(old.first_reads().next().is_none() && !old.by_loop.unwrap().stale);
     let read = &kept.steps[&(twelve, 5)];
     assert!(
         read.feedback.is_some() && read.outcome_sent.is_some(),

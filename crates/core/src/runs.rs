@@ -610,6 +610,7 @@ impl Fold {
             .map(|(index, (phase, run))| {
                 let lost = run.agent.as_ref().is_some_and(|a| self.lost.contains(a));
                 let record = LoopStep {
+                    stale: false,
                     prompts: Vec::new(),
                     checks: None,
                     agent: run.agent,

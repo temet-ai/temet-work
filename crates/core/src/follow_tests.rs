@@ -104,6 +104,7 @@ fn events() -> Vec<Event> {
                 text: "Is the rota fair to Nobby?".into(),
                 at: 0,
                 heard_by: None,
+                change: None,
                 not_heard: None,
             },
         },

@@ -1850,7 +1850,7 @@ impl Runners {
             if let (Some(n), Some(issue)) = (m.hears, &m.issue)
                 && world
                     .message(issue, n)
-                    .is_some_and(|told| told.heard_by.is_some())
+                    .is_some_and(|told| !world.may_deliver(told, &AgentId::new(&m.agent)))
             {
                 continue;
             }
@@ -5566,7 +5566,7 @@ impl Part for Runners {
                 else {
                     return Outcome::done();
                 };
-                if self.resuming.contains_key(&agent.0) {
+                if !world.may_deliver(m, agent) || self.resuming.contains_key(&agent.0) {
                     return Outcome::done();
                 }
                 self.queue(Message {
@@ -6025,6 +6025,12 @@ mod tests {
                 text: "Why does the clock skip Hogswatch night?".into(),
                 at: 0,
                 heard_by: None,
+                change: Some(temet_work_core::model::ResultChange {
+                    reader: author.clone(),
+                    step: 2,
+                    session: None,
+                    edit: "clock".into(),
+                }),
                 not_heard: None,
             },
         });
@@ -6047,6 +6053,7 @@ mod tests {
                 text: "Mind the Patrician's clock".into(),
                 at: 0,
                 heard_by: None,
+                change: None,
                 not_heard: None,
             },
         });
@@ -6089,11 +6096,13 @@ mod tests {
             }),
             "{polled:?}"
         );
+        carry(&mut part, &tell, &w);
+        assert_eq!(part.waiting(), 0);
         let screen = screen_of(&terminals);
         assert!(
-            screen.contains("Message 1 on ankh#1 from reviewer-9, its reviewer:")
+            screen.matches("Result change 1 on ankh#1").count() == 1
                 && screen.contains("Why does the clock skip Hogswatch night?")
-                && screen.contains("temet-work tell ankh#1 reviewer -"),
+                && !screen.contains("temet-work tell ankh#1 reviewer -"),
             "{screen}"
         );
     }
@@ -8153,6 +8162,7 @@ mod tests {
                 text: "Why does the clock skip Hogswatch night?".into(),
                 at: 0,
                 heard_by: None,
+                change: None,
                 not_heard: None,
             },
         });

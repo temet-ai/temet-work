@@ -1903,6 +1903,7 @@ issue so whoever works on it next reads it on any machine.
 ```
 temet-work note ISSUE --kind KIND [--replaces ID] [--step N] -     the text on standard input, or a FILE
 temet-work notes ISSUE [--kind KIND] [--stage STAGE] [--after N]
+temet-work notes ISSUE --step N --as-read
 temet-work notes --search WORDS [--project PROJECT] [--kind KIND] [--after N]
 temet-work thread ISSUE [--after N]
 temet-work timeline ISSUE [--after N]
@@ -1919,7 +1920,19 @@ daemon records it once. If that answer is lost too, the error gives the id, and 
 the note again with it. `--replaces` names an earlier note on the same issue that this one
 replaces, and reads leave the replaced one out.
 
-`--step` (`step` on the socket and in `temet-work mcp`) names the step of the issue that wrote
+To compare what step 1 received with the current notes, run
+`temet-work notes ankh#2 --step 1 --as-read` and then `temet-work notes ankh#2`.
+The first command prints results in the order the step received them, with the
+cuts and redactions in its prompt. Use both flags together without filters or
+pagination. An unknown step, a step with no captured results, a missing text or
+a denied read gives a reason. The command also works after a restart.
+
+Replacing a result with different text marks each step that read it stale
+(`by_loop.stale` in the step record). Each edit sends that reader a change
+notice after its turn. The notice needs no answer. If the session cannot
+receive it, `temet-work issue ISSUE` lists the reason.
+
+On `note`, `--step` (`step` on the socket and in `temet-work mcp`) names the step of the issue that wrote
 the note, by the daemon's number of it (see "An issue's steps"). A note whose step the issue
 does not have is refused: `there is no step 4 on ankh#6: a note's step names a step of its
 issue`. So is a note naming an imported step while no step of the issue was started on the

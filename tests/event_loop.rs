@@ -536,6 +536,7 @@ fn both_watch_forms_omit_hear_and_report_heard() {
                 text: "Save the old wick.".into(),
                 at: 0,
                 heard_by: None,
+                change: None,
                 not_heard: None,
             },
         },

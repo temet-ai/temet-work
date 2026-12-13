@@ -288,9 +288,14 @@ impl World {
             }
             let message = launch.resume.as_ref().is_some_and(|r| {
                 r.messages.iter().any(|n| {
-                    self.unheard(issue, launch.brief.role)
-                        .iter()
-                        .any(|m| m.n == *n)
+                    self.unheard(issue, launch.brief.role).iter().any(|m| {
+                        m.n == *n
+                            && (m.change.is_none()
+                                || self.agents.get(&r.from).is_some_and(|a| {
+                                    self.for_reader(m, a)
+                                        && a.session_id.as_ref() == Some(&r.session_id)
+                                }))
+                    })
                 })
             });
             if !by_person && !message && !self.needs(i, launch.brief.role) {

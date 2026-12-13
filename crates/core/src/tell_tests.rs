@@ -281,6 +281,47 @@ fn a_tell_to_the_refiner_after_its_plan_resumes_its_session_and_stops_it_after_i
         folder: None,
     };
     assert_eq!(effects, vec![start]);
+    let mut targeted = w.clone();
+    let change = crate::model::ResultChange {
+        reader: agent("refiner-1"),
+        session: Some(SESSION.into()),
+        step: 2,
+        edit: "revision".into(),
+    };
+    targeted.issues.get_mut(&watch_12()).unwrap().messages[0].change = Some(change);
+    targeted.apply(&Event::Held);
+    assert!(targeted.deliveries(&watch_12()).is_empty());
+    targeted.apply(&Event::Resumed);
+    assert_eq!(targeted.deliveries(&watch_12()), effects);
+    let call = targeted
+        .call_resume(&watch_12(), Role::Refiner, &MachineId::new(LOCAL), None)
+        .unwrap();
+    assert_eq!(call.session_id, SESSION);
+    assert!(!call.message.contains("Answer it"));
+    targeted.apply(&started("refiner-2", Role::Refiner));
+    assert!(targeted.deliveries(&watch_12()).is_empty());
+    assert!(
+        targeted
+            .events(
+                Some(&agent("refiner-2")),
+                &Command::Heard { messages: vec![1] }
+            )
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        targeted.failed_changes().as_slice(),
+        [Event::MessageNotHeard { message: 1, .. }]
+    ));
+    targeted.apply(&Event::SessionResumed {
+        agent: agent("refiner-2"),
+        from: agent("refiner-1"),
+        session_id: SESSION.into(),
+    });
+    assert!(targeted.may_deliver(
+        targeted.message(&watch_12(), 1).unwrap(),
+        &agent("refiner-2")
+    ));
     let launch = w
         .launch(&GroupId::new("watch"), Role::Refiner, &watch_12(), None)
         .expect("a launch");

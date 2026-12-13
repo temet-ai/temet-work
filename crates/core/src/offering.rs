@@ -1458,6 +1458,7 @@ impl World {
                 json: true,
                 ..
             }
+            | C::NotesAsRead { issue, .. }
             | C::Notes {
                 issue: Some(issue), ..
             }

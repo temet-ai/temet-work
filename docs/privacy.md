@@ -477,6 +477,16 @@ shares one immutable, claim-free row in `temet_work.texts` within a project.
 The access and retention rules below apply to those rows, including prepared
 alternatives for a resume that never ran. The step records delivery on a
 successful start or send and identifies which alternative reached the agent.
+Each delivered result points to its source note, the producing step when
+known and the byte range in the saved prompt part. The step keeps its first
+read when the note changes. The read checks issue and text access before
+loading any saved text. A replacement marks affected steps stale. The issue
+history keeps the edit ID, reader step, agent and known session ID with a
+redacted excerpt of the old and new text around the change. The daemon sends
+the excerpt to each reader, including its runtime and model provider, once
+per edit. An ended reader can receive it only by resuming the same session.
+The message record keeps the acknowledgement or the reason delivery failed.
+
 A person asking for a preview receives the redacted text over the daemon's
 connection. The read can fetch the code host's copy and populate its function
 index. It creates no step, prompt text row or delivery event.

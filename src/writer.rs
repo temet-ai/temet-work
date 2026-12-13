@@ -17,6 +17,29 @@ use crate::socket::Pending;
 /// A store's answer, for a task of its own.
 pub type Kept<T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send>>;
 
+/// Reads each prompt piece once and returns its result excerpts in delivery order.
+pub async fn as_read(
+    reads: Vec<(String, std::ops::Range<usize>)>,
+    mut fetch: impl FnMut(String) -> Kept<Option<Reply>>,
+) -> Result<String, String> {
+    let mut saved = std::collections::BTreeMap::new();
+    let mut results = Vec::new();
+    for (key, range) in reads {
+        let missing = || format!("saved result text {key} is unavailable");
+        if !saved.contains_key(&key) {
+            let Some(Reply::Text {
+                text: Some(text), ..
+            }) = fetch(key.clone()).await?
+            else {
+                return Err(missing());
+            };
+            saved.insert(key.clone(), text);
+        }
+        results.push(saved[&key].get(range).ok_or_else(missing)?.to_owned());
+    }
+    Ok(results.join("\n"))
+}
+
 /// What starts one round trip to the store: [`Keep::pinger`].
 pub type Pinger = Arc<dyn Fn() -> Kept<()> + Send + Sync>;
 

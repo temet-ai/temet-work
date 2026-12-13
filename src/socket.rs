@@ -2154,12 +2154,12 @@ fn answer_here(
                     },
                 }
             }
-            temet_work_core::Command::Records { .. } | temet_work_core::Command::Text { .. } => {
-                Reply::Refused {
-                    conflict: None,
-                    why: NO_RECORD_STORE.into(),
-                }
-            }
+            temet_work_core::Command::NotesAsRead { .. }
+            | temet_work_core::Command::Records { .. }
+            | temet_work_core::Command::Text { .. } => Reply::Refused {
+                conflict: None,
+                why: NO_RECORD_STORE.into(),
+            },
             temet_work_core::Command::Runs { issue } => Reply::Runs {
                 issue: issue.clone(),
                 stages: host.world().runs_of(issue),

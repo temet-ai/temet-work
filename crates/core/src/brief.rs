@@ -610,11 +610,12 @@ fn note_pointer(issue: &IssueId) -> String {
 /// `notes` on `issue` as part of a brief or a message, under `heading`: each
 /// cut at [`fit::ITEM_CHARS`] characters, the latest that fit kept and the rest
 /// counted on a line. Nothing when there are none.
-fn issue_notes_part(issue: &IssueId, notes: &[Note], heading: &str) -> Vec<Part> {
+pub(crate) fn issue_notes_part(issue: &IssueId, notes: &[Note], heading: &str) -> Vec<Part> {
     if notes.is_empty() {
         return Vec::new();
     }
     let pointer = note_pointer(issue);
+    let mut sources = Vec::new();
     let entries = notes
         .iter()
         .map(|n| {
@@ -622,16 +623,27 @@ fn issue_notes_part(issue: &IssueId, notes: &[Note], heading: &str) -> Vec<Part>
                 n.by.as_ref()
                     .map_or_else(|| "a person or client".to_string(), ToString::to_string);
             let round = n.round.map_or_else(String::new, |r| format!(", round {r}"));
-            entry(
-                format!("- {} by {by}{round}: ", n.kind.name()),
-                &n.text,
-                &pointer,
-            )
+            let mark = format!("- {} by {by}{round}: ", n.kind.name());
+            let start = mark.len();
+            let row = entry(mark, &n.text, &pointer);
+            sources.push(
+                matches!(
+                    n.kind,
+                    crate::model::NoteKind::Result | crate::model::NoteKind::Finding
+                )
+                .then(|| crate::prompt::ResultRead {
+                    note: n.id.clone(),
+                    producer: n.step,
+                    bytes: start..row(usize::MAX).len() - 1,
+                }),
+            );
+            row
         })
         .collect();
     let id = issue.clone();
     vec![
         Part::Whole(format!("{heading}:\n")),
+        Part::Sources(sources),
         Part::latest(Rank::Notes, entries, move |left: Range<usize>| {
             let notes = if left.len() == 1 {
                 "note is"
@@ -862,6 +874,9 @@ pub fn resumed_by_person(role: Role, issue: &IssueId, from: &crate::ids::AgentId
 /// followed by the command that answers it.
 pub fn told(message: &crate::model::Message) -> String {
     let issue = &message.issue;
+    if message.change.is_some() {
+        return format!("Result change {} on {issue}\n{}", message.n, message.text);
+    }
     if !asks_answer(&message.text) {
         return format!(
             "Message {n} on {issue} from {from}, its {role}, which asks for no answer:\n{text}",
@@ -902,7 +917,10 @@ pub fn asks_answer(text: &str) -> bool {
 /// change.
 pub fn told_on(issue: &Issue, message: &crate::model::Message) -> String {
     let text = told(message);
-    if message.to == Role::Author && matches!(issue.stage, crate::model::Stage::InReview { .. }) {
+    if message.change.is_none()
+        && message.to == Role::Author
+        && matches!(issue.stage, crate::model::Stage::InReview { .. })
+    {
         marked(format_args!("{text}\n{}", in_review_author(&issue.id)))
     } else {
         marked(text)
@@ -926,6 +944,11 @@ fn in_review_author(issue: &IssueId) -> String {
 /// agent of that role ([`crate::World::call_resume`]).
 pub fn called(role: Role, issue: &Issue, messages: &[&crate::model::Message]) -> String {
     let id = &issue.id;
+    if let [m] = messages
+        && m.change.is_some()
+    {
+        return marked(told(m));
+    }
     let mut text =
         if role == Role::Author && matches!(issue.stage, crate::model::Stage::InReview { .. }) {
             format!(
@@ -4124,6 +4147,7 @@ pub(crate) mod tests {
             text: "The rota skips Sam Vimes on Hogswatch night; take him from the list".into(),
             at: 0,
             heard_by: None,
+            change: None,
             not_heard: None,
         };
         let resumed = called(Role::Author, &issue, &[&point]);
@@ -4640,6 +4664,7 @@ pub(crate) mod tests {
             text: text.into(),
             at: 0,
             heard_by: None,
+            change: None,
             not_heard: None,
         };
         let mut in_review = issue.clone();

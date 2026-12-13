@@ -1281,6 +1281,16 @@ pub struct Used {
     pub requests: Option<SessionRequests>,
 }
 
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct ResultChange {
+    pub reader: AgentId,
+    pub step: u32,
+    pub session: Option<String>,
+    pub edit: String,
+}
+
 /// A message one agent of an issue sent the agent of another role on the same
 /// issue (`temet-work tell`). The runner part types it into the recipient's
 /// terminal once its turn ends.
@@ -1288,6 +1298,8 @@ pub struct Used {
     Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 pub struct Message {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<ResultChange>,
     /// Its number on its issue, from 1.
     pub n: u32,
     /// The issue.
@@ -2423,6 +2435,8 @@ pub const WORKFLOW_UNTIL_CHARS: usize = 64;
 /// What the loop recorded for an agent or merge step.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LoopStep {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prompts: Vec<crate::prompt::Receipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

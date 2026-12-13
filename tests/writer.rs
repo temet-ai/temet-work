@@ -798,6 +798,43 @@ fn runs_use_the_issues_steps_and_refuse_an_unknown_issue() {
 
 #[test]
 fn the_writers_store_reads() {
+    let mut calls = Vec::new();
+    let fetch = |key: String| -> temet_work::writer::Kept<Option<Reply>> {
+        calls.push(key.clone());
+        Box::pin(async move {
+            Ok(Some(Reply::Text {
+                project: temet_work_core::ids::ProjectId::new("watch"),
+                text: match key.as_str() {
+                    "a" => Some("first last".into()),
+                    "b" => Some("middle".into()),
+                    _ => None,
+                },
+                key,
+                version: 1,
+                at_ms: 0,
+            }))
+        })
+    };
+    let reads = vec![("a".into(), 0..5), ("b".into(), 0..6), ("a".into(), 6..10)];
+    assert_eq!(
+        store::block_on(temet_work::writer::as_read(reads, fetch)).unwrap(),
+        "first\nmiddle\nlast"
+    );
+    assert_eq!(calls, ["a", "b"]);
+    let missing = store::block_on(temet_work::writer::as_read(
+        vec![("missing".into(), 0..1)],
+        |_| Box::pin(async { Ok(None) }),
+    ))
+    .unwrap_err();
+    assert!(missing.contains("unavailable"));
+    let fake = Fake::default();
+    let daemon = Running::new(&fake);
+    let denied = daemon.send(Command::NotesAsRead {
+        issue: temet_work_core::ids::IssueId::new("watch", "12"),
+        step: 2,
+    });
+    assert!(refused(&denied).contains("no step"));
+    assert!(fake.commits().is_empty());
     each::cases!(
         a_repeated_history_read_comes_from_the_cache_until_a_commit_changes_its_issue,
         scores_are_read_from_the_whole_stored_log_and_kept_from_a_day,
