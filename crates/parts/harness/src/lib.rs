@@ -878,6 +878,16 @@ impl Harnesses {
         self.runtime(id)?.signed_in()
     }
 
+    /// The local sign-in result for a runtime that offers a check.
+    pub fn probe_sign_in(&self, id: &str) -> Result<Option<SignIn>, String> {
+        let runtime = self.runtime(id)?;
+        self.checks
+            .get(id)
+            .is_some_and(|a| a.checks_sign_in)
+            .then(|| runtime.signed_in())
+            .transpose()
+    }
+
     /// Files opened since `since_ms` for a session on this machine, or unread.
     pub fn opened(
         &self,

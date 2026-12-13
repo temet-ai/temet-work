@@ -9,6 +9,35 @@ temet-work check    # whether the machine file and each project's file are true 
 
 `temet-work status` lists the daemon's open problems under Problems.
 
+## When `temet-work check` exits 1
+
+Read the lines under `Not true of this machine:`. Fix each problem and rerun
+`temet-work check` in the same shell, keeping `--config FILE` if you used it.
+The command works while the daemon is stopped.
+
+| Line | Next step |
+|---|---|
+| `Runner herdr: herdr-core did not answer` | Run `hc server start` and `hc server status`. If status still fails, [check the socket](#herdr-core-is-not-running). |
+| `Runner tmux: tmux -V failed` | Install tmux. Check that `tmux -V` works on your `PATH`. |
+| `GitHub token: missing` or `GitHub token: refused` | Set or replace `GITHUB_TOKEN` or `GH_TOKEN`. The first nonempty value wins. [Check the daemon's environment](#the-github-token-is-missing) too. |
+| `GitHub token: rate limited` or `GitHub token: could not verify` | Wait for the rate limit to reset, or check network access and `GH_HOST` if verification failed. |
+| `Sign-in claude: signed out` | Start `claude` and run `/login`. |
+| `Sign-in codex: signed out` | Run `codex login`. |
+| `Database: check [store] database` | Check the environment variable or file and [its permissions](#no-database-named). |
+| `Database: cannot connect or read migrations` | Start PostgreSQL. Verify the address, credentials and database access in [setup](setup.md). |
+| `Database: missing FILE` | Run the printed `temet-workd migrate --config PATH` command. |
+| `Database: incompatible migration history` | Verify the machine file points to the intended database and use the build that applied its migrations. |
+
+For a runtime that says `could not verify`, check its installation and follow the
+same sign-in step. The command checks the current shell's login once per runtime.
+For `verify sign-in manually on this machine`, open the runtime and check the active
+account. For `verify the runner manually on this machine`, follow the extension's
+instructions. These reminders do not cause exit 1.
+
+Under `Readiness`, look for `Runner herdr: ready` or `Runner tmux: ready`,
+`GitHub token: accepted` for GitHub projects, `Sign-in claude: signed in` or
+`Sign-in codex: signed in` for the runtimes you use, and `Database: ready`.
+
 ## The daemon does not answer
 
 ```text
@@ -39,7 +68,7 @@ The daemon applies the migrations the database lacks when it starts, and prints 
 the database's migrations could not be applied: ...
 ```
 
-It also refuses a database in which a migration was changed after it was applied, or sorts before one already applied, and names it. `temet-workd migrate` with the same `--config` runs the same step by hand and prints the error. A check of the database that does not apply migrations says `the database lacks the migration FILE (N of this build's M not applied): run temet-workd migrate with the same --config first`; run that command.
+It also refuses a database in which a migration was changed after it was applied, or sorts before one already applied, and names it. `temet-workd migrate` with the same `--config` runs the same step by hand and prints the error. Run `temet-work check` again after migrating.
 
 ## herdr-core is not running
 

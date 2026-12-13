@@ -23,6 +23,7 @@ enum Reply {
     Turns(Vec<Reply>),
     /// Headers that promise a body, then a connection closed before it.
     Cut,
+    Disconnect,
     /// 304, whatever was asked.
     NotModified,
 }
@@ -127,6 +128,7 @@ impl Fake {
             Some(Reply::Json(status, v, extra)) => (status, extra, v.to_string()),
             Some(Reply::Text(text)) => (200, Vec::new(), text),
             Some(Reply::Redirect(to)) => (302, vec![("location".into(), to)], String::new()),
+            Some(Reply::Disconnect) => return,
             Some(Reply::Cut) => {
                 let _ = write!(
                     stream,
@@ -159,6 +161,69 @@ impl Fake {
              etag: {tag}\r\n{extra}connection: close\r\n\r\n{text}",
             text.len()
         );
+    }
+}
+
+#[test]
+fn sign_in_probe_sends_at_most_one_authenticated_user_request() {
+    let fake = Fake::new();
+    for token in [None, Some(""), Some("bad\nheader")] {
+        let api = Api::new(&fake.base, token).expect("api");
+        let result = wait(api.sign_in_probe()).map_err(|e| e.kind);
+        assert_eq!(
+            result,
+            if token == Some("bad\nheader") {
+                Err(Kind::Denied)
+            } else {
+                Ok(false)
+            }
+        );
+        assert!(fake.seen().is_empty());
+    }
+    for (case, reply, expected) in [
+        (
+            "signed in",
+            Reply::Json(200, json!({"login":"vimes"}), vec![]),
+            Ok(true),
+        ),
+        (
+            "refused",
+            Reply::Json(401, json!({}), vec![]),
+            Err(Kind::Denied),
+        ),
+        (
+            "limited",
+            Reply::Json(403, json!({}), vec![("retry-after".into(), "5".into())]),
+            Err(Kind::RateLimit),
+        ),
+        (
+            "redirect",
+            Reply::Redirect(format!("{}/elsewhere", fake.base)),
+            Err(Kind::Invalid),
+        ),
+        ("unchanged", Reply::NotModified, Err(Kind::Invalid)),
+        (
+            "missing login",
+            Reply::Json(200, json!({}), vec![]),
+            Err(Kind::Invalid),
+        ),
+        ("malformed", Reply::Text("oops".into()), Err(Kind::Invalid)),
+        ("disconnected", Reply::Disconnect, Err(Kind::Network)),
+    ] {
+        fake.reply("/user", reply);
+        let before = fake.seen().len();
+        assert_eq!(
+            wait(fake.api().sign_in_probe()).map_err(|e| e.kind),
+            expected,
+            "{case}"
+        );
+        let seen = fake.seen();
+        let [request] = &seen[before..] else {
+            panic!("{case}: {seen:?}")
+        };
+        assert_eq!(request.method, "GET", "{case}");
+        assert_eq!(request.path, "/user", "{case}");
+        assert!(request.authorized && !request.conditional, "{case}");
     }
 }
 

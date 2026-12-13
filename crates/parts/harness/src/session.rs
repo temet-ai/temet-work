@@ -234,6 +234,7 @@ pub struct Adapter {
     pub configure: Option<fn(&mut Program, &Path) -> Value>,
     pub resolve: fn(&Request) -> Result<Targets, String>,
     pub pre_tool: Option<PreTool>,
+    pub checks_sign_in: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -286,6 +287,7 @@ impl Adapter {
             configure: None,
             resolve,
             pre_tool: None,
+            checks_sign_in: false,
         }
     }
 

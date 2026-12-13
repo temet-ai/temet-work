@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 /// What the stand-in has been asked, and how it answers.
 #[derive(Default)]
 struct Core {
+    methods: Mutex<Vec<String>>,
+    refuse_status: std::sync::atomic::AtomicBool,
     /// Each `terminal.get`.
     gets: AtomicUsize,
     /// Each `terminal.rm`.
@@ -50,7 +52,14 @@ fn answer(stream: UnixStream, core: &Core) {
     for line in BufReader::new(stream).lines().map_while(Result::ok) {
         let request: Value = serde_json::from_str(&line).unwrap_or_default();
         let method = request["method"].as_str().unwrap_or_default();
+        core.methods.lock().expect("methods").push(method.into());
         let result = match method {
+            "server.status" if core.refuse_status.load(Ordering::SeqCst) => {
+                let refusal = json!({"jsonrpc": "2.0", "id": request["id"],
+                    "error": {"code": -32000, "message": "unavailable"}});
+                let _ = writeln!(writer, "{refusal}");
+                continue;
+            }
             "events.subscribe" => {
                 *core.events.lock().expect("lock") = writer.try_clone().ok();
                 json!({"seq": 0, "terminals": [terminal("t7", "working"), terminal("t8", "done")]})
@@ -124,6 +133,22 @@ fn stand_in(case: &str) -> (PathBuf, Arc<Core>, Herdr) {
         }
     });
     (folder, core, Herdr::default().socket(socket))
+}
+
+#[test]
+fn readiness_checks_the_socket_without_subscribing() {
+    let (folder, core, runner) = stand_in("ready");
+    for refused in [false, true] {
+        core.refuse_status.store(refused, Ordering::SeqCst);
+        assert_eq!(runner.ready().is_err(), refused, "refused={refused}");
+        assert_eq!(
+            std::mem::take(&mut *core.methods.lock().expect("methods")),
+            ["hello", "server.status"],
+            "refused={refused}"
+        );
+    }
+    std::fs::remove_dir_all(folder).expect("remove stand-in");
+    assert!(runner.ready().is_err());
 }
 
 #[test]

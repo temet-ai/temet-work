@@ -76,6 +76,34 @@ pub fn options(config: &Config, config_path: &Path) -> Result<PgConnectOptions, 
     postgres::store::options(&address(reference)?).map_err(|e| e.to_string())
 }
 
+/// Checks the selected database and its migration ledger without changing them.
+pub fn ready(config: &Config, path: &Path) -> Result<(), crate::check::DatabaseError> {
+    use crate::check::DatabaseError;
+    let options = options(config, path).map_err(|_| DatabaseError::Configuration)?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| DatabaseError::Unavailable)?;
+    let result = rt
+        .block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(10), migrate::ready(&options)).await
+        })
+        .map_err(|_| DatabaseError::Unavailable)?;
+    result.map_err(|error| {
+        if let Some(missing) = error.0.strip_prefix("the database lacks the migration ")
+            && let Some(file) = migrate::MIGRATIONS
+                .iter()
+                .find(|m| missing.starts_with(m.file))
+        {
+            DatabaseError::Missing(file.file)
+        } else if error.0.starts_with("migration ") {
+            DatabaseError::Incompatible
+        } else {
+            DatabaseError::Unavailable
+        }
+    })
+}
+
 /// Who this daemon is in the database, as its claims and events name it: the
 /// machine file's `daemon_host`, else the machine's name, the same across restarts.
 pub fn daemon_id(config: &Config) -> String {

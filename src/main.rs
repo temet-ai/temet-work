@@ -380,9 +380,7 @@ fn ext(args: &[String]) -> ExitCode {
     }
 }
 
-/// `temet-work check [--config FILE]`: reads the machine file and each project's own
-/// file, starts nothing, and prints what would run; exits 1 when it names a value
-/// that is not true of this machine.
+/// Checks the selected machine file and local readiness without starting agents.
 fn check(args: &[String]) -> ExitCode {
     let path = match args {
         [] => temet_work::config::default_config(),
@@ -402,32 +400,34 @@ fn check(args: &[String]) -> ExitCode {
     let configured = temet_work::config::Config::parse(&text)
         .map(|c| c.extensions)
         .unwrap_or_default();
-    let extensions = temet_work::ext::start(&configured);
-    let parts = extensions.as_ref().map_or_else(
-        |_| Ok(temet_work::parts()),
-        |e| temet_work::parts_with_extensions(None, e),
-    );
-    let (extensions, parts) = match (extensions, parts) {
-        (Ok(e), Ok(p)) => (e, p),
-        (Err(why), _) | (_, Err(why)) => {
-            println!("{}: Not true of this machine:\n  - {why}", path.display());
-            return ExitCode::from(1);
-        }
+    let started = temet_work::ext::start(&configured).and_then(|extensions| {
+        let parts = temet_work::parts_with_extensions(None, &extensions)?;
+        Ok((extensions, parts))
+    });
+    let (extensions, parts, error) = match started {
+        Ok((e, p)) => (e, p, None),
+        Err(why) => (
+            temet_work::ext::Extensions::none(),
+            temet_work::parts(),
+            Some(why),
+        ),
     };
     let world = temet_work_core::World {
         catalog: temet_work_core::host::catalog(&parts),
         worktrees: Some(temet_work::config::default_worktrees()),
         ..temet_work_core::World::default()
     };
-    let report = temet_work::check::check(&text, &world, &temet_work::check::Local, &|brief| {
-        temet_work::agent_program_with(&extensions, brief)
-    });
+    let local = temet_work::check::Local { extensions };
+    let report = temet_work::check::check(
+        &path,
+        &text,
+        &world,
+        &local,
+        &|brief| temet_work::agent_program_with(&local.extensions, brief),
+        error,
+    );
     print!("{}: {}", path.display(), report.text);
-    if report.untrue.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::from(1)
-    }
+    ExitCode::from(report.exit_code())
 }
 
 /// `temet-work add <folder or repository>` and `temet-work new <repository>`:

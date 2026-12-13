@@ -77,7 +77,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work add FOLDER\|REPOSITORY [--path PATH] [--id ID] [--authors N\|main] [--group GROUP] [--does STAGES] [--agent AGENT] [--runtime RUNTIME] [--model MODEL] [--effort EFFORT] [--no-group] [--print] [--config FILE]` | a person: adds a project whose repository exists. It reads what the repository says, asks for the rest, opens a pull request adding `.temet-work/config.toml` when the default branch has none, and writes the project's entry into the machine file (see "Adding a project"). It needs no daemon; one that answers is sent the project when `add` asks nothing | no issue |
 | `temet-work project remove\|set ID`, `group add\|remove\|set ID`, `agent add\|remove\|set ID`, each with `key=value` words | a person: changes the machine's projects, groups or agents as an edit of the machine file, which the daemon checks as it checks a save, applies and writes back (see "Changing what the machine runs") | no issue |
 | `temet-work new REPOSITORY [the flags of add]` | a person: makes the repository on the code host, commits `.temet-work/config.toml` in a new checkout as the repository's first commit and pushes it, and writes the machine entry (see "Adding a project"). It needs no daemon | no issue |
-| `temet-work check [--config FILE]` | anyone: reads the machine file and each project's own file, starts nothing, prints what would run, and names each value that is not true of this machine; exits 1 when it names one, and 2 on a wrong command line or a file it cannot read (see "Adding a project"). It needs no daemon | no issue |
+| `temet-work check [--config FILE]` | anyone: [checks the files, runner, GitHub token, runtime sign-ins and database](#temet-work-check) without a daemon. Exits 1 on failure and 2 on a wrong command line or an unreadable machine file | no issue |
 | `temet-work health [--wait SECONDS]` | anyone: says whether the daemon answers, trying for up to `SECONDS`; prints the daemon's readings, session requests, review rounds, allocated worktree space and open health or client problems (docs/configuration.md, "Health readings and their budgets"); and, on the daemon's machine, how often the daemon started in the last 10 minutes and why its last start failed, from the start records `temet-workd` keeps beside its event log (`starts`). It exits 1 when the daemon does not answer, a reading is over its budget, a health or client problem is open, or the daemon started 5 times in those 10 minutes since the last install, the number at which systemd stops it, so an install or a session can check it. The socket command is `{"command":"health"}`, which replies with `readings` and every problem | no issue |
 | `temet-work daemon-failed [--config FILE]` | `temet-workd-failed.service`, which systemd runs when it stops starting the daemon: posts one message to each distinct `notify` address of the machine file's projects, saying the daemon on this machine stopped, how often it started and why its last start failed. It exits 1 when the file names no address or a post failed | no issue |
 | `{"command":"report_problem","project":P,"key":K,"problem":LINE}` on the socket | a person, or an outside client with the person token: lists `LINE`, cut to 300 characters, as the problem `client: P K` until the same key is sent with no `problem`, or for 30 minutes after it was last sent. `K` is 1 to 100 of `A-Za-z0-9._/@:-` | no issue |
@@ -1320,7 +1320,7 @@ temet-work check [--config FILE]
 
 `check` reads the machine file, this machine's or `FILE`, and each project's
 `.temet-work/config.toml` at the head of its default branch, after a fetch in the project's
-checkout. Starting nothing, it prints each project with its checkouts, authors and setup,
+checkout. Without starting an agent, it prints each project with its checkouts, authors and setup,
 each agent with the program and arguments it would start, each group with its stages,
 milestones and agents, and each `[[account]]` with its runtime, machine and folder:
 
@@ -1336,6 +1336,12 @@ Groups
   watch: does refine, author, review, arbitrate for rota; milestones Next; 1 refining at once; refiner deep, author coder, reviewer deep, arbiter deep
 Accounts
   work: claude on local, folder /home/vimes/.claude-work
+Readiness
+  Runner herdr: ready
+  GitHub token: accepted
+  Sign-in claude: signed in
+  Sign-in codex: signed in
+  Database: ready
 Every value is true of this machine.
 ```
 
@@ -1352,6 +1358,29 @@ project file: one that does not read is listed as a problem, and its last good v
 daemon does at a start, so an extension's id counts as a runtime or a runner of this
 machine. One that cannot start, or that speaks another family or another major version, is
 named under `Not true of this machine:` and `check` exits 1.
+
+The readiness checks run only when you invoke `check`. A failure appears once under
+`Not true of this machine:` with its fix. The other checks still run.
+
+| Result | What to do if it fails |
+|---|---|
+| `Runner herdr: ready` | If herdr-core did not answer, run `hc server start` and `hc server status`. Check `HC_TERMINAL_SOCKET`. |
+| `Runner tmux: ready` | If `tmux -V` failed, install tmux and put it on `PATH`. |
+| `GitHub token: accepted` | For `missing`, set `GITHUB_TOKEN` or `GH_TOKEN`. For `refused`, replace the token. For `rate limited`, wait for the reset. For `could not verify`, check the network and `GH_HOST`. |
+| `Sign-in claude: signed in` | For `signed out` or `could not verify`, start `claude` and run `/login`. |
+| `Sign-in codex: signed in` | For `signed out` or `could not verify`, run `codex login`. |
+| `Database: ready` | Start PostgreSQL and check `[store] database` against [setup](user-guide/setup.md). For `Database: missing FILE`, run `temet-workd migrate --config PATH` with the machine file shown. For incompatible history, verify the database and build before migrating. |
+
+The runner comes from `[settings] runner` or the build default. A runner extension
+prints `Runner NAME: verify the runner manually on this machine`. A GitHub host or a
+GitHub tracker in a project's file triggers one token check across all projects.
+It checks the signed-in user, so an accepted token may still lack access to a repository.
+
+Each distinct agent runtime gets one line in the current shell's environment.
+An account folder is checked separately. Gemini, opencode and runtime extensions
+print `Sign-in NAME: verify sign-in manually on this machine`. Manual checks leave
+the exit status unchanged. The database check reads the migration ledger without
+applying migrations. After a fix, rerun `check` with the same machine file.
 
 ### temet-work ext test
 

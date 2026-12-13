@@ -239,10 +239,9 @@ temet-work new REPOSITORY --path P [...]     a person's: creates the repository 
                                             .temet-work/config.toml as the first commit, then
                                             adds it as add does
 temet-work check [--config FILE]            reads the machine file and each project's own file,
-                                            starts no agent, and prints each project, agent and
-                                            group as it would run; exits 1 naming each value not
-                                            true of this machine. Its [[extension]] programs are
-                                            started and asked what they are, as at a start
+                                            starts configured extensions and prints what would run.
+                                            Checks the runner, GitHub token for GitHub projects,
+                                            runtime sign-ins and database. Exits 1 on failure
 temet-work health [--wait SECONDS]          whether the daemon answers, waiting up to SECONDS,
                                             its readings against their budgets, its open health
                                             problems, and how often this machine's daemon started

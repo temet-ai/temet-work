@@ -270,6 +270,57 @@ pub struct Listed {
 }
 
 impl Api {
+    fn client(https: bool) -> reqwest::ClientBuilder {
+        reqwest::Client::builder()
+            .https_only(https)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(CONNECT_TIMEOUT)
+            .pool_idle_timeout(IDLE)
+            .user_agent(concat!("temet-work/", env!("CARGO_PKG_VERSION")))
+    }
+
+    /// Checks the authenticated user and discards the identity. False means no token.
+    pub async fn sign_in_probe(&self) -> Result<bool, Error> {
+        let Some(token) = &self.token else {
+            return Ok(false);
+        };
+        if let Some(held) = self.holding() {
+            return Err(held);
+        }
+        let mut auth = HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| Error::new(Kind::Denied, "invalid token"))?;
+        auth.set_sensitive(true);
+        let url = format!("{}/user", self.base);
+        self.rt
+            .within(async {
+                let client = Self::client(self.base.starts_with("https://"))
+                    .retry(reqwest::retry::never())
+                    .build()
+                    .map_err(|_| Error::new(Kind::Unconfigured, "cannot make a client"))?;
+                let sent = client
+                    .get(&url)
+                    .header(AUTHORIZATION, auth)
+                    .header(ACCEPT, "application/vnd.github+json")
+                    .header("x-github-api-version", API_VERSION)
+                    .timeout(TIMEOUT)
+                    .send()
+                    .await;
+                let answer = self.answer(sent, &url, MAX_BODY_BYTES, true).await?;
+                if answer.status != StatusCode::OK {
+                    return Err(failed(&answer));
+                }
+                if !serde_json::from_slice::<Value>(&answer.body).is_ok_and(|user| {
+                    user["login"]
+                        .as_str()
+                        .is_some_and(|login| !login.trim().is_empty())
+                }) {
+                    return Err(Error::new(Kind::Invalid, "missing GitHub login"));
+                }
+                Ok(true)
+            })
+            .await
+    }
+
     /// The API at `base` (`https://api.github.com`, `https://HOST/api/v3` on a
     /// GitHub Enterprise server, or a local test server's `http://` address),
     /// signed in with `token` when there is one.
@@ -282,12 +333,7 @@ impl Api {
                 format!("{base} is not an address GitHub's API is at"),
             ));
         }
-        let http = reqwest::Client::builder()
-            .https_only(https)
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(CONNECT_TIMEOUT)
-            .pool_idle_timeout(IDLE)
-            .user_agent(concat!("temet-work/", env!("CARGO_PKG_VERSION")))
+        let http = Self::client(https)
             .build()
             .map_err(|e| Error::new(Kind::Unconfigured, format!("cannot make a client: {e}")))?;
         Ok(Self {
@@ -898,6 +944,16 @@ impl Api {
         {
             sent = build(headers).send().await;
         }
+        self.answer(sent, url, cap, ours).await
+    }
+
+    async fn answer(
+        &self,
+        sent: reqwest::Result<reqwest::Response>,
+        url: &str,
+        cap: usize,
+        ours: bool,
+    ) -> Result<Answer, Error> {
         let mut response = sent.map_err(|e| {
             let what = if e.is_timeout() {
                 "no answer in time"

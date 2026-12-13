@@ -1,20 +1,43 @@
-//! `temet-work check`: reads the machine file and each project's own file and,
-//! starting nothing, prints each project, agent and group, naming every value that
-//! is not true of this machine ([`untrue`]).
+//! `temet-work check` reads the machine and project files, checks local
+//! readiness and reports what would run and what needs fixing.
 
 use std::path::Path;
 use std::process::Command;
 
 use temet_work_core::World;
 use temet_work_core::files::{self, Authors};
-use temet_work_core::launch::{Brief, Program};
+use temet_work_core::launch::{Brief, Program, SignIn};
 use temet_work_core::model::{Group, Role, Step};
 use temet_work_core::settings::{Level, Scope, Value};
 
 use crate::config::{self, AgentConf, Config};
 
+#[derive(Clone, Copy, Debug)]
+pub enum TokenError {
+    Missing,
+    Refused,
+    Limited,
+    Unavailable,
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DatabaseError {
+    Configuration,
+    Unavailable,
+    Missing(&'static str),
+    Incompatible,
+    Unsupported,
+}
+
 /// What `check` asks of this machine; tests give a stand-in.
 pub trait Here {
+    /// Whether the runner answers, or None for a runner without a probe.
+    fn runner(&self, id: &str) -> Option<bool>;
+    fn github(&self) -> Result<(), TokenError>;
+    /// Local sign-in status, or None when the runtime needs a manual check.
+    fn sign_in(&self, runtime: &str) -> Result<Option<SignIn>, String>;
+    fn database(&self, config: &Config, path: &Path) -> Result<(), DatabaseError>;
     /// The clone address of the checkout at `path`, or why there is none: the
     /// folder is missing, or it is not a git checkout.
     fn origin(&self, path: &Path) -> Result<String, String>;
@@ -33,7 +56,10 @@ pub trait Here {
 }
 
 /// This machine.
-pub struct Local;
+#[derive(Default)]
+pub struct Local {
+    pub extensions: crate::ext::Extensions,
+}
 
 /// `git -C path ARGS`, its standard output, or the first line it wrote to
 /// standard error.
@@ -56,6 +82,66 @@ fn git(path: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 impl Here for Local {
+    fn runner(&self, id: &str) -> Option<bool> {
+        match id {
+            #[cfg(feature = "runner-herdr")]
+            "herdr" => Some(herdr::runner::Herdr::default().ready().is_ok()),
+            #[cfg(feature = "runner-tmux")]
+            "tmux" => Some(tmux::runner::Tmux::default().server().version().is_ok()),
+            _ => None,
+        }
+    }
+
+    #[cfg(any(
+        feature = "tracker-github",
+        feature = "codehost-github",
+        feature = "mirror-github"
+    ))]
+    fn github(&self) -> Result<(), TokenError> {
+        use github::rest::{Api, Kind};
+        let api = Api::from_env().map_err(|_| TokenError::Unavailable)?;
+        let rt = api.rt().handle().map_err(|_| TokenError::Unavailable)?;
+        match rt.block_on(api.sign_in_probe()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(TokenError::Missing),
+            Err(e) => Err(match e.kind {
+                Kind::Denied => TokenError::Refused,
+                Kind::RateLimit => TokenError::Limited,
+                _ => TokenError::Unavailable,
+            }),
+        }
+    }
+
+    #[cfg(not(any(
+        feature = "tracker-github",
+        feature = "codehost-github",
+        feature = "mirror-github"
+    )))]
+    fn github(&self) -> Result<(), TokenError> {
+        Err(TokenError::Unsupported)
+    }
+
+    fn sign_in(&self, runtime: &str) -> Result<Option<SignIn>, String> {
+        #[cfg(feature = "harness")]
+        {
+            crate::harnesses_with(&self.extensions)?.probe_sign_in(runtime)
+        }
+        #[cfg(not(feature = "harness"))]
+        {
+            Err(format!("no runtime {runtime} in this build"))
+        }
+    }
+
+    #[cfg(feature = "store-postgres")]
+    fn database(&self, config: &Config, path: &Path) -> Result<(), DatabaseError> {
+        crate::database::ready(config, path)
+    }
+
+    #[cfg(not(feature = "store-postgres"))]
+    fn database(&self, _: &Config, _: &Path) -> Result<(), DatabaseError> {
+        Err(DatabaseError::Unsupported)
+    }
+
     fn sandbox_needs(&self) -> &'static [&'static str] {
         if cfg!(target_os = "linux") {
             &["bwrap", "socat"]
@@ -149,6 +235,112 @@ pub struct Report {
     pub untrue: Vec<String>,
 }
 
+impl Report {
+    pub fn exit_code(&self) -> u8 {
+        u8::from(!self.untrue.is_empty())
+    }
+
+    fn outcome(&mut self, label: &str, result: Result<&str, String>) {
+        match result {
+            Ok(message) => self.text.push_str(&format!("  {label}: {message}\n")),
+            Err(message) => self.untrue.push(format!("{label}: {message}")),
+        }
+    }
+
+    fn readiness(
+        &mut self,
+        config: &Config,
+        path: &Path,
+        world: &World,
+        here: &dyn Here,
+        github: bool,
+    ) {
+        self.text.push_str("Readiness\n");
+        let runners = world.catalog.get("runner");
+        let runner = config
+            .settings
+            .as_ref()
+            .and_then(|s| s.get("runner"))
+            .and_then(toml::Value::as_str)
+            .or_else(|| runners?.default.as_deref());
+        if let Some(id) = runner {
+            let result = match here.runner(id) {
+                Some(true) => Ok("ready"),
+                Some(false) if id == "herdr" => Err(
+                    "herdr-core did not answer. Run hc server start and hc server status".into(),
+                ),
+                Some(false) => Err("tmux -V failed. Install tmux and put it on PATH".into()),
+                None if runners.is_some_and(|r| r.allowed.iter().any(|name| name == id)) => {
+                    Ok("verify the runner manually on this machine")
+                }
+                None => Err(
+                    "unavailable in this build. Choose an installed runner in [settings]".into(),
+                ),
+            };
+            self.outcome(&format!("Runner {id}"), result);
+        } else {
+            self.outcome(
+                "Runner",
+                Err("no default. Set runner in [settings] to a runner in this build".into()),
+            );
+        }
+        if github {
+            self.outcome(
+                "GitHub token",
+                here.github().map(|()| "accepted").map_err(|e| {
+                    match e {
+                        TokenError::Missing => "missing. Set GITHUB_TOKEN or GH_TOKEN",
+                        TokenError::Refused => "refused. Replace GITHUB_TOKEN or GH_TOKEN",
+                        TokenError::Limited => {
+                            "rate limited. Retry after the GitHub rate limit resets"
+                        }
+                        TokenError::Unavailable => {
+                            "could not verify. Check the network and GH_HOST, then retry"
+                        }
+                        TokenError::Unsupported => "use a build with GitHub support",
+                    }
+                    .into()
+                }),
+            );
+        }
+        let runtimes: std::collections::BTreeSet<_> =
+            config.agents.iter().map(|a| a.runtime.as_str()).collect();
+        for runtime in runtimes {
+            let result = match here.sign_in(runtime) {
+                Ok(None) => Ok("verify sign-in manually on this machine"),
+                Ok(Some(answer)) if answer.signed_in => Ok("signed in"),
+                other => {
+                    let why = if other.is_err() {
+                        "could not verify"
+                    } else {
+                        "signed out"
+                    };
+                    let fix = match runtime {
+                        "claude" => "Start claude and run /login",
+                        "codex" => "Run codex login",
+                        _ => "Check the runtime installation and sign in",
+                    };
+                    Err(format!("{why}. {fix}"))
+                }
+            };
+            self.outcome(&format!("Sign-in {runtime}"), result);
+        }
+        let database = here.database(config, path).map(|()| "ready").map_err(|error| {
+            match error {
+                DatabaseError::Configuration => "check [store] database and its file:PATH or env:NAME in docs/user-guide/setup.md".into(),
+                DatabaseError::Unavailable => "cannot connect or read migrations. Start PostgreSQL and check [store] database in docs/user-guide/setup.md".into(),
+                DatabaseError::Missing(file) => format!(
+                    "missing {file}. Run temet-workd migrate --config {}",
+                    shell_word(&path.to_string_lossy())
+                ),
+                DatabaseError::Incompatible => "incompatible migration history. Check [store] database and use the build that applied the migrations".into(),
+                DatabaseError::Unsupported => "use a build with PostgreSQL support".into(),
+            }
+        });
+        self.outcome("Database", database);
+    }
+}
+
 /// The brief `check` asks a runtime's program for: the agent's own runtime,
 /// model and effort, and `permission`.
 fn sample(a: &AgentConf, permission: &str) -> Brief {
@@ -168,19 +360,22 @@ fn sample(a: &AgentConf, permission: &str) -> Brief {
     }
 }
 
+fn shell_word(a: &str) -> String {
+    if !a.starts_with('#')
+        && a.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./=:#".contains(c))
+    {
+        a.to_string()
+    } else {
+        format!("'{}'", a.replace('\'', "'\\''"))
+    }
+}
+
 /// The program as a shell line.
 fn line(p: &Program) -> String {
     p.argv
         .iter()
-        .map(|a| {
-            if a.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_./=:#".contains(c))
-            {
-                a.clone()
-            } else {
-                format!("'{}'", a.replace('\'', "'\\''"))
-            }
-        })
+        .map(|a| shell_word(a))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -339,15 +534,24 @@ pub fn untrue(
 /// Reads the machine file `text` against `world` (the build's catalog) and
 /// this machine, and says what would run and what is not true.
 pub fn check(
+    path: &Path,
     text: &str,
     world: &World,
     here: &dyn Here,
     program: &dyn Fn(&Brief) -> Result<Program, String>,
+    extension_error: Option<String>,
 ) -> Report {
     let mut r = Report::default();
+    r.untrue.extend(extension_error);
     let config = match Config::parse(text) {
         Ok(c) => c,
         Err(e) => {
+            let fix = if e.starts_with("[store]") {
+                "Check [store] database and its file:PATH or env:NAME in docs/user-guide/setup.md"
+            } else {
+                "Cannot parse the machine file. Check its syntax and settings in docs/configuration.md"
+            };
+            r.text = format!("Not true of this machine:\n  - {fix}\n");
             r.untrue.push(e);
             return r;
         }
@@ -362,8 +566,11 @@ pub fn check(
         .and_then(toml::Value::as_str)
         .unwrap_or("auto")
         .to_string();
-    let mut text = String::from("Projects\n");
+    let mut github = false;
+    let text = &mut r.text;
+    text.push_str("Projects\n");
     for p in &config.projects {
+        github |= p.host == "github";
         text.push_str(&format!("  {}: {}:{}\n", p.id, p.host, p.name));
         let mut places = vec![("this machine".to_string(), &p.path, p.authors, p.clones)];
         places.extend(
@@ -412,6 +619,7 @@ pub fn check(
                     &commit[..commit.len().min(12)]
                 )),
                 Ok(f) => {
+                    github |= f.tracker.as_deref() == Some("github");
                     let value = |key: &str| {
                         f.settings
                             .iter()
@@ -503,6 +711,8 @@ pub fn check(
         }
     }
     r.untrue.extend(untrue(&config, here, program));
+    r.readiness(&config, path, world, here, github);
+    let text = &mut r.text;
     if r.untrue.is_empty() {
         text.push_str("Every value is true of this machine.\n");
     } else {
@@ -511,7 +721,6 @@ pub fn check(
             text.push_str(&format!("  - {}\n", u.replace('\n', "\n    ")));
         }
     }
-    r.text = text;
     r
 }
 
@@ -520,6 +729,17 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    const CONFIG: &str = "/home/vimes/watch config.toml";
+
+    fn check(
+        text: &str,
+        world: &World,
+        here: &dyn Here,
+        program: &dyn Fn(&Brief) -> Result<Program, String>,
+    ) -> Report {
+        super::check(Path::new(CONFIG), text, world, here, program, None)
+    }
+
     /// A machine where `checkouts` are checkouts of the named repositories and
     /// `programs` run.
     struct Fake {
@@ -527,9 +747,38 @@ mod tests {
         programs: Vec<&'static str>,
         file: Option<&'static str>,
         lookups: std::cell::RefCell<Vec<String>>,
+        calls: std::cell::RefCell<Vec<String>>,
+        runner: Option<bool>,
+        token: Result<(), TokenError>,
+        auth: BTreeMap<&'static str, Result<Option<SignIn>, String>>,
+        database: Result<(), DatabaseError>,
     }
 
     impl Here for Fake {
+        fn runner(&self, id: &str) -> Option<bool> {
+            self.calls.borrow_mut().push(format!("runner {id}"));
+            self.runner
+        }
+
+        fn github(&self) -> Result<(), TokenError> {
+            self.calls.borrow_mut().push("github".into());
+            self.token
+        }
+
+        fn sign_in(&self, runtime: &str) -> Result<Option<SignIn>, String> {
+            self.calls.borrow_mut().push(format!("sign-in {runtime}"));
+            self.auth.get(runtime).cloned().unwrap_or(Ok(None))
+        }
+
+        fn database(&self, config: &Config, path: &Path) -> Result<(), DatabaseError> {
+            self.calls.borrow_mut().push(format!(
+                "database {} {}",
+                path.display(),
+                config.store_database.as_deref().unwrap_or_default()
+            ));
+            self.database
+        }
+
         fn sandbox_needs(&self) -> &'static [&'static str] {
             &["bwrap", "socat"]
         }
@@ -600,6 +849,18 @@ agents = { reviewer = "wide" }
     fn world() -> World {
         World {
             worktrees: Some("/srv/worktrees".into()),
+            catalog: [(
+                "runner".into(),
+                temet_work_core::settings::Choice {
+                    key: "runner".into(),
+                    allowed: vec!["herdr".into(), "tmux".into(), "clacks".into()],
+                    default: Some("herdr".into()),
+                    takes: Default::default(),
+                    accounts: vec![],
+                    resumes: vec![],
+                },
+            )]
+            .into(),
             ..World::default()
         }
     }
@@ -615,6 +876,7 @@ agents = { reviewer = "wide" }
             names_every_effort_and_permission_a_runtime_does_not_take_in_one_run,
             names_every_path_refused_in_one_run,
             requires_sandbox_programs_only_for_sandboxed_claude_agents,
+            check_reports_local_readiness_and_fixes,
         ];
     }
 
@@ -628,6 +890,232 @@ agents = { reviewer = "wide" }
             programs: vec!["claude", "gemini"],
             file: None,
             lookups: Default::default(),
+            calls: Default::default(),
+            runner: Some(true),
+            token: Ok(()),
+            auth: [
+                ("claude", Ok(Some(SignIn::yes()))),
+                ("codex", Ok(Some(SignIn::yes()))),
+            ]
+            .into(),
+            database: Ok(()),
+        }
+    }
+
+    fn check_reports_local_readiness_and_fixes() {
+        const STORE: &str = "\n[store]\ndatabase = \"env:WATCH_DATABASE\"\n";
+        const AGENTS: &str = r#"
+[[agent]]
+id = "carrot"
+runtime = "codex"
+model = "gpt-5-codex"
+
+[[agent]]
+id = "angua"
+runtime = "claude"
+model = "opus"
+"#;
+        const CLACKS: &str = r#"
+[[project]]
+id = "clacks"
+repo = "github:ankh-morpork/clacks"
+
+[[machine]]
+id = "local"
+sessions = 2
+commands = 1
+
+[[machine.checkout]]
+project = "clacks"
+folders_in = "/home/vimes/src"
+"#;
+        let base = format!("{FILE}{AGENTS}{CLACKS}{STORE}");
+        let unavailable = || Fake {
+            runner: Some(false),
+            ..watch()
+        };
+        let mut claude = watch();
+        claude
+            .auth
+            .insert("claude", Ok(Some(SignIn::no("private"))));
+        let mut codex = watch();
+        codex.auth.insert("codex", Ok(Some(SignIn::no("private"))));
+        let mut error = watch();
+        error.auth.insert("codex", Err("private".into()));
+        let mut several = watch();
+        several.runner = Some(false);
+        several.token = Err(TokenError::Refused);
+        several
+            .auth
+            .insert("claude", Ok(Some(SignIn::no("private"))));
+        several.database = Err(DatabaseError::Unavailable);
+        const HERDR: &str =
+            "Runner herdr: herdr-core did not answer. Run hc server start and hc server status";
+        const REFUSED: &str = "GitHub token: refused. Replace GITHUB_TOKEN or GH_TOKEN";
+        const CLAUDE: &str = "Sign-in claude: signed out. Start claude and run /login";
+        const DATABASE: &str = "Database: cannot connect or read migrations. Start PostgreSQL and check [store] database in docs/user-guide/setup.md";
+        for (case, runner, mut here, failures) in [
+            ("all pass", "herdr", watch(), vec![]),
+            ("tmux ready", "tmux", watch(), vec![]),
+            ("no socket", "herdr", unavailable(), vec![HERDR]),
+            (
+                "no tmux",
+                "tmux",
+                unavailable(),
+                vec!["Runner tmux: tmux -V failed. Install tmux and put it on PATH"],
+            ),
+            (
+                "no token",
+                "herdr",
+                Fake {
+                    token: Err(TokenError::Missing),
+                    ..watch()
+                },
+                vec!["GitHub token: missing. Set GITHUB_TOKEN or GH_TOKEN"],
+            ),
+            (
+                "refused",
+                "herdr",
+                Fake {
+                    token: Err(TokenError::Refused),
+                    ..watch()
+                },
+                vec![REFUSED],
+            ),
+            ("claude signed out", "herdr", claude, vec![CLAUDE]),
+            (
+                "codex signed out",
+                "herdr",
+                codex,
+                vec!["Sign-in codex: signed out. Run codex login"],
+            ),
+            (
+                "probe failed",
+                "herdr",
+                error,
+                vec!["Sign-in codex: could not verify. Run codex login"],
+            ),
+            (
+                "database refused",
+                "herdr",
+                Fake {
+                    database: Err(DatabaseError::Unavailable),
+                    ..watch()
+                },
+                vec![DATABASE],
+            ),
+            (
+                "migration",
+                "herdr",
+                Fake {
+                    database: Err(DatabaseError::Missing("20261202180000_initial.sql")),
+                    ..watch()
+                },
+                vec![
+                    "Database: missing 20261202180000_initial.sql. Run temet-workd migrate --config '/home/vimes/watch config.toml'",
+                ],
+            ),
+            (
+                "all fail",
+                "herdr",
+                several,
+                vec![HERDR, REFUSED, CLAUDE, DATABASE],
+            ),
+            (
+                "extension",
+                "clacks",
+                Fake {
+                    runner: None,
+                    ..watch()
+                },
+                vec![],
+            ),
+        ] {
+            here.programs.push("codex");
+            let file = if runner == "herdr" {
+                base.clone()
+            } else {
+                format!("{base}\n[settings]\nrunner = \"{runner}\"\n")
+            };
+            let report = check(&file, &world(), &here, &program);
+            assert_eq!(
+                report.exit_code(),
+                u8::from(!failures.is_empty()),
+                "{case}: {}",
+                report.text
+            );
+            assert_eq!(report.untrue, failures, "{case}: {}", report.text);
+            assert_eq!(
+                here.calls.take(),
+                [
+                    format!("runner {runner}"),
+                    "github".into(),
+                    "sign-in claude".into(),
+                    "sign-in codex".into(),
+                    "sign-in gemini".into(),
+                    format!("database {CONFIG} env:WATCH_DATABASE")
+                ],
+                "{case}"
+            );
+            assert!(!report.text.contains("private"), "{case}");
+            for success in [
+                if runner == "clacks" {
+                    "Runner clacks: verify the runner manually on this machine"
+                } else if runner == "tmux" {
+                    "Runner tmux: ready"
+                } else {
+                    "Runner herdr: ready"
+                },
+                "GitHub token: accepted",
+                "Sign-in claude: signed in",
+                "Sign-in codex: signed in",
+                "Sign-in gemini: verify sign-in manually on this machine",
+                "Database: ready",
+            ] {
+                let key = success.split_once(':').unwrap().0;
+                let expected = failures
+                    .iter()
+                    .copied()
+                    .find(|f| f.starts_with(key))
+                    .unwrap_or(success);
+                assert_eq!(
+                    report.text.matches(&format!("{key}:")).count(),
+                    1,
+                    "{case}: {}",
+                    report.text
+                );
+                assert!(
+                    report.text.lines().any(|line| line.ends_with(expected)),
+                    "{case}: {expected}\n{}",
+                    report.text
+                );
+            }
+        }
+        let gitlab = FILE.replace("github:", "gitlab:");
+        let uncloned = format!("{CLACKS}{STORE}");
+        for (case, text, file, expected) in [
+            ("no GitHub", gitlab.as_str(), None, 0),
+            (
+                "tracker only",
+                gitlab.as_str(),
+                Some("[project]\ntracker = \"github\""),
+                1,
+            ),
+            ("not cloned", uncloned.as_str(), None, 1),
+        ] {
+            let here = Fake { file, ..watch() };
+            let report = check(text, &world(), &here, &program);
+            assert_eq!(report.exit_code(), 0, "{case}: {}", report.text);
+            assert_eq!(
+                here.calls.take().iter().filter(|s| *s == "github").count(),
+                expected,
+                "{case}"
+            );
+            assert_eq!(
+                report.text.matches("GitHub token:").count(),
+                expected,
+                "{case}"
+            );
         }
     }
 

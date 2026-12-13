@@ -949,6 +949,27 @@ with at most one in flight per issue. On refusal the app requests one fresh issu
 detail and holds the unsent fields in memory without retrying the write.
 Opening a previous-brief comparison reads the stored text by its content key once.
 
+## Local readiness checks
+
+Each invocation of `temet-work check` runs these checks on the calling machine.
+It reads the selected machine file and fetches project files using the checkout's
+Git credentials. It starts configured extensions. It saves no readiness results.
+
+- It sends `hello` and `server.status` to the local herdr-core socket or runs the
+  tmux version command. It starts no terminal and opens no event subscription.
+- If a project uses GitHub as its host or its project file names the GitHub tracker,
+  the CLI reads the first nonempty value of `GITHUB_TOKEN` and `GH_TOKEN`. With a
+  token it sends one authenticated `GET /user` to the GitHub API selected by
+  `GH_HOST` (default `api.github.com`). It discards the identity and prints only
+  the outcome. It follows no redirects and sends no request without a token.
+- For configured agent runtimes it runs `claude auth status --json` or
+  `codex login status` once each when applicable, using the shell's environment.
+  These commands may write their own status files. The adapters also read local
+  plugin information on success. The CLI omits plugin names and raw status output.
+- It reads the file or variable named by `[store] database`, connects to PostgreSQL
+  and reads the migration ledger's existence, versions and checksums. It prints
+  no address or password and makes no database changes.
+
 ## Stage sessions and readiness
 
 Before a start or resume the daemon sends the selected machine the launch
