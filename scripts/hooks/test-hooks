@@ -94,12 +94,15 @@ if grep -Eqi 'secret-client|ghp_|made-up' "$work/scan"; then
     fails=$((fails + 1))
 fi
 git rm -q 'watch notes' zzq-12.txt token handbook.md name address
-git commit -qm "clean again"
+git commit -qm "remove ZZQ-84"
+deleted=$(git rev-parse HEAD)
 printf 'Secret-Client\n' > clean
 scan_case 0 'clean:'
 scan_case 1 "$bad token:1: github token" HEAD^
 scan_case 1 "$bad watch notes:2: private word" --history
 expect pass "public scan checks messages" grep -Fq "$bad <message>:1: private word" "$work/scan"
+expect pass "public scan checks deletion-only messages" grep -Fqx "$deleted <message>:1: private word" "$work/scan"
+expect refused "public scan skips deleted paths" grep -Fq "$deleted zzq-12.txt:0:" "$work/scan"
 expect pass "public scan checks empty file names in history" grep -Fq "$bad zzq-12.txt:0: private word" "$work/scan"
 PRIVATE_WORDS="$work/absent" scan_case 2 'no private word list'
 popd >/dev/null

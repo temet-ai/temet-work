@@ -38,7 +38,7 @@ def tree(commit):
 
 def history(commit):
     cmd = ["git", "log", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-           "--root", "--diff-merges=first-parent", "--diff-filter=ACMRT", "--src-prefix=a/",
+           "--root", "--diff-merges=first-parent", "--src-prefix=a/",
            "--dst-prefix=b/", "-p", "-U0", "--format=commit %H%n%w(0,4,4)%B", commit]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, encoding="utf-8", errors="replace") as log:
         yield from additions(log.stdout, paths=True)

@@ -86,10 +86,15 @@ def git_path(text):
 def additions(stream, paths=False):
     """Read the new side of zero-context patches with a 'commit HASH' header."""
     commit = path = ""
+    pending_path = None
     number = remaining = 0
     message = False
     for raw in stream:
         text = raw.rstrip("\n")
+        if pending_path is not None:
+            if not text.startswith("deleted file mode "):
+                yield Line(commit, pending_path, 0, pending_path)
+            pending_path = None
         if remaining:
             if text.startswith(("+", " ")):
                 if text.startswith("+"):
@@ -106,8 +111,7 @@ def additions(stream, paths=False):
             path = ""
             if paths:
                 pair = text.removeprefix("diff --git ")
-                path = git_path(pair[len(pair) // 2 + 1:])
-                yield Line(commit, path, 0, path)
+                pending_path = git_path(pair[len(pair) // 2 + 1:])
         elif message:
             number += 1
             yield Line(commit, "<message>", number, text.removeprefix("    "))
