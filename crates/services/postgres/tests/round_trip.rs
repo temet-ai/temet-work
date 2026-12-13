@@ -25,6 +25,7 @@ fn what_one_daemon_commits_loads_back() {
             an_older_builds_limit_and_usage_events_and_rows_load_and_change_nothing,
         ),
         ("a variant round trips", variant_round_trips),
+        ("merge history and pending slots survive reload", merge_and_slot_facts),
         ("personal schedules and pending runs survive reload",schedules_round_trip),
         ("saved orders remain editable", saved_orders_remain_editable_after_load),
         ("launch reservations and quota recovery survive reload", launch_safety_round_trips),
@@ -352,6 +353,45 @@ fn an_older_builds_limit_and_usage_events_and_rows_load_and_change_nothing(db: &
         })
         .expect("an older build's rows are written");
     assert_eq!(loaded(&store).expect("a load"), world);
+}
+
+fn merge_and_slot_facts(db: &Db) {
+    let store = db.store("vimes");
+    let mut events = batches();
+    let (_, before) = made(events.clone());
+    let issue = IssueId::new("ankh", "12");
+    let project = ProjectId::new("ankh");
+    let merge = before.snapshot_merge(&before.issues[&issue], &project, "57", "feed", None);
+    let slot = store::core::capacity::Slot {
+        owner: Stream::Issue(issue),
+        machine: MachineId::new("sto-lat"),
+        command: true,
+        job: "watch check".into(),
+    };
+    events.push(vec![
+        Event::Landed {
+            project,
+            upto: "feed".into(),
+            baseline: None,
+            commits: Vec::new(),
+            history: vec![merge],
+        },
+        Event::SlotRequested {
+            slot: slot.clone(),
+            ticket: 3,
+        },
+        Event::SlotGranted {
+            slot: slot.clone(),
+            ticket: Some(3),
+        },
+    ]);
+    let (changes, expected) = made(events);
+    block_on(store.commit(changes)).unwrap();
+    let actual = loaded(&store).unwrap();
+    assert_eq!(actual.history.len(), 1);
+    assert_eq!(actual.history, expected.history);
+    assert_eq!(actual.requests.get(&slot), Some(&3));
+    assert_eq!(actual.grants.get(&slot), Some(&3));
 }
 
 fn variant_round_trips(db: &Db) {
@@ -1574,7 +1614,7 @@ fn launch_safety_upgrade(db: &Db, installed: bool) {
     ]]);
     block_on(store.commit(legacy)).unwrap();
     db.run("DELETE FROM temet_work.facts WHERE kind IN ('quota', 'launches');
-        ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_schedules_check TO facts_kind_with_milestone_run_check;
+        ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_merge_and_slots_check TO facts_kind_with_milestone_run_check;
         DELETE FROM public.temet_work_migrations WHERE version >= '20261211180000'");
     let boundary = MIGRATIONS
         .iter()

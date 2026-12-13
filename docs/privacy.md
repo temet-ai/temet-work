@@ -123,6 +123,10 @@ the keys, titles and repository-qualified paths of up to ten earlier issues
 in the same project sharing a label or a path in the same repository. The
 brief budget drops older matches first.
 
+PostgreSQL keeps merge snapshots in the `merge` rows of `temet_work.facts`.
+Pending slot requests and grants carry the owning stream, machine, job name,
+whether the job is a command, and the ticket number.
+
 ## Where it sends data
 
 Local agent programs receive an empty `TEMET_WORK_DAEMON` and the absolute pathname
