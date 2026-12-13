@@ -299,6 +299,14 @@ impl Run {
 const FOUR_ROLES: [Role; 4] = [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter];
 
 #[test]
+fn groups_start_only_the_stages_they_cover_and_explain_gaps() {
+    a_planning_group_refines_and_a_build_group_authors_reviews_and_arbitrates();
+    a_build_group_never_takes_a_new_issue_to_refine();
+    a_group_doing_the_four_stages_starts_every_agent_of_the_run_and_no_investigator();
+    a_research_group_starts_investigators_only_and_counts_every_open_issue_of_its_scope();
+    an_issue_whose_next_stage_no_group_does_says_why_it_waits();
+}
+
 fn a_planning_group_refines_and_a_build_group_authors_reviews_and_arbitrates() {
     let mut run = Run::new(&[
         project(),
@@ -315,7 +323,6 @@ fn a_planning_group_refines_and_a_build_group_authors_reviews_and_arbitrates() {
     assert_eq!(run.w.issues[&rota("12")].group, Some(GroupId::new("build")));
 }
 
-#[test]
 fn a_build_group_never_takes_a_new_issue_to_refine() {
     let mut run = Run::new(&[
         project(),
@@ -344,7 +351,6 @@ fn a_build_group_never_takes_a_new_issue_to_refine() {
     );
 }
 
-#[test]
 fn a_group_doing_the_four_stages_starts_every_agent_of_the_run_and_no_investigator() {
     let mut run = Run::new(&[project(), group("core", FOUR), folder("f1", worktree())]);
     run.new_to_merged("12");
@@ -353,7 +359,6 @@ fn a_group_doing_the_four_stages_starts_every_agent_of_the_run_and_no_investigat
     assert_eq!(run.w.investigation_events(1_795_784_700_000, true), []);
 }
 
-#[test]
 fn a_research_group_starts_investigators_only_and_counts_every_open_issue_of_its_scope() {
     let mut run = Run::new(&[
         project(),
@@ -387,7 +392,6 @@ fn a_research_group_starts_investigators_only_and_counts_every_open_issue_of_its
     assert_eq!(run.by("core").len(), 6, "two more refiners");
 }
 
-#[test]
 fn an_issue_whose_next_stage_no_group_does_says_why_it_waits() {
     let mut run = Run::new(&[
         project(),
@@ -464,6 +468,11 @@ fn an_issue_whose_next_stage_no_group_does_says_why_it_waits() {
 }
 
 #[test]
+fn worktree_and_main_folders_are_exclusive_and_prepared_before_start() {
+    a_held_path_is_never_given_to_a_second_issue();
+    an_author_starts_in_a_worktree_or_main_folder_only_once_it_is_prepared_for_its_issue();
+}
+
 fn a_held_path_is_never_given_to_a_second_issue() {
     let mut run = Run::new(&[project(), group("core", FOUR), folder("f1", worktree())]);
     for key in ["12", "13"] {
@@ -536,7 +545,6 @@ fn a_held_path_is_never_given_to_a_second_issue() {
     assert_eq!(held, [&FolderId::new("f1")]);
 }
 
-#[test]
 fn an_author_starts_in_a_worktree_or_main_folder_only_once_it_is_prepared_for_its_issue() {
     for kind in [worktree(), FolderKind::Main] {
         let (mut w, _) = World::replay(&[
@@ -639,6 +647,11 @@ fn an_author_starts_in_a_worktree_or_main_folder_only_once_it_is_prepared_for_it
 }
 
 #[test]
+fn merge_and_tracker_closure_release_the_checkout() {
+    from_merge_to_done_the_only_effects_are_the_close_the_release_and_a_main_folders_switch_back();
+    a_close_in_the_tracker_switches_a_main_folder_back_as_the_loops_own_merge_does();
+}
+
 fn from_merge_to_done_the_only_effects_are_the_close_the_release_and_a_main_folders_switch_back() {
     for kind in [FolderKind::Clone, worktree(), FolderKind::Main] {
         let mut run = Run::new(&[project(), group("core", FOUR), folder("f1", kind.clone())]);
@@ -707,7 +720,6 @@ fn closed(key: &str) -> Event {
     }
 }
 
-#[test]
 fn a_close_in_the_tracker_switches_a_main_folder_back_as_the_loops_own_merge_does() {
     for kind in [FolderKind::Clone, worktree(), FolderKind::Main] {
         let mut run = Run::new(&[project(), group("core", FOUR), folder("f1", kind.clone())]);

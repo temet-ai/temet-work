@@ -142,6 +142,14 @@ fn next(w: &mut World, now_ms: u64) -> Launch {
 }
 
 #[test]
+fn scope_and_dependency_chains_determine_the_ready_queue() {
+    the_queue_counts_untaken_and_filed_issues_against_queue_low_which_defaults_to_twice_the_work_folders();
+    issues_out_of_scope_by_project_or_area_leave_the_queue_and_count_again_back_in_scope();
+    a_ready_issue_on_a_dependency_out_of_scope_directly_or_through_another_issue_leaves_the_queue();
+    done_closed_or_dropped_dependencies_count_a_ready_issue_and_one_no_milestone_takes_is_refined_first();
+    a_never_synced_dependency_keeps_its_ready_issues_and_chains_out_of_the_queue_and_is_named();
+}
+
 fn the_queue_counts_untaken_and_filed_issues_against_queue_low_which_defaults_to_twice_the_work_folders()
  {
     a_group_below_queue_low_starts_one_investigator();
@@ -220,7 +228,6 @@ fn queued(w: &World) -> usize {
     w.queue(&w.groups[&watch()])
 }
 
-#[test]
 fn issues_out_of_scope_by_project_or_area_leave_the_queue_and_count_again_back_in_scope() {
     out_of_scope_issues_leave_the_queue();
     out_of_scope_by_project_or_area_leaves_the_queue();
@@ -431,7 +438,6 @@ fn status(w: &World) -> String {
     crate::text::text(w, &Default::default())
 }
 
-#[test]
 fn a_ready_issue_on_a_dependency_out_of_scope_directly_or_through_another_issue_leaves_the_queue() {
     ready_issues_on_an_out_of_scope_dependency_leave_the_queue();
     a_dependency_no_group_covers_keeps_a_ready_issue_out_of_the_queue();
@@ -493,7 +499,6 @@ fn a_dependency_no_group_covers_keeps_a_ready_issue_out_of_the_queue() {
     }
 }
 
-#[test]
 fn done_closed_or_dropped_dependencies_count_a_ready_issue_and_one_no_milestone_takes_is_refined_first()
  {
     a_dependency_no_groups_milestones_take_is_refined_first_then_waited_on();
@@ -778,7 +783,6 @@ fn named(status: &str) -> BTreeSet<String> {
         .collect()
 }
 
-#[test]
 fn a_never_synced_dependency_keeps_its_ready_issues_and_chains_out_of_the_queue_and_is_named() {
     a_never_synced_dependency_keeps_a_ready_issue_out_of_the_queue();
     the_status_names_a_never_synced_dependency();
@@ -1143,6 +1147,13 @@ fn queue_low_defaults_to_twice_the_groups_work_folders() {
 }
 
 #[test]
+fn investigators_start_and_stop_with_their_groups_demand() {
+    investigators_hold_no_folder_and_each_short_group_gets_its_own();
+    one_investigator_runs_at_a_time_none_while_held_and_the_next_only_after_investigate_every();
+    investigated_or_the_investigators_end_ends_the_investigation();
+    an_investigator_that_never_started_is_asked_for_again_and_other_agents_leave_the_investigation_alone();
+}
+
 fn investigators_hold_no_folder_and_each_short_group_gets_its_own() {
     the_investigator_holds_no_folder();
     two_groups_short_at_once_get_investigators_of_their_own();
@@ -1179,7 +1190,6 @@ fn the_investigator_holds_no_folder() {
     );
 }
 
-#[test]
 fn one_investigator_runs_at_a_time_none_while_held_and_the_next_only_after_investigate_every() {
     no_second_investigator_while_one_runs();
     no_investigator_within_investigate_every_of_the_last_end();
@@ -1286,7 +1296,6 @@ fn no_investigator_at_or_above_queue_low() {
     assert_eq!(tick(&mut w, 0).len(), 1);
 }
 
-#[test]
 fn investigated_or_the_investigators_end_ends_the_investigation() {
     investigated_ends_the_investigation_and_stops_it();
     an_ended_investigator_ends_the_investigation();
@@ -1369,7 +1378,6 @@ fn an_ended_investigator_ends_the_investigation() {
     );
 }
 
-#[test]
 fn an_investigator_that_never_started_is_asked_for_again_and_other_agents_leave_the_investigation_alone()
  {
     an_investigation_whose_investigator_never_started_asks_for_it_again();
@@ -1539,6 +1547,12 @@ fn investigating() -> World {
 const BODY: &str = "Filed by session watch-12.\n## What it is for\n## What changes\n## Done when\n## Out of scope\nWind it";
 
 #[test]
+fn filing_checks_project_format_sender_and_milestone() {
+    project_issue_format_applies_to_file_and_issue_write();
+    file_takes_the_last_milestone_and_links_only_what_its_investigation_filed_or_waits_for();
+    filing_checks_the_sender_project_and_milestone();
+}
+
 fn project_issue_format_applies_to_file_and_issue_write() {
     use crate::flow::tests::format_file;
     let me = AgentId::new("investigator-1");
@@ -1699,7 +1713,6 @@ fn file(project: &str, title: &str, milestone: Option<&str>) -> Command {
     }
 }
 
-#[test]
 fn file_takes_the_last_milestone_and_links_only_what_its_investigation_filed_or_waits_for() {
     file_takes_the_groups_last_milestone_by_default();
     the_investigator_may_link_an_issue_its_running_investigation_filed_and_no_other();
@@ -1840,7 +1853,6 @@ fn file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name()
     );
 }
 
-#[test]
 fn filing_checks_the_sender_project_and_milestone() {
     a_person_can_file_but_another_agent_cannot();
     file_is_refused_for_a_project_the_group_does_not_take();
@@ -2033,6 +2045,12 @@ fn closed_list(brief: &str) -> Option<Vec<&str>> {
 }
 
 #[test]
+fn investigations_respect_personal_closures_and_project_rules() {
+    the_brief_lists_a_persons_closes_in_the_groups_projects_and_areas_cut_as_any_item();
+    file_is_refused_for_a_persons_close_in_later_investigations_and_a_merge_close_is_none();
+    the_projects_investigate_lines_and_the_kept_rules_reach_the_brief_past_a_long_closed_list();
+}
+
 fn the_brief_lists_a_persons_closes_in_the_groups_projects_and_areas_cut_as_any_item() {
     the_brief_lists_the_issues_a_person_closed();
     the_brief_lists_a_persons_closes_in_the_groups_areas();
@@ -2113,7 +2131,6 @@ fn the_brief_lists_a_persons_closes_in_the_groups_areas() {
     );
 }
 
-#[test]
 fn file_is_refused_for_a_persons_close_in_later_investigations_and_a_merge_close_is_none() {
     file_is_refused_for_an_issue_a_person_closed();
     an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close();
@@ -2262,7 +2279,6 @@ fn keep_rules(w: &mut World, texts: &[String]) {
     }
 }
 
-#[test]
 fn the_projects_investigate_lines_and_the_kept_rules_reach_the_brief_past_a_long_closed_list() {
     a_long_closed_list_leaves_the_kept_rules_their_room();
     a_projects_investigate_lines_end_up_in_the_brief();

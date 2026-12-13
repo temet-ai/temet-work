@@ -93,6 +93,10 @@ pub struct Queue {
 }
 
 impl Queue {
+    pub(crate) fn waiting_for_admission(&self) -> bool {
+        self.running.is_none() && self.due.iter().any(|d| d.problem.is_none())
+    }
+
     pub(crate) fn is_unwritten(&self) -> bool {
         self.serial == 0 && self.is_empty()
     }
@@ -149,13 +153,18 @@ impl Queue {
         }
     }
 
-    fn cover_old_failures(&mut self, next: &Named) {
+    fn cover_old_failures(
+        &mut self,
+        next: &Named,
+        allowed: &mut impl FnMut(&IssueId, &str) -> bool,
+    ) {
         let mut recovered = Vec::new();
         for failure in &self.failures {
             let Some(peer) = self.due.iter().find(|due| {
                 !due.fixed
                     && due.problem.is_none()
                     && due.next() == Some(next)
+                    && allowed(&due.issue, &next.0)
                     && due
                         .remaining
                         .iter()
@@ -165,7 +174,9 @@ impl Queue {
                 continue;
             };
             for id in &failure.issues {
-                if !self.due.iter().chain(&recovered).any(|d| &d.issue == id) {
+                if allowed(id, &next.0)
+                    && !self.due.iter().chain(&recovered).any(|d| &d.issue == id)
+                {
                     recovered.push(Due {
                         issue: id.clone(),
                         fixed: true,
@@ -223,8 +234,8 @@ impl Queue {
         else {
             return;
         };
-        self.cover_old_failures(&next);
-        let compatible = |d: &&Due| d.next() == Some(&next);
+        self.cover_old_failures(&next, &mut allowed);
+        let compatible = |d: &&Due| d.next() == Some(&next) && allowed(&d.issue, &next.0);
         let newest = self
             .due
             .iter()
@@ -235,9 +246,9 @@ impl Queue {
         let commit = newest.commit.clone();
         let mut issues = BTreeSet::new();
         for due in self.due.iter_mut().filter(|d| d.next() == Some(&next)) {
-            due.covered_at = covered_at;
-            due.commit.clone_from(&commit);
             if allowed(&due.issue, &next.0) {
+                due.covered_at = covered_at;
+                due.commit.clone_from(&commit);
                 issues.insert(due.issue.clone());
             }
         }
@@ -273,6 +284,11 @@ impl Queue {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl World {
     pub fn after_merge_stages_enabled(&self) -> bool {
         self.counters.after_merge_stages
@@ -295,18 +311,24 @@ impl World {
 
     pub(crate) fn recover_after_merge(&mut self, project: &ProjectId) {
         let q = &self.projects[project].after_merge;
-        if q.running.is_none() && q.due.iter().any(|d| d.problem.is_none()) {
+        if q.waiting_for_admission() {
             self.admit_after_merge(project, &mut Vec::new());
         }
     }
 
-    pub(crate) fn release_after_merge(&mut self, id: &IssueId, out: &mut Vec<Effect>) {
+    pub(crate) fn release_after_merge(
+        &mut self,
+        id: &IssueId,
+        out: &mut Vec<Effect>,
+        pass: &mut crate::workflow::Pass,
+    ) {
         let Some(i) = self.issues.get(id) else { return };
         for project in i.after_merge.clone() {
-            if self
-                .projects
-                .get(&project)
-                .is_some_and(|p| p.after_merge.running.is_none() && !p.after_merge.due.is_empty())
+            if pass.queues.insert(project.clone())
+                && self
+                    .projects
+                    .get(&project)
+                    .is_some_and(|p| p.after_merge.waiting_for_admission())
             {
                 self.admit_after_merge(&project, out);
             }
@@ -314,6 +336,8 @@ impl World {
     }
 
     fn admit_after_merge(&mut self, project: &ProjectId, out: &mut Vec<Effect>) {
+        #[cfg(test)]
+        SCANS.set(SCANS.get() + 1);
         let mut q = std::mem::take(&mut self.projects.get_mut(project).unwrap().after_merge);
         let mut finished = BTreeSet::new();
         let mut policies = std::collections::BTreeMap::new();
@@ -324,7 +348,7 @@ impl World {
                 due.remaining
                     .retain(|(name, _)| !due.completed.contains(name));
                 if self.controlled(&due.issue) {
-                    let control = self.workflow_control(&due.issue, &flow);
+                    let control = self.workflow_control(&due.issue, project, &flow, false);
                     due.select(&control);
                     policies.insert(due.issue.clone(), control);
                 }
@@ -342,11 +366,18 @@ impl World {
         q.failures.retain(|failure| !failure.issues.is_empty());
         q.refresh_problems();
         q.admit(project, out, |id, name| {
-            !self.controlled(id)
+            self.issues.get(id).is_none_or(|i| {
+                !self.held
+                    && self.stopped_by(id).is_none()
+                    && !self.out_of_scope(i)
+                    && !self.milestone_blocks(i)
+            }) && (!self.controlled(id)
                 || policies
                     .entry(id.clone())
-                    .or_insert_with(|| self.workflow_control(id, &self.latest_flow(id, project)))
-                    .allows(name)
+                    .or_insert_with(|| {
+                        self.workflow_control(id, project, &self.latest_flow(id, project), false)
+                    })
+                    .allows(name))
         });
         self.projects.get_mut(project).unwrap().after_merge = q;
         for id in finished {
@@ -669,17 +700,21 @@ pub(crate) mod tests {
 
     fn sync(w: &mut World, project: &ProjectId, n: &str) -> IssueId {
         let issue = IssueId::new(&project.0, n);
-        w.apply(&Event::IssueSynced {
+        w.apply(&synced(&issue));
+        issue
+    }
+
+    fn synced(issue: &IssueId) -> Event {
+        Event::IssueSynced {
             labels: None,
             issue: issue.clone(),
-            title: format!("Light lamp {n}"),
+            title: format!("Light lamp {}", issue.key),
             milestone: None,
             depends_on: Vec::new(),
             order: 0,
             from_outside: false,
             closed: false,
-        });
-        issue
+        }
     }
 
     pub(crate) fn merge(w: &mut World, project: &ProjectId, n: &str) -> Vec<Effect> {
@@ -870,7 +905,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             w.projects[&p].after_merge.running.as_ref().unwrap().commit,
-            "third"
+            "first"
         );
         assert!(w.apply(&release).is_empty());
         let last = outcome(&w, &p, true);
@@ -1236,6 +1271,114 @@ pub(crate) mod tests {
             }
             assert_eq!(count.load(Ordering::SeqCst), calls);
         };
+        let (mut stopped, repo) = start_named();
+        let member = IssueId::new("watch", "12");
+        let m = crate::ids::MilestoneId::new("2");
+        let run = |until: Option<&str>| Event::MilestoneRunSet {
+            project: repo.clone(),
+            milestone: m.clone(),
+            action: crate::milestone_run::Action::Run,
+            until: None,
+            until_stage: until.map(str::to_owned),
+        };
+        let dispatch = Effect::RunAfterMerge {
+            project: repo.clone(),
+        };
+        assert_eq!(
+            merge(&mut stopped, &repo, "12"),
+            std::slice::from_ref(&dispatch)
+        );
+        stopped.issues.get_mut(&member).unwrap().milestone = Some(m.clone());
+        stopped.apply(&run(Some("build")));
+        let built = outcome(&stopped, &repo, true);
+        assert!(stopped.apply(&built).is_empty());
+        recover(stopped.clone(), true, 0);
+        let mut stopped = World::from_loaded(stopped.objects(), Default::default());
+        recover(stopped.clone(), true, 0);
+        assert!(
+            crate::text::issue_stage(&stopped, &stopped.issues[&member])
+                .contains("2 runs only to build")
+        );
+        let mut moved = stopped.clone();
+        let transfer = synced(&member);
+        let saved = moved.workflows.clone();
+        assert_eq!(moved.apply(&transfer), std::slice::from_ref(&dispatch));
+        assert!(moved.apply(&transfer).is_empty());
+        assert_eq!(moved.workflows, saved);
+        assert_eq!(
+            moved.projects[&repo].after_merge.active_stage(),
+            Some("deploy")
+        );
+        let mut independent = stopped.clone();
+        let Event::WorkflowSet { mut workflow } =
+            crate::flow::tests::saved(&member, serde_json::Value::Null, 2)
+        else {
+            unreachable!()
+        };
+        workflow.until = Some("build".into());
+        independent.apply(&Event::WorkflowSet { workflow });
+        let saved = independent.workflows.clone();
+        assert!(independent.apply(&transfer).is_empty());
+        assert_eq!(independent.workflows, saved);
+        assert!(independent.after_merge_again().is_empty());
+        let mut pair = stopped.clone();
+        let second = IssueId::new("watch", "14");
+        assert_eq!(
+            merge(&mut pair, &repo, "14"),
+            std::slice::from_ref(&dispatch)
+        );
+        pair.issues.get_mut(&second).unwrap().milestone = Some(m.clone());
+        let build = outcome(&pair, &repo, true);
+        assert!(pair.apply(&build).is_empty());
+        SCANS.set(0);
+        assert!(pair.apply(&run(Some("build"))).is_empty());
+        assert_eq!(SCANS.get(), 1);
+        crate::milestone_run::TRAVERSALS.set(0);
+        crate::view::View::new(&pair, &Default::default());
+        assert_eq!(crate::milestone_run::TRAVERSALS.get(), 1);
+        SCANS.set(0);
+        assert_eq!(pair.apply(&run(None)), std::slice::from_ref(&dispatch));
+        assert_eq!(SCANS.get(), 1);
+        let combined = pair.projects[&repo].after_merge.running.as_ref().unwrap();
+        assert_eq!(combined.issues, BTreeSet::from([member.clone(), second]));
+        assert_eq!(combined.commit, "c14");
+        assert_eq!(
+            merge(&mut stopped, &repo, "13"),
+            std::slice::from_ref(&dispatch)
+        );
+        for stage in ["build", "deploy"] {
+            assert_eq!(
+                stopped.projects[&repo].after_merge.active_stage(),
+                Some(stage)
+            );
+            let next = outcome(&stopped, &repo, true);
+            stopped.apply(&next);
+        }
+        assert_ne!(stopped.issues[&member].stage, Stage::Done);
+        recover(stopped.clone(), true, 0);
+        let count = Arc::new(AtomicUsize::new(0));
+        let mut host = Host::new(stopped, vec![Box::new(Calls(count.clone()))]);
+        host.handle(4, run(None)).unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            host.world().start_machine(&dispatch),
+            Some(crate::ids::MachineId::new("morpork"))
+        );
+        let active = host.world().projects[&repo]
+            .after_merge
+            .running
+            .as_ref()
+            .unwrap();
+        assert_eq!(active.commit, "c12");
+        let mut failed = host.world().clone();
+        let fail = outcome(&failed, &repo, false);
+        failed.apply(&fail);
+        assert!(!failed.after_merge_problems().is_empty());
+        let success = outcome(host.world(), &repo, true);
+        host.handle(5, success).unwrap();
+        assert_eq!(host.world().issues[&member].stage, Stage::Done);
+        recover(host.world().clone(), true, 0);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
         recover(w.clone(), false, 0);
         recover(w.clone(), true, 6);
         let mut limited = w.clone();

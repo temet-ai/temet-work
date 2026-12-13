@@ -1691,6 +1691,7 @@ impl Host {
     /// Starts an investigation for each group short of work, then the agents
     /// issues and investigations need and do not have (`World::missing`).
     pub fn recover(&mut self, now_ms: u64) -> Result<(), String> {
+        let _graphs = crate::milestone_run::GraphPass::begin();
         if std::mem::take(&mut self.recover_pieces) {
             let mut finished = Vec::new();
             self.world.finish_pieces(&mut finished);

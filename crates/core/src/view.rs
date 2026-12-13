@@ -1282,6 +1282,8 @@ impl View {
         problems: &BTreeMap<String, String>,
         reads: &BTreeMap<ProjectId, TrackerState>,
     ) -> Self {
+        let _graphs = crate::milestone_run::GraphPass::begin();
+        let mut pass = crate::workflow::Pass::default();
         let mut flows: BTreeMap<_, _> = world
             .projects
             .keys()
@@ -1308,7 +1310,12 @@ impl View {
                     let flow = flows
                         .entry(&i.id.project)
                         .or_insert_with(|| world.project_flow(&i.id.project));
-                    issue(world, i, &world.flow_for_view(i, flow), work.remove(&i.id))
+                    issue(
+                        world,
+                        i,
+                        world.flow_for_view(i, flow, &mut pass),
+                        work.remove(&i.id),
+                    )
                 })
                 .collect(),
             done: world
@@ -1946,6 +1953,11 @@ mod tests {
     use crate::settings::{Scope, Value};
 
     #[test]
+    fn group_and_machine_rows_explain_stage_coverage_and_capacity() {
+        a_group_shows_the_stages_it_does_and_an_issue_why_no_group_moves_it_on();
+        machines_show_the_slots_their_holders_and_when_each_disk_answered();
+    }
+
     fn a_group_shows_the_stages_it_does_and_an_issue_why_no_group_moves_it_on() {
         let mut w = crate::text::stages::split();
         let mut outside = synced("rota", "31", "Light lamp 31", vec![]);
@@ -2498,7 +2510,6 @@ mod tests {
 
     const SNAPSHOT: &str = include_str!("../tests/fixtures/view.json");
 
-    #[test]
     fn machines_show_the_slots_their_holders_and_when_each_disk_answered() {
         let mut w = World::default();
         w.clock.now_ms = 600_000;
@@ -2563,6 +2574,11 @@ mod tests {
     }
 
     #[test]
+    fn the_json_snapshot_counts_outcomes_and_omits_private_fields() {
+        the_view_as_json_is_the_snapshot_and_counts_outcomes_per_role_and_agent();
+        the_json_holds_no_digest_path_fix_or_setting();
+    }
+
     fn the_view_as_json_is_the_snapshot_and_counts_outcomes_per_role_and_agent() {
         {
             let mut w = world();
@@ -2660,6 +2676,13 @@ mod tests {
     }
 
     #[test]
+    fn issue_rows_show_stage_checks_rulings_and_review_points() {
+        an_issues_status_word_and_flow_rows_follow_its_state();
+        each_check_shows_its_state();
+        a_ruling_and_a_recorded_choice_have_their_cost_and_their_point_at_the_merge();
+        points_show_their_reply_and_state_and_an_older_log_gives_none();
+    }
+
     fn an_issues_status_word_and_flow_rows_follow_its_state() {
         let mut w = world();
         let id = IssueId::new("watch", "12");
@@ -2852,7 +2875,6 @@ checkout = "worktree"
 
     const READERS_PATH: &str = "/srv/pseudopolis-yard/readers";
 
-    #[test]
     fn the_json_holds_no_digest_path_fix_or_setting() {
         let host = ticked();
         for (key, path) in [
@@ -2923,6 +2945,12 @@ checkout = "worktree"
     }
 
     #[test]
+    fn older_and_incomplete_views_keep_their_known_fields() {
+        every_older_daemons_view_parses();
+        views_from_before_130_and_161_parse_keeping_each_points_text_and_reply();
+        a_view_missing_a_list_or_with_a_word_this_build_lacks_parses_and_no_issue_is_past_an_unknown_point();
+    }
+
     fn every_older_daemons_view_parses() {
         for old in [BEFORE_130, BEFORE_161, AT_156] {
             let view = parsed(old);
@@ -2998,6 +3026,13 @@ checkout = "worktree"
     }
 
     #[test]
+    fn agent_rows_track_state_changes_readings_and_runtime() {
+        each_agent_line_and_minute_shows_its_state_from_when_the_word_changed_and_none_without_times();
+        an_agents_readings_and_session_id_reach_the_view_and_come_back_on_replay();
+        an_issue_has_its_last_change_time_an_agent_its_runtime_and_model_and_a_milestone_its_count_and_due_date();
+        a_stopped_agents_line_goes_when_the_agent_has_left_that_state();
+    }
+
     fn each_agent_line_and_minute_shows_its_state_from_when_the_word_changed_and_none_without_times()
      {
         {
@@ -3141,7 +3176,6 @@ checkout = "worktree"
         }
     }
 
-    #[test]
     fn an_agents_readings_and_session_id_reach_the_view_and_come_back_on_replay() {
         {
             let view = View::new(&world(), &BTreeMap::new());
@@ -3205,7 +3239,6 @@ checkout = "worktree"
         }
     }
 
-    #[test]
     fn views_from_before_130_and_161_parse_keeping_each_points_text_and_reply() {
         {
             let view = parsed(BEFORE_130);
@@ -3250,7 +3283,6 @@ checkout = "worktree"
         }
     }
 
-    #[test]
     fn a_view_missing_a_list_or_with_a_word_this_build_lacks_parses_and_no_issue_is_past_an_unknown_point()
      {
         {
@@ -3368,7 +3400,6 @@ checkout = "worktree"
         }
     }
 
-    #[test]
     fn an_issue_has_its_last_change_time_an_agent_its_runtime_and_model_and_a_milestone_its_count_and_due_date()
      {
         {
@@ -3475,7 +3506,6 @@ checkout = "worktree"
         }
     }
 
-    #[test]
     fn a_ruling_and_a_recorded_choice_have_their_cost_and_their_point_at_the_merge() {
         {
             let mut w = world();
@@ -3559,6 +3589,12 @@ checkout = "worktree"
     }
 
     #[test]
+    fn project_and_area_rows_identify_repositories_issues_and_pull_requests() {
+        a_project_has_the_addresses_of_its_issues_and_code();
+        each_project_says_how_many_of_its_own_issues_are_done();
+        an_areas_issue_lists_its_pull_requests_in_merge_order_and_its_ended_agents_use_by_role();
+    }
+
     fn a_project_has_the_addresses_of_its_issues_and_code() {
         let view = View::new(&world(), &BTreeMap::new());
         let watch = &view
@@ -3586,7 +3622,6 @@ checkout = "worktree"
         assert_eq!((&unseen.issues_url, &unseen.code_url), (&None, &None));
     }
 
-    #[test]
     fn each_check_shows_its_state() {
         let view = View::new(&world(), &BTreeMap::new());
         let states: Vec<(&str, Option<CheckState>)> = issue_of(&view, "watch#5")
@@ -3731,7 +3766,6 @@ checkout = "worktree"
         }
     }
 
-    #[test]
     fn points_show_their_reply_and_state_and_an_older_log_gives_none() {
         {
             let mut w = to_the_first_ready(false);
@@ -3898,7 +3932,6 @@ checkout = "worktree"
         }
     }
 
-    #[test]
     fn a_stopped_agents_line_goes_when_the_agent_has_left_that_state() {
         let mut host = ticked();
         host.handle(
@@ -3916,7 +3949,6 @@ checkout = "worktree"
         assert!(view.problems.contains_key("errored: author-4"));
     }
 
-    #[test]
     fn each_project_says_how_many_of_its_own_issues_are_done() {
         let (w, problems) = (world(), problems());
         let view = View::new(&w, &problems);
@@ -3941,6 +3973,11 @@ checkout = "worktree"
     }
 
     #[test]
+    fn text_and_view_agree_on_names_and_state_words() {
+        the_text_form_and_the_view_name_the_same_open_issues_and_agents();
+        every_stage_agent_state_check_state_and_point_state_has_a_word_of_its_own();
+    }
+
     fn the_text_form_and_the_view_name_the_same_open_issues_and_agents() {
         let (w, problems) = (world(), problems());
         let view = View::new(&w, &problems);
@@ -3975,7 +4012,6 @@ checkout = "worktree"
         );
     }
 
-    #[test]
     fn every_stage_agent_state_check_state_and_point_state_has_a_word_of_its_own() {
         fn words<T: Serialize>(all: impl IntoIterator<Item = T>) -> Vec<String> {
             all.into_iter()
@@ -4044,7 +4080,6 @@ checkout = "worktree"
         );
     }
 
-    #[test]
     fn an_areas_issue_lists_its_pull_requests_in_merge_order_and_its_ended_agents_use_by_role() {
         {
             let repos = [ProjectId::new("ui"), ProjectId::new("api")];
@@ -4175,6 +4210,11 @@ checkout = "worktree"
     }
 
     #[test]
+    fn client_writes_only_publish_visible_changes() {
+        a_clients_write_changes_nothing_shown_and_the_host_counts_only_shown_events();
+        client_writes_compare_only_what_the_narrow_comparison_reads_until_a_shown_event_or_the_whole_period();
+    }
+
     fn a_clients_write_changes_nothing_shown_and_the_host_counts_only_shown_events() {
         {
             let mut w = crate::text::stages::split();
@@ -4207,7 +4247,6 @@ checkout = "worktree"
         }
     }
 
-    #[test]
     fn client_writes_compare_only_what_the_narrow_comparison_reads_until_a_shown_event_or_the_whole_period()
      {
         {

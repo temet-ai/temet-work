@@ -10,6 +10,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 pub(crate) struct Control {
     requested: Option<String>,
     manual: bool,
+    milestone: Option<std::sync::Arc<HashSet<String>>>,
     stop: Option<(String, HashSet<String>)>,
 }
 
@@ -25,7 +26,14 @@ impl Control {
     }
 
     pub(crate) fn allows(&self, stage: &str) -> bool {
-        self.requested.as_deref() == Some(stage) || (!self.manual && !self.outside(stage))
+        !self.beyond_milestone(stage)
+            && (self.requested.as_deref() == Some(stage) || (!self.manual && !self.outside(stage)))
+    }
+
+    pub(super) fn beyond_milestone(&self, stage: &str) -> bool {
+        self.milestone
+            .as_ref()
+            .is_some_and(|stages| !stages.contains(stage))
     }
 
     fn wait(&self, stage: &str) -> Option<Wait> {
@@ -49,16 +57,27 @@ impl Control {
 
 impl World {
     pub(crate) fn controlled(&self, id: &IssueId) -> bool {
-        self.workflows
-            .get(id)
-            .is_some_and(|w| !w.runs || w.until.is_some())
+        self.cutoff(id).is_some()
+            || self
+                .workflows
+                .get(id)
+                .is_some_and(|w| !w.runs || w.until.is_some())
     }
 
-    pub(crate) fn workflow_control(&self, id: &IssueId, flow: &Flow) -> Control {
-        let Some(w) = self.workflows.get(id) else {
-            return Control::default();
-        };
-        self.control_for(id, flow, w)
+    pub(crate) fn workflow_control(
+        &self,
+        id: &IssueId,
+        repo: &crate::ids::ProjectId,
+        flow: &Flow,
+        pinned: bool,
+    ) -> Control {
+        let mut control = self
+            .workflows
+            .get(id)
+            .map(|w| self.control_for(id, flow, w))
+            .unwrap_or_default();
+        control.milestone = self.milestone_limit(id, repo, flow, pinned);
+        control
     }
 
     pub(super) fn control_for(
@@ -94,6 +113,7 @@ impl World {
                 .get(id)
                 .and_then(|i| i.selection.start.as_ref())
                 .map(|s| s.stage.clone()),
+            milestone: None,
             manual: !w.runs,
             stop,
         }
@@ -236,10 +256,13 @@ impl Flow {
     }
 }
 
+type Inherited = (crate::ids::ProjectId, bool, Option<String>, Option<String>);
+
 #[derive(Default)]
 pub(crate) struct Pass {
     issues: HashMap<IssueId, Flow>,
-    inherited: HashMap<(crate::ids::ProjectId, bool, Option<String>), Flow>,
+    pub(crate) queues: BTreeSet<crate::ids::ProjectId>,
+    inherited: HashMap<Inherited, Flow>,
 }
 
 impl Pass {
@@ -255,19 +278,24 @@ impl Pass {
         self.resolve_with(w, id, || w.issue_flow(id))
     }
 
-    pub(super) fn resolve_with(
+    pub(crate) fn resolve_with(
         &mut self,
         w: &World,
         id: &IssueId,
         resolve: impl FnOnce() -> Flow,
     ) -> &Flow {
-        if let Some(row) = w.workflows.get(id)
-            && row.stages.is_none()
+        let row = w.workflows.get(id);
+        if row.is_none_or(|r| r.stages.is_none())
             && w.issues
                 .get(id)
                 .is_none_or(|i| i.selection.stages.is_empty() && i.selection.start.is_none())
         {
-            let key = (id.project.clone(), row.runs, row.until.clone());
+            let key = (
+                id.project.clone(),
+                row.is_none_or(|r| r.runs),
+                row.and_then(|r| r.until.clone()),
+                w.cutoff(id).map(str::to_owned),
+            );
             return self.inherited.entry(key).or_insert_with(resolve);
         }
         self.issues.entry(id.clone()).or_insert_with(resolve)
@@ -330,7 +358,12 @@ impl Pass {
                 def.role_allowed(i, Role::Reviewer)
             }
             Effect::Merge { .. } | Effect::RunMergeCheck { .. } => {
-                def.control.allows(def.stage_name(StageWord::Merging))
+                let stage = def.stage_name(StageWord::Merging);
+                if i.merged.is_empty() {
+                    def.control.allows(stage)
+                } else {
+                    !def.control.manual && !def.control.outside(stage)
+                }
             }
             Effect::RunStage { .. } => i
                 .pending_command()
@@ -343,7 +376,7 @@ impl Pass {
 
 impl Flow {
     pub(crate) fn blocked_after_author<'a>(&'a self, i: &Issue) -> Option<&'a str> {
-        if !self.control.manual && self.control.stop.is_none() {
+        if !self.control.manual && self.control.stop.is_none() && self.control.milestone.is_none() {
             return None;
         }
         if !i.review_waived
@@ -377,7 +410,12 @@ impl Flow {
     }
 
     pub(crate) fn blocks_next(&self, i: &Issue) -> bool {
-        !self.control.allows(self.next_name(i))
+        let stage = self.next_name(i);
+        if !i.merged.is_empty() && i.stage == Stage::Merging {
+            self.control.manual || self.control.outside(stage)
+        } else {
+            !self.control.allows(stage)
+        }
     }
 
     pub(super) fn pending_name<'a>(&'a self, i: &'a Issue, deferred: &Deferred) -> Option<&'a str> {
@@ -411,6 +449,35 @@ impl Issue {
 }
 
 impl World {
+    pub(crate) fn waits_at_cutoff(&self, i: &Issue, flow: &Flow) -> bool {
+        if !i.after_merge.is_empty() {
+            return i.after_merge.iter().any(|project| {
+                self.projects
+                    .get(project)
+                    .and_then(|p| p.after_merge.waiting_stage(&i.id))
+                    .is_some_and(|stage| {
+                        self.workflow_control(
+                            &i.id,
+                            project,
+                            &self.latest_flow(&i.id, project),
+                            false,
+                        )
+                        .beyond_milestone(stage)
+                    })
+            });
+        }
+        if let Some(due) = &i.selection.deferred {
+            return flow
+                .pending_name(i, due)
+                .is_some_and(|stage| flow.control.beyond_milestone(stage));
+        }
+        flow.control.beyond_milestone(flow.next_name(i))
+            || i.flow.as_ref().is_some_and(|state| {
+                flow.due_after(&state.completed)
+                    .any(|s| flow.control.beyond_milestone(&s.name))
+            })
+    }
+
     pub(crate) fn workflow_waits(&self, i: &Issue, flow: &Flow, out: &mut Vec<Wait>) {
         if !self.controlled(&i.id) {
             return;
@@ -456,8 +523,24 @@ impl World {
         }
     }
 
+    pub(crate) fn recheck_member(&mut self, id: &IssueId, out: &mut Vec<Effect>, pass: &mut Pass) {
+        let i = &self.issues[id];
+        if matches!(i.stage, Stage::New | Stage::Done)
+            || self.paused(i)
+            || self.stopped_by(id).is_some()
+        {
+            return;
+        }
+        if !i.after_merge.is_empty() {
+            self.release_after_merge(id, out, pass);
+            return;
+        }
+        self.resume_workflow(id, out, pass);
+        self.select_executions(id, false, pass);
+    }
+
     pub(crate) fn resume_workflow(&mut self, id: &IssueId, out: &mut Vec<Effect>, pass: &mut Pass) {
-        self.release_after_merge(id, out);
+        self.release_after_merge(id, out, pass);
         let Some(item) = self.issues.get(id) else {
             return;
         };

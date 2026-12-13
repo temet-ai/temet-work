@@ -666,6 +666,7 @@ fn the_host_fires_each_milestone_action_once_when_its_time_passes() {
         milestone: MilestoneId::new("Hogswatch"),
         action: Action::Pause,
         until: None,
+        until_stage: None,
         at_ms: 5_000,
     };
     let fired = |events: &[Event]| {
@@ -703,6 +704,14 @@ fn the_host_fires_each_milestone_action_once_when_its_time_passes() {
     let after = h.flush(9_000).expect("flush");
     assert_eq!(fired(&events(after)), 0, "never again");
 
+    let old = serde_json::to_value(&set).unwrap();
+    assert!(!old.to_string().contains("until_stage"));
+    assert_eq!(serde_json::from_value::<Event>(old).unwrap(), set);
+    let fact: crate::milestone_run::MilestoneRun = serde_json::from_value(serde_json::json!({
+        "state":"running","since_ms":1,"until":"working","pending":{"run":{"at_ms":42,"until":"merging"}}
+    })).unwrap();
+    assert!(fact.blocks(crate::model::Stage::Merging));
+    assert!(fact.until_stage.is_none() && fact.pending[&Action::Run].until_stage.is_none());
     let mut other = Host::new(World::default(), Vec::new());
     other.handle(0, set).expect("set");
     other.world.claims = Some(crate::claims::Claims::default());
@@ -712,6 +721,129 @@ fn the_host_fires_each_milestone_action_once_when_its_time_passes() {
         fired(&events(late)),
         0,
         "a daemon that does not write the project"
+    );
+    let project = ProjectId::new("ankh");
+    let m = MilestoneId::new("m1");
+    let key = (project.clone(), m.clone());
+    let mut owner = host(vec![Box::new(Brains), Box::new(Terms::default())]);
+    feed(
+        &mut owner,
+        [
+            Event::Held,
+            Event::IssueFlowsEnabled,
+            synced("1"),
+            synced("2"),
+            synced("3"),
+        ],
+    );
+    let run = |name: &str, at_ms| crate::Command::RunMilestone {
+        guard: crate::version::Guard::FORCE,
+        project: project.clone(),
+        milestone: m.clone(),
+        until: Some(name.into()),
+        at_ms,
+    };
+    let act = |action| Event::MilestoneRunSet {
+        project: project.clone(),
+        milestone: m.clone(),
+        action,
+        until: None,
+        until_stage: None,
+    };
+    let now = owner
+        .world
+        .check_milestone_run(None, &run("plan", None))
+        .unwrap();
+    let later = owner
+        .world
+        .check_milestone_run(None, &run("plan-review", Some(5000)))
+        .unwrap();
+    feed(
+        &mut owner,
+        [
+            now,
+            later.clone(),
+            Event::MilestoneActionCancelled {
+                project: project.clone(),
+                milestone: m.clone(),
+                action: Action::Run,
+            },
+        ],
+    );
+    assert!(owner.world.milestone_runs[&key].pending.is_empty());
+    feed(&mut owner, [later, act(Action::Pause), act(Action::Resume)]);
+    let view = crate::view::View::new(&owner.world, &Default::default());
+    let json = serde_json::to_value(&view.milestones[0].run).unwrap();
+    assert_eq!(json["until_stage"], "plan");
+    assert_eq!(json["pending"]["run"]["until_stage"], "plan-review");
+    assert!(json["until"].is_null());
+    let edited = crate::flow::tests::saved(
+        &ankh_one(),
+        serde_json::json!([
+            {"name":"plan"},{"name":"implement","checkout":"worktree"},{"name":"merge","merge":true}
+        ]),
+        1,
+    );
+    owner.handle(2, edited).unwrap();
+    let loaded = World::from_loaded(owner.world.objects(), Default::default());
+    assert_eq!(
+        serde_json::to_value(&loaded.milestone_runs[&key]).unwrap(),
+        json
+    );
+    crate::milestone_run::TRAVERSALS.set(0);
+    crate::view::View::new(&loaded, &Default::default());
+    assert_eq!(
+        crate::milestone_run::TRAVERSALS.get(),
+        2,
+        "one saved graph and two members sharing the project graph"
+    );
+    let mut follower = Host::new(loaded.clone(), vec![]);
+    follower.world.claims = Some(crate::Claims {
+        issues: [ankh_one()].into(),
+        ..Default::default()
+    });
+    owner.reload(loaded);
+    owner.world.claims = Some(crate::Claims {
+        projects: [project.clone()].into(),
+        ..Default::default()
+    });
+    for t in [3, 4999] {
+        assert_eq!(fired(&events(owner.flush(t).unwrap())), 0);
+    }
+    assert!(events(follower.flush(5000).unwrap()).is_empty());
+    let due = events(owner.flush(5000).unwrap());
+    assert_eq!(fired(&due), 1);
+    assert_eq!(
+        owner.world.milestone_runs[&key].until_stage.as_deref(),
+        Some("plan-review")
+    );
+    follower.follow(5000, &due[0]).unwrap();
+    assert_eq!(
+        follower.world.milestone_runs[&key],
+        owner.world.milestone_runs[&key]
+    );
+    for t in [5001, 5002] {
+        assert!(events(owner.flush(t).unwrap()).is_empty());
+        assert!(events(follower.flush(t).unwrap()).is_empty());
+    }
+    owner.world.claims = None;
+    crate::milestone_run::TRAVERSALS.set(0);
+    owner.handle(5003, Event::Resumed).unwrap();
+    assert_eq!(owner.world.agents.len(), 2);
+    owner.take_batch();
+    for t in [5004, 5005] {
+        crate::milestone_run::TRAVERSALS.set(0);
+        owner.recover(t).unwrap();
+        assert!(crate::milestone_run::TRAVERSALS.get() <= 2);
+        assert!(owner.take_batch().is_empty());
+    }
+    assert_eq!(owner.world.agents.len(), 2);
+    crate::milestone_run::TRAVERSALS.set(0);
+    crate::view::View::new(&owner.world, &Default::default());
+    assert_eq!(
+        crate::milestone_run::TRAVERSALS.get(),
+        2,
+        "a missing target also counts as a walk"
     );
 }
 

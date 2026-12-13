@@ -373,6 +373,8 @@ pub struct World {
     /// Each issue's workflow, as a person or an outside client set it last
     /// ([`Event::WorkflowSet`]), by issue.
     pub workflows: BTreeMap<IssueId, crate::model::IssueWorkflow>,
+    /// Graph identities of checked workflow definitions, rebuilt on load.
+    pub workflow_graphs: BTreeMap<IssueId, [u8; 32]>,
     /// Each issue's steps ([`crate::model::IssueStep`]), by issue and number.
     pub steps: BTreeMap<(IssueId, u32), crate::model::IssueStep>,
     /// Each client record ([`crate::records::Record`]) by project, kind and
@@ -832,6 +834,7 @@ impl World {
 
     /// Changes the state for one event and returns what the daemon must do.
     fn change(&mut self, at: u64, event: &Event) -> Vec<Effect> {
+        let _graphs = crate::milestone_run::GraphPass::begin();
         let mut workflows = crate::workflow::Pass::default();
         let stage = self.stage_before(event);
         self.applied += 1;
@@ -1217,6 +1220,8 @@ impl World {
                 if labels.is_some() {
                     entry.labels.clone_from(labels);
                 }
+                let moved = entry.milestone != *milestone
+                    && !matches!(entry.stage, Stage::New | Stage::Done);
                 entry.milestone = milestone.clone();
                 entry.depends_on = depends_on.clone();
                 entry.order = *order;
@@ -1265,6 +1270,15 @@ impl World {
                     );
                     self.owe_switch_backs(issue, &folders);
                     self.release(folders, &mut out);
+                } else if moved {
+                    let item = &self.issues[issue];
+                    if item.stage == Stage::Ready
+                        && self.out_of_scope(item)
+                        && let Some(group) = self.covering_group(item)
+                    {
+                        self.issues.get_mut(issue).unwrap().group = Some(group);
+                    }
+                    self.recheck_member(issue, &mut out, &mut workflows);
                 }
             }
             Event::MilestoneSynced {
@@ -1607,6 +1621,7 @@ impl World {
                             }
                         }
                     }
+                    self.index_workflow_graph(workflow);
                     self.workflows
                         .insert(workflow.issue.clone(), workflow.clone());
                     self.resume_workflow(id, &mut out, &mut workflows);
@@ -3243,12 +3258,14 @@ impl World {
                 milestone,
                 action,
                 until,
+                until_stage,
             }
             | Event::MilestoneActionDue {
                 project,
                 milestone,
                 action,
                 until,
+                until_stage,
             } => {
                 let run = self
                     .milestone_runs
@@ -3257,14 +3274,33 @@ impl World {
                 if matches!(event, Event::MilestoneActionDue { .. }) {
                     run.pending.remove(action);
                 }
-                run.act(*action, *until, None);
+                let named = run.until_stage.is_some() || until_stage.is_some();
+                run.act(*action, *until, until_stage.clone(), None);
                 run.revision += 1;
+                if run.state == crate::milestone_run::RunState::Running {
+                    let members: Vec<_> = self
+                        .issues
+                        .values()
+                        .filter(|i| {
+                            i.id.project == *project
+                                && i.milestone.as_ref() == Some(milestone)
+                                && (named
+                                    || !i.after_merge.is_empty()
+                                    || i.selection.deferred.is_some())
+                        })
+                        .map(|i| i.id.clone())
+                        .collect();
+                    for id in members {
+                        self.recheck_member(&id, &mut out, &mut workflows);
+                    }
+                }
             }
             Event::MilestoneActionSet {
                 project,
                 milestone,
                 action,
                 until,
+                until_stage,
                 at_ms,
             } => {
                 let run = self
@@ -3277,6 +3313,7 @@ impl World {
                     crate::milestone_run::Pending {
                         at_ms: *at_ms,
                         until: *until,
+                        until_stage: until_stage.clone(),
                     },
                 );
             }
@@ -3332,6 +3369,13 @@ impl World {
             }
             Event::IssueStartedByPerson { issue } => {
                 self.stopped_issues.remove(issue);
+                if self
+                    .issues
+                    .get(issue)
+                    .is_some_and(|i| i.selection.deferred.is_some() || !i.after_merge.is_empty())
+                {
+                    self.recheck_member(issue, &mut out, &mut workflows);
+                }
             }
             Event::SlotRequested { slot, ticket } => {
                 self.requests.insert(slot.clone(), *ticket);
@@ -3416,9 +3460,22 @@ impl World {
         {
             self.finish_pieces(&mut out);
         }
+        if matches!(event, Event::Resumed | Event::GroupCreated { .. }) && !self.held {
+            let waiting: Vec<_> = self
+                .issues
+                .values()
+                .filter(|i| i.selection.deferred.is_some() || !i.after_merge.is_empty())
+                .map(|i| i.id.clone())
+                .collect();
+            for id in waiting {
+                self.recheck_member(&id, &mut out, &mut workflows);
+            }
+        }
         self.update_requests(event, &out, &mut workflows);
-        if (self.issue_flows_enabled() || !self.workflows.is_empty())
-            && let crate::Stream::Issue(id) = self.stream(event)
+        if let crate::Stream::Issue(id) = self.stream(event)
+            && (self.issue_flows_enabled()
+                || !self.workflows.is_empty()
+                || self.cutoff(&id).is_some())
         {
             self.defer_transition(&id, event, &out, &mut workflows);
             self.select_executions(&id, false, &mut workflows);
@@ -4277,6 +4334,7 @@ impl World {
     }
 
     pub(crate) fn missing_without_outages(&self) -> Missing {
+        let _graphs = crate::milestone_run::GraphPass::begin();
         let mut workflows = crate::workflow::Pass::default();
         let mut out = Missing {
             start: self.stops_again(),
@@ -6113,6 +6171,7 @@ impl World {
                     milestone: milestone.clone(),
                     action: *action,
                     until: p.until,
+                    until_stage: p.until_stage.clone(),
                 });
             }
         }
@@ -6162,8 +6221,8 @@ impl World {
                     back.push(i.id.clone());
                 }
                 Stage::Ready => {
-                    if let Some(g) = self.groups.values().find(|g| self.takes(g, i)) {
-                        moved.push((i.id.clone(), g.id.clone()));
+                    if let Some(group) = self.covering_group(i) {
+                        moved.push((i.id.clone(), group));
                     }
                 }
                 _ => {}
@@ -6180,6 +6239,13 @@ impl World {
                 i.group = Some(group);
             }
         }
+    }
+
+    fn covering_group(&self, issue: &Issue) -> Option<GroupId> {
+        self.groups
+            .values()
+            .find(|g| self.takes(g, issue))
+            .map(|g| g.id.clone())
     }
 
     /// Whether a group works on an issue: one of its projects, and one of its

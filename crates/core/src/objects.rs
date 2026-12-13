@@ -531,6 +531,7 @@ impl World {
     /// keeps, and what [`World::from_loaded`] starts a world from.
     pub fn objects(&self) -> Loaded {
         let World {
+            workflow_graphs: _,
             terminals: _,
             checking: _,
             readiness_waits: _,
@@ -1055,6 +1056,7 @@ impl World {
                     w.notes.insert(k, v);
                 }
                 (ObjectKey::Workflow(k), Object::Workflow(v)) => {
+                    w.index_workflow_graph(&v);
                     w.workflows.insert(k, v);
                 }
                 (ObjectKey::Step(i, n), Object::Step(v)) => {

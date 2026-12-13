@@ -76,7 +76,8 @@ impl World {
             _ if i.stage == Stage::Ready => Stage::Working,
             _ => i.stage,
         };
-        if self.milestone_blocks(i)
+        if flow.control.beyond_milestone(&stage.name)
+            || self.milestone_blocks(i)
             || i.milestone
                 .as_ref()
                 .and_then(|m| self.milestone_runs.get(&(i.id.project.clone(), m.clone())))

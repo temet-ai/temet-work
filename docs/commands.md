@@ -1540,14 +1540,19 @@ still follows group priorities and dependencies when it uses an issue list.
 
 A milestone is worked with its group until a person runs it (`docs/configuration.md`, "A
 milestone's run"). `temet-work milestone run PROJECT MILESTONE` runs it: its open issues start
-in the order a person kept them, as many at once as the group allows. With `--until STAGE`, each
-issue finishes the named stage and waits. The default names are `plan`, `implement`,
-`review` and `merge`. Review includes fixes and arbitration. The loop words `refining`,
+in the order a person kept them, as many at once as the group allows. For example,
+`temet-work milestone run watch 2 --until plan-review` allows planning, its review
+and any revisions. An issue waiting to implement shows `2 runs only to plan-review`.
+Choose an exact name from the project or any issue flow in that milestone. Each issue
+can run that stage and its transitive predecessors, including revisions. Parallel
+siblings wait. An issue whose current flow lacks the name can finish. A partial
+merge finishes, and later commands wait if they fall outside the cutoff.
+Run again without `--until` to clear the limit. Issue workflow stops still apply. The loop words `refining`,
 `working`, `in_review` and `merging` keep their meanings. If a flow uses a loop word
 for a different stage, prefix the stage name with `flow:`. For example, if the merge
 stage is called `in_review`, `--until in_review` stops after review and
 `--until flow:in_review` allows the merge. The daemon resolves the name when it
-accepts the command, including a run set for later.
+accepts the command, including a run set for later. Double the prefix for a literal name such as `flow:check` by writing `flow:flow:check`.
 
 `pause` starts nothing new and leaves agents at work to
 finish; `resume` lifts a pause and nothing else; `stop` leaves the open issues waiting for a
@@ -1563,12 +1568,15 @@ are kept for a milestone, one for each of run, resume, pause and stop.
 
 The commands are a person's, and an agent's is refused. Refused too: a project or milestone
 that is not there, a `pause` of a milestone already paused or stopped, a `resume` of one that
-is not paused, a `stop` of one already stopped, an `--until` that is not one of the four
-stages, and a `--cancel` with no time set. The MCP server offers `milestone_run`,
+is not paused, a `stop` of one already stopped, an unknown `--until` (the refusal lists valid inputs), and a `--cancel` with no time set. The MCP server offers `milestone_run`,
 `milestone_pause`, `milestone_resume`, `milestone_stop` and `milestone_cancel` at `--allow act`,
 with an `at` argument in the same two forms. `status --json` and the view give each milestone's
 `run`: its `state` (`with_group`, `running`, `paused` or `stopped`), `since_ms`, `until` and the
-`pending` times. Each `until` holds the resolved loop word.
+`pending` times. For a named run, `run.until_stage` holds the exact name and
+`run.until` is null. A scheduled run has `run.pending.run.at_ms` and the same
+target fields, for example `"until":null,"until_stage":"plan-review"`. A loop
+word goes in `until`. With no name, `until_stage` is omitted. Pause, stop and
+resume keep the active target.
 
 ## An agent at its usage limit
 

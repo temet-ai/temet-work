@@ -186,7 +186,7 @@ impl Project {
         m.run
             .pending
             .iter()
-            .map(|(action, p)| (*action, runs::at_words(p.at_ms, now_ms)))
+            .map(|(action, p)| (*action, runs::scheduled(p, now_ms)))
             .collect()
     }
 
@@ -651,7 +651,7 @@ impl Project {
                 SharedString::from(format!(
                     "{} at {}",
                     verb_of(action),
-                    runs::at_words(p.at_ms, now_ms)
+                    runs::scheduled(p, now_ms)
                 ))
             })
         };
@@ -681,7 +681,14 @@ impl Project {
             meta: meta.into(),
             progress: progress(m.done, m.total),
             tracker,
-            run_words: runs::state_words(state, m.run.since_ms, m.run.until, now_ms).into(),
+            run_words: runs::state_words(
+                state,
+                m.run.since_ms,
+                m.run.until,
+                m.run.until_stage.as_deref(),
+                now_ms,
+            )
+            .into(),
             queue,
             at_rows,
             issues: ordered,

@@ -111,38 +111,47 @@ impl Selection {
         }
     }
 
-    fn overlay(&self, flow: &mut Flow, named: bool) {
+    fn overlay(&self, flow: &mut Flow, named: bool) -> bool {
         if self.stages.is_empty() {
-            return;
+            return false;
         }
         if !self.merges.is_empty() {
-            let mut stages: Vec<_> = self.stages.iter().map(|s| s.stage.clone()).collect();
-            if named && let Some(merge) = flow.merge_stage() {
-                let next = flow.descendants(&merge.name);
-                let saved = stages
-                    .iter()
-                    .find(|s| s.kind == Kind::Merge)
-                    .map(|s| s.name.clone());
-                for stage in flow
-                    .stages
-                    .iter()
-                    .filter(|s| next.contains(s.name.as_str()))
-                {
-                    if self.get(&stage.name).is_some() {
-                        continue;
-                    }
-                    let mut stage = stage.clone();
-                    if let Some(name) = &saved {
-                        for parent in stage.after.iter_mut().filter(|p| **p == merge.name) {
-                            parent.clone_from(name);
-                        }
-                    }
-                    stages.push(stage);
-                }
+            let mut stages = Vec::with_capacity(flow.stages.len());
+            let mut selected = BTreeMap::new();
+            for node in &self.stages {
+                selected.insert(&node.stage.name, &node.stage.after);
+                stages.push(node.stage.clone());
             }
+            let merge = flow.merge_stage().filter(|_| named);
+            let next = merge.map(|m| flow.descendants(&m.name)).unwrap_or_default();
+            let saved = stages
+                .iter()
+                .find(|s| s.kind == Kind::Merge)
+                .map(|s| s.name.clone());
+            let mut changed = false;
+            for stage in &flow.stages {
+                if let Some(after) = selected.get(&stage.name) {
+                    changed |= *after != &stage.after;
+                    continue;
+                }
+                if !next.contains(stage.name.as_str()) {
+                    changed = true;
+                    continue;
+                }
+                let mut stage = stage.clone();
+                if let (Some(merge), Some(name)) = (merge, &saved) {
+                    for parent in stage.after.iter_mut().filter(|p| **p == merge.name) {
+                        changed |= parent != name;
+                        parent.clone_from(name);
+                    }
+                }
+                stages.push(stage);
+            }
+            changed |= stages.len() != flow.stages.len();
             flow.stages = stages;
-            return;
+            return changed;
         }
+        let mut changed = false;
         let mut aliases = BTreeMap::new();
         for node in &self.stages {
             let stage = &node.stage;
@@ -159,6 +168,7 @@ impl Selection {
                     Kind::Session => flow.stage_of(Step::Refine),
                     _ => None,
                 });
+            changed |= found.is_none_or(|s| s.name != stage.name || s.after != stage.after);
             if let Some(new) = found {
                 aliases.insert(new.name.clone(), stage.name.clone());
             }
@@ -175,6 +185,7 @@ impl Selection {
         flow.stages
             .extend(self.stages.iter().map(|s| s.stage.clone()));
         flow.stages.extend(pending);
+        changed
     }
 }
 
@@ -207,43 +218,51 @@ impl World {
     }
 
     pub(crate) fn issue_flow(&self, id: &IssueId) -> Flow {
-        let mut flow = self.selected_flow(id);
-        flow.control = self.workflow_control(id, &flow);
+        let (mut flow, pinned) = self.projected_flow(id);
+        flow.control = self.workflow_control(id, &id.project, &flow, pinned);
         flow
     }
 
     pub(crate) fn selected_flow(&self, id: &IssueId) -> Flow {
+        self.projected_flow(id).0
+    }
+
+    fn projected_flow(&self, id: &IssueId) -> (Flow, bool) {
         #[cfg(test)]
         RESOLUTIONS.set(RESOLUTIONS.get() + 1);
         let mut flow = self.latest_flow(id, &id.project);
-        if let Some(item) = self.issues.get(id) {
+        let pinned = self.issues.get(id).is_some_and(|item| {
             item.selection
-                .overlay(&mut flow, self.after_merge_stages_enabled());
-        }
-        flow
+                .overlay(&mut flow, self.after_merge_stages_enabled())
+        });
+        (flow, pinned)
     }
 
     pub(crate) fn flow_for_view<'a>(
         &self,
         i: &Issue,
         project: &'a Flow,
-    ) -> std::borrow::Cow<'a, Flow> {
+        pass: &'a mut crate::workflow::Pass,
+    ) -> &'a Flow {
         if !i.selection.has_execution()
             && !self.controlled(&i.id)
             && (!self.issue_flows_enabled() || self.saved_stages(&i.id).is_none())
         {
-            return std::borrow::Cow::Borrowed(project);
+            return project;
         }
-        let mut flow = project.clone();
-        if self.issue_flows_enabled()
-            && let Some(stages) = self.saved_stages(&i.id)
-        {
-            flow.use_stages(stages);
-        }
-        i.selection
-            .overlay(&mut flow, self.after_merge_stages_enabled());
-        flow.control = self.workflow_control(&i.id, &flow);
-        std::borrow::Cow::Owned(flow)
+        pass.resolve_with(self, &i.id, || {
+            let mut flow = project.clone();
+            if self.issue_flows_enabled()
+                && let Some(stages) = self.saved_stages(&i.id)
+            {
+                flow.use_stages(stages);
+            }
+            let pinned = i
+                .selection
+                .overlay(&mut flow, self.after_merge_stages_enabled());
+            flow.control = self.workflow_control(&i.id, &i.id.project, &flow, pinned);
+            flow
+        })
     }
 
     pub(crate) fn enable_issue_flows(&mut self, out: &mut Vec<crate::Effect>) {

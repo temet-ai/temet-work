@@ -111,21 +111,33 @@ pub fn run_tip(name: &str, state: RunState, set: &[(Action, String)]) -> String 
         .join(" ")
 }
 
+pub fn scheduled(p: &temet_work_core::milestone_run::Pending, now_ms: u64) -> String {
+    let mut time = at_words(p.at_ms, now_ms);
+    if let Some(name) = &p.until_stage {
+        time.push_str(", up to ");
+        time.push_str(name);
+    }
+    time
+}
+
 /// What the Run card says of the milestone's state: since when, and what happens to agents.
 pub fn state_words(
     state: RunState,
     since_ms: Option<u64>,
     until: Option<StageWord>,
+    until_stage: Option<&str>,
     now_ms: u64,
 ) -> String {
     let since = since_ms.map(|ms| at_words(ms, now_ms));
     let since = since.map(|at| format!(" since {at}")).unwrap_or_default();
     match state {
         RunState::WithGroup => "Running with its group.".to_string(),
-        RunState::Running => match until.and_then(stage_of) {
-            Some(stage) => format!("Running{since}, up to {}.", stage.name()),
-            None => format!("Running{since}."),
-        },
+        RunState::Running => {
+            match until_stage.or_else(|| until.and_then(stage_of).map(|s| s.name())) {
+                Some(stage) => format!("Running{since}, up to {stage}."),
+                None => format!("Running{since}."),
+            }
+        }
         RunState::Paused => format!("Paused{since}; agents at work go on."),
         RunState::Stopped => "Not running.".to_string(),
     }

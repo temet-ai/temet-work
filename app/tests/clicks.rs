@@ -2719,6 +2719,7 @@ mod milestone_list {
             state: RunState::Running,
             since_ms: Some(1_795_874_520_000),
             until: None,
+            until_stage: None,
             pending: Default::default(),
         };
         view
@@ -2822,7 +2823,29 @@ mod milestone_list {
 
     #[test]
     fn a_stage_in_the_menus_strip_runs_the_milestone_to_it() {
-        let (page, vcx, sent, _) = list(running(view(false)), Daemon::default());
+        use temet_work_app::runs;
+        use temet_work_core::milestone_run::{Action, Pending};
+        let mut data = running(view(false));
+        let run = &mut data.milestones[1].run;
+        run.until_stage = Some("plan-review".into());
+        let now = run.since_ms.unwrap();
+        run.pending.insert(
+            Action::Run,
+            Pending {
+                at_ms: now + 60_000,
+                until: None,
+                until_stage: Some("verify-Watch".into()),
+            },
+        );
+        assert_eq!(
+            runs::state_words(run.state, None, run.until, run.until_stage.as_deref(), now),
+            "Running, up to plan-review."
+        );
+        assert_eq!(
+            runs::scheduled(&run.pending[&Action::Run], now),
+            format!("{}, up to verify-Watch", runs::at_words(now + 60_000, now))
+        );
+        let (page, vcx, sent, _) = list(data, Daemon::default());
         commands(&sent);
         vcx.update(|_, cx| cx.set_reduce_motion(true));
         let head = vcx.debug_bounds("milestone-Hogswatch").expect("the head");
@@ -3539,6 +3562,7 @@ fn issue_agents_read_only_the_open_active_screen_and_resume_with_a_toast() {
     assert_eq!(
         *sent.borrow(),
         [Command::ResumeAgent {
+            at: None,
             agent: AgentId::new("carrot")
         }]
     );

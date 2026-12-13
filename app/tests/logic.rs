@@ -333,7 +333,7 @@ fn a_milestones_run_is_told_in_times_and_words() {
         ),
         (RunState::Stopped, None, "Not running."),
     ] {
-        assert_eq!(runs::state_words(state, since, until, now), want);
+        assert_eq!(runs::state_words(state, since, until, None, now), want);
     }
 
     let issue = |number: &str, stage, at_work, waits: &[&str]| QueueIssue {
