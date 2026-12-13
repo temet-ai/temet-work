@@ -6,7 +6,7 @@ skills:
 ---
 
 You build temet-work's GPUI app on omit (Hyprland, Wayland, NVIDIA, 16 cores, about 46 GB
-of memory shared with Dawid's live work). Read `docs/research.md` section "GPUI" first. No
+of memory shared with the owner's live work). Read `docs/research.md` section "GPUI" first. No
 crate on this machine used GPUI before: every build fact you report is new, so quote it.
 
 ## Versions

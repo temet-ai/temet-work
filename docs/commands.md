@@ -1,25 +1,3 @@
----
-session_id:
-  - 7bb2fb4e-ea63-41fd-bb34-aad02f0a2882
-  - 30de12a8-8bb8-4310-a59b-8d5267ce0b97
-  - 26cd49d9-7565-4506-b988-a9b64ed0fa45
-  - 7d9306de-2941-41bd-8a60-efad6ed38f2a
-  - 3f18e0c3-9e38-42e7-8d05-5740c115b38d
-  - 48c80237-558e-4a4a-a82d-bd96b37f1f46
-  - 29b5659a-5fe0-4f00-806c-b1db18d91396
-  - 198d20e8-7c5c-4a63-b1e6-5f43be8c6607
-  - 0645e4e2-33bd-43f8-980f-503649da2f15
-  - edd1e649-f07a-4d7c-b5c6-ff74b0021fbb
-  - c14f6d16-7688-4e50-99d4-32021f0e29db
-  - a8be342d-b7b2-4e65-bf6b-bcd753f14a12
-  - ba3664be-ec7f-4b51-af6a-b1c20c80634d
-  - 3ee4a4e0-4c22-4ed9-ad8f-7d0dd362241c
-  - 7d4c9131-a05c-43ac-ba6d-09406c95b2c6
-  - eb217f0e-246e-4b24-827a-85da18bcc2dc
-  - 56dbd668-cf30-4780-8eee-7f993b8fe0f4
-  - 4d123743-0a41-4a7c-ace3-66065682cc3b
----
-
 # Commands
 
 `temet-work` sends one command to the running daemon and prints its reply. People and

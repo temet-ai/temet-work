@@ -1,8 +1,3 @@
----
-session_id:
-  - f7d71e90-1e85-48b8-98e1-c72951b77c6d
----
-
 # GPUI and gpui-component on omit
 
 `spikes/gpui-shell` is one window with a projects sidebar and a virtual list of issue rows, built

@@ -1,8 +1,3 @@
----
-session_id:
-  - f27b6413-e333-47a6-89b6-e128393ae722
----
-
 # Moving TemeT's saved state into temet-work's database
 
 TemeT keeps its state in files under `$XDG_STATE_HOME/temet/` on each machine, a few more under

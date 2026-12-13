@@ -1,8 +1,3 @@
----
-session_id:
-  - ed6a5524-c57e-4a16-b4a9-a0ccf9ae9c1c
----
-
 # What temet-work can take from mike fleets
 
 Read on 26 November 2026 in `/mnt/data/projects/temet/temet-proxy` at commit

@@ -3322,10 +3322,13 @@ mod tests {
     }
 
     fn ssh_takes_a_host_a_user_and_a_port() {
-        assert_eq!(target(Some("ssh://omit")), Ok(("omit".into(), None)));
         assert_eq!(
-            target(Some("ssh://dawid@omit:2222")),
-            Ok(("dawid@omit".into(), Some("2222".into())))
+            target(Some("ssh://watch.invalid")),
+            Ok(("watch.invalid".into(), None))
+        );
+        assert_eq!(
+            target(Some("ssh://vimes@watch.invalid:2222")),
+            Ok(("vimes@watch.invalid".into(), Some("2222".into())))
         );
     }
 

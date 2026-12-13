@@ -1,11 +1,11 @@
 ---
 name: hc-terminals
-description: Start, label, talk to, wait on and clean up herdr-core terminals on this machine, including Claude Code sessions on haiku that mike captures. Use whenever you run `hc run`, `hc send`, `hc wait`, `hc read`, `hc kill`/`hc rm`, or call the hc socket from code, and before you start any agent in a terminal, even for a quick test. Dawid's own terminals are live in the same core.
+description: Start, label, talk to, wait on and clean up herdr-core terminals on this machine, including Claude Code sessions on haiku that mike captures. Use whenever you run `hc run`, `hc send`, `hc wait`, `hc read`, `hc kill`/`hc rm`, or call the hc socket from code, and before you start any agent in a terminal, even for a quick test. The owner's terminals are live in the same core.
 ---
 
 # herdr-core terminals
 
-The core is shared with Dawid's live work (`hc ls` shows his terminals too). Everything
+The core is shared with the owner's live work (`hc ls` shows the other terminals too). Everything
 below keeps you on your own terminals.
 
 ## Label every terminal you start
@@ -72,4 +72,4 @@ ${CLAUDE_SKILL_DIR}/scripts/own.sh clean fleet=<slug> by=<by>   # kill + rm, exi
 
 It refuses a label set without a label other than `fleet=`. Quote its `left: 0` line as
 proof of cleanup. Never `hc server stop` or `restart`, never close the Herdr window: both
-reach every terminal Dawid has open.
+reach every terminal the owner has open.

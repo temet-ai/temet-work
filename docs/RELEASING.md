@@ -19,9 +19,17 @@ architectures. macOS binaries are unsigned; Homebrew and mise are the supported 
 
 The source is public at [`temet-ai/temet-work`](https://github.com/temet-ai/temet-work), and its
 releases are the one source for package managers. It is developed in the open in that
-repository: there is no private copy and no export step. Every commit is public, so the
-hooks in `scripts/hooks` (the private word list, `scripts/scan-secrets`) run before each
-one.
+repository: there is no private copy and no export step. Every commit is public. The commit hooks check staged paths,
+added lines and the commit message against your private word list.
+
+Before a release, run `scripts/scan-public` with that list in
+`~/.config/dev/private-words.txt` or point `PRIVATE_WORDS` at it. The check reads the
+committed tree, so commit any fixes on the branch before checking it. Give a revision
+to check another tree without checking it out. Run `scripts/scan-public --history` to
+include earlier changes and commit messages. Each finding names a commit, file, line
+and kind. Line zero marks a filename. Keep the matched text private. Remove personal
+details from tracked files and rotate any exposed credentials. Record how each
+historical finding was handled without rewriting history.
 
 Homebrew: the tap `temet-ai/homebrew-temet-work` holds `Formula/temet-work.rb`, rendered from a
 release's `checksums.txt` by `scripts/render-homebrew-formula`. Install docs always give

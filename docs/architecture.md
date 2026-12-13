@@ -1,23 +1,3 @@
----
-session_id:
-  - 7bb2fb4e-ea63-41fd-bb34-aad02f0a2882
-  - 26cd49d9-7565-4506-b988-a9b64ed0fa45
-  - 3f18e0c3-9e38-42e7-8d05-5740c115b38d
-  - c27ea5f8-79a8-4f76-ae9d-52bda3729faa
-  - d1ccda48-cbb5-44cc-9ea0-c03999c970e9
-  - 0645e4e2-33bd-43f8-980f-503649da2f15
-  - edd1e649-f07a-4d7c-b5c6-ff74b0021fbb
-  - c14f6d16-7688-4e50-99d4-32021f0e29db
-  - dbf1ab25-b936-427b-b27c-7106d8e0575d
-  - fc025b57-8c0b-49dd-916e-cbc98c3f9cf3
-  - ba3664be-ec7f-4b51-af6a-b1c20c80634d
-  - 4fdc790b-4921-4d0a-9032-f3a83dbaf0ef
-  - 3ee4a4e0-4c22-4ed9-ad8f-7d0dd362241c
-  - 7d4c9131-a05c-43ac-ba6d-09406c95b2c6
-  - 4d123743-0a41-4a7c-ace3-66065682cc3b
-  - e8a3f968-4a28-4974-9d3e-a7c97cb4efd3
----
-
 # temet-work architecture
 
 This document says how temet-work's code is divided, which rules keep the divisions in

@@ -54,6 +54,56 @@ expect refused "a list with no words refuses" git commit -q -m "change"
 rm -f "$PRIVATE_WORDS"
 expect refused "no word list refuses" git commit -q -m "change"
 
+printf '# an example\nsecret-client\nzzq-[0-9]+\n' > "$PRIVATE_WORDS"
+# The public scan reads Git objects, independent of the working tree.
+public="$here/../scan-public"
+git init -q -b main "$work/watch"
+pushd "$work/watch" >/dev/null
+git config user.name 'Sybil Ramkin'
+git config user.email duchess@example.invalid
+scan_case() {
+    local status=$1 phrase=$2 got=0
+    shift 2
+    "$public" "$@" > "$work/scan" 2>&1 || got=$?
+    if [ "$got" = "$status" ] && grep -Fq "$phrase" "$work/scan"; then
+        echo "ok   public scan $phrase"
+    else
+        echo "FAIL public scan $phrase, wanted $status, got $got"
+        fails=$((fails + 1))
+    fi
+}
+
+printf '%s\n' 'gathered@vimes-2.txt' 'captain@watch.invalid' 'ask-kit-job-12345678901234567890' > clean
+git add clean && git commit -qm "clean"
+scan_case 0 'clean:'
+printf '%s\n' 'notes' 'Secret-Client' > 'watch notes'
+touch 'zzq-12.txt'
+printf 'ghp_%025d\n' 1 > token
+printf '%s\n' '---' 'session_id: made-up' '---' > handbook.md
+printf '%s\n' 'Sybil' > name
+printf '%s%s\n' 'gathered@vimes-2.txt' '.example.com' > address
+git add . && git commit -qm 'ZZQ-73 in a message'
+bad=$(git rev-parse HEAD)
+scan_case 1 "$bad watch notes:2: private word"
+for line in 'zzq-12.txt:0: private word' 'token:1: github token' 'handbook.md:2: session id' \
+            'name:1: git name' 'address:1: email'; do
+    expect pass "public scan $line" grep -Fq "$bad $line" "$work/scan"
+done
+if grep -Eqi 'secret-client|ghp_|made-up' "$work/scan"; then
+    echo 'FAIL public scan printed matched text'
+    fails=$((fails + 1))
+fi
+git rm -q 'watch notes' zzq-12.txt token handbook.md name address
+git commit -qm "clean again"
+printf 'Secret-Client\n' > clean
+scan_case 0 'clean:'
+scan_case 1 "$bad token:1: github token" HEAD^
+scan_case 1 "$bad watch notes:2: private word" --history
+expect pass "public scan checks messages" grep -Fq "$bad <message>:1: private word" "$work/scan"
+expect pass "public scan checks empty file names in history" grep -Fq "$bad zzq-12.txt:0: private word" "$work/scan"
+PRIVATE_WORDS="$work/absent" scan_case 2 'no private word list'
+popd >/dev/null
+
 # scripts/check-comments: the comments a commit adds to .rs files.
 printf 'secret-client\n' > "$PRIVATE_WORDS"
 git reset -q --hard

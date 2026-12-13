@@ -78,8 +78,7 @@ and the tests of the crates you touched."""
 name = "review"
 program = "claude"
 reviewers = ["code-reviewer"]
-# One round: a REVISE the author does not settle inside the round goes to the arbiter
-# (Dawid, 9 Dec 2026), as in temet-herdr.
+# One round: a REVISE the author does not settle inside the round goes to the arbiter.
 rounds = 1
 model = "opus"
 effort = "high"

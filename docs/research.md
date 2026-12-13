@@ -1,11 +1,6 @@
----
-session_id:
-  - 7bb2fb4e-ea63-41fd-bb34-aad02f0a2882
----
-
 # temet-work: research for a work app
 
-This document collects what was found on 26 November 2026 while looking into a native app (Rust and GPUI) that takes issues from a tracker, plans them with Dawid, runs agents on them through herdr-core, reviews and merges the code, and learns from each run. The UI iterations are on the design canvas: https://claude.ai/artifact/Kj6SEmpTJZac6cXzc9u3bA
+This document collects what was found on 26 November 2026 while looking into a native app (Rust and GPUI) that takes issues from a tracker, plans them with the owner, runs agents on them through herdr-core, reviews and merges the code, and learns from each run. The UI iterations are on the design canvas: https://claude.ai/artifact/Kj6SEmpTJZac6cXzc9u3bA
 
 ## What the sessions show
 
@@ -19,13 +14,13 @@ The `open-issues` fleet (mike fleet 103) worked through 23 mike issues on one br
 | Accepted at close | 29 of 36 tasks, 2 of 7 criteria; the fleet was not accepted |
 | Seat time | 1,515 minutes working, 10,853 waiting; 959 minutes of the faults were waits for a build permit, memory or a checkout slot |
 | Review | 2.4 judge rounds per task; failed verdicts mostly asked for compile and test output the seats could not produce while builds were blocked |
-| Questions | 131 asked between seats, 104 answered, most within a minute; 14 sent to Dawid, none answered in the record |
-| Tokens | 2.79 billion, about 73 million per accepted task; Dawid put it at "about 40% of my weekly usage" |
+| Questions | 131 asked between seats, 104 answered, most within a minute; 14 sent to the owner, none answered in the record |
+| Tokens | 2.79 billion, about 73 million per accepted task; the owner put it at "about 40% of my weekly usage" |
 | Afterwards | `fleet/open-issues` is gone from the repo; which issues closed is not recorded |
 
 Seats blocked each other because they shared one branch: T9 waited on T4, T5 and T6 to commit, T12 on T1, T5 and W1. Ten seats were launched twice, and the run had no coordinator seat.
 
-Dawid typed 30 turns, from 18:02 on 11 November to 14:18 on 13 November (44 hours, ending with "well we got the code merged and deployed"):
+The owner typed 30 turns, from 18:02 on 11 November to 14:18 on 13 November (44 hours, ending with "well we got the code merged and deployed"):
 
 | Kind | Turns |
 |---|---|
@@ -40,7 +35,7 @@ Thirteen of the 30 the system could have answered or prevented: the nine status 
 
 ### Management turns since September
 
-584 of Dawid's 10,666 typed turns were management. They took about 103 hours of session time (5.5% of the time he was in sessions), 54% of it about temet-proxy.
+584 of the owner's 10,666 typed turns were management. They took about 103 hours of session time (5.5% of the time he was in sessions), 54% of it about temet-proxy.
 
 | Kind | Sep | Oct | Nov 1–26 | Total |
 |---|---|---|---|---|
@@ -61,7 +56,7 @@ Release and deploy went from 1.2 turns a day in September to 4.4 in November. Co
 
 ### Babysitting across all fleets
 
-Of 117 fleets defined since 25 September, 80 were real work and 70 of those finished. mike's judge marked 228 turns in fleet sessions as corrected or redirected, 211 of them in Dawid's own words. Of the 93 fleets that could be matched to their sessions, 3 finished with no turn from him.
+Of 117 fleets defined since 25 September, 80 were real work and 70 of those finished. mike's judge marked 228 turns in fleet sessions as corrected or redirected, 211 of them in the owner's own words. Of the 93 fleets that could be matched to their sessions, 3 finished with no turn from him.
 
 ## What already exists
 
@@ -98,7 +93,7 @@ Conductor, Claude Squad, Sculptor, Superset, Agent Deck, Devin, Factory and Line
 |---|---|
 | 88% of seat time spent waiting for builds, memory or a checkout | fixed work folders per machine, one cargo build at a time per machine, items placed by a scheduler, waits drawn on the timeline |
 | one branch for 36 tasks; tasks blocked on each other's uncommitted work | one branch and one pull request per item; the issue's "Depends on #491" orders the work |
-| 14 housekeeping questions sent to Dawid, none answered | rules settle rebinding, second launches and build slots, logged under "Answered for you"; only decisions, disputes and sign-in merges reach him |
+| 14 housekeeping questions sent to the owner, none answered | rules settle rebinding, second launches and build slots, logged under "Answered for you"; only decisions, disputes and sign-in merges reach him |
 | 9 status turns in one run, 96 since September | the overview answers "where are we" without a question |
 | verdicts failed on proof the seats couldn't produce | each Done when line maps to a test, run by CI, shown beside the line |
 | fleet not accepted, branch gone, issues unrecorded | an item is done when it is merged, deployed, checked in a real session and its issue is closed |

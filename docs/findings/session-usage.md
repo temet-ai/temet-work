@@ -1,8 +1,3 @@
----
-session_id:
-  - b706b64e-e92f-46bd-a0dc-30270a35fb79
----
-
 # Session usage: what Claude Code and Codex files say about an agent's context
 
 Claude Code 2.1.333 and Codex 0.172.0 on omit, 1 December 2026. Each field below was checked

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Read one path or line per input line. For public scans return only the line numbers.
+set -euo pipefail
+
+list=${PRIVATE_WORDS:-$HOME/.config/dev/private-words.txt}
+if [ ! -s "$list" ]; then
+    echo "pre-commit: no private word list at $list; create it (one regex per line) or set PRIVATE_WORDS" >&2
+    exit 2
+fi
+
+patterns=$(mktemp)
+trap 'rm -f "$patterns"' EXIT
+grep -v -E '^[[:space:]]*(#|$)' "$list" > "$patterns" || test "$?" = 1
+if [ ! -s "$patterns" ]; then
+    echo "pre-commit: $list has no words in it" >&2
+    exit 2
+fi
+
+if hits=$(grep -n -i -E -f "$patterns"); then
+    if [ "${1:-}" = --numbers ]; then
+        printf '%s\n' "$hits" | cut -d: -f1
+    else
+        echo "pre-commit: refused, the staged change adds a private word (list: $list):" >&2
+        printf '%s\n' "$hits" | cut -c1-200 >&2
+    fi
+    exit 1
+else
+    test "$?" = 1 || exit 2
+fi

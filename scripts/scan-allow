@@ -1,0 +1,9 @@
+# An SSH remote and a made-up recording filename.
+git@github.com
+gathered@vimes-2.txt
+
+# Public MIT copyright lines from the notices generator. Each hash allows only
+# an email on that exact line in THIRD-PARTY-NOTICES.md.
+notice fd4ed7865bddb0b3fdfca5400634fed0b4c5252d2c8c8bfcc33e3d2015ea21f6
+notice 591e88edcc36acbb7d3298972dd2157748297f03cb411b6485418de1a847c156
+notice af375e2194d5da4e29d657b5265b6868db75f1e3f8ccc67c2f52280f246a78de
