@@ -753,11 +753,13 @@ mod tests {
                     state: ::store::core::milestone_run::RunState::Paused,
                     since_ms: Some(1_700_000_000_000),
                     until: None,
+                    until_stage: Some("plan-review".into()),
                     pending: [(
                         ::store::core::milestone_run::Action::Stop,
                         ::store::core::milestone_run::Pending {
                             at_ms: 1_700_000_600_000,
                             until: None,
+                            until_stage: None,
                         },
                     )]
                     .into(),

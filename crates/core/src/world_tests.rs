@@ -4385,6 +4385,44 @@ mod person_merge;
 #[path = "world_pieces_tests.rs"]
 mod pieces;
 
+fn review_flow(id: &IssueId, runs: bool, until: Option<&str>, at_ms: u64) -> Event {
+    let Event::WorkflowSet { mut workflow } = crate::flow::tests::saved(
+        id,
+        serde_json::json!([
+            {"name":"plan"},
+            {"name":"plan-review","reviewers":["vimes"],"rounds":2,"on_revise":"plan"},
+            {"name":"parallel","reviewers":["angua"],"after":"plan"},
+            {"name":"implement","checkout":"worktree","after":["plan-review","parallel"]},
+            {"name":"merge","merge":true}
+        ]),
+        at_ms,
+    ) else {
+        unreachable!()
+    };
+    workflow.runs = runs;
+    workflow.until = until.map(str::to_owned);
+    Event::WorkflowSet { workflow }
+}
+
+fn review_vote(id: &IssueId, world: &World, stage: &str, verdict: Verdict) -> Event {
+    let review = world.issues[id].active_review().unwrap();
+    assert_eq!(review.stage, stage);
+    assert_eq!(world.issues[id].active_reviews().count(), 1);
+    Event::SeatReviewRecorded {
+        issue: id.clone(),
+        stage: review.stage.clone(),
+        generation: review.generation,
+        round: review.round,
+        seat: review.seats[0].clone(),
+        agent: None,
+        verdict,
+        failed: vec![],
+        open: vec![],
+        dispute: false,
+        report: None,
+    }
+}
+
 #[test]
 fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
     start_one_fix();
@@ -4392,24 +4430,7 @@ fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
     start_waiting_plan();
     use crate::view::{StopState, View, WaitKind};
     let id = issue("12");
-    let change = |runs, until: Option<&str>, at_ms| {
-        let Event::WorkflowSet { mut workflow } = crate::flow::tests::saved(
-            &id,
-            serde_json::json!([
-                {"name":"plan"},
-                {"name":"plan-review","reviewers":["vimes"],"rounds":2,"on_revise":"plan"},
-                {"name":"parallel","reviewers":["angua"],"after":"plan"},
-                {"name":"implement","checkout":"worktree","after":["plan-review","parallel"]},
-                {"name":"merge","merge":true}
-            ]),
-            at_ms,
-        ) else {
-            unreachable!()
-        };
-        workflow.runs = runs;
-        workflow.until = until.map(str::to_owned);
-        Event::WorkflowSet { workflow }
-    };
+    let change = |runs, until: Option<&str>, at_ms| review_flow(&id, runs, until, at_ms);
     let mut log = vec![
         Event::ProjectAdded {
             project: id.project.clone(),
@@ -4503,24 +4524,7 @@ fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
     client.apply(&Event::StepStarted { step });
     assert_eq!(state(&client).workflow_stop_state, StopState::Past);
     assert!(!client.issue_flow(&id).control.allows("merge"));
-    let vote = |world: &World, stage: &str, verdict| {
-        let review = world.issues[&id].active_review().unwrap();
-        assert_eq!(review.stage, stage);
-        assert_eq!(world.issues[&id].active_reviews().count(), 1);
-        Event::SeatReviewRecorded {
-            issue: id.clone(),
-            stage: review.stage.clone(),
-            generation: review.generation,
-            round: review.round,
-            seat: review.seats[0].clone(),
-            agent: None,
-            verdict,
-            failed: vec![],
-            open: vec![],
-            dispute: false,
-            report: None,
-        }
-    };
+    let vote = |world: &World, stage: &str, verdict| review_vote(&id, world, stage, verdict);
     let block = vote(
         &w,
         "plan-review",

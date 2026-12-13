@@ -1056,6 +1056,8 @@ pub enum Event {
         action: crate::milestone_run::Action,
         /// The stage a run goes up to.
         until: Option<crate::view::StageWord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until_stage: Option<String>,
     },
     /// A person set an action on a milestone for a time, in place of one set before for it.
     MilestoneActionSet {
@@ -1067,6 +1069,8 @@ pub enum Event {
         action: crate::milestone_run::Action,
         /// The stage a run goes up to.
         until: Option<crate::view::StageWord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until_stage: Option<String>,
         /// When, in milliseconds since 1970.
         at_ms: u64,
     },
@@ -1090,6 +1094,8 @@ pub enum Event {
         action: crate::milestone_run::Action,
         /// The stage a run goes up to.
         until: Option<crate::view::StageWord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until_stage: Option<String>,
     },
     /// A project's channel, where its tracker or code host pushes word that
     /// something changed, connected, was lost, or is no longer followed. A

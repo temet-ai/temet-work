@@ -23,7 +23,11 @@ the parent, the daemon clears its list of pieces along with its plan.
 
 The daemon keeps how a person ran each milestone, in the database's `facts` table under the kind
 `milestone_run`: the project or area and milestone name, its state, when the state began, the
-stage a run goes up to and the times set for run, resume, pause and stop. It also reads the
+stage a run goes up to and the times set for run, resume, pause and stop.
+The fact and the events that set or fire a run keep the exact name in `until_stage`
+or the loop word in `until`. The scheduled name is in `pending.run.until_stage`
+beside `at_ms`. Every daemon reading the events and clients reading the milestone
+run through status, the view or a watch receive these names. It also reads the
 issue numbers of each client record of kind `order` and key `issues/…` into memory when the
 record is set or loaded, to start a milestone's issues in the order a person kept; they are not
 kept anywhere else. The view, `status --json` and the window's watch carry the run of each

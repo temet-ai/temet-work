@@ -832,6 +832,7 @@ impl World {
 
     /// Changes the state for one event and returns what the daemon must do.
     fn change(&mut self, at: u64, event: &Event) -> Vec<Effect> {
+        let _graphs = crate::milestone_run::GraphPass::begin();
         let mut workflows = crate::workflow::Pass::default();
         let stage = self.stage_before(event);
         self.applied += 1;
@@ -3237,18 +3238,29 @@ impl World {
             Event::Resumed => {
                 self.held = false;
                 self.held_since = None;
+                let queues: Vec<_> = self
+                    .projects
+                    .values()
+                    .filter(|p| p.after_merge.waiting_for_admission())
+                    .map(|p| p.id.clone())
+                    .collect();
+                for project in queues {
+                    self.admit_after_merge(&project, &mut out);
+                }
             }
             Event::MilestoneRunSet {
                 project,
                 milestone,
                 action,
                 until,
+                until_stage,
             }
             | Event::MilestoneActionDue {
                 project,
                 milestone,
                 action,
                 until,
+                until_stage,
             } => {
                 let run = self
                     .milestone_runs
@@ -3257,14 +3269,35 @@ impl World {
                 if matches!(event, Event::MilestoneActionDue { .. }) {
                     run.pending.remove(action);
                 }
-                run.act(*action, *until, None);
+                let named = run.until_stage.is_some();
+                run.act(*action, *until, until_stage.clone(), None);
                 run.revision += 1;
+                if run.state == crate::milestone_run::RunState::Running {
+                    let refresh = named || run.until_stage.is_some();
+                    let members: Vec<_> = self
+                        .issues
+                        .values()
+                        .filter(|i| {
+                            i.id.project == *project && i.milestone.as_ref() == Some(milestone)
+                        })
+                        .map(|i| i.id.clone())
+                        .collect();
+                    for id in members {
+                        if refresh {
+                            self.resume_workflow(&id, &mut out, &mut workflows);
+                            self.select_executions(&id, false, &mut workflows);
+                        } else {
+                            self.release_after_merge(&id, &mut out);
+                        }
+                    }
+                }
             }
             Event::MilestoneActionSet {
                 project,
                 milestone,
                 action,
                 until,
+                until_stage,
                 at_ms,
             } => {
                 let run = self
@@ -3277,6 +3310,7 @@ impl World {
                     crate::milestone_run::Pending {
                         at_ms: *at_ms,
                         until: *until,
+                        until_stage: until_stage.clone(),
                     },
                 );
             }
@@ -3417,8 +3451,10 @@ impl World {
             self.finish_pieces(&mut out);
         }
         self.update_requests(event, &out, &mut workflows);
-        if (self.issue_flows_enabled() || !self.workflows.is_empty())
-            && let crate::Stream::Issue(id) = self.stream(event)
+        if let crate::Stream::Issue(id) = self.stream(event)
+            && (self.issue_flows_enabled()
+                || !self.workflows.is_empty()
+                || self.cutoff(&id).is_some())
         {
             self.defer_transition(&id, event, &out, &mut workflows);
             self.select_executions(&id, false, &mut workflows);
@@ -4277,6 +4313,7 @@ impl World {
     }
 
     pub(crate) fn missing_without_outages(&self) -> Missing {
+        let _graphs = crate::milestone_run::GraphPass::begin();
         let mut workflows = crate::workflow::Pass::default();
         let mut out = Missing {
             start: self.stops_again(),
@@ -6113,6 +6150,7 @@ impl World {
                     milestone: milestone.clone(),
                     action: *action,
                     until: p.until,
+                    until_stage: p.until_stage.clone(),
                 });
             }
         }

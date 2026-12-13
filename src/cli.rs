@@ -163,7 +163,7 @@ temet-work order PROJECT --issue N --milestone M [--before K | --after K]
                                             on the project owner, to the end without an anchor
 temet-work milestone run|pause|resume|stop PROJECT MILESTONE [--until STAGE] [--at TIME]
                                             a person's: run a milestone (--until STAGE names the
-                                            last flow stage to run), pause it
+                                            last stage in each flow that has it), pause it
                                             (nothing new starts, agents at work go on), lift the
                                             pause, or stop it (its issues wait for a person); --at
                                             sets it for a time, hh:mm or \"yyyy-mm-dd hh:mm\" local
@@ -2663,6 +2663,14 @@ pub(crate) mod tests {
         use temet_work_core::milestone_run::Action;
         let (project, milestone) = (ProjectId::new("watch"), MilestoneId::new("Hogswatch"));
         let now = 1_796_000_000_000;
+        for suffix in ["", " --at 18:00"] {
+            let line = format!("milestone run watch Hogswatch --until verify-Watch{suffix}");
+            let got = milestone_command(&args(&line), now, || Ok(7200)).unwrap();
+            assert!(
+                matches!(got, Command::RunMilestone { until: Some(name), at_ms, .. }
+                if name == "verify-Watch" && at_ms.is_some() != suffix.is_empty())
+            );
+        }
         let cases = [
             (
                 "milestone run watch Hogswatch --until in_review",

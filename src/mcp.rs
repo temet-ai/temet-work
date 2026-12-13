@@ -533,7 +533,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "milestone_run",
-            description: "A person's: run a milestone. The loop takes its open issues in the order a person kept them, as many at once as the group allows; until names the last flow stage it runs (by default plan, implement, review or merge), after which an issue waits for a person. Lifts a pause or a stop. at sets it for a time, hh:mm or yyyy-mm-dd hh:mm in this machine's local time. A hold wins over a run. Refused from an agent.",
+            description: "A person's: run a milestone. The loop takes its open issues in the order a person kept them, as many at once as the group allows; until names the last stage in each issue flow that contains it. Other issues can finish. Lifts a pause or a stop. at sets it for a time, hh:mm or yyyy-mm-dd hh:mm in this machine's local time. A hold wins over a run. Refused from an agent.",
             acts: true,
             schema: json!({"type": "object", "properties": {"project": milestone_project_field(), "milestone": milestone_field(), "until": {"type": "string"}, "at": milestone_time_field()}, "required": ["project", "milestone"]}),
         },
@@ -2067,6 +2067,16 @@ mod tests {
             args[key] = json!(value);
             args
         };
+        for timed in [false, true] {
+            let mut input = with("until", "verify-Watch");
+            if timed {
+                input["at"] = json!("18:00");
+            }
+            assert!(
+                matches!(command("milestone_run", &input).unwrap(), Command::RunMilestone { until: Some(name), at_ms, .. }
+                if name == "verify-Watch" && at_ms.is_some() == timed)
+            );
+        }
         let calls = [
             ("milestone_run", with("until", "check")),
             ("milestone_pause", both.clone()),

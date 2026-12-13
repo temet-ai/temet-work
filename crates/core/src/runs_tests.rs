@@ -277,7 +277,8 @@ fn an_issues_place_is_its_flow_stage_and_round() {
                 project: issue.project.clone(),
                 milestone,
                 action: crate::milestone_run::Action::Run,
-                until: Some(crate::view::StageWord::InReview),
+                until: None,
+                until_stage: Some(review.into()),
                 at_ms: 10_000,
             })),
             "{plan}"

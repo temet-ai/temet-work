@@ -1282,6 +1282,7 @@ impl View {
         problems: &BTreeMap<String, String>,
         reads: &BTreeMap<ProjectId, TrackerState>,
     ) -> Self {
+        let _graphs = crate::milestone_run::GraphPass::begin();
         let mut flows: BTreeMap<_, _> = world
             .projects
             .keys()

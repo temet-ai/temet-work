@@ -1052,6 +1052,7 @@ fn milestones_page() -> Project {
         state: RunState::Paused,
         since_ms: Some(RUN_SINCE_MS),
         until: None,
+        until_stage: None,
         pending: BTreeMap::new(),
     };
     view.milestones[hogswatch].run = MilestoneRun {
@@ -1059,11 +1060,13 @@ fn milestones_page() -> Project {
         state: RunState::Running,
         since_ms: Some(RUN_SINCE_MS),
         until: None,
+        until_stage: None,
         pending: BTreeMap::from([(
             Action::Pause,
             Pending {
                 at_ms: RUN_PAUSE_MS,
                 until: None,
+                until_stage: None,
             },
         )]),
     };

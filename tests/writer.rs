@@ -69,6 +69,10 @@ impl Part for Watcher {
                     tx.send(id).expect("schedule observed");
                 }))
             }
+            Effect::StartAgent { .. } => {
+                let ran = Arc::clone(&self.ran);
+                Outcome::later(Work::blocking(move || *ran.lock().unwrap() += 1))
+            }
             Effect::Retitle { .. } => Outcome::later(Work::blocking(|| {})),
             _ => Outcome::NotMine,
         }
@@ -282,6 +286,103 @@ fn queued_batches_go_in_one_commit() {
     let events: Vec<_> = fake.events().into_iter().map(|(_, e)| e).collect();
     use temet_work_core::Event::{Held, Resumed};
     assert_eq!(events, [Held, Resumed, Held, Resumed], "in order");
+}
+
+fn a_named_run_waits_for_commit() {
+    use temet_work_core::follow::CommandState;
+    use temet_work_core::ids::{GroupId, IssueId, MilestoneId, ProjectId};
+    use temet_work_core::milestone_run::Action;
+    use temet_work_core::version::{Guard, Version};
+    let project = ProjectId::new("watch");
+    let milestone = MilestoneId::new("2");
+    let key = (project.clone(), milestone.clone());
+    let change = |action, name: Option<&str>| Event::MilestoneRunSet {
+        project: project.clone(),
+        milestone: milestone.clone(),
+        action,
+        until: None,
+        until_stage: name.map(str::to_owned),
+    };
+    let (world, _) = World::replay(&[
+        Event::ProjectAdded {
+            project: project.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        },
+        Event::GroupCreated {
+            group: GroupId::new("watch"),
+            name: "Watch".into(),
+            projects: vec![project.clone()],
+            areas: vec![],
+            milestones: vec![],
+            refining_at_once: 1,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: None,
+            agents: Default::default(),
+        },
+        change(Action::Run, Some("plan")),
+        change(Action::Pause, None),
+        Event::IssueSynced {
+            labels: None,
+            issue: IssueId::new("watch", "12"),
+            title: "Light lamps".into(),
+            milestone: Some(milestone.clone()),
+            depends_on: vec![],
+            order: 1,
+            from_outside: false,
+            closed: false,
+        },
+    ]);
+    let fake = Fake::holding(world.objects());
+    let run = Command::RunMilestone {
+        guard: Guard {
+            expect: Some(Version::Revision(2)),
+            force: false,
+        },
+        project,
+        milestone,
+        until: Some("plan-review".into()),
+        at_ms: None,
+    };
+    let id = run.name().replace(' ', "-");
+    let mut probe = world.clone();
+    let accepted = world.versioned_events(None, &run).unwrap();
+    assert!(matches!(
+        probe.apply(&accepted[0]).as_slice(),
+        [Effect::StartAgent { .. }]
+    ));
+    let mut daemon = Running::on(&fake, world);
+    let mut follower = daemon.progress.resubscribe();
+    fake.hold();
+    let reply = daemon.send(run);
+    called(&fake, 1);
+    assert_eq!(daemon.transition(&id), CommandState::Pending);
+    assert!(reply.try_recv().is_err());
+    fake.fail_next("no room for the milestone");
+    fake.release();
+    assert!(refused(&reply).contains("no room for the milestone"));
+    let final_state = daemon.transition(&id);
+    assert!(matches!(final_state, CommandState::Refused { .. }));
+    for expected in [CommandState::Pending, final_state] {
+        let line = follower.try_recv().unwrap().unwrap();
+        let Reply::Progress { progress } = serde_json::from_str(&line).unwrap() else {
+            panic!("{line}")
+        };
+        assert_eq!(progress.id, id);
+        assert_eq!(progress.state, expected);
+    }
+    let stored = store::tests::loaded(&fake).unwrap();
+    assert_eq!(
+        stored.milestone_runs[&key].until_stage.as_deref(),
+        Some("plan")
+    );
+    assert_eq!(stored.milestone_runs[&key].revision, 2);
+    assert_eq!(*daemon.ran.lock().unwrap(), 0);
+    assert!(fake.events().is_empty());
 }
 
 fn a_failed_commit_answers_why_and_reloads() {
@@ -772,6 +873,7 @@ fn the_writer_commits_in_batches_and_answers_after_the_commit() {
         the_loop_applies_while_a_commit_is_out,
         queued_batches_go_in_one_commit,
         a_failed_commit_answers_why_and_reloads,
+        a_named_run_waits_for_commit,
         only_a_committed_schedule_starts,
         an_event_run_stays_behind_the_commit_of_its_notice,
         a_command_waiting_on_work_whose_commit_fails_is_answered_why,

@@ -1,7 +1,68 @@
 //! How a milestone is run: with its group, running, paused or stopped, the stage a run goes
 //! up to, the times a run, pause or stop is set for, and the reading of such a time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+type Graph = Vec<(String, Vec<String>)>;
+type Limits = HashMap<(Graph, String), Option<Arc<HashSet<String>>>>;
+
+thread_local! {
+    static LIMITS: std::cell::RefCell<Option<Limits>> = const { std::cell::RefCell::new(None) };
+    #[cfg(test)]
+    pub(crate) static TRAVERSALS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) struct GraphPass(bool);
+
+impl GraphPass {
+    pub(crate) fn begin() -> Self {
+        LIMITS.with_borrow_mut(|cache| {
+            let outer = cache.is_none();
+            if outer {
+                *cache = Some(HashMap::new());
+            }
+            Self(outer)
+        })
+    }
+}
+
+impl Drop for GraphPass {
+    fn drop(&mut self) {
+        if self.0 {
+            LIMITS.with_borrow_mut(|cache| *cache = None);
+        }
+    }
+}
+
+pub(crate) fn allowed(flow: &crate::flow::Flow, target: &str) -> Option<Arc<HashSet<String>>> {
+    let calculate = || {
+        let target = flow.stage_by_name(target)?;
+        #[cfg(test)]
+        TRAVERSALS.set(TRAVERSALS.get() + 1);
+        let mut names = HashSet::from([target.name.clone()]);
+        for node in flow.stages.iter().rev() {
+            if names.contains(&node.name) {
+                names.extend(node.after.iter().cloned());
+            }
+        }
+        Some(Arc::new(names))
+    };
+    LIMITS.with_borrow_mut(|cache| {
+        let Some(cache) = cache else {
+            return calculate();
+        };
+        let graph = flow
+            .stages
+            .iter()
+            .map(|s| (s.name.clone(), s.after.clone()))
+            .collect();
+        cache
+            .entry((graph, target.to_owned()))
+            .or_insert_with(calculate)
+            .clone()
+    })
+}
 
 use serde::{Deserialize, Serialize};
 
@@ -73,12 +134,14 @@ impl Action {
 }
 
 /// An action set for a time: when, and for a run, the stage it goes up to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pending {
     /// When it takes effect, in milliseconds since 1970.
     pub at_ms: u64,
     /// The stage a run goes up to.
     pub until: Option<StageWord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_stage: Option<String>,
 }
 
 /// One milestone's run, kept by the daemon.
@@ -93,6 +156,8 @@ pub struct MilestoneRun {
     pub since_ms: Option<u64>,
     /// The last stage a run goes to; none runs every stage.
     pub until: Option<StageWord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_stage: Option<String>,
     /// The actions set for a time, each with its time.
     pub pending: BTreeMap<Action, Pending>,
 }
@@ -134,11 +199,18 @@ pub const UNTIL: [StageWord; 4] = [
 impl MilestoneRun {
     /// Applies `action`, which began at `at_ms`: a run lifts a pause or a stop and keeps `until`, a
     /// resume lifts a pause, a pause and a stop keep the stage a run went to.
-    pub fn act(&mut self, action: Action, until: Option<StageWord>, at_ms: Option<u64>) {
+    pub fn act(
+        &mut self,
+        action: Action,
+        until: Option<StageWord>,
+        until_stage: Option<String>,
+        at_ms: Option<u64>,
+    ) {
         match action {
             Action::Run => {
                 self.state = RunState::Running;
                 self.until = until;
+                self.until_stage = until_stage;
             }
             Action::Resume => {
                 if self.state != RunState::Paused {
@@ -235,6 +307,14 @@ fn civil_of(days: i64) -> (i64, i64, i64) {
 }
 
 impl crate::World {
+    pub(crate) fn cutoff(&self, id: &crate::ids::IssueId) -> Option<&str> {
+        let milestone = self.issues.get(id)?.milestone.as_ref()?;
+        self.milestone_runs
+            .get(&(id.project.clone(), milestone.clone()))?
+            .until_stage
+            .as_deref()
+    }
+
     /// Whether a project or area has the milestone: its tracker lists it, or an issue names it.
     pub fn has_milestone(
         &self,
@@ -250,20 +330,27 @@ impl crate::World {
                 .any(|i| i.id.project == *project && i.milestone.as_ref() == Some(milestone))
     }
 
-    /// Why nothing new starts on `issue` while its milestone's run holds it, as a clause such as
-    /// `Hogswatch is paused`; none when the run lets it go on, or it has a pull request merged.
+    /// The milestone limit that prevents the next stage from starting.
     pub(crate) fn milestone_wait(
         &self,
         issue: &crate::model::Issue,
         flow: &crate::flow::Flow,
     ) -> Option<String> {
-        if !issue.merged.is_empty() || issue.stage == Stage::Done || !self.milestone_blocks(issue) {
+        if issue.stage == Stage::Done || (!issue.merged.is_empty() && issue.after_merge.is_empty())
+        {
             return None;
         }
         let milestone = issue.milestone.as_ref()?;
         let run = self
             .milestone_runs
             .get(&(issue.id.project.clone(), milestone.clone()))?;
+        if !run.blocks(issue.stage) {
+            let name = run.until_stage.as_deref()?;
+            if !self.waits_at_cutoff(issue, flow) {
+                return None;
+            }
+            return Some(format!("{milestone} runs only to {name}"));
+        }
         Some(match (run.state, run.until) {
             (RunState::Running, Some(until)) => {
                 format!("{milestone} runs only to {}", flow.stage_name(until))
@@ -328,17 +415,52 @@ impl crate::World {
         if !self.has_milestone(project, milestone) {
             return Err(format!("{project} has no milestone {milestone}"));
         }
-        let until = until
-            .map(|name| {
-                let flow = self.project_flow(project);
-                flow.resolve_stage(name, &UNTIL)
-                    .filter(|word| UNTIL.contains(word))
-                    .ok_or_else(|| {
-                        let listed = UNTIL.map(|word| flow.stage_input(word)).join(", ");
-                        format!("a run goes up to {listed}, not {name}")
-                    })
-            })
-            .transpose()?;
+        let mut until_stage = None;
+        let until = match until {
+            Some(input) if UNTIL.iter().any(|word| word.name() == input) => {
+                StageWord::parse(input).ok()
+            }
+            Some(input) => {
+                let mut choices = std::collections::BTreeMap::new();
+                let mut add = |flow: crate::flow::Flow| {
+                    for stage in flow.stages {
+                        let name = stage.name;
+                        let spelling =
+                            if name.starts_with("flow:") || StageWord::parse(&name).is_ok() {
+                                format!("flow:{name}")
+                            } else {
+                                name.clone()
+                            };
+                        choices.insert(spelling, name);
+                    }
+                };
+                add(self.project_flow(project));
+                for issue in self
+                    .issues
+                    .values()
+                    .filter(|i| i.id.project == *project && i.milestone.as_ref() == Some(milestone))
+                {
+                    if !issue.selection.stages.is_empty() || self.saved_stages(&issue.id).is_some()
+                    {
+                        add(self.selected_flow(&issue.id));
+                    }
+                }
+                let Some(name) = choices.remove(input) else {
+                    let listed = choices
+                        .keys()
+                        .map(String::as_str)
+                        .chain(UNTIL.map(|w| w.name()))
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(format!("a run goes up to {listed}, not {input}"));
+                };
+                until_stage = Some(name);
+                None
+            }
+            None => None,
+        };
         let run = self
             .milestone_runs
             .get(&(project.clone(), milestone.clone()));
@@ -377,6 +499,7 @@ impl crate::World {
                 milestone: milestone.clone(),
                 action,
                 until,
+                until_stage,
                 at_ms,
             },
             None => crate::Event::MilestoneRunSet {
@@ -384,6 +507,7 @@ impl crate::World {
                 milestone: milestone.clone(),
                 action,
                 until,
+                until_stage,
             },
         })
     }
