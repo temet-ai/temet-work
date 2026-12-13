@@ -59,6 +59,8 @@ pub struct Update {
 pub struct Preparation {
     pub sequence: u64,
     jobs: Vec<Job>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    waiting: Vec<Job>,
     submitted: Option<ReadyTests>,
     passes: BTreeSet<(ProjectId, String, String)>,
     pub updates: BTreeMap<ProjectId, Update>,
@@ -97,6 +99,18 @@ impl Preparation {
         self.old_heads.remove(repo);
     }
 
+    pub(crate) fn admit_checks(&mut self, flow: &crate::flow::Flow) {
+        self.jobs.append(&mut self.waiting);
+        for job in std::mem::take(&mut self.jobs) {
+            if matches!(&job.action, Action::Check { stage, session: false, .. } if !flow.control.allows(stage))
+            {
+                self.waiting.push(job);
+            } else {
+                self.jobs.push(job);
+            }
+        }
+    }
+
     fn session(&self) -> bool {
         matches!(
             self.jobs.first().map(|j| &j.action),
@@ -106,6 +120,7 @@ impl Preparation {
 
     pub(crate) fn begin(&mut self, tests: &Option<ReadyTests>, first: Option<&ProjectId>) -> bool {
         self.jobs.clear();
+        self.waiting.clear();
         self.updates.clear();
         self.old_heads.clear();
         self.submitted = None;
@@ -130,6 +145,7 @@ impl Preparation {
     }
 
     pub(crate) fn cancel(&mut self) {
+        self.waiting.clear();
         if self.pending() {
             self.jobs.clear();
             self.submitted = None;
@@ -416,7 +432,13 @@ impl World {
         i.preparation.jobs.remove(0);
         i.preparation.sequence += 1;
         if let Some(head) = i.heads.get(repo) {
-            for next in i.preparation.jobs.iter_mut().filter(|j| &j.repo == repo) {
+            for next in i
+                .preparation
+                .jobs
+                .iter_mut()
+                .chain(&mut i.preparation.waiting)
+                .filter(|j| &j.repo == repo)
+            {
                 next.head.clone_from(head);
             }
         }
@@ -457,6 +479,7 @@ impl World {
             report.head = Some(head.to_owned());
             report.bug = None;
         }
+        i.preparation.waiting.retain(|job| &job.repo != repo);
         for mut job in tests.preparation {
             if &job.repo == repo && matches!(job.action, Action::Check { session: false, .. }) {
                 job.head = head.to_owned();
@@ -469,7 +492,34 @@ impl World {
         }
     }
 
+    pub(crate) fn resume_checks(&mut self, id: &IssueId, out: &mut Vec<Effect>) {
+        let i = &self.issues[id];
+        if i.preparation.waiting.is_empty() || i.selection.deferred.is_some() {
+            return;
+        }
+        let def = self.issue_flow(id);
+        let preparation = &mut self.issues.get_mut(id).unwrap().preparation;
+        let busy = preparation.pending();
+        preparation.admit_checks(&def);
+        if !busy && preparation.pending() {
+            self.next_stage_job(id, out);
+        }
+    }
+
     pub(crate) fn next_stage_job(&mut self, id: &IssueId, out: &mut Vec<Effect>) {
+        if self.controlled(id)
+            && self
+                .issues
+                .get(id)
+                .is_some_and(|i| i.preparation.pending() && i.selection.deferred.is_none())
+        {
+            let def = self.issue_flow(id);
+            self.issues
+                .get_mut(id)
+                .unwrap()
+                .preparation
+                .admit_checks(&def);
+        }
         let Some(i) = self.issues.get_mut(id) else {
             return;
         };
@@ -842,6 +892,50 @@ pub(crate) mod tests {
             "check='make lamps'\n[[stage]]\nname='watch'\nafter='implement'\nreviewers=['carrot']\ncheck='make boots'",
             true,
         );
+        let mut gated = w.clone();
+        gated.apply(&Event::IssueFlowsEnabled);
+        let Event::WorkflowSet { mut workflow } =
+            crate::flow::tests::saved(&id, serde_json::Value::Null, 1)
+        else {
+            unreachable!()
+        };
+        workflow.until = Some("watch".into());
+        gated.apply(&Event::WorkflowSet {
+            workflow: workflow.clone(),
+        });
+        assert!(matches!(
+            submit(&mut gated, &id).as_slice(),
+            [Effect::PrepareReview { .. }]
+        ));
+        let mut gated = World::from_loaded(gated.objects(), Default::default());
+        let rebase = ResultOf::Updated(Update {
+            head: "beef".into(),
+            previous: "cafe".into(),
+            ..Default::default()
+        });
+        assert!(matches!(
+            finish(&mut gated, &id, rebase).as_slice(),
+            [Effect::PrepareReview { .. }]
+        ));
+        assert!(
+            matches!(&gated.issues[&id].preparing().unwrap().action, Action::Check { stage, .. } if stage == "watch")
+        );
+        finish(&mut gated, &id, check("beef", true));
+        assert!(gated.issues[&id].preparing().is_none());
+        assert_eq!(gated.issues[&id].active_reviews().count(), 1);
+        workflow.at_ms += 1;
+        workflow.until = None;
+        let release = Event::WorkflowSet { workflow };
+        assert!(matches!(
+            gated.apply(&release).as_slice(),
+            [Effect::PrepareReview { .. }]
+        ));
+        let job = gated.issues[&id].preparing().unwrap();
+        assert_eq!(job.head, "beef");
+        assert!(matches!(&job.action, Action::Check { stage, .. } if stage == "review"));
+        assert!(gated.apply(&release).is_empty());
+        finish(&mut gated, &id, check("beef", true));
+        assert_eq!(gated.issues[&id].active_reviews().count(), 2);
         let effects = submit(&mut w, &id);
         assert_eq!(
             effects

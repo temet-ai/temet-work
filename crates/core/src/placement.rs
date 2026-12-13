@@ -334,33 +334,48 @@ impl World {
         &'a self,
         machine: &'a MachineId,
     ) -> impl Iterator<Item = &'a IssueId> {
-        self.issues
-            .values()
-            .filter(move |i| {
-                i.stage == Stage::Working
-                    && i.folder
-                        .as_ref()
-                        .and_then(|f| self.folders.get(f))
-                        .is_some_and(|f| &f.machine == machine)
-                    && !self.paused(i)
-                    && !self.stopped_issues.contains_key(&i.id)
-                    && !self.stopping(&i.id, Role::Author)
-                    && self.running(&i.id, Role::Author).is_none()
-                    && !self.held_slots().any(|s| {
-                        !s.command
-                            && &s.machine == machine
-                            && matches!(&s.owner, crate::Stream::Issue(id) if id == &i.id)
-                            && s.job == format!("{} author", i.id)
-                    })
-            })
+        let mut pass = crate::workflow::Pass::default();
+        self.pending_on(machine)
+            .filter(move |i| pass.author_allowed(self, i))
             .map(|i| &i.id)
     }
 
+    fn pending_on<'a>(&'a self, machine: &'a MachineId) -> impl Iterator<Item = &'a Issue> {
+        self.issues.values().filter(move |i| {
+            i.stage == Stage::Working
+                && i.folder
+                    .as_ref()
+                    .and_then(|f| self.folders.get(f))
+                    .is_some_and(|f| &f.machine == machine)
+                && !self.paused(i)
+                && !self.stopped_issues.contains_key(&i.id)
+                && !self.stopping(&i.id, Role::Author)
+                && self.running(&i.id, Role::Author).is_none()
+                && !self.held_slots().any(|s| {
+                    !s.command
+                        && &s.machine == machine
+                        && matches!(&s.owner, crate::Stream::Issue(id) if id == &i.id)
+                        && s.job == format!("{} author", i.id)
+                })
+        })
+    }
+
     pub(crate) fn author_room(&self, machine: &MachineId) -> bool {
+        self.workflow_slot_for(machine, &mut Default::default())
+    }
+
+    fn workflow_slot_for(&self, machine: &MachineId, pass: &mut crate::workflow::Pass) -> bool {
         self.slots
             .get(machine)
             .and_then(|l| l.sessions)
-            .is_none_or(|n| self.slots_in_use(machine) + self.pending_authors(machine).count() < n)
+            .is_none_or(|n| {
+                self.slots_in_use(machine)
+                    + self
+                        .pending_on(machine)
+                        .filter(|i| pass.author_allowed(self, i))
+                        .count()
+                    < n
+            })
     }
 
     pub(crate) fn worktree_allowed(&self, f: &crate::model::Folder) -> bool {
@@ -368,18 +383,28 @@ impl World {
     }
 
     pub(crate) fn author_folders(&self, issue: &Issue) -> Option<Vec<FolderId>> {
+        self.author_folders_in(issue, &mut Default::default())
+    }
+
+    pub(crate) fn author_folders_in(
+        &self,
+        issue: &Issue,
+        pass: &mut crate::workflow::Pass,
+    ) -> Option<Vec<FolderId>> {
         let repos = self.repos_of(issue);
         let first = repos.first()?;
+        let pass = std::cell::RefCell::new(pass);
         let room = |f: &crate::model::Folder| {
             self.accepts(&f.machine, &f.project)
-                && (&f.project != first || self.author_room(&f.machine))
+                && (&f.project != first
+                    || self.workflow_slot_for(&f.machine, &mut pass.borrow_mut()))
                 && self.worktree_allowed(f)
         };
         if let Some(machine) = self.machine_for(&issue.id, Role::Author) {
             return self.free_folders(&repos, |f| f.machine == machine && room(f));
         }
         let any = self.free_folders(&repos, room)?;
-        let wanted = self.pinned_wants();
+        let wanted = self.pinned_wants(&mut pass.borrow_mut());
         let spare = self.free_folders(&repos, |f| {
             room(f) && !wanted.contains(&(f.project.clone(), f.machine.clone()))
         });
@@ -389,10 +414,10 @@ impl World {
     /// The repository and machine of every folder a ready issue pinned to a
     /// machine could use, in any group: one whose author waits for a folder and
     /// for nothing else.
-    fn pinned_wants(&self) -> BTreeSet<(ProjectId, MachineId)> {
+    fn pinned_wants(&self, pass: &mut crate::workflow::Pass) -> BTreeSet<(ProjectId, MachineId)> {
         self.issues
             .values()
-            .filter(|i| self.waits_for_author(i))
+            .filter(|i| self.waits_for_author_in(i, pass))
             .filter_map(|i| Some((i, self.machine_for(&i.id, Role::Author)?)))
             .flat_map(|(i, machine)| {
                 self.repos_of(i)
@@ -405,7 +430,12 @@ impl World {
     /// Whether `issue` is ready for an author and waits for a work folder alone:
     /// refined, and nothing in [`World::start_waits`] holds it.
     pub(crate) fn waits_for_author(&self, issue: &Issue) -> bool {
+        self.waits_for_author_in(issue, &mut Default::default())
+    }
+
+    fn waits_for_author_in(&self, issue: &Issue, pass: &mut crate::workflow::Pass) -> bool {
         issue.stage == Stage::Ready
+            && pass.author_allowed(self, issue)
             && issue
                 .group
                 .as_ref()

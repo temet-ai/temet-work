@@ -279,6 +279,7 @@ impl Facts {
 /// A stage file read: its stages in order and its facts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Flow {
+    pub(crate) control: crate::workflow::Control,
     pub schedules: crate::schedule::Book,
     /// The stages in dependency order, with file order breaking ties.
     pub stages: Vec<Stage>,
@@ -450,6 +451,7 @@ pub fn parse(text: &str) -> Result<Flow, String> {
         .filter(|(k, _)| table.contains_key(*k))
         .map(|(k, help)| format!("top-level {k} is ignored. {help}"))
         .collect(),
+        control: Default::default(),
         schedules: crate::schedule::project(&table),
         stages: order.into_iter().map(|n| stages[n].clone()).collect(),
         facts,
@@ -926,6 +928,7 @@ impl Flow {
                 continue;
             }
             if state.completed.contains(&stage.name)
+                || !self.control.allows(&stage.name)
                 || !stage.after.iter().all(|p| state.completed.contains(p))
             {
                 continue;

@@ -12,6 +12,26 @@ pub struct Selection {
     pub stages: Vec<Selected>,
     pub merges: BTreeMap<ProjectId, Merge>,
     pub merge_execution: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) deferred: Option<Box<Deferred>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Deferred {
+    Advance {
+        last: String,
+        phase: Phase,
+    },
+    Submit {
+        phase: Phase,
+        tests: Option<crate::tests_changed::ReadyTests>,
+    },
+    Revise {
+        from: String,
+        round: u8,
+        waive: bool,
+    },
+    Resume(Phase),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +59,7 @@ pub struct Merge {
 
 impl Selection {
     pub fn is_empty(&self) -> bool {
-        self.stages.is_empty() && self.merge_execution == 0
+        self.stages.is_empty() && self.merge_execution == 0 && self.deferred.is_none()
     }
 
     pub fn get(&self, name: &str) -> Option<&Selected> {
@@ -163,6 +183,7 @@ impl World {
             item.selection
                 .overlay(&mut flow, self.after_merge_stages_enabled());
         }
+        flow.control = self.workflow_control(id, &flow);
         flow
     }
 
@@ -172,16 +193,20 @@ impl World {
         project: &'a Flow,
     ) -> std::borrow::Cow<'a, Flow> {
         if i.selection.is_empty()
+            && !self.controlled(&i.id)
             && (!self.issue_flows_enabled() || self.saved_stages(&i.id).is_none())
         {
             return std::borrow::Cow::Borrowed(project);
         }
         let mut flow = project.clone();
-        if let Some(stages) = self.saved_stages(&i.id) {
+        if self.issue_flows_enabled()
+            && let Some(stages) = self.saved_stages(&i.id)
+        {
             flow.use_stages(stages);
         }
         i.selection
             .overlay(&mut flow, self.after_merge_stages_enabled());
+        flow.control = self.workflow_control(&i.id, &flow);
         std::borrow::Cow::Owned(flow)
     }
 
@@ -231,7 +256,7 @@ impl World {
             return;
         }
         let Some(i) = self.issues.get(id) else { return };
-        if matches!(i.stage, Phase::New | Phase::Done) {
+        if i.selection.deferred.is_some() || matches!(i.stage, Phase::New | Phase::Done) {
             return;
         }
         let merging = i.stage == Phase::Merging && i.selection.merges.is_empty();
@@ -462,7 +487,9 @@ impl World {
         if !self.issue_flows_enabled() {
             return;
         }
-        if (self.saved_stages(id).is_some() || self.issues[id].flow.is_some())
+        if (self.controlled(id)
+            || self.saved_stages(id).is_some()
+            || self.issues[id].flow.is_some())
             && let Some(stage) = self.issue_flow(id).stage_of(step)
         {
             let state = self
@@ -543,6 +570,11 @@ impl World {
                     }
                 }
             }
+            return;
+        }
+        if state.review.is_some() && !i.review_waived {
+            def.activate_reviews(state, true);
+            i.sync_review();
             return;
         }
         if matches!(i.stage, Phase::InReview { .. }) && i.review_ok && !i.review_waived {

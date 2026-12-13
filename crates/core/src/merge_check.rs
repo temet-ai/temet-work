@@ -42,6 +42,17 @@ impl World {
 
     /// The work still owed on a daemon merge, including after a restart.
     pub fn merge_action(&self, i: &Issue) -> Option<Effect> {
+        self.merge_action_in(i, &mut Default::default())
+    }
+
+    pub(crate) fn merge_action_in(
+        &self,
+        i: &Issue,
+        pass: &mut crate::workflow::Pass,
+    ) -> Option<Effect> {
+        if pass.blocked(self, i) {
+            return None;
+        }
         let issue = i.id.clone();
         if let Some(repo) = self.next_merge(i)
             && self.merge_command(&i.id, &repo).is_some()
@@ -58,6 +69,14 @@ impl World {
     }
 
     pub(crate) fn settle_merge_checks(&mut self, out: &mut Vec<Effect>) {
+        self.settle_merge_checks_in(out, &mut crate::workflow::Pass::default());
+    }
+
+    pub(crate) fn settle_merge_checks_in(
+        &mut self,
+        out: &mut Vec<Effect>,
+        pass: &mut crate::workflow::Pass,
+    ) {
         if !self.issue_flows_enabled() && self.merge_commands.is_empty() {
             return;
         }
@@ -66,6 +85,7 @@ impl World {
             if let Some(repo) = self.next_merge(i)
                 && self.merge_command(&i.id, &repo).is_some()
                 && !self.person_merges(&i.id)
+                && !pass.blocked(self, i)
                 && !self.paused(i)
             {
                 waiting.entry(repo).or_default().push(i);
@@ -80,6 +100,17 @@ impl World {
             let Some(p) = self.projects.get(repo) else {
                 continue;
             };
+            if let Some(check) = &p.merge_check
+                && let Some(i) = self.issues.get(&check.issue)
+                && i.stage == Stage::Merging
+                && check.execution == i.selection.merge_execution
+                && self.next_merge(i).as_ref() == Some(repo)
+                && i.heads.get(repo).map_or("", String::as_str) == check.head
+                && pass.blocked(self, i)
+                && (check.main.is_none() || candidates.is_empty())
+            {
+                continue;
+            }
             if let Some(check) = &p.merge_check
                 && candidates.iter().any(|i| {
                     check.issue == i.id
@@ -111,7 +142,9 @@ impl World {
             });
         }
         out.retain(|e| match e {
-            Effect::Merge { issue } => self.merge_action(&self.issues[issue]).as_ref() == Some(e),
+            Effect::Merge { issue } => {
+                self.merge_action_in(&self.issues[issue], pass).as_ref() == Some(e)
+            }
             _ => true,
         });
     }

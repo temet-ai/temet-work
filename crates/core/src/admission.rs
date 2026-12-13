@@ -279,6 +279,22 @@ impl World {
             if self.stopped_issues.contains_key(issue) || (!by_person && self.paused(i)) {
                 return Some(format!("{issue} is stopped or paused"));
             }
+            if !by_person
+                && !launch
+                    .resume
+                    .as_ref()
+                    .is_some_and(|r| !r.messages.is_empty())
+                && self.controlled(issue)
+            {
+                let flow = self.issue_flow(issue);
+                if i.selection.deferred.is_some()
+                    || !flow
+                        .control
+                        .allows(launch.stage.as_deref().unwrap_or_else(|| flow.next_name(i)))
+                {
+                    return Some(format!("{issue} waits for its workflow"));
+                }
+            }
             if !match (&i.flow, &launch.stage) {
                 (Some(flow), Some(stage)) => flow
                     .execution(stage)

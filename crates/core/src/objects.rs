@@ -1066,6 +1066,7 @@ impl World {
         w.index_client_leases();
         for project in w.projects.keys().cloned().collect::<Vec<_>>() {
             w.index_merge_command(&project);
+            w.recover_after_merge(&project);
             w.schedule_inputs(&project, 0);
         }
         w.settle_merge_checks(&mut Vec::new());

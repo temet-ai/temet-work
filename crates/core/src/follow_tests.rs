@@ -278,6 +278,15 @@ pub(crate) fn editable_workflow_reaches_only_the_followed_issue_detail() {
         assert!(view.issues.iter().all(|i| i.editor.is_none()));
         let snapshot = Snapshot::for_followers(&view, &world, 1);
         let summary = snapshot.heard_by(&watching);
+        let Some(Item::Issue(line)) = summary.items.get(&Key::Issue(id.to_string())) else {
+            panic!("missing issue line")
+        };
+        let row = view.issues.iter().find(|i| i.id == id.to_string()).unwrap();
+        let json = serde_json::to_value(&line.issue).unwrap();
+        let full = serde_json::to_value(row).unwrap();
+        for field in ["workflow_stop", "workflow_stop_state", "waits"] {
+            assert_eq!(json.get(field), full.get(field), "{field}");
+        }
         let plain = text(&summary.puts());
         assert!(!plain.contains("Count the spoons again") && !plain.contains("\"editor\""));
         let followed = snapshot.heard_by(&reading);
@@ -309,7 +318,7 @@ pub(crate) fn editable_workflow_reaches_only_the_followed_issue_detail() {
             .unwrap()
     };
     let initial = read(&[]);
-    assert!(initial.inherited && initial.workflow.at_ms == 0);
+    assert!(initial.inherited && initial.workflow.runs && initial.workflow.at_ms == 0);
     assert_eq!(initial.aliases["working"], "implement");
     let stages = initial.workflow.stages.as_ref().unwrap().checked().unwrap();
     let mut previous = serde_json::to_value(&stages[0]).unwrap();

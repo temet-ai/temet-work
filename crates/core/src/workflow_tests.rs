@@ -410,7 +410,7 @@ fn plan_stages_follow_the_writer_across_control_changes_clear_and_replay() {
         .events(Some(&sender), &staged(Some(0), initial.clone()))
         .unwrap();
     assert!(
-        matches!(first.as_slice(), [Event::SettingSet { .. }, Event::WorkflowSet { workflow }, Event::PlanWritten { .. }] if workflow.planned)
+        matches!(first.as_slice(), [Event::SettingSet { .. }, Event::WorkflowSet { workflow }, Event::PlanWritten { .. }] if workflow.planned && workflow.runs)
     );
     let mut history = Vec::new();
     let mut save = |w: &mut World, events: &[Event]| {
@@ -1238,4 +1238,50 @@ fn workflow_roles_follow_the_selected_program_and_survive_reload() {
     assert!(
         loaded.workflows[&six].agents.is_empty() && loaded.workflows[&six].agents_commit.is_none()
     );
+}
+
+#[test]
+fn workflow_controls_default_to_automatic_and_only_a_saved_false_waits() {
+    let on = issue("ankh", "6");
+    let mut request = serde_json::to_value(set(&on, None, true, 1)).unwrap();
+    request.as_object_mut().unwrap().remove("runs");
+    let command: Command = serde_json::from_value(request).unwrap();
+    assert_eq!(command, set(&on, None, true, 1));
+    let mut w = world();
+    run(&mut w, &command).unwrap();
+    let mut raw = serde_json::to_value(&w.workflows[&on]).unwrap();
+    raw.as_object_mut().unwrap().remove("runs");
+    assert!(serde_json::from_value::<IssueWorkflow>(raw).unwrap().runs);
+    assert!(!w.controlled(&on));
+    let mut held = set(&on, None, false, 2);
+    let Command::SetWorkflow { until, .. } = &mut held else {
+        unreachable!()
+    };
+    *until = Some("retired".into());
+    run(&mut w, &held).unwrap();
+    assert_eq!(read(&w, &on)[0].until.as_deref(), Some("retired"));
+    let flow = w.issue_flow(&on);
+    assert_eq!(flow.control.until(), None);
+    assert!(!flow.control.allows(flow.first_name()));
+    let mut pass = super::Pass::default();
+    let mut resolutions = 0;
+    for stage in &flow.stages {
+        let def = pass
+            .resolve_with(&w, &on, || {
+                resolutions += 1;
+                w.issue_flow(&on)
+            })
+            .unwrap();
+        assert!(!def.control.allows(&stage.name), "{}", stage.name);
+    }
+    assert!(!pass.author_allowed(&w, &w.issues[&on]));
+    assert!(!pass.permits(&w, &crate::Effect::Merge { issue: on.clone() }));
+    assert_eq!(resolutions, 1);
+    assert!(
+        w.versioned_events(None, &expecting(set(&on, None, true, 3), 1))
+            .is_err()
+    );
+    assert!(!w.workflows[&on].runs);
+    run(&mut w, &expecting(set(&on, None, true, 3), 2)).unwrap();
+    assert!(w.issue_flow(&on).control.allows(flow.first_name()));
 }

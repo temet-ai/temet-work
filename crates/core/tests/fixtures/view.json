@@ -360,6 +360,7 @@
           "words": "waiting on watch#3, not done (working)"
         }
       ],
+      "workflow_stop_state": "none",
       "open_blockers": [
         "watch#3"
       ],
@@ -554,6 +555,7 @@
       "stopped_since": null,
       "assignable": [],
       "waits": [],
+      "workflow_stop_state": "none",
       "open_blockers": [],
       "notes": [],
       "used": [],
@@ -769,6 +771,7 @@
       "stopped_since": null,
       "assignable": [],
       "waits": [],
+      "workflow_stop_state": "none",
       "open_blockers": [],
       "notes": [],
       "steps": [
@@ -999,6 +1002,7 @@
           "words": "stopped by a person (refiner-1)"
         }
       ],
+      "workflow_stop_state": "none",
       "open_blockers": [],
       "notes": [],
       "steps": [
@@ -1232,6 +1236,7 @@
       "stopped_since": null,
       "assignable": [],
       "waits": [],
+      "workflow_stop_state": "none",
       "open_blockers": [],
       "notes": [],
       "steps": [
@@ -1506,6 +1511,7 @@
       "stopped_since": null,
       "assignable": [],
       "waits": [],
+      "workflow_stop_state": "none",
       "open_blockers": [],
       "notes": [],
       "steps": [
@@ -1772,6 +1778,7 @@
           "words": "out of scope (it has no milestone)"
         }
       ],
+      "workflow_stop_state": "none",
       "open_blockers": [],
       "notes": [],
       "steps": [

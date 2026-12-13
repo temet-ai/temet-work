@@ -2503,6 +2503,8 @@ impl Host {
         if i.pulls.is_empty() {
             return None;
         }
+        let mut pass = crate::workflow::Pass::default();
+        let flow = pass.flow(&self.world, issue);
         let stages: Vec<_> = match effect {
             Effect::Brief { agent, .. } => self
                 .world
@@ -2516,6 +2518,7 @@ impl Host {
                 .active_reviews()
                 .filter(|r| {
                     !r.pre_worktree
+                        && flow.is_none_or(|def| def.control.allows(&r.stage))
                         && match effect {
                             Effect::StartReview { round, .. } => {
                                 r.round == *round && !r.arbitrating

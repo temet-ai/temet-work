@@ -15,6 +15,7 @@ impl World {
             return Vec::new();
         }
         let mut waits = self.stage_waits(issue);
+        self.workflow_waits(issue, flow, &mut waits);
         let mut add = |kind, words| waits.push(Wait { kind, words });
         for id in issue.folder.iter().chain(&issue.other_folders) {
             if let Some(hold) = self.branch_holds.get(&(id.clone(), issue.id.clone()))
@@ -52,8 +53,10 @@ impl World {
                 format!("bug test due for review round {round}"),
             );
         }
-        for reason in self.capacity_waits(issue) {
-            add(WaitKind::Slot, reason);
+        if issue.selection.deferred.is_none() && !flow.blocks_next(issue) {
+            for reason in self.capacity_waits(issue) {
+                add(WaitKind::Slot, reason);
+            }
         }
         if self
             .disk_limits
@@ -217,7 +220,9 @@ impl World {
                     || !self.groups.values().any(|g| {
                         g.does(Step::Refine)
                             && self.takes(g, issue)
-                            && self.next_refiners(g).contains(&issue.id)
+                            && self
+                                .next_refiners(g, &mut Default::default())
+                                .contains(&issue.id)
                     })
                 {
                     return None;
