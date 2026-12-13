@@ -3391,6 +3391,9 @@ impl World {
                 }
             }
             Event::Moved { issue, stage } => {
+                if !matches!(stage, Stage::New | Stage::Ready) {
+                    return out;
+                }
                 self.cancel_command(issue, at);
                 self.apply_move(issue, *stage, &mut out);
             }

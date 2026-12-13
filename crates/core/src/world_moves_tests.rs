@@ -1237,6 +1237,15 @@ fn the_move_is_in_the_log_and_a_replay_gives_the_same_world() {
     l.person(&move_to(twelve(), StageWord::New));
     assert!(matches!(l.log.last(),Some(Event::StageMoved{change,..}) if change.target=="plan"));
     let mut legacy = in_review();
+    let before = legacy.w.issues[&twelve()].clone();
+    for stage in ["Deploying", "Verifying"] {
+        let event = serde_json::from_value(serde_json::json!({
+            "Moved": {"issue": twelve(), "stage": stage}
+        }))
+        .unwrap();
+        assert!(legacy.apply(event).is_empty(), "{stage}");
+        assert_eq!(legacy.w.issues[&twelve()], before, "{stage}");
+    }
     legacy.apply(Event::Moved {
         issue: twelve(),
         stage: Stage::New,

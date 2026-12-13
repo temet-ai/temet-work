@@ -466,14 +466,16 @@ impl World {
         })
     }
 
-    /// Applies a person's move of `issue` to `stage`, when [`World::may_move`]
-    /// takes it, through [`World::take_back`]. Back to new it loses its group
-    /// and plan; back to ready it keeps both, with each check waiting.
+    /// Replays a queue move to new or ready.
     pub(crate) fn apply_move(&mut self, issue: &IssueId, stage: Stage, out: &mut Vec<Effect>) {
         let Some(i) = self.issues.get(issue) else {
             return;
         };
-        if i.stage == Stage::Done || i.finishing() || i.stage == stage {
+        if i.stage == Stage::Done
+            || i.finishing()
+            || i.stage == stage
+            || (stage == Stage::Ready && matches!(i.stage, Stage::New | Stage::Refining))
+        {
             return;
         }
         self.take_back(issue, stage, out);
