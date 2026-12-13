@@ -58,15 +58,18 @@ Instead of `add`, you can write the project by hand. [Configuring temet-work](ht
 temet-work check
 ```
 
-It reads the machine file and each project's own file, starts nothing, and prints each project, agent and group as it would run, including the program and arguments each agent would start. It worked when the last line is `Every value is true of this machine.` and the exit status is 0. Otherwise it lists each value that is not true under `Not true of this machine:` and exits 1.
+Check the projects, agents and groups listed, then read `Readiness`. The command checks the runner, the GitHub token for GitHub projects, each runtime's local sign-in where supported and the database. Follow any manual verification steps.
+
+On a fresh database, expect `Database: missing FILE` and exit 1. Continue to step 5. For other failures, follow the fixes under `Not true of this machine:` or see [Troubleshooting](troubleshooting.md). If the database is ready and the command exits 0, skip to step 6.
 
 ## 5. Make the database's tables
 
 ```sh
 temet-workd migrate
+temet-work check
 ```
 
-It applies each migration the database lacks and names each one. The daemon applies them itself when it starts, so this step is optional: run it by hand to apply them before the first start, as `scripts/install-daemon` does.
+If you chose a machine file with `--config FILE`, pass it to both commands. The migration command applies and names each missing migration. Look for `Database: ready` and exit 0 from `check`. The daemon also applies missing migrations on startup.
 
 ## 6. Start the daemon
 

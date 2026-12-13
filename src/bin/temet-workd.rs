@@ -120,7 +120,7 @@ fn run() -> Result<(), String> {
     let extensions = temet_work::ext::start(&parsed.extensions)
         .map_err(|e| format!("{}: {e}", config_path.display()))?;
     let untrue = if temet_work::check::checks_here() {
-        temet_work::check::untrue(&parsed, &temet_work::check::Local, &|brief| {
+        temet_work::check::untrue(&parsed, &temet_work::check::Local::default(), &|brief| {
             temet_work::agent_program_with(&extensions, brief)
         })
     } else {

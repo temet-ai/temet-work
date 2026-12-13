@@ -3,6 +3,7 @@
 //! problem, and the last good file's values stay.
 
 mod each;
+mod with_database;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -235,11 +236,23 @@ fn the_start_refuses_a_value_untrue_here_naming_each() {
 }
 
 fn check_exits_1_naming_what_is_untrue_0_when_nothing_is_and_2_on_a_wrong_line() {
-    let dir = dir("check");
+    use std::os::unix::fs::PermissionsExt;
+    use with_database::{Database, with_store};
+
+    let dir = short_dir::ShortDir::new();
     let config = dir.join("config.toml");
+    let db = Database::new();
+    let tmux = dir.join("tmux");
+    std::fs::write(
+        &tmux,
+        "#!/bin/sh\n[ \"$5\" = -V ] || exit 1\necho 'tmux 3.5'\n",
+    )
+    .expect("stub");
+    std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o700)).expect("executable");
     let check = |args: &[&str]| {
-        Run::new(env!("CARGO_BIN_EXE_temet-work"))
+        db.on(&mut Run::new(env!("CARGO_BIN_EXE_temet-work")))
             .args(args)
+            .env("PATH", dir.path())
             .env("TEMET_WORK_SANDBOX", "1")
             .output()
             .expect("runs")
@@ -249,11 +262,30 @@ fn check_exits_1_naming_what_is_untrue_0_when_nothing_is_and_2_on_a_wrong_line()
     let out = check(&["check", "--config", conf]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("gone is not there"));
-    std::fs::write(&config, "").expect("write");
+    std::fs::write(&config, with_store("[settings]\nrunner = \"tmux\"")).expect("write");
     let out = check(&["check", "--config", conf]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).contains("Every value is true of this machine."));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("Runner tmux: ready") && said.contains("Database: ready"),
+        "{said}"
+    );
+    db.forget_migrations();
+    let out = check(&["check", "--config", conf]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains(&format!(
+            "Database: missing {}. Run temet-workd migrate --config {conf}",
+            postgres::store::migrate::MIGRATIONS[0].file
+        )),
+        "{said}"
+    );
+    assert!(!said.contains(db.url()));
     assert_eq!(check(&["check", "--settings"]).status.code(), Some(2));
+    std::fs::remove_file(&config).expect("remove config");
+    assert_eq!(check(&["check", "--config", conf]).status.code(), Some(2));
 }
 
 #[test]

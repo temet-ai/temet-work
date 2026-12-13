@@ -14,6 +14,7 @@ pub(super) fn adapter() -> Adapter {
         configure: Some(configure),
         resolve,
         pre_tool: Some(hook::pre_tool),
+        checks_sign_in: true,
     }
 }
 

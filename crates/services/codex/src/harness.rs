@@ -93,7 +93,10 @@ impl Codex {
 mod endpoint;
 
 pub fn readiness() -> ::harness::session::Adapter {
-    ::harness::session::Adapter::endpoint(endpoint::resolve)
+    ::harness::session::Adapter {
+        checks_sign_in: true,
+        ..::harness::session::Adapter::endpoint(endpoint::resolve)
+    }
 }
 
 impl Harness for Codex {

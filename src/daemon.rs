@@ -2074,7 +2074,11 @@ fn true_here(file: &std::path::Path, text: String, check_here: bool) -> Result<S
     let Ok(config) = crate::config::Config::parse(&text) else {
         return Ok(text);
     };
-    let untrue = crate::check::untrue(&config, &crate::check::Local, &crate::agent_program);
+    let untrue = crate::check::untrue(
+        &config,
+        &crate::check::Local::default(),
+        &crate::agent_program,
+    );
     if untrue.is_empty() {
         Ok(text)
     } else {

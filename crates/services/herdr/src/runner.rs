@@ -942,6 +942,16 @@ impl Herdr {
         self
     }
 
+    /// Checks the local core on a separate connection without following events.
+    pub fn ready(&self) -> Result<(), RunnerError> {
+        let mut conn = Conn::open(&self.path()?, REQUEST_TIMEOUT)?;
+        let status = conn.call("server.status", json!({})).map_err(rpc)?;
+        if !status.is_object() {
+            return Err(RunnerError::Unreached("missing herdr-core status".into()));
+        }
+        Ok(())
+    }
+
     fn path(&self) -> Result<PathBuf, RunnerError> {
         if let Some(path) = &self.socket {
             return Ok(path.clone());
