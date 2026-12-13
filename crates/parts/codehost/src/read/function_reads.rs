@@ -173,74 +173,83 @@ pub fn touched_functions(
 ) -> Result<TouchedFunctions, String> {
     repo.with(&copies, |copy| {
         let (base, head) = comparison(copy, &repo.what(), tip)?;
-        let paths = copy.bounded_read(
-            &[
-                "diff",
-                "--name-only",
-                "--no-renames",
-                "--no-ext-diff",
-                "--no-textconv",
-                "-z",
-                &base,
-                &head,
-                "--",
-            ],
-            None,
-            64 * 1024 * 1024,
-        )?;
-        let paths = paths.split(|b| *b == 0).collect::<BTreeSet<_>>();
-        let before = copy.function_index(&base)?;
-        let after = copy.function_index(&head)?;
-        let mut groups = BTreeMap::new();
-        for (side, index) in [&before, &after].into_iter().enumerate() {
-            for file in visible(index, hide).filter(|f| paths.contains(f.path.as_bytes())) {
-                for f in &file.functions {
-                    let pair = groups
-                        .entry((&file.path, &f.name))
-                        .or_insert_with(|| [Vec::new(), Vec::new()]);
-                    pair[side].push(f);
-                }
+        changes_at(copy, base, head, hide)
+    })
+}
+
+pub(super) fn changes_at(
+    copy: &Copy<'_>,
+    base: String,
+    head: String,
+    hide: &[String],
+) -> Result<TouchedFunctions, String> {
+    let paths = copy.bounded_read(
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-z",
+            &base,
+            &head,
+            "--",
+        ],
+        None,
+        64 * 1024 * 1024,
+    )?;
+    let paths = paths.split(|b| *b == 0).collect::<BTreeSet<_>>();
+    let before = copy.function_index(&base)?;
+    let after = copy.function_index(&head)?;
+    let mut groups = BTreeMap::new();
+    for (side, index) in [&before, &after].into_iter().enumerate() {
+        for file in visible(index, hide).filter(|f| paths.contains(f.path.as_bytes())) {
+            for f in &file.functions {
+                let pair = groups
+                    .entry((&file.path, &f.name))
+                    .or_insert_with(|| [Vec::new(), Vec::new()]);
+                pair[side].push(f);
             }
         }
-        let mut changes = Vec::new();
-        for ((path, name), [left, right]) in groups {
-            let mut same = BTreeMap::<_, VecDeque<_>>::new();
-            for (i, f) in right.iter().enumerate() {
-                same.entry(f.digest).or_default().push_back(i);
-            }
-            let mut matched = vec![false; right.len()];
-            let mut old = Vec::new();
-            for f in left {
-                if let Some(i) = same.get_mut(&f.digest).and_then(VecDeque::pop_front) {
-                    matched[i] = true;
-                } else {
-                    old.push(f)
-                }
-            }
-            let mut new = right
-                .into_iter()
-                .zip(matched)
-                .filter_map(|(f, unchanged)| (!unchanged).then_some(f));
-            let mut old = old.into_iter();
-            let range = |f: &Definition| f.start..=f.end;
-            loop {
-                let before = old.next().map(range);
-                let after = new.next().map(range);
-                if before.is_none() && after.is_none() {
-                    break;
-                }
-                changes.push(FunctionChange {
-                    path: path.to_string(),
-                    name: name.to_string(),
-                    before,
-                    after,
-                });
+    }
+    let mut changes = Vec::new();
+    for ((path, name), [left, right]) in groups {
+        let mut same = BTreeMap::<_, VecDeque<_>>::new();
+        for (i, f) in right.iter().enumerate() {
+            same.entry(f.digest).or_default().push_back(i);
+        }
+        let mut matched = vec![false; right.len()];
+        let mut old = Vec::new();
+        for f in left {
+            if let Some(i) = same.get_mut(&f.digest).and_then(VecDeque::pop_front) {
+                matched[i] = true;
+            } else {
+                old.push(f)
             }
         }
-        Ok(TouchedFunctions {
-            base,
-            head,
-            changes,
-        })
+        let mut new = right
+            .into_iter()
+            .zip(matched)
+            .filter_map(|(f, unchanged)| (!unchanged).then_some(f));
+        let mut old = old.into_iter();
+        let range = |f: &Definition| f.start..=f.end;
+        loop {
+            let before = old.next().map(range);
+            let after = new.next().map(range);
+            if before.is_none() && after.is_none() {
+                break;
+            }
+            changes.push(FunctionChange {
+                path: path.to_string(),
+                name: name.to_string(),
+                before,
+                after,
+            });
+        }
+    }
+    Ok(TouchedFunctions {
+        base,
+        head,
+        changes,
     })
 }

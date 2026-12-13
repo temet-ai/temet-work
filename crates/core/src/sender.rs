@@ -82,6 +82,11 @@ impl World {
         if command.person_only() && !analyst_cases {
             let name = command.name();
             if let Some(by) = sender.by.as_ref().or(carried.map(|a| &a.id)) {
+                if matches!(command, Command::Preview { .. }) {
+                    return Err(format!(
+                        "only a person can preview a stage prompt: {by} is an agent"
+                    ));
+                }
                 if matches!(command, Command::Emit { .. }) {
                     return Err(format!("only a person can emit a change: {by} is an agent"));
                 }
@@ -253,7 +258,7 @@ impl Command {
             Self::Offer { .. } => "offer",
             Self::Analysed { .. } => "analysed",
             Self::Offerings => "offerings",
-            Self::BriefParts { .. } => "brief",
+            Self::Preview { .. } | Self::BriefParts { .. } => "brief",
             Self::OverturnOffering { .. } => "offering overturn",
             Self::Refine { .. } => "refine",
             Self::ReadTracker { .. } => "read-tracker",
@@ -319,6 +324,7 @@ impl Command {
                 | Self::Decisions { .. }
                 | Self::Cases { .. }
                 | Self::Offerings
+                | Self::Preview { .. }
                 | Self::BriefParts { .. }
         )
     }
@@ -327,7 +333,8 @@ impl Command {
     pub fn person_only(&self) -> bool {
         matches!(
             self,
-            Self::Cases { .. }
+            Self::Preview { .. }
+                | Self::Cases { .. }
                 | Self::BuildCases { .. }
                 | Self::Emit { .. }
                 | Self::Order { .. }
@@ -356,7 +363,8 @@ impl Command {
         self.reads_code()
             || matches!(
                 self,
-                Self::List { .. }
+                Self::Preview { .. }
+                    | Self::List { .. }
                     | Self::Repo { .. }
                     | Self::Pulls { .. }
                     | Self::Pull { .. }

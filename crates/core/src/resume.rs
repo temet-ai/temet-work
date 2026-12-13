@@ -124,6 +124,12 @@ impl World {
             messages: Vec::new(),
             by_person: true,
         });
+        launch.prompts = crate::prompt::Modes::new(
+            launch.prompts.fresh,
+            None,
+            launch.resume.as_ref(),
+            self.prompt_limit(issue),
+        );
         Ok(launch)
     }
 }

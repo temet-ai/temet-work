@@ -1295,6 +1295,7 @@ impl World {
             execution: None,
             seat: None,
             spans: Vec::new(),
+            prompts: Default::default(),
             brief: crate::launch::Brief {
                 runtime: chosen.runtime,
                 model: chosen.model,

@@ -90,14 +90,16 @@ impl World {
                 .map_or(Stream::Global, issue)
         };
         match event {
-            E::LaunchPending { agent: a }
+            E::PromptDelivered { agent: a }
+            | E::LaunchPending { agent: a }
             | E::LaunchSettled { agent: a }
             | E::AgentStage { agent: a, .. } => agent(a),
             E::IssueFiled {
                 part_of: Some(parent),
                 ..
             } => issue(parent),
-            E::FolderPrepared { issue: i, .. }
+            E::PromptRecorded { issue: i, .. }
+            | E::FolderPrepared { issue: i, .. }
             | E::PlanWritten { issue: i, .. }
             | E::StageEntered { issue: i, .. }
             | E::SeatReviewRecorded { issue: i, .. }

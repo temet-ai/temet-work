@@ -184,9 +184,15 @@ impl Copies {
             std::thread::spawn(move || {
                 let mut bytes = Vec::new();
                 if let Some(p) = pipe {
-                    p.take(cap.saturating_add(1) as u64)
+                    let mut p = p;
+                    p.by_ref()
+                        .take(cap.saturating_add(1) as u64)
                         .read_to_end(&mut bytes)
                         .map_err(|e| format!("git output: {e}"))?;
+                    if bytes.len() > cap {
+                        std::io::copy(&mut p, &mut std::io::sink())
+                            .map_err(|e| format!("git output: {e}"))?;
+                    }
                 }
                 if bytes.len() > cap {
                     return Err(format!("git output exceeds the limit of {cap} bytes"));
@@ -195,7 +201,10 @@ impl Copies {
             })
         };
         let out = drain(child.stdout.take().map(|p| Box::new(p) as _), limit);
-        let err = drain(child.stderr.take().map(|p| Box::new(p) as _), usize::MAX);
+        let err = drain(
+            child.stderr.take().map(|p| Box::new(p) as _),
+            limit.min(64 * 1024),
+        );
         if !exited_within(&child, within) {
             let _ = child.kill();
             let _ = child.wait();

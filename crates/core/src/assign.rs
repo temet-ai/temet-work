@@ -373,6 +373,10 @@ impl World {
     /// and where, then the brief a fresh agent of its role on its new issue
     /// would start with. `None` for an agent no person moved.
     pub fn moved_brief(&self, agent: &AgentId) -> Option<String> {
+        self.moved_prompt(agent).map(|p| p.text())
+    }
+
+    pub fn moved_prompt(&self, agent: &AgentId) -> Option<crate::prompt::Prompt> {
         let a = self.agents.get(agent)?;
         let from = a.moved_from.as_ref()?;
         let i = self.issues.get(a.issue.as_ref()?)?;
@@ -382,30 +386,38 @@ impl World {
              follows.\n\n",
             issue = i.id
         );
-        Some(brief::moved(
-            &line,
-            a.role,
-            i,
-            self.source_name(&i.id),
-            &self.area_repos(&i.id),
-            &self.reads_of(a),
-            &self.pulled(i),
-            &brief::Rules {
-                own: &self.brief_notes_for_stage(
-                    &i.id,
-                    &self.repos_of(i),
-                    a.role,
-                    a.stage.as_deref(),
-                    a.seat.as_deref(),
+        let heard: Vec<_> = self
+            .brief_notes_for(&i.id, a.role)
+            .into_iter()
+            .cloned()
+            .collect();
+        Some(
+            brief::moved_prompt(
+                &line,
+                a.role,
+                i,
+                self.source_name(&i.id),
+                &self.area_repos(&i.id),
+                &self.reads_of(a),
+                &self.pulled(i),
+                &brief::Rules {
+                    own: &self.brief_notes_for_stage(
+                        &i.id,
+                        &self.repos_of(i),
+                        a.role,
+                        a.stage.as_deref(),
+                        a.seat.as_deref(),
+                    ),
+                    kept: &self.rules_for(&i.id, &a.group),
+                    heard: &heard,
+                },
+                (
+                    self.evidence(i, a.role, a.stage.as_deref(), &heard),
+                    self.prompt_limit(&i.id),
                 ),
-                kept: &self.rules_for(&i.id, &a.group),
-                heard: &self
-                    .brief_notes_for(&i.id, a.role)
-                    .into_iter()
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            },
-        ))
+            )
+            .with_heads(self, i),
+        )
     }
 }
 

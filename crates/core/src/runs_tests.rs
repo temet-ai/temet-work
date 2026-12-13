@@ -7,11 +7,11 @@ use crate::ids::{FolderId, GroupId, MachineId};
 use crate::model::{Plan, Role, Stage};
 use crate::world::World;
 
-fn watch_12() -> crate::ids::IssueId {
+pub(crate) fn watch_12() -> crate::ids::IssueId {
     crate::ids::IssueId::new("watch", "12")
 }
 
-fn start(id: &str, role: Role, machine: &str, model: &str) -> Event {
+pub(crate) fn start(id: &str, role: Role, machine: &str, model: &str) -> Event {
     Event::AgentStarted {
         agent: AgentId::new(id),
         group: GroupId::new("watch"),
@@ -112,14 +112,14 @@ fn setup() -> [Event; 4] {
     ]
 }
 
-fn world() -> World {
+pub(crate) fn world() -> World {
     World::replay(&setup()).0
 }
 
 #[path = "loop_steps_tests.rs"]
 mod loop_steps;
 
-fn rows() -> Vec<(u64, Event)> {
+pub(crate) fn rows() -> Vec<(u64, Event)> {
     vec![
         (1_000, start("vimes", Role::Refiner, "ankh", "opus")),
         (

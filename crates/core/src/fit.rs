@@ -34,6 +34,7 @@ pub(crate) enum Rank {
     ActedOn,
     /// An arbiter's latest review round.
     LatestRound,
+    Evidence,
     /// The notes earlier agents wrote on the issue that the reader needs.
     Notes,
     /// A project's own rules for the role, from its `[briefs]`: they give way
@@ -45,6 +46,9 @@ pub(crate) enum Rank {
     Closed,
     /// An arbiter's earlier review rounds.
     EarlierRounds,
+    Patch,
+    Commits,
+    History,
 }
 
 /// One entry of a list as printed, given the most bytes each of its texts may
@@ -152,6 +156,7 @@ impl Part {
             Self::Whole(_) | Self::Command(_) | Self::Opens(_) | Self::Closes(_) => 0,
             Self::List(_, l) if l.entries.is_empty() => 0,
             Self::List(_, l) => (l.left_out)(0..l.entries.len()).len(),
+            Self::Cut(Rank::Patch | Rank::Evidence, _, line) => line.len() + 1,
             Self::Cut(_, text, _) if text.len() <= LEAST_CUT => text.len(),
             Self::Cut(_, _, line) => LEAST_CUT + 1 + line.len(),
         }
@@ -172,7 +177,8 @@ pub(crate) struct Item {
 
 impl Item {
     pub(crate) fn new(raw: &str) -> Self {
-        let mut chars = crate::text::cleaned(raw);
+        let redacted = crate::redact::text(raw);
+        let mut chars = crate::text::cleaned(&redacted);
         let text: String = chars.by_ref().take(ITEM_CHARS).collect();
         let longer = chars.next().is_some();
         Self {
@@ -226,6 +232,22 @@ pub(crate) fn laid_out(parts: Vec<Part>) -> String {
 /// [`laid_out`], with where each passage its marks name lies in the text, in
 /// the order the passages start.
 pub(crate) fn laid_out_spans(parts: Vec<Part>) -> (String, Vec<Span>) {
+    let fitted = layout(parts, LIMIT);
+    (fitted.text(), fitted.spans)
+}
+
+pub(crate) fn layout(mut parts: Vec<Part>, limit: usize) -> crate::prompt::Prompt {
+    use crate::redact::text;
+    for part in &mut parts {
+        match part {
+            Part::Whole(t) | Part::Command(t) | Part::Cut(_, t, _) => {
+                if let std::borrow::Cow::Owned(clean) = text(t) {
+                    *t = clean;
+                }
+            }
+            _ => {}
+        }
+    }
     let mut texts: Vec<Option<String>> = parts
         .iter()
         .map(|p| match p {
@@ -235,7 +257,7 @@ pub(crate) fn laid_out_spans(parts: Vec<Part>) -> (String, Vec<Span>) {
         })
         .collect();
     let fixed: usize = texts.iter().flatten().map(String::len).sum();
-    let mut left = LIMIT.saturating_sub(fixed);
+    let mut left = limit.saturating_sub(fixed);
     let mut ranks: Vec<Rank> = parts.iter().filter_map(Part::rank).collect();
     ranks.sort();
     ranks.dedup();
@@ -256,7 +278,12 @@ pub(crate) fn laid_out_spans(parts: Vec<Part>) -> (String, Vec<Span>) {
                 _ => None,
             })
             .collect();
-        let mut fitted = fit(&lists, room).into_iter();
+        let mut reserved: usize = here
+            .iter()
+            .filter(|&&i| matches!(parts[i], Part::Cut(..)))
+            .map(|&i| parts[i].least())
+            .sum();
+        let mut fitted = fit(&lists, room.saturating_sub(reserved)).into_iter();
         let mut used = 0;
         for &i in &here {
             if let Part::List(..) = parts[i] {
@@ -267,35 +294,53 @@ pub(crate) fn laid_out_spans(parts: Vec<Part>) -> (String, Vec<Span>) {
         }
         for &i in &here {
             if let Part::Cut(_, text, line) = &parts[i] {
-                let text = cut_at(text, line, room.saturating_sub(used));
+                reserved -= parts[i].least();
+                let text = cut_at(text, line, room.saturating_sub(used + reserved));
                 used += text.len();
                 texts[i] = Some(text);
             }
         }
         left = left.saturating_sub(used);
     }
-    guard(&parts, &mut texts);
-    let mut text = String::new();
+    guard(&parts, &mut texts, limit);
+    let mut prompt = crate::prompt::Prompt::default();
     let mut open: Vec<(&str, usize)> = Vec::new();
     let mut spans = Vec::new();
     for (part, t) in parts.iter().zip(texts) {
         match part {
-            Part::Opens(name) => open.push((name, text.len())),
+            Part::Opens(name) => open.push((name, prompt.bytes)),
             Part::Closes(name) => {
                 if let Some(i) = open.iter().rposition(|(o, _)| o == name) {
                     let (_, start) = open.remove(i);
+                    if name.starts_with('@') {
+                        continue;
+                    }
                     spans.push(Span {
                         passage: name.clone(),
                         start,
-                        end: text.len(),
+                        end: prompt.bytes,
                     });
                 }
             }
-            _ => text.push_str(&t.unwrap_or_default()),
+            _ => {
+                let source =
+                    open.last()
+                        .map(|(s, _)| s.trim_start_matches('@'))
+                        .unwrap_or(match part {
+                            Part::Command(_) => "stage command",
+                            Part::List(Rank::ActedOn, _) => "checks and points",
+                            Part::List(Rank::Notes, _) => "issue notes",
+                            Part::List(Rank::EarlierRounds, _)
+                            | Part::Cut(Rank::LatestRound, ..) => "review rounds",
+                            _ => "stage instructions",
+                        });
+                prompt.push(source, &t.unwrap_or_default());
+            }
         }
     }
     spans.sort_by_key(|s| (s.start, s.end));
-    (text, spans)
+    prompt.spans = spans;
+    prompt
 }
 
 /// `text` when it fits in `room`; else as much of it as leaves room for `line`,
@@ -314,19 +359,24 @@ fn cut_at(text: &str, line: &str, room: usize) -> String {
 }
 
 /// Cuts the longest parts of plain text in `texts` while it is over [`LIMIT`].
-fn guard(parts: &[Part], texts: &mut [Option<String>]) {
+fn guard(parts: &[Part], texts: &mut [Option<String>], limit: usize) {
     let mut total: usize = texts.iter().flatten().map(String::len).sum();
     let mut plain: Vec<usize> = (0..parts.len())
         .filter(|&i| matches!(parts[i], Part::Whole(_)))
         .collect();
     plain.sort_by_key(|&i| texts[i].as_ref().map_or(0, String::len));
-    while total > LIMIT {
+    let note = if limit == LIMIT {
+        GUARD_NOTE
+    } else {
+        "\n[Stage instructions cut to context_budget.]\n"
+    };
+    while total > limit {
         let Some(i) = plain.pop() else { break };
         let Some(text) = texts[i].as_ref() else {
             continue;
         };
-        let keep = text.len().saturating_sub(total - LIMIT + GUARD_NOTE.len());
-        let kept = format!("{}{GUARD_NOTE}", &text[..text.floor_char_boundary(keep)]);
+        let keep = text.len().saturating_sub(total - limit + note.len());
+        let kept = format!("{}{note}", &text[..text.floor_char_boundary(keep)]);
         if kept.len() < text.len() {
             total = total - text.len() + kept.len();
             texts[i] = Some(kept);

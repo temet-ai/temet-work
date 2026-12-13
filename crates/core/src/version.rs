@@ -326,6 +326,7 @@ impl Command {
             | Self::Offer { .. }
             | Self::Analysed { .. }
             | Self::Offerings
+            | Self::Preview { .. }
             | Self::BriefParts { .. }
             | Self::OverturnOffering { .. }
             | Self::Refine { .. }

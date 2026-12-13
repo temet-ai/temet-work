@@ -431,6 +431,7 @@ struct Message {
     sending: bool,
     /// A verdict request expires with its review step.
     review: Option<ReviewRead>,
+    prompt: Option<Box<temet_work_core::prompt::Prompt>>,
 }
 
 /// The count of reminders to an agent its issue waits on.
@@ -1422,6 +1423,7 @@ impl Runners {
                 briefs: false,
                 hears: None,
                 sending: false,
+                prompt: None,
                 review: None,
             });
             return None;
@@ -1914,15 +1916,19 @@ impl Runners {
     /// Queues the brief for the issue a person moved `agent` to
     /// ([`World::moved_brief`]), in place of any other brief or next-round message
     /// still waiting for it.
-    fn brief_moved(&mut self, world: &World, agent: &AgentId, issue: &IssueId) {
-        let Some(text) = world
+    fn brief_moved(&mut self, world: &World, agent: &AgentId, issue: &IssueId) -> Outcome {
+        let Some(prompt) = world
             .agents
             .get(agent)
             .filter(|a| a.awaits_brief() && a.issue.as_ref() == Some(issue))
-            .and_then(|_| world.moved_brief(agent))
+            .and_then(|_| world.moved_prompt(agent))
         else {
-            return;
+            return Outcome::done();
         };
+        if let Some(why) = world.prompt_refusal(issue, &prompt) {
+            return Outcome::Failed(why);
+        }
+        let text = prompt.text();
         self.outbox
             .retain(|m| !(m.agent == agent.0 && (m.briefs || m.tells) && m.text != text));
         self.queue(Message {
@@ -1931,12 +1937,14 @@ impl Runners {
             issue: Some(issue.clone()),
             text,
             tells: false,
-            upto: 0,
+            upto: world.applied,
             briefs: true,
             hears: None,
             sending: false,
+            prompt: Some(Box::new(prompt)),
             review: None,
         });
+        self.deliver_to(world, &agent.0)
     }
 
     /// Sends what waits for `agent`, for an effect the loop asked for: the
@@ -2741,7 +2749,12 @@ impl Runners {
                 self.terminals.insert(agent.clone(), (runner, terminal));
                 self.started_here.insert(agent);
                 Outcome::Done {
-                    events: vec![Event::LaunchSettled { agent: id.clone() }],
+                    events: world
+                        .pending_prompt(&id)
+                        .then(|| Event::PromptDelivered { agent: id.clone() })
+                        .into_iter()
+                        .chain([Event::LaunchSettled { agent: id.clone() }])
+                        .collect(),
                     effects: Vec::new(),
                 }
             }
@@ -2992,6 +3005,7 @@ impl Runners {
                     self.stuck.remove(&agent);
                 }
                 let mut events = Vec::new();
+                let mut keep = None;
                 if let Some(at) = queued {
                     let m = self.outbox.remove(at);
                     if let Some(wait) = self.unpushed.get_mut(&agent) {
@@ -3000,6 +3014,20 @@ impl Runners {
                     if !ended {
                         if m.tells {
                             if let Some(issue) = m.issue {
+                                if how == deliver::How::Went
+                                    && let Some(prompt) = m.prompt
+                                    && world
+                                        .issues
+                                        .get(&issue)
+                                        .is_some_and(|i| m.upto >= i.tells_from)
+                                {
+                                    keep = Some(Effect::KeepPrompt {
+                                        issue: issue.clone(),
+                                        agent: id.clone(),
+                                        upto: m.upto,
+                                        prompt,
+                                    });
+                                }
                                 if let Some(a) = world.agents.get(&id)
                                     && let Some(flow) =
                                         world.issues.get(&issue).and_then(|i| i.flow.as_ref())
@@ -3029,10 +3057,27 @@ impl Runners {
                                 }
                             }
                         } else if m.briefs {
-                            events.extend(m.issue.map(|issue| Event::Briefed {
-                                agent: id.clone(),
-                                issue,
-                            }));
+                            if let Some(issue) = m.issue {
+                                if how == deliver::How::Went
+                                    && let Some(prompt) = m.prompt
+                                    && world.agents.get(&id).is_some_and(|a| {
+                                        a.awaits_brief()
+                                            && a.works_on(&issue)
+                                            && a.assigned_at.is_some_and(|at| at <= m.upto)
+                                    })
+                                {
+                                    keep = Some(Effect::KeepPrompt {
+                                        issue: issue.clone(),
+                                        agent: id.clone(),
+                                        upto: world.agents[&id].heard,
+                                        prompt,
+                                    });
+                                }
+                                events.push(Event::Briefed {
+                                    agent: id.clone(),
+                                    issue,
+                                });
+                            }
                         } else if let (Some(n), Some(issue)) = (m.hears, m.issue) {
                             events.push(Event::MessageHeard {
                                 issue,
@@ -3042,6 +3087,14 @@ impl Runners {
                             });
                         }
                     }
+                }
+                if let Some(effect) = keep
+                    && !events.is_empty()
+                {
+                    return Outcome::Done {
+                        events,
+                        effects: vec![effect],
+                    };
                 }
                 if let (Sending::Continue { at }, false) = (what, ended) {
                     events.push(Event::Continued {
@@ -5278,16 +5331,11 @@ impl Part for Runners {
                 let Some(target) = world.running(issue, target_role) else {
                     return Outcome::done();
                 };
-                let text = brief::fixes_hearing(
-                    i,
-                    &world.repos_of(i),
-                    points,
-                    &world
-                        .notes_since(&target.id)
-                        .into_iter()
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                );
+                let prompt = world.continuation(target, i, None, points);
+                if let Some(why) = world.prompt_refusal(issue, &prompt) {
+                    return Outcome::Failed(why);
+                }
+                let text = prompt.text();
                 self.outbox.retain(|m| {
                     !(m.agent == target.id.0 && m.tells && !m.sending && m.text != text)
                 });
@@ -5301,6 +5349,7 @@ impl Part for Runners {
                     briefs: false,
                     hears: None,
                     sending: false,
+                    prompt: Some(Box::new(prompt)),
                     review: None,
                 });
                 self.deliver_to(world, &target.id.0)
@@ -5319,6 +5368,7 @@ impl Part for Runners {
                     briefs: false,
                     hears: None,
                     sending: false,
+                    prompt: None,
                     review: Some(read.clone()),
                 });
                 self.deliver_to(world, &read.agent.0)
@@ -5369,29 +5419,13 @@ impl Part for Runners {
                     return Outcome::NotMine;
                 };
                 if reviewer.awaits_brief() {
-                    self.brief_moved(world, &reviewer.id, issue);
-                    return self.deliver_to(world, &reviewer.id.0);
+                    return self.brief_moved(world, &reviewer.id, issue);
                 }
-                let notes = world.brief_notes_for_stage(
-                    issue,
-                    &world.repos_of(i),
-                    Role::Reviewer,
-                    reviewer.stage.as_deref(),
-                    reviewer.seat.as_deref(),
-                );
-                let heard: Vec<_> = world
-                    .notes_since(&reviewer.id)
-                    .into_iter()
-                    .cloned()
-                    .collect();
-                let text = brief::review_hearing(
-                    &i.for_review(reviewer.stage.as_deref()),
-                    *round,
-                    &world.pulled(i),
-                    &notes,
-                    &heard,
-                    &world.reads_of(reviewer),
-                );
+                let prompt = world.continuation(reviewer, i, Some(*round), &i.fix);
+                if let Some(why) = world.prompt_refusal(issue, &prompt) {
+                    return Outcome::Failed(why);
+                }
+                let text = prompt.text();
                 self.outbox
                     .retain(|m| !(m.agent == reviewer.id.0 && m.tells && m.text != text));
                 self.queue(Message {
@@ -5404,14 +5438,12 @@ impl Part for Runners {
                     briefs: false,
                     hears: None,
                     sending: false,
+                    prompt: Some(Box::new(prompt)),
                     review: None,
                 });
                 self.deliver_to(world, &reviewer.id.0)
             }
-            Effect::Brief { agent, issue } => {
-                self.brief_moved(world, agent, issue);
-                self.deliver_to(world, &agent.0)
-            }
+            Effect::Brief { agent, issue } => self.brief_moved(world, agent, issue),
             Effect::Tell {
                 agent,
                 issue,
@@ -5434,6 +5466,7 @@ impl Part for Runners {
                     briefs: false,
                     hears: Some(*message),
                     sending: false,
+                    prompt: None,
                     review: None,
                 });
                 self.deliver_to(world, &agent.0)
@@ -5968,7 +6001,17 @@ mod tests {
                     issue: IssueId::new("ankh", "1"),
                     upto: w.applied,
                 }],
-                effects: vec![]
+                effects: vec![Effect::KeepPrompt {
+                    issue: IssueId::new("ankh", "1"),
+                    agent: idle.clone(),
+                    upto: w.applied,
+                    prompt: Box::new(w.continuation(
+                        &w.agents[&idle],
+                        &w.issues[&IssueId::new("ankh", "1")],
+                        None,
+                        &["no test for a stopped clock".into()]
+                    )),
+                }]
             },
             "delivered at once, so the issue's author has been told"
         );
@@ -6040,12 +6083,24 @@ mod tests {
                         issue: IssueId::new("ankh", "1"),
                         upto: w.applied,
                     }],
-                    effects: vec![]
+                    effects: vec![Effect::KeepPrompt {
+                        issue: IssueId::new("ankh", "1"),
+                        agent: reviewer.clone(),
+                        upto: w.applied,
+                        prompt: Box::new(w.continuation(
+                            &w.agents[&reviewer],
+                            &w.issues[&IssueId::new("ankh", "1")],
+                            Some(round),
+                            &[]
+                        )),
+                    }]
                 }
             );
             let screen = part.screen(&reviewer.0).expect("screen");
             let i = &w.issues[&IssueId::new("ankh", "1")];
-            let text = brief::next_round(i, round, &w.pulled(i), &[]);
+            let text = w
+                .continuation(&w.agents[&reviewer], i, Some(round), &[])
+                .text();
             assert!(screen.contains(&text), "{screen}");
             assert!(
                 screen.contains("- ankh (ankh-morpork/clock): pull request 7\n"),
@@ -6115,6 +6170,7 @@ mod tests {
         let launch = w
             .launch(&GroupId::new("watch"), Role::Reviewer, &issue, None)
             .expect("launch");
+        assert!(launch.brief.task.contains(VARIANT));
         let reviewer = launch.agent.clone();
         let run = Effect::Run {
             launch: Box::new(launch),
@@ -6139,11 +6195,10 @@ mod tests {
         carry(&mut part, &next, &w);
         let screen = part.screen(&reviewer.0).expect("screen");
         let i = &w.issues[&issue];
-        let text = brief::next_round(
-            i,
-            2,
-            &w.pulled(i),
-            &[(ProjectId::new("ankh"), VARIANT.into())],
+        let text = w.continuation(&w.agents[&reviewer], i, Some(2), &[]).text();
+        assert!(
+            !text.contains(VARIANT),
+            "the stage text was in the first brief"
         );
         assert!(screen.contains(&text), "{screen}");
         assert!(!screen.contains(OWN), "never the project's own: {screen}");
@@ -6198,7 +6253,13 @@ mod tests {
         }
         let waiting: Vec<&str> = part.outbox.iter().map(|m| m.text.as_str()).collect();
         let i = &w.issues[&IssueId::new("ankh", "1")];
-        assert_eq!(waiting, [brief::next_round(i, 1, &w.pulled(i), &[])]);
+        assert_eq!(
+            waiting,
+            [
+                w.continuation(w.running(&i.id, Role::Reviewer).unwrap(), i, Some(1), &[])
+                    .text()
+            ]
+        );
         assert!(waiting[0].contains("pull request 8\n"), "{}", waiting[0]);
     }
 
@@ -6495,6 +6556,10 @@ mod tests {
             issue: IssueId::new("ankh", "2"),
             round: 1,
         };
+        let i = &w.issues[&IssueId::new("ankh", "2")];
+        let text = w
+            .continuation(w.running(&i.id, Role::Reviewer).unwrap(), i, Some(1), &[])
+            .text();
         carry(&mut part, &round, &w);
         carry(&mut part, &round, &w);
         assert_eq!(
@@ -6521,8 +6586,6 @@ mod tests {
             .expect("fake")
             .screen(&t2)
             .expect("screen");
-        let i = &w.issues[&IssueId::new("ankh", "2")];
-        let text = brief::next_round(i, 1, &w.pulled(i), &[]);
         assert_eq!(screen.matches(&text).count(), 1, "the first only: {screen}");
     }
 
@@ -12447,7 +12510,17 @@ mod tests {
                     issue: IssueId::new("ankh", "1"),
                     upto: w.applied,
                 }],
-                effects: vec![]
+                effects: vec![Effect::KeepPrompt {
+                    issue: IssueId::new("ankh", "1"),
+                    agent: author.clone(),
+                    upto: w.applied,
+                    prompt: Box::new(w.continuation(
+                        &w.agents[&author],
+                        &w.issues[&IssueId::new("ankh", "1")],
+                        None,
+                        &["no test for a stopped clock".into()]
+                    )),
+                }]
             }
         );
     }

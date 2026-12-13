@@ -535,6 +535,9 @@ fn a_person_resumes_carrots_session_with_the_loops_launch() {
     expected.resume.as_mut().unwrap().by_person = true;
     expected.resume.as_mut().unwrap().message =
         crate::brief::resumed_by_person(Role::Author, &rota12(), &agent("carrot"));
+    let mut prompt = crate::prompt::Prompt::default();
+    prompt.push("resume", &expected.resume.as_ref().unwrap().message);
+    expected.prompts.resume = Some(prompt);
     let launch = w.launch_resume(&agent("carrot")).expect("resume carrot");
     assert_eq!(launch, expected);
     let events = w

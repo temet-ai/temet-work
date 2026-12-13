@@ -307,7 +307,10 @@ fn a_synced_issue_starts_a_refiner_through_the_parts_and_logs_it() {
     assert_eq!(agent.machine, MachineId::new(crate::world::LOCAL));
     assert!(h.problems().is_empty(), "{:?}", h.problems());
     let logged = logged(&h);
-    assert_eq!(logged.len(), 6);
+    assert_eq!(logged.len(), 7);
+    assert!(
+        matches!(&logged[6], Event::PromptRecorded{ agent, receipt,.. } if *agent == AgentId::new("refiner-1") && !receipt.delivered && !receipt.parts.is_empty())
+    );
     let Event::AgentStarted {
         brief: Some(brief), ..
     } = &logged[4]
@@ -608,6 +611,7 @@ fn a_reload_drops_the_batch_and_hands_back_the_work_it_decided_on() {
 
 #[test]
 fn work_runs_in_place_or_deferred_to_the_earliest_time_asked_and_endless_work_is_stopped() {
+    gathering_a_change();
     a_part_that_keeps_asking_for_more_is_stopped();
     a_host_that_does_not_defer_runs_work_in_place_depth_first();
     flush_names_the_earliest_time_a_part_asked_for();
@@ -2345,6 +2349,75 @@ fn budget_review() -> (World, crate::review_requests::ReviewRead) {
     w.apply_at(10, &start_reviewer(&issue, reviewer.clone()));
     let read = w.review_read(&reviewer).expect("first step");
     (w, read)
+}
+
+fn gathering_a_change() {
+    struct Reads(Arc<Mutex<usize>>);
+    impl Part for Reads {
+        fn id(&self) -> &'static str {
+            "changes"
+        }
+        fn carry_out(&mut self, _: &Effect, _: &World, _: u64) -> Outcome {
+            Outcome::NotMine
+        }
+        fn gather(&self, _: &World, r: &crate::prompt::Request) -> Option<crate::prompt::Read> {
+            let calls = self.0.clone();
+            let r = r.clone();
+            Some(Box::new(move || {
+                *calls.lock().unwrap() += 1;
+                r.unavailable("copy missing")
+            }))
+        }
+    }
+    let (mut w, read) = budget_review();
+    let id = read.issue;
+    let i = w.issues.get_mut(&id).unwrap();
+    i.pulls.insert(id.project.clone(), "57".into());
+    let calls = Arc::new(Mutex::new(0));
+    let recorder = Recorder::default();
+    let seen = recorder.seen.clone();
+    let mut h = Host::new(w, vec![Box::new(Reads(calls.clone())), Box::new(recorder)]).defer();
+    let start = Effect::StartReview {
+        issue: id.clone(),
+        round: 1,
+    };
+    let offer = |h: &mut Host| {
+        h.run_effects(1, vec![start.clone(), start.clone()])
+            .unwrap()
+    };
+    offer(&mut h);
+    assert_eq!(h.queued.len(), 1);
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(*calls.lock().unwrap(), 0);
+    let job = h.queued.pop().unwrap();
+    h.settle(2, job.run()).unwrap();
+    h.run_effects(2, vec![start.clone()]).unwrap();
+    assert_eq!(*calls.lock().unwrap(), 1);
+    assert!(h.queued.is_empty());
+    assert_eq!(Recorder::offered(&seen, |e| e == &start).len(), 1);
+    assert!(h.problems.values().any(|s| s.contains("copy missing")));
+    for head in ["beef", "cafe"] {
+        h.world
+            .issues
+            .get_mut(&id)
+            .unwrap()
+            .heads
+            .insert(id.project.clone(), head.into());
+        offer(&mut h);
+    }
+    let old = h.queued.remove(0);
+    h.settle(3, old.run()).unwrap();
+    assert!(
+        h.world.gathered[&(id.clone(), "review".into())]
+            .changes
+            .is_none()
+    );
+    let lost = h.queued.pop().unwrap();
+    h.set_claims(Some(claims_of("guild", false, &[])));
+    h.settle(4, lost.run()).unwrap();
+    assert!(h.world.gathered.is_empty());
+    assert_eq!(*calls.lock().unwrap(), 3);
+    assert_eq!(Recorder::offered(&seen, |e| e == &start).len(), 1);
 }
 
 fn review_budget(scope: crate::settings::Scope, role: Option<Role>, limit: u64) -> Event {

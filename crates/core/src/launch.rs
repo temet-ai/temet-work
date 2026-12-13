@@ -265,6 +265,8 @@ pub struct Launch {
     /// none for a brief written with no passages.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spans: Vec<crate::variants::Span>,
+    #[serde(skip)]
+    pub prompts: crate::prompt::Modes,
     /// The earlier session this agent carries on, for interrupted work, a
     /// later round or a message ([`crate::World::resume_of`]). A message-only
     /// resume requires that session and never starts fresh.
