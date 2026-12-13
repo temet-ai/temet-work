@@ -1283,6 +1283,7 @@ impl View {
         reads: &BTreeMap<ProjectId, TrackerState>,
     ) -> Self {
         let _graphs = crate::milestone_run::GraphPass::begin();
+        let mut pass = crate::workflow::Pass::default();
         let mut flows: BTreeMap<_, _> = world
             .projects
             .keys()
@@ -1309,7 +1310,12 @@ impl View {
                     let flow = flows
                         .entry(&i.id.project)
                         .or_insert_with(|| world.project_flow(&i.id.project));
-                    issue(world, i, &world.flow_for_view(i, flow), work.remove(&i.id))
+                    issue(
+                        world,
+                        i,
+                        world.flow_for_view(i, flow, &mut pass),
+                        work.remove(&i.id),
+                    )
                 })
                 .collect(),
             done: world

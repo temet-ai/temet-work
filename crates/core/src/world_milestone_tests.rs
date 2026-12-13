@@ -185,7 +185,7 @@ fn a_named_milestone_run_admits_only_the_stages_it_reaches() {
             repo: None,
         },
         Event::IssueFlowsEnabled,
-        group(&["2"], 3),
+        group(&["2", "4"], 3),
         folder("f1"),
         Event::Held,
         sync("12", "2", 1, &[]),
@@ -278,10 +278,37 @@ fn a_named_milestone_run_admits_only_the_stages_it_reaches() {
         commit: None,
     });
     assert_eq!(w.issues[&other].stage, Stage::Done);
+    let reassigned = sync("12", "4", 1, &[]);
+    let mut moved = w.clone();
+    assert!(
+        matches!(moved.apply(&reassigned).as_slice(), [Effect::StartAgent { role:Role::Reviewer,issue,.. }] if issue == &id)
+    );
+    assert_eq!(moved.issues[&id].active_review().unwrap().stage, "parallel");
+    assert!(moved.apply(&reassigned).is_empty());
+    assert_eq!(moved.workflows, records);
+    let mut held = w.clone();
+    held.apply(&Event::Held);
+    assert!(held.apply(&reassigned).is_empty());
+    assert!(held.issues[&id].selection.deferred.is_some());
+    assert!(matches!(
+        held.apply(&Event::Resumed).as_slice(),
+        [Effect::StartAgent {
+            role: Role::Reviewer,
+            ..
+        }]
+    ));
+    let mut outside = w.clone();
+    assert!(outside.apply(&sync("12", "3", 1, &[])).is_empty());
+    assert!(outside.issues[&id].selection.deferred.is_some());
     let mut independent = w.clone();
     independent.apply(&review_flow(&id, true, Some("plan-review"), 2));
     let saved = independent.workflows.clone();
+    let mut moved_with_stop = independent.clone();
     assert!(independent.apply(&release[0]).is_empty());
+    assert!(moved_with_stop.apply(&reassigned).is_empty());
+    assert_eq!(moved_with_stop.workflows, saved);
+    assert!(moved_with_stop.issues[&id].selection.deferred.is_some());
+    assert!(independent.issues[&id].selection.deferred.is_some());
     assert_eq!(independent.workflows, saved);
     assert!(independent.issues[&id].folder.is_none());
     assert!(matches!(
@@ -294,6 +321,20 @@ fn a_named_milestone_run_admits_only_the_stages_it_reaches() {
     let finish = review_vote(&id, &w, "parallel", Verdict::Approve);
     assert_eq!(w.apply(&finish), [author("12", "f1")]);
     assert_eq!(w.workflows, records);
+    let (mut manual, _) = World::replay(&stopped_after_plan());
+    manual.apply(&Event::MilestoneRunSet {
+        project: project.clone(),
+        milestone: MilestoneId::new("m1"),
+        action: Action::Run,
+        until: None,
+        until_stage: Some("plan-review".into()),
+    });
+    assert!(
+        person(&manual, &named(&manual, &id, "implement"))
+            .unwrap_err()
+            .contains("milestone blocks")
+    );
+    assert!(manual.issues[&id].selection.start.is_none());
     let mut partial = merging_two();
     merged(&mut partial, "ui");
     partial.issues.get_mut(&gld()).unwrap().milestone = Some(milestone.clone());
@@ -422,9 +463,16 @@ fn a_paused_milestone_starts_nothing_new_a_run_stops_at_its_stage_a_hold_wins_an
         until: Some(name.into()),
         at_ms,
     };
-    assert!(
-        matches!(&person(&w, &until("check", None)).unwrap()[0], Event::MilestoneRunSet { until: None, until_stage: Some(name), .. } if name == "check")
-    );
+    let exact = |name: &str| {
+        [Event::MilestoneRunSet {
+            project: pid(),
+            milestone: hog(),
+            action: Action::Run,
+            until: None,
+            until_stage: Some(name.into()),
+        }]
+    };
+    assert_eq!(person(&w, &until("check", None)).unwrap(), exact("check"));
     assert_eq!(
         person(&w, &until("done", None)).unwrap_err(),
         "a run goes up to build, check, flow:in_review, flow:ready, in_review, merging, refining, working, not done"
@@ -444,9 +492,7 @@ fn a_paused_milestone_starts_nothing_new_a_run_stops_at_its_stage_a_hold_wins_an
         assert_eq!(run_of(&w).until, Some(StageWord::InReview), "{at_ms:?}");
         assert_eq!(w.missing(), Missing::default(), "{at_ms:?}");
         let merge = person(&w, &until("flow:in_review", None)).unwrap();
-        assert!(
-            matches!(&merge[0], Event::MilestoneRunSet { until: None, until_stage: Some(name), .. } if name == "in_review")
-        );
+        assert_eq!(merge, exact("in_review"));
         w.apply(&merge[0]);
         assert_eq!(w.missing().start, [Effect::Merge { issue: wi("1") }]);
     }

@@ -790,6 +790,13 @@ fn the_host_fires_each_milestone_action_once_when_its_time_passes() {
         serde_json::to_value(&loaded.milestone_runs[&key]).unwrap(),
         json
     );
+    crate::milestone_run::TRAVERSALS.set(0);
+    crate::view::View::new(&loaded, &Default::default());
+    assert_eq!(
+        crate::milestone_run::TRAVERSALS.get(),
+        2,
+        "one saved graph and two members sharing the project graph"
+    );
     let mut follower = Host::new(loaded.clone(), vec![]);
     follower.world.claims = Some(crate::Claims {
         issues: [ankh_one()].into(),
@@ -827,13 +834,17 @@ fn the_host_fires_each_milestone_action_once_when_its_time_passes() {
     for t in [5004, 5005] {
         crate::milestone_run::TRAVERSALS.set(0);
         owner.recover(t).unwrap();
-        assert!(crate::milestone_run::TRAVERSALS.get() <= 1);
+        assert!(crate::milestone_run::TRAVERSALS.get() <= 2);
         assert!(owner.take_batch().is_empty());
     }
     assert_eq!(owner.world.agents.len(), 2);
     crate::milestone_run::TRAVERSALS.set(0);
     crate::view::View::new(&owner.world, &Default::default());
-    assert_eq!(crate::milestone_run::TRAVERSALS.get(), 1);
+    assert_eq!(
+        crate::milestone_run::TRAVERSALS.get(),
+        2,
+        "a missing target also counts as a walk"
+    );
 }
 
 fn a_part_that_keeps_asking_for_more_is_stopped() {

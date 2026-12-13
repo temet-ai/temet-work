@@ -373,6 +373,8 @@ pub struct World {
     /// Each issue's workflow, as a person or an outside client set it last
     /// ([`Event::WorkflowSet`]), by issue.
     pub workflows: BTreeMap<IssueId, crate::model::IssueWorkflow>,
+    /// Graph identities of checked workflow definitions, rebuilt on load.
+    pub workflow_graphs: BTreeMap<IssueId, [u8; 32]>,
     /// Each issue's steps ([`crate::model::IssueStep`]), by issue and number.
     pub steps: BTreeMap<(IssueId, u32), crate::model::IssueStep>,
     /// Each client record ([`crate::records::Record`]) by project, kind and
@@ -1218,6 +1220,8 @@ impl World {
                 if labels.is_some() {
                     entry.labels.clone_from(labels);
                 }
+                let moved = entry.milestone != *milestone
+                    && !matches!(entry.stage, Stage::New | Stage::Done);
                 entry.milestone = milestone.clone();
                 entry.depends_on = depends_on.clone();
                 entry.order = *order;
@@ -1266,6 +1270,8 @@ impl World {
                     );
                     self.owe_switch_backs(issue, &folders);
                     self.release(folders, &mut out);
+                } else if moved {
+                    self.recheck_member(issue, &mut out, &mut workflows);
                 }
             }
             Event::MilestoneSynced {
@@ -1608,6 +1614,7 @@ impl World {
                             }
                         }
                     }
+                    self.index_workflow_graph(workflow);
                     self.workflows
                         .insert(workflow.issue.clone(), workflow.clone());
                     self.resume_workflow(id, &mut out, &mut workflows);
@@ -3238,15 +3245,6 @@ impl World {
             Event::Resumed => {
                 self.held = false;
                 self.held_since = None;
-                let queues: Vec<_> = self
-                    .projects
-                    .values()
-                    .filter(|p| p.after_merge.waiting_for_admission())
-                    .map(|p| p.id.clone())
-                    .collect();
-                for project in queues {
-                    self.admit_after_merge(&project, &mut out);
-                }
             }
             Event::MilestoneRunSet {
                 project,
@@ -3269,26 +3267,24 @@ impl World {
                 if matches!(event, Event::MilestoneActionDue { .. }) {
                     run.pending.remove(action);
                 }
-                let named = run.until_stage.is_some();
+                let named = run.until_stage.is_some() || until_stage.is_some();
                 run.act(*action, *until, until_stage.clone(), None);
                 run.revision += 1;
                 if run.state == crate::milestone_run::RunState::Running {
-                    let refresh = named || run.until_stage.is_some();
                     let members: Vec<_> = self
                         .issues
                         .values()
                         .filter(|i| {
-                            i.id.project == *project && i.milestone.as_ref() == Some(milestone)
+                            i.id.project == *project
+                                && i.milestone.as_ref() == Some(milestone)
+                                && (named
+                                    || !i.after_merge.is_empty()
+                                    || i.selection.deferred.is_some())
                         })
                         .map(|i| i.id.clone())
                         .collect();
                     for id in members {
-                        if refresh {
-                            self.resume_workflow(&id, &mut out, &mut workflows);
-                            self.select_executions(&id, false, &mut workflows);
-                        } else {
-                            self.release_after_merge(&id, &mut out);
-                        }
+                        self.recheck_member(&id, &mut out, &mut workflows);
                     }
                 }
             }
@@ -3366,6 +3362,13 @@ impl World {
             }
             Event::IssueStartedByPerson { issue } => {
                 self.stopped_issues.remove(issue);
+                if self
+                    .issues
+                    .get(issue)
+                    .is_some_and(|i| i.selection.deferred.is_some() || !i.after_merge.is_empty())
+                {
+                    self.recheck_member(issue, &mut out, &mut workflows);
+                }
             }
             Event::SlotRequested { slot, ticket } => {
                 self.requests.insert(slot.clone(), *ticket);
@@ -3449,6 +3452,17 @@ impl World {
             && out.iter().any(|e| matches!(e, Effect::Close { .. })))
         {
             self.finish_pieces(&mut out);
+        }
+        if matches!(event, Event::Resumed | Event::GroupCreated { .. }) && !self.held {
+            let waiting: Vec<_> = self
+                .issues
+                .values()
+                .filter(|i| i.selection.deferred.is_some() || !i.after_merge.is_empty())
+                .map(|i| i.id.clone())
+                .collect();
+            for id in waiting {
+                self.recheck_member(&id, &mut out, &mut workflows);
+            }
         }
         self.update_requests(event, &out, &mut workflows);
         if let crate::Stream::Issue(id) = self.stream(event)

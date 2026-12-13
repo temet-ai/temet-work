@@ -4,7 +4,17 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-type Graph = Vec<(String, Vec<String>)>;
+use crate::ids::{IssueId, ProjectId};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+#[derive(Hash, PartialEq, Eq)]
+enum Graph {
+    Project(ProjectId),
+    Saved([u8; 32]),
+    Pinned(IssueId, usize, u32, Option<u64>),
+}
+
 type Limits = HashMap<(Graph, String), Option<Arc<HashSet<String>>>>;
 
 thread_local! {
@@ -35,36 +45,78 @@ impl Drop for GraphPass {
     }
 }
 
-pub(crate) fn allowed(flow: &crate::flow::Flow, target: &str) -> Option<Arc<HashSet<String>>> {
-    let calculate = || {
-        let target = flow.stage_by_name(target)?;
-        #[cfg(test)]
-        TRAVERSALS.set(TRAVERSALS.get() + 1);
-        let mut names = HashSet::from([target.name.clone()]);
-        for node in flow.stages.iter().rev() {
-            if names.contains(&node.name) {
-                names.extend(node.after.iter().cloned());
-            }
+fn walk() {
+    #[cfg(test)]
+    TRAVERSALS.set(TRAVERSALS.get() + 1);
+}
+
+impl crate::World {
+    pub(crate) fn index_workflow_graph(&mut self, row: &crate::model::IssueWorkflow) {
+        let Some(stages) = row.stages.as_ref().and_then(|s| s.checked()) else {
+            self.workflow_graphs.remove(&row.issue);
+            return;
+        };
+        walk();
+        let mut hash = Sha256::new();
+        for stage in stages {
+            hash.update(serde_json::to_vec(&(&stage.name, &stage.after)).expect("stage names"));
         }
-        Some(Arc::new(names))
-    };
+        self.workflow_graphs
+            .insert(row.issue.clone(), hash.finalize().into());
+    }
+
+    pub(crate) fn milestone_limit(
+        &self,
+        id: &IssueId,
+        repo: &ProjectId,
+        flow: &crate::flow::Flow,
+        pinned: bool,
+    ) -> Option<Arc<HashSet<String>>> {
+        let target = self.cutoff(id)?;
+        let graph = if pinned {
+            let selection = &self.issues[id].selection;
+            Graph::Pinned(
+                id.clone(),
+                selection.stages.len(),
+                selection.merge_execution,
+                self.workflows.get(id).map(|w| w.at_ms),
+            )
+        } else if self.issue_flows_enabled() && self.saved_stages(id).is_some() {
+            let Some(key) = self.workflow_graphs.get(id) else {
+                return calculate(flow, target);
+            };
+            Graph::Saved(*key)
+        } else {
+            Graph::Project(repo.clone())
+        };
+        allowed(graph, flow, target)
+    }
+}
+
+fn calculate(flow: &crate::flow::Flow, target: &str) -> Option<Arc<HashSet<String>>> {
+    walk();
+    let mut found = false;
+    let mut names = HashSet::from([target.to_owned()]);
+    for node in flow.stages.iter().rev() {
+        found |= node.name == target;
+        if names.contains(&node.name) {
+            names.extend(node.after.iter().cloned());
+        }
+    }
+    found.then(|| Arc::new(names))
+}
+
+fn allowed(graph: Graph, flow: &crate::flow::Flow, target: &str) -> Option<Arc<HashSet<String>>> {
     LIMITS.with_borrow_mut(|cache| {
         let Some(cache) = cache else {
-            return calculate();
+            return calculate(flow, target);
         };
-        let graph = flow
-            .stages
-            .iter()
-            .map(|s| (s.name.clone(), s.after.clone()))
-            .collect();
         cache
             .entry((graph, target.to_owned()))
-            .or_insert_with(calculate)
+            .or_insert_with(|| calculate(flow, target))
             .clone()
     })
 }
-
-use serde::{Deserialize, Serialize};
 
 use crate::model::Stage;
 use crate::view::StageWord;

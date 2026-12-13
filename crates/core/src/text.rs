@@ -499,6 +499,7 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
     let _ = writeln!(out, "Issues");
     let mut done = 0;
     let _graphs = crate::milestone_run::GraphPass::begin();
+    let mut pass = crate::workflow::Pass::default();
     let mut flows = BTreeMap::new();
     for i in world.issues.values() {
         if i.stage == Stage::Done {
@@ -535,7 +536,7 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
             out,
             "  {}  {}  {}{milestone}{pulls}{stopped}{escalated}",
             i.id,
-            stage_line(world, i, &world.flow_for_view(i, flow)).1,
+            stage_line(world, i, world.flow_for_view(i, flow, &mut pass)).1,
             i.title
         );
     }

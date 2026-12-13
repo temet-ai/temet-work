@@ -64,15 +64,19 @@ impl World {
                 .is_some_and(|w| !w.runs || w.until.is_some())
     }
 
-    pub(crate) fn workflow_control(&self, id: &IssueId, flow: &Flow) -> Control {
+    pub(crate) fn workflow_control(
+        &self,
+        id: &IssueId,
+        repo: &crate::ids::ProjectId,
+        flow: &Flow,
+        pinned: bool,
+    ) -> Control {
         let mut control = self
             .workflows
             .get(id)
             .map(|w| self.control_for(id, flow, w))
             .unwrap_or_default();
-        control.milestone = self
-            .cutoff(id)
-            .and_then(|name| crate::milestone_run::allowed(flow, name));
+        control.milestone = self.milestone_limit(id, repo, flow, pinned);
         control
     }
 
@@ -257,6 +261,7 @@ type Inherited = (crate::ids::ProjectId, bool, Option<String>, Option<String>);
 #[derive(Default)]
 pub(crate) struct Pass {
     issues: HashMap<IssueId, Flow>,
+    pub(crate) queues: BTreeSet<crate::ids::ProjectId>,
     inherited: HashMap<Inherited, Flow>,
 }
 
@@ -273,7 +278,7 @@ impl Pass {
         self.resolve_with(w, id, || w.issue_flow(id))
     }
 
-    pub(super) fn resolve_with(
+    pub(crate) fn resolve_with(
         &mut self,
         w: &World,
         id: &IssueId,
@@ -451,8 +456,13 @@ impl World {
                     .get(project)
                     .and_then(|p| p.after_merge.waiting_stage(&i.id))
                     .is_some_and(|stage| {
-                        self.workflow_control(&i.id, &self.latest_flow(&i.id, project))
-                            .beyond_milestone(stage)
+                        self.workflow_control(
+                            &i.id,
+                            project,
+                            &self.latest_flow(&i.id, project),
+                            false,
+                        )
+                        .beyond_milestone(stage)
                     })
             });
         }
@@ -513,8 +523,24 @@ impl World {
         }
     }
 
+    pub(crate) fn recheck_member(&mut self, id: &IssueId, out: &mut Vec<Effect>, pass: &mut Pass) {
+        let i = &self.issues[id];
+        if matches!(i.stage, Stage::New | Stage::Done)
+            || self.paused(i)
+            || self.stopped_by(id).is_some()
+        {
+            return;
+        }
+        if !i.after_merge.is_empty() {
+            self.release_after_merge(id, out, pass);
+            return;
+        }
+        self.resume_workflow(id, out, pass);
+        self.select_executions(id, false, pass);
+    }
+
     pub(crate) fn resume_workflow(&mut self, id: &IssueId, out: &mut Vec<Effect>, pass: &mut Pass) {
-        self.release_after_merge(id, out);
+        self.release_after_merge(id, out, pass);
         let Some(item) = self.issues.get(id) else {
             return;
         };
