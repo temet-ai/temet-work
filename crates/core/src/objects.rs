@@ -582,6 +582,7 @@ impl World {
             variant_folders: _,
             channels: _,
             writes: _,
+            pending_creations: _,
             notes: _,
             workflows: _,
             steps: _,
@@ -1044,6 +1045,9 @@ impl World {
                     w.mirror_revisions.insert(k, v);
                 }
                 (ObjectKey::Write(k), Object::Write(v)) => {
+                    if v.progress == crate::write::Progress::Pending && v.write.compound() {
+                        w.pending_creations.insert(k.clone());
+                    }
                     w.writes.insert(k, v);
                 }
                 (ObjectKey::Note(k), Object::Note(v)) => {

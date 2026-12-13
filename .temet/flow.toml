@@ -3,6 +3,10 @@
 # ~/.config/temet-work/config.toml are a person's to change (AGENTS.md, Rules).
 worktrees = 3
 
+[project]
+issue_sections = ["What it is for", "What changes", "Done when", "Out of scope"]
+filed_by = true
+
 [[stage]]
 name = "plan"
 program = "claude"

@@ -1122,6 +1122,28 @@ The machine file is refused, at start and on each save, when:
 Each refusal names both entries, or the path. An author never starts in a folder another
 issue holds.
 
+## Issue format
+
+In `.temet/flow.toml`, put the required heading names in order under `[project]`.
+The shipped flow and this repository use these settings.
+
+```toml
+[project]
+issue_sections = ["What it is for", "What changes", "Done when", "Out of scope"]
+filed_by = true
+```
+
+The daemon checks `file`, new mirror issues and analysts' code offers against
+the destination project. Headings use `##` or `###`. Case and a trailing colon
+do not matter. Lines inside fenced code blocks do not count. The investigator
+and analyst briefs list the requirements for each destination.
+
+A custom flow that omits `issue_sections` requires no headings. Independently,
+omitting `filed_by` or setting it to false makes attribution optional. When true,
+a standalone `Filed by session ID.` line is required. The daemon adds it for an
+authenticated agent whose session it knows, keeps a matching line and refuses a
+different identity. Other callers include the line in the body.
+
 ## Groups and stages
 
 A group takes issues from its `projects`, its `areas` (each area's own issues and those of

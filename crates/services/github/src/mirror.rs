@@ -2251,6 +2251,44 @@ impl Mirror for GitHub {
         })
     }
 
+    fn block<'a>(&'a self, repo: &'a str, issue: u64, blocker: u64, verify: bool) -> Call<'a, ()> {
+        Box::pin(async move {
+            let api = self.api()?;
+            let route = format!("/repos/{repo}/issues/{issue}/dependencies/blocked_by");
+            let present = || async {
+                let listed = api
+                    .list_bounded(&format!("{route}?per_page=100"), None, MOST_ITEMS)
+                    .await
+                    .map_err(failure)?;
+                let found = shape::blocked_by(repo, &listed.items).contains(&blocker);
+                if !found && listed.truncated {
+                    return Err(Failure::new(
+                        After::Unknown,
+                        "incomplete blocked-by list",
+                        None,
+                    ));
+                }
+                Ok::<_, Failure>(found)
+            };
+            if !verify || !present().await? {
+                let row = api
+                    .get(&format!("/repos/{repo}/issues/{blocker}"))
+                    .await
+                    .map_err(failure)?;
+                let id = row["id"].as_u64().ok_or_else(|| {
+                    Failure::new(After::Refused, format!("no id for {repo}#{blocker}"), None)
+                })?;
+                if let Err(e) = api.post(&route, &json!({"issue_id":id})).await
+                    && (e.status != Some(422) || !present().await?)
+                {
+                    return Err(failure(e));
+                }
+            }
+            self.stale(repo, None, None).await;
+            Ok(())
+        })
+    }
+
     fn write<'a>(
         &'a self,
         repo: &'a str,
@@ -2290,6 +2328,7 @@ impl Mirror for GitHub {
                     labels,
                     milestone,
                     milestone_name,
+                    ..
                 } => {
                     let mut ask = json!({"title": title, "body": body, "labels": labels});
                     if let Some(name) = milestone_name {

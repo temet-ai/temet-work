@@ -1114,6 +1114,8 @@ mod tests {
             &mut world,
             "new",
             Write::Issue {
+                depends_on: Vec::new(),
+                workflow: None,
                 milestone_name: None,
                 title: "Kettle".into(),
                 body: "secret".into(),

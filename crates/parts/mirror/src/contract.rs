@@ -33,6 +33,127 @@ pub trait Harness {
     fn writes(&self) -> usize;
 }
 
+/// Drives a recovered creation through dependency and workflow settlement.
+pub fn issue_write(
+    mirror: Arc<dyn Mirror>,
+    repo: &str,
+    lost: bool,
+    refused: bool,
+) -> Result<(), String> {
+    use temet_work_core::ids::{IssueId, ProjectId};
+    use temet_work_core::{Event, Host};
+    let mut world = World::default();
+    let project = ProjectId::new("watch");
+    world.apply(&Event::ProjectAdded {
+        project: project.clone(),
+        tracker: mirror.id().into(),
+        name: repo.into(),
+        code_host: None,
+        repo: None,
+    });
+    let id = "kettle";
+    let write: Write=serde_json::from_value(serde_json::json!({
+        "kind":"issue","title":"Replace the kettle",
+        "body":"Filed by session watch-1.\n## What it is for\n## What changes\n## Done when\n## Out of scope",
+        "depends_on":[7,7],"workflow":{"until":"plan-review"}
+    })).unwrap();
+    let command = Command::Write {
+        repo: repo.into(),
+        id: id.into(),
+        write,
+        guard: Default::default(),
+    };
+    ensure(
+        submit_command(&mut world, 1, &command)? == 1,
+        "first submission",
+    )?;
+    ensure(
+        submit_command(&mut world, 1, &command)? == 0,
+        "duplicate submission",
+    )?;
+    let mut part = Mirrors::default();
+    part.add(mirror);
+    step_part(&mut part, &mut world, 1)?;
+    if lost {
+        step_part(&mut part, &mut world, 1 + RETRY_MS)?;
+    }
+    let record = &world.writes[id];
+    ensure(
+        record.progress == Progress::Pending,
+        "creation ended the write",
+    )?;
+    let receipt = record.creation.as_ref().ok_or("missing receipt")?;
+    let issue = IssueId::new("watch", receipt.issue.to_string());
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut host = Host::new(
+        world,
+        vec![Box::new(part), Box::new(ReadBack(reads.clone()))],
+    );
+    let mut saves = 0;
+    for now in [11000, 21000, 31000, 41000, 51000] {
+        let batch = host.flush(now)?.batch;
+        saves += batch
+            .events
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::WorkflowSet { .. }))
+            .count();
+    }
+    let world = host.world();
+    ensure(
+        saves == 1 && world.workflows[&issue].until.as_deref() == Some("plan-review"),
+        "workflow save",
+    )?;
+    let record = &world.writes[id];
+    let entry = crate::pending_entry(id, record);
+    ensure(
+        entry["issue"] == record.creation.as_ref().unwrap().issue && entry["url"].is_string(),
+        "missing receipt in pending",
+    )?;
+    if refused {
+        ensure(
+            matches!(&record.progress,Progress::Failed{issue:Some(_),url:Some(_),why,..} if why.contains("#7")),
+            "missing partial failure",
+        )?;
+    } else {
+        ensure(
+            matches!(record.progress, Progress::Done { .. }),
+            "issue write incomplete",
+        )?;
+    }
+    ensure(world.events(None, &command)?.is_empty(), "resend")?;
+    ensure(host.flush(61000)?.batch.events.is_empty(), "idle events")?;
+    ensure(
+        reads.load(std::sync::atomic::Ordering::Relaxed) == 1,
+        "read the new issue once",
+    )
+}
+
+struct ReadBack(Arc<std::sync::atomic::AtomicUsize>);
+impl Part for ReadBack {
+    fn id(&self) -> &'static str {
+        "read-back"
+    }
+    fn carry_out(&mut self, e: &temet_work_core::Effect, _: &World, _: u64) -> Outcome {
+        let temet_work_core::Effect::ReadIssue { issue } = e else {
+            return Outcome::NotMine;
+        };
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Outcome::Done {
+            events: vec![temet_work_core::Event::IssueSynced {
+                issue: issue.clone(),
+                title: "Replace the kettle".into(),
+                milestone: None,
+                labels: None,
+                order: 1,
+                from_outside: false,
+                closed: false,
+                depends_on: vec![],
+            }],
+            effects: vec![],
+        }
+    }
+}
+
 fn ensure(ok: bool, what: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(what.to_string()) }
 }
@@ -267,6 +388,8 @@ pub fn check(mirror: Arc<dyn Mirror>, harness: &mut dyn Harness) -> Result<(), S
     )?;
 
     let first = Write::Issue {
+        depends_on: Vec::new(),
+        workflow: None,
         milestone_name: None,
         title: "The Watch needs a new kettle".into(),
         body: "Nobby broke it.".into(),
@@ -296,6 +419,8 @@ pub fn check(mirror: Arc<dyn Mirror>, harness: &mut dyn Harness) -> Result<(), S
     )?;
 
     let second = Write::Issue {
+        depends_on: Vec::new(),
+        workflow: None,
         milestone_name: None,
         title: "Who took the Watch's kettle".into(),
         body: "Not Nobby, this time.".into(),

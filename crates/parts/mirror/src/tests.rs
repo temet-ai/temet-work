@@ -56,6 +56,8 @@ fn the_fake_passes_the_contract() {
 
 fn kettle() -> Write {
     Write::Issue {
+        depends_on: Vec::new(),
+        workflow: None,
         milestone_name: None,
         title: "The Watch needs a new kettle".into(),
         body: "Nobby broke it.".into(),
@@ -236,6 +238,40 @@ fn a_refused_write_fails_and_a_rate_limit_waits() {
         Progress::Failed { .. }
     ));
     assert!(fake.made().is_empty());
+    let mut issue = kettle();
+    if let Write::Issue { depends_on, .. } = &mut issue {
+        *depends_on = vec![1, 7, 7, 9]
+    }
+    let command = write("boots", issue);
+    send(&mut world, 100000, &command).unwrap();
+    round(&mut part, &mut world, 100000);
+    round(&mut part, &mut world, 101000);
+    assert_eq!(fake.block_calls(), 0, "self link");
+    fake.fail(Failure::new(After::Wait(Some(120000)), "wait", Some(429)));
+    round(&mut part, &mut world, 102000);
+    let mut part = Mirrors::default();
+    part.add(fake.clone());
+    for (attempt, at) in [120000, 130000, 150000].into_iter().enumerate() {
+        let waiting = part.due(&world, at - 1);
+        assert!(waiting.work.is_empty());
+        assert_eq!(waiting.next_ms, Some(at));
+        fake.fail(Failure::new(After::Unknown, "timed out", None));
+        round(&mut part, &mut world, at);
+        assert_eq!(fake.block_calls(), attempt + 2);
+    }
+    round(&mut part, &mut world, 151000);
+    round(&mut part, &mut world, 152000);
+    let record = &world.writes["boots"];
+    assert!(
+        matches!(&record.progress,Progress::Failed{issue:Some(1),why,..} if why.contains("#1") && why.contains("#7") && why.contains("3 tries"))
+    );
+    let links = &record.creation.as_ref().unwrap().links;
+    assert_eq!(links.len(), 3);
+    assert_eq!(links[2].blocker, 9);
+    assert!(links[2].error.is_none());
+    assert_eq!(send(&mut world, 153000, &command), Ok(0));
+    assert!(round(&mut part, &mut world, 154000).is_empty());
+    assert_eq!(fake.block_calls(), 5);
 }
 
 #[test]
@@ -376,6 +412,42 @@ fn the_state_carries_the_repositorys_writes() {
         .wait()
         .expect("a state");
     assert!(other.contains(r#""pending":[]"#), "{other}");
+
+    let mut issue = kettle();
+    if let Write::Issue { depends_on, .. } = &mut issue {
+        *depends_on = vec![4, 4];
+    }
+    let mut command = write("watch-6", issue);
+    if let Command::Write { repo, .. } = &mut command {
+        *repo = format!("fake:{REPO}");
+    }
+    let at = 4000 + crate::KEPT_MS;
+    send(&mut world, at, &command).unwrap();
+    for now in [at, at + 1, at + 2] {
+        round(&mut part, &mut world, now);
+    }
+    let links = |state: &Value| {
+        state["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["number"] == 6)
+            .unwrap()["depends"]
+            .clone()
+    };
+    let s = state(&mut part, &world);
+    assert_eq!(s["pending"][0]["linked"], json!([4]));
+    assert_eq!(links(&s), json!([4]));
+    assert_eq!(
+        crate::pending(&world, &format!("clacks:{REPO}"), at + 2),
+        json!([])
+    );
+    assert!(crate::recent_writes(&world, &format!("clacks:{REPO}"), at + 2).is_empty());
+    round(&mut part, &mut world, at + 2 + crate::RECENT_MS);
+    let later = state(&mut part, &world);
+    assert_eq!(later["pending"][0]["linked"], json!([4]));
+    assert_eq!(links(&later), Value::Null);
+    assert_eq!(fake.block_calls(), 1);
 }
 
 #[test]

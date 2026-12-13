@@ -1000,6 +1000,8 @@ fn write_lines_keep_their_published_shape() {
             id: "omit-1".into(),
             repo: "ankh-morpork/watch".into(),
             write: Write::Issue {
+                depends_on: Vec::new(),
+                workflow: None,
                 milestone_name: None,
                 title: "Nobby's ferret".into(),
                 body: String::new(),

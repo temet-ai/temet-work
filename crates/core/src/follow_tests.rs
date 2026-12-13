@@ -1023,6 +1023,8 @@ fn list_followers_reconstruct_the_project_list() {
             "angua",
             REPO,
             Write::Issue {
+                depends_on: Vec::new(),
+                workflow: None,
                 title: "Kettle".into(),
                 body: "private-tea".into(),
                 labels: vec![],
@@ -1082,8 +1084,12 @@ fn creations_change_only_their_project_and_replay_without_a_sync() {
     let snapshot = |w: &World| Snapshot::of(&View::new(w, &BTreeMap::new()), 0);
     let mut before = snapshot(&world);
     let issue = Write::Issue {
+        depends_on: Vec::new(),
+        workflow: None,
         title: "Boots".into(),
-        body: NOTE.into(),
+        body: format!(
+            "Filed by session watch-12.\n## What it is for\n## What changes\n## Done when\n## Out of scope\n{NOTE}"
+        ),
         milestone: None,
         milestone_name: Some("Night".into()),
         labels: vec![NOTE.into()],

@@ -1712,9 +1712,26 @@ pub struct Covered {
     pub repos: Vec<ProjectId>,
 }
 
+fn filing_rules(formats: &[(ProjectId, crate::flow::Facts)]) -> String {
+    let mut text = String::new();
+    for (project, facts) in formats {
+        if !facts.issue_sections.is_empty() {
+            text.push_str(&format!(
+                "For {project}, include these headings in the issue body: ## {}.\n",
+                facts.issue_sections.join(", ## ")
+            ));
+        }
+        if facts.filed_by {
+            text.push_str(&format!("For {project}, the issue needs a Filed by session ID. line. The daemon adds it when it knows your session.\n"));
+        }
+    }
+    text
+}
+
 /// What an investigator is told about its group.
 #[derive(Debug)]
 pub struct Investigating<'a> {
+    pub formats: Vec<(ProjectId, crate::flow::Facts)>,
     /// The group.
     pub group: &'a crate::model::Group,
     /// Where it files issues.
@@ -1808,12 +1825,13 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
         )),
         Part::Command(format!(
             "temet-work file PROJECT \"<title>\" - <<'BODY'\n\
-             <the body, with the sections What it is for, What changes, Done when and Out of scope>\n\
+             <the issue body for PROJECT>\n\
              BODY\n\
              PROJECT is one of the ids above. The reply names the new issue. File the issue another \
              waits for first, then file the waiting one with --depends-on and the id the reply named, \
              once for each issue it waits for: the tracker links it as blocked by them.\n\
-             {never} Change no file.\n"
+             {never} Change no file.\n{}",
+            filing_rules(&what.formats)
         )),
     ];
     if !what.closed.is_empty() {
@@ -1843,6 +1861,7 @@ pub fn investigate(what: &Investigating, place: Workplace, rules: &[String]) -> 
 
 /// What an analyst's brief is written from.
 pub struct Analysing<'a> {
+    pub formats: Vec<(ProjectId, crate::flow::Facts)>,
     /// The group.
     pub group: &'a crate::model::Group,
     /// The analysis.
@@ -1897,7 +1916,7 @@ pub fn analyse(what: &Analysing, place: Workplace, rules: &[String]) -> Brief {
             "Analyse for group {name} ({id}). A score group is one stage run by one brief and one \
              agent, keyed STAGE|BRIEF|AGENT. {why}{figures}\n\
              The main score is {measure}. Find the pattern behind it in {stage} and offer one \
-             change that should improve it. The projects are {projects}.\n\
+             change that should improve it. The projects are {projects}.\n{formats}\
              Read, through temet-work only, never from a checkout, the database or any other file \
              on this machine:\n\
              1. The scores: temet-work scores --by stage, --by brief and --by agent.\n\
@@ -1913,6 +1932,7 @@ pub fn analyse(what: &Analysing, place: Workplace, rules: &[String]) -> Brief {
              else: temet-work refuses them, and reading them another way defeats the test of \
              your change.\n",
             name = g.name,
+            formats=filing_rules(&what.formats),
             measure = what.measure,
             code = INVESTIGATOR_READS,
         )),
@@ -1933,7 +1953,7 @@ pub fn analyse(what: &Analysing, place: Workplace, rules: &[String]) -> Brief {
              - the agent, model and effort for the stage: {\"kind\": \"agent\", \"runtime\": \"...\", \
              \"model\": \"...\", \"effort\": \"...\"}\n\
              - a change to code, filed as an ordinary issue: {\"kind\": \"code\", \"title\": \"...\", \
-             \"text\": \"<What it is for, What changes, Done when, Out of scope>\"}\n\
+             \"text\": \"<the issue body for PROJECT>\"}\n\
              - a lesson for the session store, whose lesson arms test it: {\"kind\": \"lesson\", \"lesson_kind\": \
              \"correction|convention|warning|preference\", \"text\": \"...\"}\n\
              Do not offer a change to a workflow's stages, to a setting, to a hook or to a settings \
@@ -3383,6 +3403,7 @@ pub(crate) mod tests {
         ruling.stage = Stage::Arbitration { round: 3 };
         let world = investigating();
         let looking = Investigating {
+            formats: Vec::new(),
             group: &world.groups[&GroupId::new("watch")],
             covered: Vec::new(),
             closed: Vec::new(),
@@ -4497,6 +4518,7 @@ pub(crate) mod tests {
         );
         let world = investigating();
         let looking = Investigating {
+            formats: Vec::new(),
             group: &world.groups[&GroupId::new("watch")],
             covered: Vec::new(),
             closed: Vec::new(),
@@ -4547,6 +4569,10 @@ pub(crate) mod tests {
                              build nothing and run no tests.";
         for held in [false, true] {
             let mut world = investigating();
+            world.apply(&crate::flow::tests::format_file(
+                "ankh",
+                "issue_sections=['Why','Check']",
+            ));
             world.apply(&Event::FolderAdded {
                 folder: FolderId::new("f2"),
                 project: ProjectId::new("ui"),
@@ -4583,6 +4609,7 @@ pub(crate) mod tests {
             );
             let task = launch.brief.task;
             for line in [
+                "For ankh, include these headings in the issue body: ## Why, ## Check.",
                 "- ankh: city/ankh in its tracker\n",
                 "- guild: GLD in its tracker, for the area's repositories ui\n",
             ] {
@@ -4884,6 +4911,7 @@ pub(crate) mod tests {
         let arbiter = brief(Role::Arbiter, &issue);
         let world = investigating();
         let looking = Investigating {
+            formats: Vec::new(),
             group: &world.groups[&GroupId::new("watch")],
             covered: Vec::new(),
             closed: Vec::new(),
@@ -5076,6 +5104,7 @@ pub(crate) mod tests {
         }
         let looking = investigating();
         let what = Investigating {
+            formats: Vec::new(),
             group: &looking.groups[&GroupId::new("watch")],
             covered: Vec::new(),
             closed: Vec::new(),

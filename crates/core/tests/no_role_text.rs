@@ -62,3 +62,59 @@ fn no_removed_role_sentence_is_in_the_cores_code() {
         }
     }
 }
+
+#[test]
+fn no_issue_format_headings_are_in_the_cores_code() {
+    let headings = [
+        "What it is for",
+        "What changes",
+        "Done when",
+        "Out of scope",
+    ];
+    for text in [
+        temet_work_core::flow::DEFAULT_FLOW,
+        include_str!("../../../.temet/flow.toml"),
+    ] {
+        let facts = temet_work_core::flow::parse(text).unwrap().facts;
+        assert_eq!(facts.issue_sections, headings);
+        assert!(facts.filed_by);
+    }
+    let mut files = Vec::new();
+    rust_files(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    let tests=regex::Regex::new(r"(?ms)^([ \t]*)#\[cfg\(test\)\]\s*(?:#\[[^\n]+\]\s*)*(?:pub(?:\(crate\))?\s+)?mod\s+\w+\s*\{").unwrap();
+    let continuation = regex::Regex::new(r"\\\r?\n\s*").unwrap();
+    for path in files {
+        if path.to_string_lossy().ends_with("_tests.rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        let mut rest = source.as_str();
+        let mut code = String::new();
+        while let Some(module) = tests.captures(rest) {
+            let matched = module.get(0).unwrap();
+            code.push_str(&rest[..matched.start()]);
+            let end = format!("\n{}}}", &module[1]);
+            rest = rest[matched.end()..]
+                .split_once(&end)
+                .expect("end of test module")
+                .1;
+        }
+        code.push_str(rest);
+        let code = code
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("///") && !l.trim_start().starts_with("//!"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let flat = continuation.replace_all(&code, "");
+        for heading in headings {
+            assert!(
+                !flat.contains(heading),
+                "{} still names {heading}",
+                path.display()
+            );
+        }
+    }
+}

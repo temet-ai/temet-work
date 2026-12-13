@@ -4538,7 +4538,7 @@ agent = "clerk"
             part_of: None,
             project: temet_work_core::ids::ProjectId::new("ankh"),
             title: title.into(),
-            body: "Wind it nightly.".into(),
+            body: "Filed by session watch-12.\n## What it is for\n## What changes\n## Done when\n## Out of scope\nWind it nightly.".into(),
             milestone: None,
             depends_on: vec![IssueId::new("ankh", "1")],
         }
@@ -4562,19 +4562,18 @@ agent = "clerk"
             .id
             .0
             .clone();
-        let piece =
-            |title: &str, parent: Option<IssueId>, project: &str, deps: Vec<IssueId>| {
-                Command::File {
+        let piece = |title: &str, parent: Option<IssueId>, project: &str, deps: Vec<IssueId>| {
+            Command::File {
             labels: Vec::new(),
             project: temet_work_core::ids::ProjectId::new(project),
             title: title.into(),
-            body: "## What it is for\nThe watch needs a clock.\n\n## What changes\nWind it.\n\n\
+            body: "Filed by session watch-12.\n## What it is for\nThe watch needs a clock.\n\n## What changes\nWind it.\n\n\
                    ## Done when\nIt strikes on time.\n\n## Out of scope\nBells.".into(),
             milestone: None,
             depends_on: deps,
             part_of: parent,
         }
-            };
+        };
         for (project, part_of, why) in [
             ("ankh", None, "--part-of"),
             ("klatch", Some(parent.clone()), "must be filed in ankh"),

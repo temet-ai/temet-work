@@ -297,6 +297,7 @@ pub struct World {
     /// ([`crate::write`]), finished ones among them, so an id sent again
     /// makes nothing.
     pub writes: BTreeMap<String, crate::write::WriteRecord>,
+    pub pending_creations: BTreeSet<String>,
     /// Each project that left the configuration and has gone
     /// (`World::drop_left`), as it was when it went, until the file lists it
     /// again.
@@ -3124,9 +3125,20 @@ impl World {
                     self.image_branch_for(repo)
                         .unwrap_or_else(|_| crate::settings::DEFAULT_IMAGE_BRANCH.into())
                 });
+                let project = if write.compound() {
+                    self.pending_creations.insert(id.clone());
+                    self.issue_target(repo).ok().flatten()
+                } else {
+                    None
+                };
                 self.writes.entry(id.clone()).or_insert_with(|| {
                     self.counters.writes += 1;
                     crate::write::WriteRecord {
+                        project,
+                        creation: None,
+                        dispatched_ms: None,
+                        retry: None,
+                        workflow_error: None,
                         repo: repo.clone(),
                         write: write.clone(),
                         image_branch,
@@ -3138,7 +3150,18 @@ impl World {
                     }
                 });
             }
+            Event::WriteAdvanced { id, step } => {
+                if let Some(w) = self.writes.get_mut(id) {
+                    w.checkpoint(step)
+                }
+            }
+            Event::InitialWorkflowRefused { id, why, .. } => {
+                if let Some(w) = self.writes.get_mut(id) {
+                    w.workflow_error = Some(why.clone())
+                }
+            }
             Event::WriteDone { id, done, .. } => {
+                self.pending_creations.remove(id);
                 self.finish_mirror(id);
                 if let Some(w) = self.writes.get_mut(id) {
                     use crate::write::{Progress, Write, Written, tracks};
@@ -3147,7 +3170,7 @@ impl World {
                             match (&w.write, done) {
                                 (Write::Issue { .. }, Written::Issue { issue, .. }) => {
                                     let issue = IssueId::new(p.id.0.clone(), issue.to_string());
-                                    if !self.issues.contains_key(&issue) {
+                                    if w.creation.is_none() && !self.issues.contains_key(&issue) {
                                         out.push(Effect::ReadIssue { issue });
                                     }
                                 }
@@ -3174,9 +3197,12 @@ impl World {
                 status,
                 ..
             } => {
+                self.pending_creations.remove(id);
                 self.finish_mirror(id);
                 if let Some(w) = self.writes.get_mut(id) {
                     w.progress = crate::write::Progress::Failed {
+                        issue: w.creation.as_ref().map(|c| c.issue),
+                        url: w.creation.as_ref().map(|c| c.url.clone()),
                         kind: kind.clone(),
                         why: why.clone(),
                         status: *status,
@@ -6372,6 +6398,12 @@ impl World {
             .issues
             .values()
             .filter(|i| i.stage == Stage::New && i.group.is_none() && !i.from_outside)
+            .filter(|i| {
+                !self
+                    .pending_creations
+                    .iter()
+                    .any(|id| self.writes[id].created_issue().as_ref() == Some(&i.id))
+            })
             .filter(|i| self.takes(group, i))
             .filter(|i| !workflows.blocked(self, i))
             .filter(|i| !self.stopped_issues.contains_key(&i.id))

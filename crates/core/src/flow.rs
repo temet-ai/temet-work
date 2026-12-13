@@ -157,10 +157,11 @@ pub struct Run {
     pub check: Option<String>,
 }
 
-/// A project's facts, from its stage file's `[project]` table; each is none
-/// when the file does not set it.
+/// The issue format and checkout settings in a project's stage file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
+    pub issue_sections: Vec<String>,
+    pub filed_by: bool,
     /// Whether an issue branch follows the default branch before review.
     pub rebase_before_review: Option<bool>,
     /// An issue's branch, with `{n}` for the issue's number.
@@ -190,11 +191,13 @@ impl Facts {
         self.rebase_before_review.unwrap_or(true)
     }
 
-    /// These facts, each that is not set taken from the default stage file.
+    /// Fills in checkout settings from the shipped flow and preserves the project issue format.
     pub fn or_defaults(&self) -> Facts {
         let d = default_facts();
         let pick = |own: &Option<String>, d: Option<String>| own.clone().or(d);
         Facts {
+            issue_sections: self.issue_sections.clone(),
+            filed_by: self.filed_by,
             rebase_before_review: self.rebase_before_review.or(d.rebase_before_review),
             branch: pick(&self.branch, d.branch),
             worktrees: pick(&self.worktrees, d.worktrees),
@@ -395,6 +398,25 @@ pub fn parse(text: &str) -> Result<Flow, String> {
     let facts = match table.get("project") {
         None => Facts::default(),
         Some(toml::Value::Table(p)) => Facts {
+            issue_sections: match p.get("issue_sections") {
+                None => Vec::new(),
+                Some(toml::Value::Array(items)) => items
+                    .iter()
+                    .map(|v| {
+                        v.as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && !s.contains(['\n', '\r']))
+                            .map(str::to_owned)
+                            .ok_or("issue_sections needs nonempty headings")
+                    })
+                    .collect::<Result<_, _>>()?,
+                Some(_) => return Err("issue_sections must be a list of headings".into()),
+            },
+            filed_by: p
+                .get("filed_by")
+                .map(|v| v.as_bool().ok_or("filed_by must be true or false"))
+                .transpose()?
+                .unwrap_or(false),
             rebase_before_review: p
                 .get("rebase_before_review")
                 .map(|v| {
@@ -1357,6 +1379,14 @@ impl World {
             .filter(|s| !matches!(role, Role::Reviewer | Role::Arbiter) || s.kind == Kind::Review)
             .or_else(|| flow.stage_of(Step::of(role)))
             .cloned()
+    }
+
+    pub(crate) fn issue_format(&self, project: &ProjectId) -> Facts {
+        if self.projects.contains_key(project) {
+            self.project_flow(project).facts
+        } else {
+            Facts::default()
+        }
     }
 
     pub(crate) fn project_flow(&self, project: &ProjectId) -> Flow {

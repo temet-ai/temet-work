@@ -13,11 +13,11 @@ pub use temet_work_core::links::closes_in;
 pub use temet_work_core::settings::DEFAULT_IMAGE_BRANCH;
 use temet_work_core::settings::Scope;
 use temet_work_core::version::{self, MirrorObject};
+use temet_work_core::write::{Checkpoint, Link, Progress, WriteRecord};
 pub use temet_work_core::write::{
     ImageContent, LabelAction, MAX_IMAGE_BYTES, Write, Written, escape_markdown_alt, image_path,
     normalize_color,
 };
-use temet_work_core::write::{Progress, WriteRecord};
 use temet_work_core::{Answer, Command, Due, Event, Note, Outcome, Part, Work, World};
 
 pub mod contract;
@@ -367,6 +367,23 @@ pub trait Mirror: Send + Sync {
         self.state(repo)
     }
 
+    /// Links an issue to its blocker, checking for an earlier attempt when uncertain.
+    fn block<'a>(
+        &'a self,
+        _repo: &'a str,
+        _issue: u64,
+        _blocker: u64,
+        _verify: bool,
+    ) -> Call<'a, ()> {
+        Box::pin(async {
+            Err(Failure::new(
+                After::Refused,
+                "this service cannot link issues",
+                None,
+            ))
+        })
+    }
+
     /// Makes `write` once under `context`, and says what it made.
     fn write<'a>(
         &'a self,
@@ -476,6 +493,8 @@ struct Attempt {
 /// What a write's work brought back.
 struct Tried {
     id: String,
+    blocker: Option<u64>,
+    dispatched: u64,
     result: Result<Written, Failure>,
 }
 
@@ -639,7 +658,7 @@ impl Mirrors {
             Some((id, name)) => self
                 .services
                 .iter()
-                .position(|s| s.id() == id)
+                .position(|s| s.id().eq_ignore_ascii_case(id))
                 .map(|i| (i, name.to_string())),
             None => (!self.services.is_empty()).then(|| (0, repo.to_string())),
         }
@@ -763,6 +782,9 @@ impl Mirrors {
         let (i, name) = self.service(&record.repo)?;
         let service = Arc::clone(&self.services[i]);
         let write = record.write.clone();
+        let blocker = record.next_blocker();
+        let dispatched = self.now_ms;
+        let created = record.creation.as_ref().map(|c| (c.issue, c.url.clone()));
         let since = record.asked_ms;
         let context = WriteContext {
             id: id.to_string(),
@@ -773,6 +795,17 @@ impl Mirrors {
         Some(Work::future_or(
             async move {
                 let result = async {
+                    if let (Some(blocker), Some((issue, url))) = (blocker, created) {
+                        if issue == blocker {
+                            return Err(Failure::new(
+                                After::Refused,
+                                "an issue cannot depend on itself",
+                                None,
+                            ));
+                        }
+                        service.block(&name, issue, blocker, unsure).await?;
+                        return Ok(Written::Issue { issue, url });
+                    }
                     if unsure {
                         let found = service.find(&name, &write, since, &context).await;
                         if let Some(done) = recovered {
@@ -785,10 +818,17 @@ impl Mirrors {
                     service.write(&name, &write, &context).await
                 }
                 .await;
-                Tried { id, result }
+                Tried {
+                    id,
+                    result,
+                    blocker,
+                    dispatched,
+                }
             },
             move |why| Tried {
                 id: lost_id,
+                blocker,
+                dispatched,
                 result: Err(Failure::new(After::Unknown, why, None)),
             },
         ))
@@ -818,6 +858,7 @@ pub fn pending_entry(id: &str, record: &WriteRecord) -> Value {
             labels,
             milestone,
             milestone_name,
+            ..
         } => {
             if let Progress::Done {
                 done: Written::Issue { issue, url },
@@ -825,6 +866,17 @@ pub fn pending_entry(id: &str, record: &WriteRecord) -> Value {
             {
                 entry["issue"] = json!(issue);
                 entry["url"] = json!(url);
+            }
+            if let Some(c) = &record.creation {
+                entry["issue"] = json!(c.issue);
+                entry["url"] = json!(c.url);
+                entry["linked"] = json!(
+                    c.links
+                        .iter()
+                        .filter(|l| l.error.is_none())
+                        .map(|l| l.blocker)
+                        .collect::<Vec<_>>()
+                );
             }
             entry["title"] = json!(title);
             entry["body"] = json!(body);
@@ -1006,12 +1058,10 @@ pub fn pending_entry(id: &str, record: &WriteRecord) -> Value {
 /// The repository's writes that are not finished, or finished within
 /// [`KEPT_MS`] of `now_ms`, oldest first.
 pub fn pending(world: &World, repo: &str, now_ms: u64) -> Value {
-    let bare = |r: &str| r.split_once(':').map_or(r, |(_, n)| n).to_lowercase();
-    let wanted = bare(repo);
     let mut out: Vec<(&u64, &String, &WriteRecord)> = world
         .writes
         .iter()
-        .filter(|(_, w)| bare(&w.repo) == wanted)
+        .filter(|(_, w)| version::same_repository(&w.repo, repo))
         .filter(|(_, w)| w.finished_ms.is_none_or(|at| at + KEPT_MS > now_ms))
         .map(|(id, w)| (&w.asked_ms, id, w))
         .collect();
@@ -1263,12 +1313,10 @@ async fn resolve_links(
 
 /// The repository's finished writes within [`RECENT_MS`] of `now_ms`, oldest first.
 pub fn recent_writes(world: &World, repo: &str, now_ms: u64) -> Vec<RecentWrite> {
-    let bare = |r: &str| r.split_once(':').map_or(r, |(_, n)| n).to_lowercase();
-    let wanted = bare(repo);
     let mut out: Vec<(u64, u64, RecentWrite)> = world
         .writes
         .iter()
-        .filter(|(_, w)| bare(&w.repo) == wanted)
+        .filter(|(_, w)| version::same_repository(&w.repo, repo))
         .filter(|(_, w)| {
             now_ms == 0
                 || w.finished_ms
@@ -1294,6 +1342,40 @@ pub fn recent_writes(world: &World, repo: &str, now_ms: u64) -> Vec<RecentWrite>
     out.into_iter().map(|(_, _, r)| r).collect()
 }
 
+fn finish_creation(id: &str, w: &WriteRecord, world: &World) -> Option<Event> {
+    let c = w.creation.as_ref()?;
+    let workflow = w.workflow_status(world);
+    if workflow == Ok(false) {
+        return None;
+    }
+    let mut errors: Vec<_> = c
+        .links
+        .iter()
+        .filter_map(|l| Some(format!("#{}: {}", l.blocker, l.error.as_ref()?)))
+        .collect();
+    errors.extend(workflow.err());
+    let id = id.to_owned();
+    let repo = w.repo.clone();
+    Some(if errors.is_empty() {
+        Event::WriteDone {
+            id,
+            repo,
+            done: Written::Issue {
+                issue: c.issue,
+                url: c.url.clone(),
+            },
+        }
+    } else {
+        Event::WriteFailed {
+            id,
+            repo,
+            kind: "issue".into(),
+            why: errors.join("; "),
+            status: c.links.iter().find_map(|l| l.status),
+        }
+    })
+}
+
 impl Part for Mirrors {
     fn id(&self) -> &'static str {
         "mirror"
@@ -1301,6 +1383,25 @@ impl Part for Mirrors {
 
     fn reloaded(&mut self, before: &World, restored: &World) {
         for (id, record) in &restored.writes {
+            if record.write.compound() {
+                self.attempts.remove(id);
+                if record.creation.is_none()
+                    && let Some(c) = before.writes.get(id).and_then(|w| w.creation.as_ref())
+                {
+                    self.attempts.insert(
+                        id.clone(),
+                        Attempt {
+                            unsure: true,
+                            recovered: Some(Written::Issue {
+                                issue: c.issue,
+                                url: c.url.clone(),
+                            }),
+                            ..Attempt::default()
+                        },
+                    );
+                }
+                continue;
+            }
             if record.progress == Progress::Pending
                 && let Some(previous) = before.writes.get(id)
                 && let Progress::Done { done } = &previous.progress
@@ -1348,9 +1449,17 @@ impl Part for Mirrors {
         }
         ready.extend(next.into_values());
         for (id, record) in ready {
+            if record.creation.is_some() && record.next_blocker().is_none() {
+                due.events.extend(finish_creation(id, record, world));
+                continue;
+            }
             let attempt = self.attempts.entry(id.clone()).or_default();
             if attempt.running {
                 continue;
+            }
+            if let Some((at, count)) = record.retry {
+                attempt.wait_until = at;
+                attempt.unanswered = count;
             }
             if attempt.wait_until > now_ms {
                 due.next_ms = Some(
@@ -1359,7 +1468,9 @@ impl Part for Mirrors {
                 );
                 continue;
             }
-            let unsure = attempt.unsure || record.asked_ms < started;
+            let unsure = attempt.unsure
+                || record.dispatched_ms.is_some()
+                || (record.creation.is_none() && record.asked_ms < started);
             let attempt = attempt.clone();
             match self.try_write(id, record, unsure, attempt.recovered.clone()) {
                 Some(work) => {
@@ -1370,6 +1481,12 @@ impl Part for Mirrors {
                             ..attempt
                         },
                     );
+                    if record.write.compound() {
+                        due.events.push(Event::WriteAdvanced {
+                            id: id.clone(),
+                            step: Checkpoint::Dispatch { at_ms: now_ms },
+                        });
+                    }
                     due.work.push(work);
                 }
                 None => due.events.push(Event::WriteFailed {
@@ -1389,7 +1506,12 @@ impl Part for Mirrors {
         let Ok(tried) = note.downcast::<Tried>() else {
             return Outcome::done();
         };
-        let Tried { id, result } = *tried;
+        let Tried {
+            id,
+            result,
+            blocker,
+            dispatched,
+        } = *tried;
         let Some(record) = world.writes.get(&id) else {
             return Outcome::done();
         };
@@ -1397,57 +1519,76 @@ impl Part for Mirrors {
             self.attempts.remove(&id);
             return Outcome::done();
         }
-        let attempt = self.attempts.entry(id.clone()).or_default();
+        if record.next_blocker() != blocker
+            || (record.write.compound() && record.dispatched_ms != Some(dispatched))
+        {
+            return Outcome::done();
+        }
+        let mut attempt = self.attempts.remove(&id).unwrap_or_default();
         attempt.running = false;
-        let failed = |why: String, status| Outcome::Done {
-            events: vec![Event::WriteFailed {
+        let advanced = |step| Event::WriteAdvanced {
+            id: id.clone(),
+            step,
+        };
+        let linked = |blocker, error, status| {
+            advanced(Checkpoint::Linked(Link {
+                blocker,
+                error,
+                status,
+            }))
+        };
+        let failed = |why, status| match blocker {
+            Some(n) => linked(n, Some(why), status),
+            None => Event::WriteFailed {
                 id: id.clone(),
                 repo: record.repo.clone(),
                 kind: record.write.kind().into(),
                 why,
                 status,
-            }],
-            effects: Vec::new(),
-        };
-        match result {
-            Ok(done) => {
-                self.attempts.remove(&id);
-                Outcome::Done {
-                    events: vec![Event::WriteDone {
-                        id: id.clone(),
-                        repo: record.repo.clone(),
-                        done,
-                    }],
-                    effects: Vec::new(),
-                }
-            }
-            Err(f) => match f.after {
-                After::Refused => {
-                    self.attempts.remove(&id);
-                    failed(f.why, f.status)
-                }
-                After::Wait(at) => {
-                    attempt.wait_until = at.unwrap_or(now_ms + LIMIT_MS).max(now_ms + 1_000);
-                    Outcome::done()
-                }
-                After::Unknown => {
-                    attempt.unanswered += 1;
-                    attempt.unsure = true;
-                    if attempt.unanswered >= MOST_TRIES {
-                        let tries = attempt.unanswered;
-                        self.attempts.remove(&id);
-                        return failed(
-                            format!(
-                                "no answer after {tries} tries, and none of them shows: {}",
-                                f.why
-                            ),
-                            f.status,
-                        );
-                    }
-                    attempt.wait_until = now_ms + RETRY_MS * u64::from(attempt.unanswered);
-                    Outcome::done()
-                }
             },
+        };
+        let event = match result {
+            Ok(_) if blocker.is_some() => linked(blocker.unwrap(), None, None),
+            Ok(Written::Issue { issue, url }) if record.write.compound() => {
+                advanced(Checkpoint::Created { issue, url })
+            }
+            Ok(done) => Event::WriteDone {
+                id: id.clone(),
+                repo: record.repo.clone(),
+                done,
+            },
+            Err(f) if f.after == After::Refused => failed(f.why, f.status),
+            Err(f) if f.after == After::Unknown && attempt.unanswered + 1 >= MOST_TRIES => failed(
+                format!(
+                    "no answer after {MOST_TRIES} tries, and none of them shows: {}",
+                    f.why
+                ),
+                f.status,
+            ),
+            Err(f) => {
+                attempt.wait_until = match f.after {
+                    After::Wait(at) => at.unwrap_or(now_ms + LIMIT_MS).max(now_ms + 1000),
+                    After::Unknown => {
+                        attempt.unanswered += 1;
+                        attempt.unsure = true;
+                        now_ms + RETRY_MS * u64::from(attempt.unanswered)
+                    }
+                    After::Refused => unreachable!(),
+                };
+                let step = Checkpoint::Retry {
+                    after_ms: attempt.wait_until,
+                    unanswered: attempt.unanswered,
+                };
+                self.attempts.insert(id.clone(), attempt);
+                if !record.write.compound() {
+                    return Outcome::done();
+                }
+                advanced(step)
+            }
+        };
+        Outcome::Done {
+            events: vec![event],
+            effects: Vec::new(),
         }
     }
 
@@ -1491,6 +1632,11 @@ impl Part for Mirrors {
                 rows,
             })
         })())
+    }
+
+    fn mirror_repo(&self, repo: &str) -> Option<String> {
+        let (i, name) = self.service(repo)?;
+        Some(format!("{}:{name}", self.services[i].id()))
     }
 
     fn mirror_mark(
@@ -1633,9 +1779,10 @@ impl Part for Mirrors {
                 Ok(page.to_string())
             }))));
         }
-        let pending = pending(world, repo, self.now_ms);
-        let recent = recent_writes(world, repo, self.now_ms);
         let repo = format!("{}:{}", service.id(), name.to_ascii_lowercase());
+        let now_ms = self.now_ms;
+        let pending = pending(world, &repo, now_ms);
+        let recent = recent_writes(world, &repo, now_ms);
         let revisions = Self::revisions(world, &repo);
         self.read_sequence += 1;
         let sequence = self.read_sequence;
@@ -1656,6 +1803,28 @@ impl Part for Mirrors {
                 };
             }
             drop(cache);
+            if let Some(rows) = state["issues"].as_array_mut() {
+                for entry in pending.as_array().into_iter().flatten() {
+                    if let Some(links) = entry["linked"].as_array()
+                        && !links.is_empty()
+                        && entry["done_ms"]
+                            .as_u64()
+                            .is_none_or(|at| at.saturating_add(RECENT_MS) > now_ms)
+                        && let Some(row) = rows.iter_mut().find(|r| r["number"] == entry["issue"])
+                    {
+                        if !row["depends"].is_array() {
+                            row["depends"] = json!([]);
+                        }
+                        if let Some(depends) = row["depends"].as_array_mut() {
+                            for n in links {
+                                if !depends.contains(n) {
+                                    depends.push(n.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             state["pending"] = pending;
             Ok(state.to_string())
         }))))
