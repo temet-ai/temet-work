@@ -156,6 +156,7 @@ fn a_saved_old_file_or_one_untrue_here_is_refused_and_the_last_good_one_stays() 
     let dir = dir("refused");
     let watch = dir.join("watch");
     checkout(&watch);
+    let watch = watch.canonicalize().expect("canonical checkout path");
     let config = dir.join("config.toml");
     let good = file(&watch);
     std::fs::write(&config, &good).expect("write");
