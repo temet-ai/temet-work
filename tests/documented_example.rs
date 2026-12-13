@@ -115,3 +115,30 @@ fn the_documented_example_gives_each_runtime_only_its_own_model() {
         }
     }
 }
+
+#[test]
+fn creation_examples_are_requests() {
+    let examples = include_str!("../docs/commands.md")
+        .split_once("milestone write finishes, an issue can name that milestone.")
+        .unwrap()
+        .1
+        .split("```json")
+        .nth(1)
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap();
+    let commands: Vec<_> = examples
+        .trim()
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<temet_work_core::Request>(line)
+                .expect(line)
+                .command
+        })
+        .collect();
+    use temet_work_core::{Command, write::Write};
+    assert!(
+        matches!(&commands[..],[Command::File {labels,..},Command::Write {write:Write::Milestone {title,..},..},Command::Write {write:Write::Issue {milestone_name:Some(name),..},..}] if labels==&["parade"] && name==title)
+    );
+}

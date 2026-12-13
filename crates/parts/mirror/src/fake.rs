@@ -538,12 +538,50 @@ impl Mirror for FakeMirror {
             s.made.push((repo.to_string(), write.clone()));
             s.contexts.push((repo.to_string(), context.clone()));
             let done = match write {
+                Write::Milestone {
+                    title,
+                    description,
+                    due,
+                } => {
+                    let entries = s.milestones.entry(repo.to_string()).or_default();
+                    let number = entries.keys().next_back().map_or(1, |n| n + 1);
+                    entries.insert(
+                        number,
+                        FakeMilestone {
+                            number,
+                            title: title.clone(),
+                            description: description.clone(),
+                            due_on: due.as_ref().map(|d| format!("{d}T00:00:00Z")),
+                            state: "open".into(),
+                        },
+                    );
+                    Written::Milestone {
+                        milestone: number,
+                        url: format!("https://example.com/{repo}/milestone/{number}"),
+                    }
+                }
                 Write::Issue {
                     title,
                     body,
                     labels,
                     milestone,
+                    milestone_name,
                 } => {
+                    let milestone = if let Some(name) = milestone_name {
+                        Some(
+                            s.milestones
+                                .get(repo)
+                                .into_iter()
+                                .flat_map(|ms| ms.values())
+                                .find(|m| m.title == *name)
+                                .ok_or_else(|| {
+                                    Failure::new(After::Refused, "missing milestone", Some(404))
+                                })?
+                                .number,
+                        )
+                    } else {
+                        *milestone
+                    };
                     let issues = s.issues.entry(repo.to_string()).or_default();
                     let n = issues.keys().next_back().map_or(1, |n| n + 1);
                     issues.insert(
@@ -552,7 +590,7 @@ impl Mirror for FakeMirror {
                             title: title.clone(),
                             body: body.clone(),
                             labels: labels.clone(),
-                            milestone: *milestone,
+                            milestone,
                             updated_at: "2026-12-01T00:00:00Z".into(),
                         },
                     );
@@ -848,6 +886,16 @@ impl Mirror for FakeMirror {
             s.finds += 1;
             s.contexts.push((repo.to_string(), context.clone()));
             match write {
+                Write::Milestone { title, .. } => Ok(s
+                    .milestones
+                    .get(repo)
+                    .into_iter()
+                    .flat_map(|ms| ms.values())
+                    .find(|m| m.title == *title)
+                    .map(|m| Written::Milestone {
+                        milestone: m.number,
+                        url: format!("https://example.com/{repo}/milestone/{}", m.number),
+                    })),
                 Write::Issue { title, body, .. } => Ok(s
                     .issues
                     .get(repo)

@@ -114,6 +114,8 @@ pub struct ProjectSummary {
     pub stages: Vec<StageCount>,
     /// Its milestones, with done and total.
     pub milestones: Vec<Milestone>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writes: Vec<crate::view::WriteLine>,
     /// Its issues with an agent on them or stopped.
     pub at_work: Vec<AtWork>,
     /// The decisions that wait on a person: costly to undo, not overturned, not past their point.
@@ -526,6 +528,7 @@ impl Snapshot {
             accounts: Vec::new(),
             projects: Vec::new(),
             milestones: Vec::new(),
+            writes: Vec::new(),
             groups: Vec::new(),
             issues: Vec::new(),
             done: 0,
@@ -569,6 +572,7 @@ impl Snapshot {
                         project.tracker = Some(state.clone());
                     }
                     view.projects.push(project);
+                    view.writes.extend(p.writes.iter().cloned());
                     view.milestones.extend(p.milestones.iter().cloned());
                     for d in &p.waiting {
                         decisions.insert(d.id, d.clone());
@@ -723,6 +727,12 @@ fn summary(view: &View, project: &Project) -> ProjectSummary {
             ..project.clone()
         },
         stages,
+        writes: view
+            .writes
+            .iter()
+            .filter(|w| w.project == project.id)
+            .cloned()
+            .collect(),
         milestones: view
             .milestones
             .iter()

@@ -486,7 +486,9 @@ impl Project {
             RunPick::Until(until) => self.run_until(name, until, cx),
             RunPick::Toggle => self.click_run(name, cx),
             RunPick::Stop => self.stop_milestone(name, cx),
-            RunPick::NewIssue => {}
+            RunPick::NewIssue => {
+                self.open_issue(Some(name), crate::components::motion::clock::epoch_ms(cx))
+            }
         }
     }
 
@@ -807,7 +809,19 @@ pub(super) fn milestone_build(page: WeakEntity<Project>) -> Build<MilestoneFacts
             name.clone(),
             name,
         );
+        let add = page.clone();
+        let target = f.name.clone();
         MilestonePage::new(f.clone())
+            .on_new_issue(move |_, cx| {
+                add.update(cx, |p, cx| {
+                    p.open_issue(
+                        Some(&target),
+                        crate::components::motion::clock::epoch_ms(cx),
+                    );
+                    p.changed(cx);
+                })
+                .ok();
+            })
             .on_run(move |_: &mut Window, cx: &mut App| {
                 run.update(cx, |p, cx| {
                     p.click_run(&run_name, cx);

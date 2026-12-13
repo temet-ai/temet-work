@@ -554,6 +554,7 @@ fn commands() -> Vec<Command> {
             keep: true,
         },
         Command::File {
+            labels: Vec::new(),
             part_of: None,
             project: watch(),
             title: "Oil the gate".into(),

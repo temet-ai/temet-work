@@ -34,6 +34,7 @@ pub struct MilestoneCard {
     preview: Option<(AnyElement, AnyElement)>,
     on_open: Option<OnFold>,
     on_fold: Option<OnFold>,
+    on_new_issue: Option<OnFold>,
     on_menu: Option<OnMenu>,
     drag: Option<Hook>,
     drops: Vec<DropHook>,
@@ -42,6 +43,11 @@ pub struct MilestoneCard {
 }
 
 impl MilestoneCard {
+    pub fn on_new_issue(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_new_issue = Some(Rc::new(handler));
+        self
+    }
+
     /// The card of the milestone `name`.
     pub fn new(name: impl Into<SharedString>) -> Self {
         Self {
@@ -57,6 +63,7 @@ impl MilestoneCard {
             preview: None,
             on_open: None,
             on_fold: None,
+            on_new_issue: None,
             on_menu: None,
             drag: None,
             drops: Vec::new(),
@@ -264,6 +271,26 @@ impl RenderOnce for MilestoneCard {
                     .value(self.progress),
             ),
         );
+        if let Some(add) = self.on_new_issue {
+            let name = self.name.clone();
+            head = head.child(
+                div()
+                    .id(SharedString::from(format!("new-issue-{name}")))
+                    .debug_selector(move || format!("new-issue-{name}"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.))
+                    .text_color(muted)
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(accent))
+                    .child(Icon::new(IconName::Add).standard_at(px(12.)))
+                    .on_click(move |_, w, cx| {
+                        cx.stop_propagation();
+                        add(w, cx);
+                    }),
+            );
+        }
         head = head.child(box_of(IconName::Plus, self.folded));
         if !self.folded {
             head = head.child(box_of(IconName::Minus, false));

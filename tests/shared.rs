@@ -1076,6 +1076,7 @@ fn a_piece_is_recorded_by_its_parents_holder_and_finishes_the_parent_after_resta
     let (mut vimes, mut carrot) = two(&fake);
     vimes.turn();
     let file = Command::File {
+        labels: Vec::new(),
         project: watch(),
         title: "Wind the lamp".into(),
         body: "Wind it".into(),
@@ -1099,6 +1100,7 @@ fn a_piece_is_recorded_by_its_parents_holder_and_finishes_the_parent_after_resta
             .is_some()
     );
     let filed = Event::IssueFiled {
+        unlabelled: Vec::new(),
         group: GroupId::new("watch"),
         agent: AgentId::new("refiner-carrot-1"),
         issue: issue("3"),

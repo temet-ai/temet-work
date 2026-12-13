@@ -88,7 +88,7 @@ pub enum Effect {
         /// The session store's id for the lesson.
         lesson: String,
     },
-    /// File an issue in the tracker of `source`, for an investigator or refiner.
+    /// File an issue in the tracker of `source`, for a person, investigator or refiner.
     /// The part that does it reports the new issue as synced and filed.
     File {
         /// The group.
@@ -101,6 +101,8 @@ pub enum Effect {
         title: String,
         /// Its text.
         body: String,
+        /// Its labels.
+        labels: Vec<String>,
         /// Its milestone, if any.
         milestone: Option<crate::ids::MilestoneId>,
         /// The issues it waits for, each linked in the tracker as blocking it

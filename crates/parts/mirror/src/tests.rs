@@ -56,6 +56,7 @@ fn the_fake_passes_the_contract() {
 
 fn kettle() -> Write {
     Write::Issue {
+        milestone_name: None,
         title: "The Watch needs a new kettle".into(),
         body: "Nobby broke it.".into(),
         labels: vec!["area: watch".into()],

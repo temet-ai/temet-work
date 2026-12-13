@@ -11,3 +11,5 @@ pub use meter_list::MeterList;
 pub use milestone_page::MilestonePage;
 pub use milestone_panel::MilestonePanel;
 pub use run_menu::RunMenu;
+
+pub mod new_milestone_field;

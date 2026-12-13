@@ -860,6 +860,7 @@ fn one_of_each() -> Vec<Command> {
             keep: true,
         },
         Command::File {
+            labels: Vec::new(),
             part_of: None,
             project: ankh.clone(),
             title: "Mend the bell".into(),

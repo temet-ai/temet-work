@@ -645,9 +645,27 @@ impl Tracker for GitHub {
         body: &'a str,
         milestone: Option<&'a str>,
     ) -> Call<'a, TrackedIssue> {
+        self.create_labelled(project, title, body, milestone, &[])
+    }
+
+    fn sets_labels(&self) -> bool {
+        true
+    }
+
+    fn create_labelled<'a>(
+        &'a self,
+        project: &'a str,
+        title: &'a str,
+        body: &'a str,
+        milestone: Option<&'a str>,
+        labels: &'a [String],
+    ) -> Call<'a, TrackedIssue> {
         Box::pin(async move {
             let api = self.api()?;
             let mut issue = json!({ "title": title, "body": body });
+            if !labels.is_empty() {
+                issue["labels"] = json!(labels);
+            }
             if let Some(m) = milestone {
                 let listed = api
                     .all(
@@ -1075,11 +1093,13 @@ mod tests {
     fn creates_an_issue_in_its_milestone_by_number_on_recorded_answers() {
         let fake = Fake::new();
         let gh = fake.github();
-        let created = wait(gh.create(
+        assert!(gh.sets_labels());
+        let created = wait(gh.create_labelled(
             "temet-ai/radar",
             "Mend the clock",
             "Depends on #44",
             Some("Slack sign-in rework"),
+            &["boots".into()],
         ))
         .expect("created");
         assert_eq!(
@@ -1099,7 +1119,7 @@ mod tests {
         assert_eq!(filed.path, "/repos/temet-ai/radar/issues");
         assert_eq!(
             filed.body,
-            json!({ "title": "Mend the clock", "body": "Depends on #44", "milestone": milestone })
+            json!({ "title": "Mend the clock", "body": "Depends on #44", "milestone": milestone, "labels":["boots"] })
         );
         wait(gh.create("temet-ai/radar", "Mend the clock", "", None))
             .expect("created with no milestone");

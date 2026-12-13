@@ -108,6 +108,8 @@ pub struct TextArea {
     auto_resize: bool,
     disabled: bool,
     code: bool,
+    focus: Option<Rc<std::cell::RefCell<Option<gpui::FocusHandle>>>>,
+    rows: usize,
     on_change: Option<OnChange>,
 }
 
@@ -123,6 +125,8 @@ impl TextArea {
             auto_resize: false,
             disabled: false,
             code: false,
+            focus: None,
+            rows: 2,
             on_change: None,
         }
     }
@@ -137,6 +141,19 @@ impl TextArea {
     /// The text the field starts with, when the caller does not keep it.
     pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
         self.default_value = value.into();
+        self
+    }
+
+    pub fn focus_handle(
+        mut self,
+        focus: Rc<std::cell::RefCell<Option<gpui::FocusHandle>>>,
+    ) -> Self {
+        self.focus = Some(focus);
+        self
+    }
+
+    pub fn rows(mut self, rows: usize) -> Self {
+        self.rows = rows;
         self
     }
 
@@ -190,10 +207,13 @@ impl RenderOnce for TextArea {
                 if auto {
                     state.auto_grow(1, usize::MAX)
                 } else {
-                    state.rows(2)
+                    state.rows(self.rows)
                 }
             },
         );
+        if let Some(handle) = self.focus {
+            *handle.borrow_mut() = Some(input.read(cx).focus_handle(cx));
+        }
         let focused = input.read(cx).focus_handle(cx).is_focused(window);
         let state = if self.disabled {
             State::Disabled

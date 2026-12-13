@@ -2192,6 +2192,7 @@ mod milestone_list {
                 text(json!({"reply": "records", "records": of, "next": null}))
             }
             Command::Repo { .. } => text(json!({"reply": "repo", "state": {
+                "labels":[{"name":"boots","color":"2777cc"}],
                 "milestones": [
                     {"number": 3, "title": "Hogswatch"},
                     {"number": 4, "title": "Soul Cake"},
@@ -2268,6 +2269,95 @@ mod milestone_list {
 
     fn commands(sent: &Sent) -> Vec<Command> {
         std::mem::take(&mut *sent.borrow_mut())
+    }
+
+    #[test]
+    fn creating_from_the_list_sends_only_on_submit() {
+        use temet_work_core::write::Write;
+        let mut v = view(false);
+        v.tracker_id = Some("github".into());
+        v.tracker_name = Some(REPO.into());
+        v.open_milestones = vec!["Soul Cake".into(), "Hogswatch".into()];
+        let (page, vcx, sent, _) = list(v.clone(), Daemon::default());
+        commands(&sent);
+        click(vcx, "new-issue-Soul Cake");
+        click(vcx, "create-issue");
+        assert!(vcx.read_entity(&page, |p, _| p.issue_draft().unwrap().invalid));
+        type_into(vcx, "new-title", "Polish the boots");
+        vcx.simulate_keystrokes("enter");
+        draw(vcx);
+        vcx.simulate_input("Before the parade");
+        draw(vcx);
+        click(vcx, "pick-label");
+        click(vcx, "label-boots");
+        vcx.simulate_keystrokes("escape");
+        draw(vcx);
+        assert!(!drawn(vcx, "new-title"));
+        reveal(vcx, "new-issue");
+        click(vcx, "new-issue");
+        assert_eq!(commands(&sent), []);
+        vcx.simulate_keystrokes("ctrl-enter");
+        draw(vcx);
+        let made = commands(&sent);
+        let [
+            Command::Write {
+                id,
+                repo,
+                write:
+                    Write::Issue {
+                        title,
+                        body,
+                        milestone_name: Some(m),
+                        labels,
+                        ..
+                    },
+                ..
+            },
+        ] = made.as_slice()
+        else {
+            panic!("{made:?}")
+        };
+        assert_eq!(
+            (repo.as_str(), title.as_str(), body.as_str(), m.as_str()),
+            (REPO, "Polish the boots", "Before the parade", "Soul Cake")
+        );
+        assert_eq!(labels, &["boots"]);
+        assert!(drawn(vcx, &format!("issue-write:{id}")));
+        assert!(!drawn(vcx, "new-title"));
+        reveal(vcx, "new-milestone");
+        click(vcx, "new-milestone");
+        type_into(vcx, "milestone-title", "First watch");
+        vcx.simulate_keystrokes("escape");
+        draw(vcx);
+        assert!(drawn(vcx, "new-milestone"));
+        assert_eq!(commands(&sent), []);
+        click(vcx, "new-milestone");
+        type_into(vcx, "milestone-title", "Parade");
+        vcx.simulate_keystrokes("enter");
+        draw(vcx);
+        let made = commands(&sent);
+        let [
+            Command::Write {
+                id,
+                write: Write::Milestone { title, .. },
+                ..
+            },
+        ] = made.as_slice()
+        else {
+            panic!("{made:?}")
+        };
+        assert_eq!(title, "Parade");
+        assert!(drawn(vcx, &format!("milestone-write-{id}")));
+        v.tracker_id = Some("local".into());
+        let (_, vcx, sent, _) = list(v, Daemon::default());
+        commands(&sent);
+        assert!(!drawn(vcx, "new-milestone"));
+        click(vcx, "new-issue-Hogswatch");
+        type_into(vcx, "new-title", "Ring the bell");
+        click(vcx, "create-issue");
+        assert!(
+            matches!(&commands(&sent)[..],[Command::File {project,title,milestone:Some(m),part_of:None,..}] if project.0==REPO && title=="Ring the bell" && m=="Hogswatch")
+        );
     }
 
     #[test]

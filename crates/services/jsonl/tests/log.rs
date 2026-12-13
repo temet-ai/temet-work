@@ -629,6 +629,7 @@ fn replaying_an_investigation_gives_the_same_state_as_applying_its_events() {
             closed: false,
         },
         Event::IssueFiled {
+            unlabelled: Vec::new(),
             part_of: None,
             group: watch.clone(),
             agent: me,
@@ -996,6 +997,7 @@ fn write_lines_keep_their_published_shape() {
             id: "omit-1".into(),
             repo: "ankh-morpork/watch".into(),
             write: Write::Issue {
+                milestone_name: None,
                 title: "Nobby's ferret".into(),
                 body: String::new(),
                 labels: vec!["area: watch".into()],

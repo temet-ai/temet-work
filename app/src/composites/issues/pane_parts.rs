@@ -211,6 +211,58 @@ pub fn dependencies(detail: &IssueDetail, on: &Handler, cx: &App) -> Option<AnyE
     )
 }
 
+pub(crate) fn label_picker(
+    labels: &[Label],
+    selected: &[Label],
+    disabled: bool,
+    on: &Handler,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let mut all = labels.to_vec();
+    all.sort_by_key(|l| (!l.name.starts_with("area:"), l.name.to_lowercase()));
+    let mut picker = div()
+        .id("pane-label-picker")
+        .w(px(420.))
+        .max_w_full()
+        .max_h(px(225.))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col();
+    let mut was_area = false;
+    for label in all {
+        let area = label.name.starts_with("area:");
+        if was_area && !area {
+            picker = picker.child(div().h(px(1.)).bg(colour::border(cx)));
+        }
+        was_area = area;
+        let checked = selected.iter().any(|l| l.name == label.name);
+        let on = on.clone();
+        let name = label.name.clone();
+
+        picker = picker.child(
+            div()
+                .id(SharedString::from(format!("label-{name}")))
+                .debug_selector({
+                    let name = name.clone();
+                    move || format!("label-{name}")
+                })
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .on_click(move |_, w, cx| {
+                    if !disabled {
+                        on(Action::Label(name.clone()), w, cx);
+                    }
+                })
+                .child(label_tag(&label, cx))
+                .children(checked.then(|| Text::new(TextRole::Note).child("✓"))),
+        );
+    }
+    picker
+}
+
 pub fn labels(reads: &PaneReads, detail: &IssueDetail, on: &Handler, cx: &App) -> impl IntoElement {
     let read = reads.data::<IssueRead>(ReadKind::Issue).unwrap_or_default();
     let selected = read.meta.labels;
@@ -222,45 +274,8 @@ pub fn labels(reads: &PaneReads, detail: &IssueDetail, on: &Handler, cx: &App) -
         .children(selected.iter().map(|l| label_tag(l, cx)));
     if detail.labels_repo.is_some() {
         use crate::components::overlays::popover::{Placement, Popover};
-        let mut all = reads.labels.clone();
-        all.sort_by_key(|l| (!l.name.starts_with("area:"), l.name.to_lowercase()));
-        let mut picker = div()
-            .id("pane-label-picker")
-            .w(px(420.))
-            .max_w_full()
-            .max_h(px(225.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col();
-        let mut was_area = false;
-        for label in all {
-            let area = label.name.starts_with("area:");
-            if was_area && !area {
-                picker = picker.child(div().h(px(1.)).bg(colour::border(cx)));
-            }
-            was_area = area;
-            let checked = selected.iter().any(|l| l.name == label.name);
-            let on = on.clone();
-            let name = label.name.clone();
-            let disabled =
-                reads.write_pending || reads.data::<IssueRead>(ReadKind::Issue).is_none();
-            picker = picker.child(
-                div()
-                    .id(SharedString::from(format!("label-{name}")))
-                    .h(px(30.))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .on_click(move |_, w, cx| {
-                        if !disabled {
-                            on(Action::Label(name.clone()), w, cx);
-                        }
-                    })
-                    .child(label_tag(&label, cx))
-                    .children(checked.then(|| Text::new(TextRole::Note).child("✓"))),
-            );
-        }
+        let disabled = reads.write_pending || reads.data::<IssueRead>(ReadKind::Issue).is_none();
+        let mut picker = label_picker(&reads.labels, &selected, disabled, on, cx);
         if reads.picker_pending {
             picker = picker.child(Text::new(TextRole::Note).child("Loading labels…"));
         }

@@ -439,6 +439,7 @@ enum Source {
 /// A `live-` or `real-` shot: its name, theme, the page's View and selected issue (none closes
 /// the pane), its source and its clock.
 struct Shot {
+    creating: bool,
     name: &'static str,
     theme: &'static str,
     mode: ViewMode,
@@ -449,6 +450,7 @@ struct Shot {
 
 const fn shot(name: &'static str, theme: &'static str, source: Source) -> Shot {
     Shot {
+        creating: false,
         name,
         theme,
         mode: ViewMode::List,
@@ -459,6 +461,16 @@ const fn shot(name: &'static str, theme: &'static str, source: Source) -> Shot {
 }
 
 const SHOTS: &[Shot] = &[
+    Shot {
+        creating: true,
+        selected: None,
+        ..shot("live-dark-1440-new-issue", "dark", Source::Live)
+    },
+    Shot {
+        creating: true,
+        selected: None,
+        ..shot("live-light-1440-new-issue", "light", Source::Live)
+    },
     shot("live-dark-1440", "dark", Source::Live),
     shot("live-light-1440", "light", Source::Live),
     Shot {
@@ -777,6 +789,17 @@ fn main() -> gpui::Result<()> {
             fixture.projects.retain(|p| p.id.0 == "watch");
             sample::status(&mut fixture, s.now, s.name.ends_with("-machines"));
         }
+        if s.creating {
+            fixture.projects[0].tracker_id = Some("github".into());
+            fixture.writes.push(temet_work_core::view::WriteLine {
+                id: "boots".into(),
+                project: temet_work_core::ids::ProjectId::new("watch"),
+                kind: "issue".into(),
+                title: "Replace the night watch boots".into(),
+                milestone: Some(temet_work_core::ids::MilestoneId::new("The Clacks")),
+                state: temet_work_core::view::WriteState::Pending,
+            });
+        }
         let chosen = fixture
             .issues
             .iter()
@@ -810,6 +833,13 @@ fn main() -> gpui::Result<()> {
                 }
                 page.set_machines_open(s.name.ends_with("-machines"));
                 page.set_mode(s.mode);
+                if s.creating {
+                    page.set_issue_draft(temet_work_app::composites::issues::new_issue_form::Draft {
+                        title:"Light the route to Pseudopolis Yard".into(),
+                        body:"Check the lamps along Treacle Mine Road before dusk. Record any that need new glass.".into(),
+                        milestone:Some("The Clacks".into()),..Default::default()
+                    });
+                }
                 page
             });
             cx.new(|cx| Root::new(page, window, cx))

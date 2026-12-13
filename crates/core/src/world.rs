@@ -2948,7 +2948,30 @@ impl World {
             Event::WriteDone { id, done, .. } => {
                 self.finish_mirror(id);
                 if let Some(w) = self.writes.get_mut(id) {
-                    w.progress = crate::write::Progress::Done { done: done.clone() };
+                    use crate::write::{Progress, Write, Written, tracks};
+                    if matches!(w.progress, Progress::Pending) {
+                        for p in self.projects.values().filter(|p| tracks(p, &w.repo)) {
+                            match (&w.write, done) {
+                                (Write::Issue { .. }, Written::Issue { issue, .. }) => {
+                                    let issue = IssueId::new(p.id.0.clone(), issue.to_string());
+                                    if !self.issues.contains_key(&issue) {
+                                        out.push(Effect::ReadIssue { issue });
+                                    }
+                                }
+                                (
+                                    Write::Milestone { title, due, .. },
+                                    Written::Milestone { .. },
+                                ) => {
+                                    self.milestones
+                                        .entry(p.id.clone())
+                                        .or_default()
+                                        .insert(MilestoneId::new(title), due.clone());
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    w.progress = Progress::Done { done: done.clone() };
                 }
             }
             Event::WriteFailed {

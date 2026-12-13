@@ -2513,6 +2513,7 @@ Problems
                 issue: IssueId::new("radar", key),
                 title: format!("Issue {key}"),
                 milestone: None,
+                unlabelled: Vec::new(),
                 unlinked: Vec::new(),
             };
             let mut w = world();

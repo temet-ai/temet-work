@@ -117,7 +117,7 @@ impl Project {
     }
 
     /// Sends `command` and hands the answer to `done`; false when there is no daemon to ask.
-    fn ask(
+    pub(super) fn ask(
         &mut self,
         command: Command,
         cx: &mut Context<Self>,
@@ -142,9 +142,14 @@ impl Project {
     /// Reads what the list shows when it first shows a project: its order and view records and
     /// its repository's state.
     pub(super) fn read_list(&mut self, cx: &mut Context<Self>) {
-        let Some(project) = self.list_project() else {
+        let project = self.list_project();
+        let repo = self
+            .issue_repo()
+            .map(str::to_owned)
+            .or_else(|| project.as_ref().map(|p| p.0.clone()));
+        if self.sender.is_none() || self.blank || repo.is_none() {
             return;
-        };
+        }
         if self.list.read_for.as_ref() == Some(&self.view.project) {
             return;
         }
@@ -152,13 +157,15 @@ impl Project {
         self.list.kept = list_state::Kept::default();
         self.list.repo = RepoFacts::default();
         self.list.moves.clear();
-        for kind in [ORDER, VIEW] {
-            self.read_records(&project, kind, cx);
+        if let Some(project) = project {
+            for kind in [ORDER, VIEW] {
+                self.read_records(&project, kind, cx);
+            }
         }
         let shown = self.view.project.clone();
         self.ask(
             Command::Repo {
-                repo: project.0.clone(),
+                repo: repo.unwrap_or_default(),
             },
             cx,
             move |page, answer, _| {
@@ -605,7 +612,7 @@ impl Project {
         let mut cards = Vec::new();
         let mut rows = Vec::new();
         let mut lines = Vec::new();
-        for m in self.ordered() {
+        for m in crate::view_map::with_creations(self.ordered(), self.creations()) {
             let id = self.milestone_id(&m.name);
             let number = if m.name == "No milestone" {
                 None

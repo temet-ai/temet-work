@@ -103,12 +103,22 @@ pub const MADE_MS: u64 = 600_000;
 enum Made {
     /// A new issue, shaped as the state's issues are.
     Issue(Value),
+    NewMilestone(Value),
     /// An issue's labels, each `{id, name, color}`.
-    Labels { issue: u64, labels: Vec<Value> },
+    Labels {
+        issue: u64,
+        labels: Vec<Value>,
+    },
     /// An issue's milestone.
-    Milestone { issue: u64, milestone: Option<u64> },
+    Milestone {
+        issue: u64,
+        milestone: Option<u64>,
+    },
     /// A pull request merged, at this time.
-    Merged { pull: u64, at: String },
+    Merged {
+        pull: u64,
+        at: String,
+    },
     /// A repository label created, renamed or recoloured.
     LabelPut {
         id: u64,
@@ -117,7 +127,9 @@ enum Made {
         description: Option<String>,
     },
     /// A repository label deleted.
-    LabelDelete { id: u64 },
+    LabelDelete {
+        id: u64,
+    },
     /// An edited milestone's confirmed fields.
     MilestoneEdit {
         milestone: u64,
@@ -151,7 +163,7 @@ impl Made {
             Self::IssueEdit { issue, .. } => Some(MadeTarget::Issue(*issue)),
             Self::Milestone { issue, .. } => Some(MadeTarget::IssueMilestone(*issue)),
             Self::Merged { pull, .. } => Some(MadeTarget::Pull(*pull)),
-            Self::Issue(_) | Self::Labels { .. } => None,
+            Self::NewMilestone(_) | Self::Issue(_) | Self::Labels { .. } => None,
         }
     }
 }
@@ -410,7 +422,10 @@ fn made_from_written(done: &Written, now: u64) -> Option<Made> {
             pull: *pull,
             at: iso(now),
         }),
-        Written::Issue { .. } | Written::Labels { .. } | Written::Image { .. } => None,
+        Written::Milestone { .. }
+        | Written::Issue { .. }
+        | Written::Labels { .. }
+        | Written::Image { .. } => None,
     }
 }
 
@@ -477,6 +492,9 @@ fn reconcile(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
             return false;
         }
         match m {
+            Made::NewMilestone(m) => state["milestones"]
+                .as_array()
+                .is_some_and(|ms| !ms.iter().any(|row| row["number"] == m["number"])),
             Made::Issue(issue) => {
                 let n = issue["number"].as_u64().unwrap_or(0);
                 let closed = state["closed"]
@@ -549,6 +567,12 @@ fn reconcile(state: &mut Value, made: &mut Vec<(u64, Made)>, now: u64) {
     });
     for (_, m) in made.iter() {
         match m {
+            Made::NewMilestone(m) => {
+                if let Some(ms) = state["milestones"].as_array_mut() {
+                    ms.push(m.clone());
+                    shape::sort_milestones(ms);
+                }
+            }
             Made::Issue(issue) => {
                 if let Some(list) = state["issues"].as_array_mut() {
                     list.push(issue.clone());
@@ -1872,6 +1896,27 @@ impl GitHub {
     }
 }
 
+async fn named_milestone(api: &Api, root: &str, title: &str) -> Result<Option<Value>, Failure> {
+    let listed = api
+        .list_once(
+            &format!("{root}/milestones?state=all&per_page=100"),
+            None,
+            usize::MAX,
+        )
+        .await
+        .map_err(failure)?;
+    Ok(listed.into_iter().find(|m| m["title"] == title))
+}
+
+fn new_milestone(value: Value) -> Result<(Written, Option<Made>), Failure> {
+    let milestone = value["number"]
+        .as_u64()
+        .ok_or_else(|| Failure::new(After::Unknown, "missing milestone number", None))?;
+    let url = value["html_url"].as_str().unwrap_or_default().to_string();
+    let made = shape::milestones(&[value]).pop().map(Made::NewMilestone);
+    Ok((Written::Milestone { milestone, url }, made))
+}
+
 impl Mirror for GitHub {
     fn open_generation(&self, repo: &str) -> Option<u64> {
         self.rows.generation(repo)
@@ -2225,13 +2270,41 @@ impl Mirror for GitHub {
                 })
             };
             let result = match write {
+                Write::Milestone {
+                    title,
+                    description,
+                    due,
+                } => {
+                    let mut ask = json!({"title":title,"description":description});
+                    if let Some(d) = due {
+                        ask["due_on"] = json!(format!("{d}T00:00:00Z"));
+                    }
+                    api.post(&format!("{r}/milestones"), &ask)
+                        .await
+                        .map_err(failure)
+                        .and_then(new_milestone)
+                }
                 Write::Issue {
                     title,
                     body,
                     labels,
                     milestone,
+                    milestone_name,
                 } => {
                     let mut ask = json!({"title": title, "body": body, "labels": labels});
+                    if let Some(name) = milestone_name {
+                        let n = named_milestone(&api, &r, name)
+                            .await?
+                            .and_then(|m| m["number"].as_u64())
+                            .ok_or_else(|| {
+                                Failure::new(
+                                    After::Refused,
+                                    format!("no milestone {name} in {repo}"),
+                                    Some(404),
+                                )
+                            })?;
+                        ask["milestone"] = json!(n);
+                    }
                     if let Some(m) = milestone {
                         ask["milestone"] = json!(m);
                     }
@@ -2597,6 +2670,14 @@ impl Mirror for GitHub {
             let api = self.api()?;
             let r = format!("/repos/{repo}");
             match write {
+                Write::Milestone { title, .. } => {
+                    let Some(value) = named_milestone(&api, &r, title).await? else {
+                        return Ok(None);
+                    };
+                    let (written, made) = new_milestone(value)?;
+                    self.stale(repo, Some(&context.id), made).await;
+                    Ok(Some(written))
+                }
                 Write::Issue { title, body, .. } => {
                     let login = self.login(&api).await.map_err(failure)?;
                     let since = iso(since_ms.saturating_sub(SKEW_MS));

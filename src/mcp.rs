@@ -1061,6 +1061,7 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             key: text(args, "key")?,
         },
         "file" => Command::File {
+            labels: Vec::new(),
             part_of: args
                 .get("part_of")
                 .map(|v| issue(&json!({"issue": v})))
@@ -2225,6 +2226,7 @@ mod tests {
             commands,
             [
                 Command::File {
+                    labels: Vec::new(),
                     part_of: Some(IssueId::new("ankh", "8")),
                     project: ProjectId::new("ankh"),
                     title: "Wind the clock".into(),

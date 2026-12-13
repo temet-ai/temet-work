@@ -2297,6 +2297,7 @@ impl World {
                     Change::Code { title, text } => {
                         let group = self.groups.get(&o.group);
                         out.push(Effect::File {
+                            labels: Vec::new(),
                             part_of: None,
                             group: o.group.clone(),
                             agent: o.analyst.clone(),

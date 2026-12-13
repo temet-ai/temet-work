@@ -77,6 +77,8 @@ use crate::stages::CardIssue;
 
 mod agent;
 mod card;
+mod create;
+use create::Creation;
 mod editor;
 mod list;
 mod run;
@@ -98,6 +100,10 @@ pub struct DraggedMilestone(pub SharedString);
 /// What the Project page shows, in the shape of its parts' props.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectView {
+    pub tracker_id: Option<String>,
+    pub tracker_name: Option<String>,
+    pub open_milestones: Vec<String>,
+    pub writes: Vec<temet_work_core::view::WriteLine>,
     /// The areas and their projects.
     pub areas: Vec<SideNavArea>,
     /// The projects in no area, at the top level.
@@ -472,6 +478,7 @@ fn word(stage: Stage) -> StageWord {
 
 /// The Project page: a window's view, holding what it shows and what the person has chosen.
 pub struct Project {
+    creation: Creation,
     view: ProjectView,
     /// Whether there is no view to draw: the page then draws its notice and nothing else.
     blank: bool,
@@ -588,6 +595,7 @@ impl Project {
     pub fn new(view: ProjectView, selected: Option<SharedString>) -> Self {
         let mut page = Self {
             view,
+            creation: Creation::default(),
             blank: false,
             opened: true,
             notice: None,
@@ -677,6 +685,7 @@ impl Project {
         self.dirty = true;
         self.blank = view.is_none();
         self.view = view.unwrap_or_default();
+        self.creation.reconcile(&self.view);
         if let Some(pane) = &mut self.agent_pane {
             let agent = self
                 .selected
@@ -1009,6 +1018,7 @@ impl Project {
     /// Opens the issue `key` in the pane, on Decisions when it has open decisions and on Plan
     /// otherwise. Returns whether anything changed.
     pub fn select(&mut self, key: &SharedString) -> bool {
+        self.creation.close();
         if self.selected.as_ref() == Some(key) {
             return false;
         }
@@ -1024,6 +1034,7 @@ impl Project {
 
     /// Closes the pane.
     pub fn close(&mut self) {
+        self.creation.close();
         self.back_to_issue();
         self.selected = None;
         self.pane_reads = Default::default();
@@ -1890,6 +1901,8 @@ struct PageFacts {
     grouping: Grouping,
     shown: Option<SharedString>,
     panels: Vec<SharedString>,
+    creations: Vec<temet_work_core::view::WriteLine>,
+    options: Option<(Vec<String>, Vec<temet_work_core::pane::Label>)>,
     manage: Option<(MachineView, Option<SharedString>)>,
 }
 
@@ -2105,6 +2118,13 @@ impl Project {
             mode: self.mode,
             grouping: self.grouping,
             shown: self.shown().map(|i| i.key.clone()),
+            creations: self.creations().cloned().collect(),
+            options: self.creation.issue_open().then(|| {
+                (
+                    self.view.open_milestones.clone(),
+                    self.list.repo.labels.clone(),
+                )
+            }),
             panels: self.parts.panels.iter().map(|(n, _)| n.clone()).collect(),
             manage: self
                 .manage
@@ -2389,7 +2409,17 @@ impl Project {
                 let rows = plan
                     .rows
                     .iter()
-                    .map(|i| (i.key.clone(), row(i, self.moving_of(&i.key), true)))
+                    .map(|i| {
+                        (
+                            i.key.clone(),
+                            row(
+                                i,
+                                self.creation_mark(&i.key)
+                                    .or_else(|| self.moving_of(&i.key)),
+                                true,
+                            ),
+                        )
+                    })
                     .collect();
                 let panels = plan
                     .cards
@@ -3068,6 +3098,15 @@ fn card_view(
         .folded(card.folded)
         .empty(card.empty.clone())
         .drag(drag_hook(DraggedMilestone(name.clone()), name.clone()));
+    let add = page.clone();
+    let target = name.clone();
+    el = el.on_new_issue(move |_, cx| {
+        add.update(cx, |p, cx| {
+            p.open_issue(Some(&target), clock::epoch_ms(cx));
+            p.changed(cx);
+        })
+        .ok();
+    });
     let fold = page.clone();
     let folds = name.clone();
     el = el.on_fold(move |_, cx| {
@@ -3213,6 +3252,9 @@ fn card_row(page: &WeakEntity<Project>, f: &RowFacts) -> AnyElement {
     .done(f.done)
     .dimmed(f.paused)
     .moving(f.moving.clone());
+    if issue.key.starts_with("write:") {
+        return line.into_any_element();
+    }
     let open = opener(page);
     let key = issue.key.clone();
     line = line.on_open(move |_, window, cx| open(&key, window, cx));
@@ -3634,6 +3676,7 @@ impl Render for Project {
                             .child(self.nothing()),
                         );
                     }
+                    list = list.child(self.creation_foot(&page, cx));
                     shell = shell.child(column.child(list.px(gpui::px(10.))));
                 } else {
                     for (_, panel) in &parts.panels {
@@ -3643,7 +3686,9 @@ impl Render for Project {
             }
         }
 
-        if let (Some(_), Some(pane)) = (self.shown(), &parts.pane) {
+        if let Some(form) = self.issue_form(&page) {
+            shell = shell.side(form);
+        } else if let (Some(_), Some(pane)) = (self.shown(), &parts.pane) {
             shell = shell.side_fit(Part::view(pane, cx));
         } else if let Some(milestone) = &parts.milestone {
             shell = shell.side_fit(Part::view(milestone, cx));
