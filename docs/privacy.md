@@ -644,13 +644,6 @@ description with individual dependency or Related lines added or removed, preser
 other text and Jira document nodes. Bridged trackers receive just the line changes.
 No description is copied into a plan publication event. Function comparison calls
 no tracker or code host. Related lines identify issues without naming functions.
-The daemon keeps one row per issue in `temet_work.workflows` for each workflow set
-through `apply_workflow`, `set_workflow` or a refiner's `plan_stages`. With `plan ISSUE --stages -`,
-the CLI sends the issue id to read the workflow version, then submits that version,
-the checks, labels, functions, dependencies, settings, repositories, bug test and stages together using
-the same credentials.
-The daemon derives ownership from the writer. It rejects a conflict without
-recording new settings, stages or a plan. Keep secrets out of stage text.
 The row holds the checked stage list (at most 64 KiB of JSON)
 or `null`, whether the planner wrote it, whether it runs, its optional stop and the
 time of the change. Stages can contain stable keys, explicit kinds, briefs,

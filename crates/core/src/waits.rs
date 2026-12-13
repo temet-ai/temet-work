@@ -306,8 +306,7 @@ impl World {
         issue: &'a Issue,
         mut edges: impl FnMut(&'a Issue) -> Edges,
         mut visit: impl FnMut(bool, &'a IssueId, Option<&'a Issue>),
-    )
-    where
+    ) where
         Edges: IntoIterator<Item = &'a IssueId>,
     {
         let mut seen = BTreeSet::from([&issue.id]);
