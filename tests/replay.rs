@@ -1331,7 +1331,7 @@ mod spawned {
         let without = without.cases(&project, false).map(|cases| cases.len());
         let xdg = PathBuf::from(env["XDG_CONFIG_HOME"]);
         let token_file = temet_work_core::launch::person_token_path(Some(xdg.as_os_str()), None);
-        let token = crate::token::read_as(&token_file, crate::token::Kind::Person)
+        let token = temet_work::token::read_as(&token_file, temet_work::token::Kind::Person)
             .expect("the replay's person token");
         let mut with = LiveSource {
             socket,
@@ -1400,7 +1400,7 @@ mod spawned {
         let short = super::short_dir::ShortDir::new();
         let state = short.path().join("s");
         let here = host("stopped");
-        let behind = left_behind(&state, &host("dead"));
+        let mut behind = left_behind(&state, &host("dead"));
         let stopped = Arc::new(Mutex::new(Vec::<String>::new()));
         let stops = stopped.clone();
         let mut d = bare(
@@ -1471,7 +1471,7 @@ mod spawned {
             .block_on(postgres::replay::left_behind(&behind.server))
             .expect("listed");
         let names: Vec<String> = left.iter().map(|entry| entry.name.clone()).collect();
-        let token_probe = probes.lock().expect("probe").take().expect("token probe");
+        let mut token_probe = probes.lock().expect("probe").take().expect("token probe");
         let descendant_stopped = token_probe
             .descendant
             .wait()

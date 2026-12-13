@@ -285,7 +285,1320 @@ macro_rules! run_world_cases {
 }
 
 #[test]
->>>>>>> 6882380c (Group core workflow test cases)
+fn dependency_order_and_author_placement_cases() {
+    run_world_cases!(
+        refines_one_issue_at_a_time_in_milestone_then_tracker_order_dependencies_first,
+        refines_and_starts_a_dependency_first_even_one_another_group_takes,
+        starts_authors_in_scope_on_a_free_folder_one_issue_to_a_folder_once_dependencies_are_done,
+        a_plan_blocker_holds_the_author_until_the_observed_link_is_removed,
+    );
+}
+
+#[test]
+fn plan_comparison_and_review_wait_cases() {
+    run_world_cases!(
+        plans_match_open_peers_and_wait_for_the_current_revision,
+        a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review,
+    );
+}
+
+#[test]
+fn review_round_and_ruling_cases() {
+    run_world_cases!(
+        review_blocks_go_back_to_the_author_then_an_arbiter_and_an_old_rounds_verdict_changes_nothing,
+        overturning_a_decision_moves_its_issue_by_its_stage_and_a_repeat_or_unknown_option_changes_nothing,
+        an_author_replacing_one_is_given_the_pull_request_to_fix_unless_it_replaced_one_after_a_block,
+        a_reviewer_of_one_or_several_repositories_is_given_the_replacement_of_a_closed_pull_request,
+        an_area_reviewer_is_told_to_read_each_pull_request_even_when_one_is_not_on_record,
+        a_block_point_naming_a_repository_reaches_the_author_and_a_single_repository_reviewer_is_told_as_before,
+        a_closed_or_replaced_pull_request_ends_a_persons_review_waiver_and_its_stopped_reviewer_uses_no_start,
+        an_author_hears_its_fixes_until_it_has_a_new_one_in_its_brief_and_a_reopened_issue_is_worked_again,
+        a_ci_failure_refused_merge_or_conflict_keeps_the_review_round_and_a_conflict_fix_names_rules_push_and_ready,
+    );
+}
+
+#[test]
+fn reviewer_and_arbiter_transition_cases() {
+    run_world_cases!(
+        an_approving_reviewer_is_not_waited_on_replaced_or_told_again,
+        the_next_round_waits_on_its_reviewer_and_a_repeated_round_1_is_sent_again_unless_approved,
+        no_reviewer_starts_or_hears_a_round_until_ci_has_passed_and_red_ci_goes_back_to_the_author,
+        an_approving_arbiter_is_not_waited_on_or_replaced_and_a_later_block_leaves_it_to_rule,
+        a_send_back_or_conflict_stops_the_arbiter_uses_no_start_and_the_next_block_starts_only_one,
+    );
+}
+
+#[test]
+fn pull_request_close_and_recovery_cases() {
+    run_world_cases!(
+        merges_once_review_and_checks_pass_closes_and_frees_the_folder_and_failures_or_rulings_send_it_back,
+        closing_an_issue_frees_its_folder_or_finishes_it_and_the_same_events_give_the_same_state,
+        a_pull_request_a_person_closed_is_dropped_and_the_next_author_is_asked_for_another,
+        each_repositorys_branch_is_kept_named_in_a_conflict_and_its_closed_pull_request_reopened_or_replaced_there,
+        a_pull_request_closed_in_review_or_with_the_arbiter_goes_back_to_its_author_and_while_fixing_keeps_the_stage,
+        a_pull_request_closed_after_ci_failed_is_dropped_and_a_missing_agent_is_started_until_three_have_ended,
+        the_newest_agent_hears_a_closed_issue_frees_its_folder_once_its_agents_end_and_a_moved_folder_is_updated,
+        a_lost_merge_is_asked_for_again_and_a_tracker_close_while_merging_does_not_finish_it,
+        an_older_log_replays_as_done_at_the_merge_and_an_ended_agent_stays_ended_after_a_late_update,
+    );
+}
+
+#[test]
+fn repository_and_folder_lifecycle_cases() {
+    run_world_cases!(
+        a_group_takes_an_areas_issues_and_projects_and_works_one_in_its_plans_first_repository,
+        an_issue_holds_and_its_author_is_told_a_folder_per_repository_and_a_close_releases_them_all,
+        briefs_checks_and_conflicts_name_every_pull_request_or_the_repository_at_fault,
+        merges_go_in_the_plans_order_keep_a_refused_one_on_record_and_resume_after_a_replay,
+        old_single_pull_events_read_as_the_first_repositorys_and_the_text_lists_each_pull_request,
+        a_new_pull_request_in_a_merged_repository_merges_again_and_a_close_after_the_first_merge_drops_nothing,
+        an_issue_takes_every_folder_on_the_first_repositorys_machine_or_none,
+        readers_run_in_the_readers_folder_without_holding_one_and_folder_clones_sets_its_flag,
+    );
+}
+
+fn refines_one_issue_at_a_time_in_milestone_then_tracker_order_dependencies_first() {
+    let mut w = World::default();
+    assert_eq!(w.apply(&group(&["m1"], 1)), vec![]);
+    assert_eq!(w.apply(&sync("1", "m1", 1, &[])), vec![refiner("1")]);
+    assert_eq!(w.apply(&sync("2", "m1", 2, &[])), vec![]);
+    assert_eq!(stage(&w, "2"), Stage::New);
+    assert_eq!(w.apply(&planned("1")), vec![refiner("2")]);
+    assert_eq!(stage(&w, "1"), Stage::Ready);
+
+    let (_, effects) = World::replay(&[
+        sync("1", "m1", 1, &[]),
+        sync("2", "m2", 2, &[]),
+        sync("3", "m2", 3, &[]),
+        group(&["m2", "m1"], 3),
+    ]);
+    assert_eq!(effects, vec![refiner("2"), refiner("3"), refiner("1")]);
+
+    let (_, effects) = World::replay(&[
+        sync("1", "m1", 1, &["3"]),
+        sync("2", "m1", 2, &[]),
+        sync("3", "m1", 3, &["2"]),
+        sync("4", "m1", 4, &[]),
+        group(&["m1"], 3),
+    ]);
+    assert_eq!(effects, vec![refiner("2"), refiner("3"), refiner("1")]);
+
+    let none = Event::IssueSynced {
+        labels: None,
+        issue: issue("3"),
+        title: "issue 3".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 3,
+        from_outside: false,
+        closed: false,
+    };
+    let mut w = World::default();
+    w.apply(&sync("1", "m1", 1, &["2", "3"]));
+    w.apply(&sync("2", "Later", 2, &[]));
+    w.apply(&none);
+    w.apply(&sync("4", "Later", 4, &[]));
+    assert_eq!(
+        w.apply(&group(&["m1"], 3)),
+        vec![refiner("2"), refiner("3"), refiner("1")]
+    );
+    assert_eq!(stage(&w, "4"), Stage::New);
+    w.apply(&planned("1"));
+    w.apply(&planned("2"));
+    let watch = &w.groups[&GroupId::new("watch")];
+    let waits: Vec<String> = w
+        .start_waits(watch, &w.issues[&issue("1")])
+        .into_iter()
+        .map(|s| match s.why {
+            crate::placement::Why::On { on, hold, .. } => format!("{on} {hold:?}"),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(waits, ["ankh#2 NotDone(Ready)", "ankh#3 NotDone(Refining)"]);
+    assert!(!w.out_of_scope(&w.issues[&issue("2")]));
+}
+
+fn no_milestone(key: &str, deps: &[&str]) -> Event {
+    Event::IssueSynced {
+        labels: None,
+        issue: issue(key),
+        title: format!("issue {key}"),
+        milestone: None,
+        depends_on: deps.iter().map(|d| issue(d)).collect(),
+        order: key.parse().unwrap_or(0),
+        from_outside: false,
+        closed: false,
+    }
+}
+
+fn refines_and_starts_a_dependency_first_even_one_another_group_takes() {
+    let mut w = World::default();
+    w.apply(&group(&["m1"], 1));
+    w.apply(&sync("1", "m1", 1, &["3"]));
+    w.apply(&sync("2", "m1", 2, &[]));
+    w.apply(&no_milestone("3", &[]));
+    assert_eq!(w.apply(&planned("1")), vec![refiner("3")]);
+
+    let mut w = World::default();
+    w.apply(&group(&["m1"], 3));
+    w.apply(&sync("1", "m1", 1, &["3"]));
+    w.apply(&sync("2", "m1", 2, &[]));
+    w.apply(&no_milestone("3", &[]));
+    for key in ["1", "2", "3"] {
+        w.apply(&planned(key));
+    }
+    assert_eq!(w.apply(&folder("f1")), vec![author("3", "f1")]);
+
+    let klatch = Event::GroupCreated {
+        group: GroupId::new("desert"),
+        name: "Desert watch".into(),
+        projects: vec![ProjectId::new("klatch")],
+        areas: Vec::new(),
+        milestones: vec![MilestoneId::new("m1")],
+        refining_at_once: 1,
+        model: None,
+        queue_low: None,
+        investigate_every: None,
+        does: None,
+        agents: Default::default(),
+    };
+    let needs = Event::IssueSynced {
+        labels: None,
+        issue: IssueId::new("klatch", "3"),
+        title: "issue 3".into(),
+        milestone: Some(MilestoneId::new("m1")),
+        depends_on: vec![issue("100")],
+        order: 3,
+        from_outside: false,
+        closed: false,
+    };
+    let three = IssueId::new("klatch", "3");
+    let (w, _) = World::replay(&[
+        group(&["m1"], 1),
+        klatch,
+        sync("100", "Later", 100, &[]),
+        needs,
+        Event::PlanWritten {
+            issue: three.clone(),
+            plan: Plan::default(),
+        },
+    ]);
+    let later = &w.issues[&issue("100")];
+    assert_eq!(later.stage, Stage::Refining);
+    assert_eq!(later.group, Some(GroupId::new("watch")));
+    let desert = &w.groups[&GroupId::new("desert")];
+    let waits: Vec<String> = w
+        .start_waits(desert, &w.issues[&three])
+        .into_iter()
+        .map(|s| match s.why {
+            crate::placement::Why::On { on, hold, .. } => format!("{on} {hold:?}"),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(waits, ["ankh#100 NotDone(Refining)"]);
+}
+
+fn starts_authors_in_scope_on_a_free_folder_one_issue_to_a_folder_once_dependencies_are_done() {
+    let other_project = Event::IssueSynced {
+        labels: None,
+        issue: IssueId::new("unseen", "9"),
+        title: "elsewhere".into(),
+        milestone: Some(MilestoneId::new("m1")),
+        depends_on: vec![],
+        order: 1,
+        from_outside: false,
+        closed: false,
+    };
+    let (w, effects) = World::replay(&[group(&["m1"], 5), other_project, sync("2", "m9", 2, &[])]);
+    assert_eq!(effects, vec![]);
+    assert_eq!(stage(&w, "2"), Stage::New);
+
+    let mut w = World::default();
+    w.apply(&group(&["m1"], 2));
+    w.apply(&sync("1", "m1", 1, &["2"]));
+    w.apply(&sync("2", "m1", 2, &[]));
+    w.apply(&planned("1"));
+    w.apply(&planned("2"));
+    assert_eq!(stage(&w, "1"), Stage::Ready);
+    assert_eq!(w.apply(&folder("f1")), vec![author("2", "f1")]);
+    assert_eq!(w.apply(&folder("f2")), vec![]);
+    assert_eq!(stage(&w, "1"), Stage::Ready);
+
+    let (w, effects) = World::replay(&[
+        group(&["m1"], 2),
+        folder("f1"),
+        sync("1", "m1", 1, &[]),
+        sync("2", "m1", 2, &[]),
+        planned("1"),
+        planned("2"),
+    ]);
+    let authors: Vec<&Effect> = effects
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                Effect::StartAgent {
+                    role: Role::Author,
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(authors, vec![&author("1", "f1")]);
+    assert_eq!(stage(&w, "2"), Stage::Ready);
+
+    only_implementation_waits_for_dependencies_after_a_rewind();
+}
+
+fn only_implementation_waits_for_dependencies_after_a_rewind() {
+    use crate::command::Command;
+    use crate::model::{Check, FolderKind};
+
+    let flow = r#"
+[[stage]]
+name = "plan"
+
+[[stage]]
+name = "plan-review"
+reviewers = ["vimes", "vetinari"]
+rounds = 1
+
+[[stage]]
+name = "implement"
+checkout = "worktree"
+
+[[stage]]
+name = "review"
+reviewers = ["vimes"]
+rounds = 2
+on_revise = "plan"
+
+[[stage]]
+name = "merge"
+merge = "squash"
+"#;
+    let mut w = World::default();
+    let briefs: std::collections::BTreeMap<String, String> = [
+        (crate::flow::FILE.to_string(), flow.to_string()),
+        (
+            crate::flow::default_facts().agent_path("vimes"),
+            "Vimes checks fit.".into(),
+        ),
+        (
+            crate::flow::default_facts().agent_path("vetinari"),
+            "Vetinari checks done-when.".into(),
+        ),
+    ]
+    .into();
+    w.apply(&Event::ProjectAdded {
+        project: ProjectId::new("ankh"),
+        tracker: "fake".into(),
+        name: "ankh-morpork/watch".into(),
+        code_host: Some("fake".into()),
+        repo: None,
+    });
+    w.apply(&Event::ProjectFileRead {
+        project: ProjectId::new("ankh"),
+        commit: "c0ffee7".into(),
+        text: None,
+        briefs,
+    });
+    w.apply(&group(&["m1"], 4));
+    w.apply(&Event::FolderAdded {
+        folder: FolderId::new("f1"),
+        project: ProjectId::new("ankh"),
+        machine: MachineId::new(LOCAL),
+        path: "/srv/ankh/f1".into(),
+        kind: FolderKind::Worktree {
+            checkout: "/srv/ankh/repo".into(),
+        },
+    });
+    w.apply(&Event::LoopRulesChanged);
+    w.apply(&sync("7", "m1", 1, &[]));
+    w.apply(&sync("12", "m1", 2, &["7"]));
+    assert_eq!(stage(&w, "12"), Stage::Refining);
+
+    let start_role = |w: &mut World, role: Role, folder: Option<&str>| -> AgentId {
+        let f = folder.map(FolderId::new);
+        let l = w
+            .launch(&GroupId::new("watch"), role, &issue("12"), f.as_ref())
+            .expect("launch");
+        let id = l.agent.clone();
+        w.apply(&Event::AgentStarted {
+            agent: id.clone(),
+            group: GroupId::new("watch"),
+            role,
+            issue: Some(issue("12")),
+            machine: l.machine,
+            folder: f,
+            fresh: None,
+            secret_digest: None,
+            runtime: None,
+            model: None,
+            effort: None,
+            session_id: None,
+            brief: None,
+            base: None,
+            issue_text: None,
+        });
+        id
+    };
+    let run = |w: &mut World, by: &AgentId, cmd: &Command| -> Vec<Effect> {
+        w.events(Some(by), cmd)
+            .expect("accepted")
+            .iter()
+            .flat_map(|e| w.apply(e))
+            .collect()
+    };
+    let prep_or_author = |effects: &[Effect]| -> usize {
+        effects
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Effect::Prepare { issue: i, .. }
+                        | Effect::StartAgent {
+                            role: Role::Author,
+                            issue: i,
+                            ..
+                        } if *i == issue("12")
+                )
+            })
+            .count()
+    };
+
+    let ref1 = start_role(&mut w, Role::Refiner, None);
+    run(
+        &mut w,
+        &ref1,
+        &Command::Note {
+            issue: issue("12"),
+            id: "01950000-0000-7000-8000-000000000401".into(),
+            kind: "result".into(),
+            text: "Plan for #12".into(),
+            replaces: None,
+            step: None,
+        },
+    );
+    let plan_fx = run(
+        &mut w,
+        &ref1,
+        &Command::Plan {
+            issue: issue("12"),
+            plan: Plan {
+                checks: vec![Check {
+                    done_when: "bell rings".into(),
+                    proven_by: "cargo test bell".into(),
+                    state: None,
+                }],
+                ..Plan::default()
+            },
+        },
+    );
+    assert_eq!(stage(&w, "12"), Stage::InReview { round: 1 });
+    assert_eq!(prep_or_author(&plan_fx), 0);
+
+    let r1 = start_role(&mut w, Role::Reviewer, None);
+    let r2 = start_role(&mut w, Role::Reviewer, None);
+    run(
+        &mut w,
+        &r1,
+        &Command::Review {
+            issue: issue("12"),
+            verdict: Verdict::Approve,
+            failed: Vec::new(),
+            open: Vec::new(),
+        },
+    );
+    let arb_fx = run(
+        &mut w,
+        &r2,
+        &Command::Review {
+            issue: issue("12"),
+            verdict: Verdict::Block {
+                points: vec!["add bell timing".into()],
+            },
+            failed: Vec::new(),
+            open: Vec::new(),
+        },
+    );
+    assert_eq!(stage(&w, "12"), Stage::Arbitration { round: 1 });
+    assert_eq!(prep_or_author(&arb_fx), 0);
+
+    let arb1 = start_role(&mut w, Role::Arbiter, None);
+    let ruled_fx = run(
+        &mut w,
+        &arb1,
+        &Command::Rule {
+            issue: issue("12"),
+            approve: true,
+            reason: "1 rejected: timing is covered".into(),
+            question: None,
+        },
+    );
+    assert_eq!(stage(&w, "12"), Stage::Ready);
+    assert_eq!(prep_or_author(&ruled_fx), 0, "waits while #7 is open");
+    assert_eq!(prep_or_author(&w.missing().start), 0);
+
+    let dep_closed = w.apply(&Event::IssueSynced {
+        labels: None,
+        issue: issue("7"),
+        title: "issue 7".into(),
+        milestone: Some(MilestoneId::new("m1")),
+        depends_on: Vec::new(),
+        order: 1,
+        from_outside: false,
+        closed: true,
+    });
+    assert_eq!(
+        dep_closed
+            .iter()
+            .filter(|e| matches!(e, Effect::Prepare { issue: i, .. } if *i == issue("12")))
+            .count(),
+        1
+    );
+    let prepared = w.apply(&Event::FolderPrepared {
+        folder: FolderId::new("f1"),
+        issue: issue("12"),
+        commit: None,
+    });
+    assert_eq!(
+        prepared
+            .iter()
+            .filter(|e| matches!(
+                e,
+                Effect::StartAgent {
+                    role: Role::Author,
+                    issue: i,
+                    ..
+                } if *i == issue("12")
+            ))
+            .count(),
+        1
+    );
+
+    let auth1 = start_role(&mut w, Role::Author, Some("f1"));
+    w.apply(&sync("8", "m1", 3, &[]));
+    w.apply(&sync("12", "m1", 2, &["7", "8"]));
+    let ready = run(
+        &mut w,
+        &auth1,
+        &Command::Ready {
+            issue: issue("12"),
+            pull: Some("120".into()),
+            pulls: Default::default(),
+            replies: Vec::new(),
+        },
+    );
+    let [
+        Effect::PrepareReview {
+            issue: id,
+            repo,
+            sequence,
+        },
+    ] = ready.as_slice()
+    else {
+        panic!("expected branch preparation, got {ready:?}")
+    };
+    w.apply(&Event::ReviewWorkFinished {
+        issue: id.clone(),
+        repo: repo.clone(),
+        sequence: *sequence,
+        result: Box::new(crate::stage_check::ResultOf::Updated(
+            crate::stage_check::Update {
+                head: "cafe".into(),
+                base: "beef".into(),
+                ..Default::default()
+            },
+        )),
+    });
+    w.apply(&Event::ChecksFinished {
+        issue: issue("12"),
+        passed: true,
+        failing: Vec::new(),
+        on_main: Vec::new(),
+    });
+    let cr1 = start_role(&mut w, Role::Reviewer, None);
+    run(
+        &mut w,
+        &cr1,
+        &Command::Review {
+            issue: issue("12"),
+            verdict: Verdict::Block {
+                points: vec!["rethink design".into()],
+            },
+            failed: vec![1],
+            open: Vec::new(),
+        },
+    );
+    assert_eq!(stage(&w, "12"), Stage::Refining);
+    w.apply(&Event::AgentChanged {
+        agent: auth1,
+        state: AgentState::Ended,
+        lost: false,
+    });
+    w.apply(&Event::WorktreeRemoved {
+        folder: FolderId::new("f1"),
+    });
+
+    let ref2 = start_role(&mut w, Role::Refiner, None);
+    run(
+        &mut w,
+        &ref2,
+        &Command::Note {
+            issue: issue("12"),
+            id: "01950000-0000-7000-8000-000000000402".into(),
+            kind: "result".into(),
+            text: "Revised plan for #12".into(),
+            replaces: None,
+            step: None,
+        },
+    );
+    run(
+        &mut w,
+        &ref2,
+        &Command::Plan {
+            issue: issue("12"),
+            plan: Plan {
+                checks: vec![Check {
+                    done_when: "bell rings".into(),
+                    proven_by: "cargo test bell".into(),
+                    state: None,
+                }],
+                ..Plan::default()
+            },
+        },
+    );
+    let r3 = start_role(&mut w, Role::Reviewer, None);
+    let r4 = start_role(&mut w, Role::Reviewer, None);
+    run(
+        &mut w,
+        &r3,
+        &Command::Review {
+            issue: issue("12"),
+            verdict: Verdict::Approve,
+            failed: Vec::new(),
+            open: Vec::new(),
+        },
+    );
+    let after_rewind_approve = run(
+        &mut w,
+        &r4,
+        &Command::Review {
+            issue: issue("12"),
+            verdict: Verdict::Approve,
+            failed: Vec::new(),
+            open: Vec::new(),
+        },
+    );
+    assert_eq!(stage(&w, "12"), Stage::Ready);
+    assert_eq!(
+        prep_or_author(&after_rewind_approve),
+        0,
+        "waits while #8 is open after rewind"
+    );
+    assert_eq!(prep_or_author(&w.missing().start), 0);
+
+    let dep8_closed = w.apply(&Event::IssueSynced {
+        labels: None,
+        issue: issue("8"),
+        title: "issue 8".into(),
+        milestone: Some(MilestoneId::new("m1")),
+        depends_on: Vec::new(),
+        order: 3,
+        from_outside: false,
+        closed: true,
+    });
+    assert_eq!(
+        dep8_closed
+            .iter()
+            .filter(|e| matches!(e, Effect::Prepare { issue: i, .. } if *i == issue("12")))
+            .count(),
+        1
+    );
+}
+
+fn review_blocks_go_back_to_the_author_then_an_arbiter_and_an_old_rounds_verdict_changes_nothing() {
+    let mut w = working_on_one();
+    let pr = Event::PullRequestReady {
+        issue: issue("1"),
+        pull: None,
+        pulls: Default::default(),
+        replies: Vec::new(),
+        tests: None,
+    };
+    let block = |round| Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
+        issue: issue("1"),
+        round,
+        verdict: Verdict::Block {
+            points: vec![format!("no test for sk-{}", "x".repeat(20))],
+        },
+        failed: None,
+        open: None,
+    };
+    for round in 1..3 {
+        assert_eq!(w.apply(&pr), vec![], "no reviewer while CI runs");
+        assert_eq!(
+            w.apply(&checks(true)),
+            vec![Effect::StartReview {
+                issue: issue("1"),
+                round
+            }]
+        );
+        assert_eq!(
+            w.apply(&block(round)),
+            vec![Effect::RequestFix {
+                issue: issue("1"),
+                points: vec!["no test for [redacted:openai]".into()]
+            }]
+        );
+        assert_eq!(
+            w.issues[&issue("1")].reviews.last().unwrap().points,
+            ["no test for [redacted:openai]"]
+        );
+    }
+    w.apply(&pr);
+    w.apply(&checks(true));
+    assert_eq!(
+        w.apply(&block(3)),
+        vec![Effect::StartAgent {
+            group: GroupId::new("watch"),
+            role: Role::Arbiter,
+            issue: issue("1"),
+            folder: None
+        }]
+    );
+    assert_eq!(stage(&w, "1"), Stage::Arbitration { round: 3 });
+
+    let mut w = working_on_one();
+    w.apply(&Event::PullRequestReady {
+        issue: issue("1"),
+        pull: None,
+        pulls: Default::default(),
+        replies: Vec::new(),
+        tests: None,
+    });
+    let stale = Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
+        issue: issue("1"),
+        round: 2,
+        verdict: Verdict::Approve,
+        failed: None,
+        open: None,
+    };
+    assert_eq!(w.apply(&stale), vec![]);
+    assert_eq!(stage(&w, "1"), Stage::InReview { round: 1 });
+}
+
+fn merges_once_review_and_checks_pass_closes_and_frees_the_folder_and_failures_or_rulings_send_it_back()
+ {
+    for checks_first in [false, true] {
+        let mut w = working_on_one();
+        w.apply(&Event::PullRequestReady {
+            issue: issue("1"),
+            pull: None,
+            pulls: Default::default(),
+            replies: Vec::new(),
+            tests: None,
+        });
+        let approve = Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
+            issue: issue("1"),
+            round: 1,
+            verdict: Verdict::Approve,
+            failed: None,
+            open: None,
+        };
+        let checks = Event::ChecksFinished {
+            issue: issue("1"),
+            passed: true,
+            failing: vec![],
+            on_main: Vec::new(),
+        };
+        if checks_first {
+            assert_eq!(
+                w.apply(&checks),
+                vec![Effect::StartReview {
+                    issue: issue("1"),
+                    round: 1
+                }]
+            );
+            assert_eq!(w.apply(&approve), vec![Effect::Merge { issue: issue("1") }]);
+        } else {
+            assert_eq!(w.apply(&approve), vec![]);
+            assert_eq!(w.apply(&checks), vec![Effect::Merge { issue: issue("1") }]);
+        }
+    }
+
+    let mut w = working_on_one();
+    w.apply(&Event::PullRequestReady {
+        issue: issue("1"),
+        pull: None,
+        pulls: Default::default(),
+        replies: Vec::new(),
+        tests: None,
+    });
+    let effects = w.apply(&Event::ChecksFinished {
+        issue: issue("1"),
+        passed: false,
+        failing: vec![],
+        on_main: Vec::new(),
+    });
+    assert!(matches!(effects.as_slice(), [Effect::RequestFix { .. }]));
+    assert_eq!(stage(&w, "1"), Stage::Fixing { round: 1 });
+
+    let mut w = World::default();
+    for e in [
+        group(&["m1"], 2),
+        folder("f1"),
+        sync("1", "m1", 1, &[]),
+        sync("2", "m1", 2, &[]),
+        planned("1"),
+        planned("2"),
+        Event::PullRequestReady {
+            issue: issue("1"),
+            pull: None,
+            pulls: Default::default(),
+            replies: Vec::new(),
+            tests: None,
+        },
+        Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
+            issue: issue("1"),
+            round: 1,
+            verdict: Verdict::Approve,
+            failed: None,
+            open: None,
+        },
+        Event::ChecksFinished {
+            issue: issue("1"),
+            passed: true,
+            failing: vec![],
+            on_main: Vec::new(),
+        },
+    ] {
+        w.apply(&e);
+    }
+    assert_eq!(
+        w.apply(&Event::Merged {
+            snapshot: None,
+            commit: None,
+            issue: issue("1"),
+            repo: None
+        }),
+        vec![
+            Effect::Close { issue: issue("1") },
+            Effect::ReleaseFolder {
+                folder: FolderId::new("f1")
+            },
+            author("2", "f1"),
+        ]
+    );
+    assert_eq!(stage(&w, "1"), Stage::Done);
+    assert!(w.issues[&issue("1")].closed_by_loop);
+
+    for approve in [true, false] {
+        let mut w = working_on_one();
+        w.apply(&Event::PullRequestReady {
+            issue: issue("1"),
+            pull: None,
+            pulls: Default::default(),
+            replies: Vec::new(),
+            tests: None,
+        });
+        for round in 1..=3 {
+            w.apply(&Event::ReviewFinished {
+                size: None,
+                opened: None,
+                took_ms: None,
+                issue: issue("1"),
+                round,
+                verdict: Verdict::Block { points: vec![] },
+                failed: None,
+                open: None,
+            });
+            if round < 3 {
+                w.apply(&Event::PullRequestReady {
+                    issue: issue("1"),
+                    pull: None,
+                    pulls: Default::default(),
+                    replies: Vec::new(),
+                    tests: None,
+                });
+            }
+        }
+        w.apply(&Event::ChecksFinished {
+            issue: issue("1"),
+            passed: true,
+            failing: vec![],
+            on_main: Vec::new(),
+        });
+        let ruling = Event::DecisionMade {
+            decision: Decision {
+                id: DecisionId(1),
+                issue: issue("1"),
+                by: AgentId::new("arbiter-1"),
+                kind: DecisionKind::Ruling { approve },
+                question: "Must the elicitation fields be tested?".into(),
+                options: vec!["approve".into(), "send back".into()],
+                chosen: if approve { 0 } else { 1 },
+                reason: "Scope names every elicitation field".into(),
+                overturned_to: None,
+                overturn_reason: String::new(),
+                outcome: None,
+                ran_as: None,
+                cost: None,
+                point: None,
+            },
+        };
+        let effects = w.apply(&ruling);
+        if approve {
+            assert_eq!(effects, vec![Effect::Merge { issue: issue("1") }]);
+        } else {
+            assert_eq!(
+                effects,
+                vec![Effect::RequestFix {
+                    issue: issue("1"),
+                    points: vec!["Scope names every elicitation field".into()]
+                }]
+            );
+        }
+    }
+}
+
+/// A world where issue 1 is with the arbiter after three review rounds, its
+/// checks still running.
+fn arbitrating() -> World {
+    let mut w = working_on_one();
+    w.apply(&Event::PullRequestReady {
+        issue: issue("1"),
+        pull: None,
+        pulls: Default::default(),
+        replies: Vec::new(),
+        tests: None,
+    });
+    for round in 1..=3 {
+        w.apply(&Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
+            issue: issue("1"),
+            round,
+            verdict: Verdict::Block { points: vec![] },
+            failed: None,
+            open: None,
+        });
+        if round < 3 {
+            w.apply(&Event::PullRequestReady {
+                issue: issue("1"),
+                pull: None,
+                pulls: Default::default(),
+                replies: Vec::new(),
+                tests: None,
+            });
+        }
+    }
+    w
+}
+
+/// The arbiter's ruling on issue 1.
+fn ruling(approve: bool) -> Event {
+    Event::DecisionMade {
+        decision: Decision {
+            id: DecisionId(1),
+            issue: issue("1"),
+            by: AgentId::new("arbiter-1"),
+            kind: DecisionKind::Ruling { approve },
+            question: "Must the fields be tested?".into(),
+            options: vec!["merge".into(), "fix first".into()],
+            chosen: usize::from(!approve),
+            reason: "scope names every field".into(),
+            overturned_to: None,
+            overturn_reason: String::new(),
+            outcome: None,
+            ran_as: None,
+            cost: None,
+            point: None,
+        },
+    }
+}
+
+/// A world where the arbiter ruled on issue 1 after its checks passed.
+fn ruled(approve: bool) -> World {
+    let mut w = arbitrating();
+    w.apply(&Event::ChecksFinished {
+        issue: issue("1"),
+        passed: true,
+        failing: vec![],
+        on_main: Vec::new(),
+    });
+    w.apply(&ruling(approve));
+    w
+}
+
+fn overturned(to: usize) -> Event {
+    Event::DecisionOverturned {
+        decision: DecisionId(1),
+        to,
+        reason: "the fields are tested elsewhere".into(),
+        by: "person".into(),
+    }
+}
+
+fn overturning_a_decision_moves_its_issue_by_its_stage_and_a_repeat_or_unknown_option_changes_nothing()
+ {
+    let mut clean = arbitrating();
+    let mut made = ruling(false);
+    let Event::DecisionMade { decision } = &mut made else {
+        unreachable!()
+    };
+    decision.reason = format!("xoxb-{}", "w".repeat(10));
+    clean.apply_at(14, &made);
+    assert_eq!(
+        clean.decisions[&DecisionId(1)].reason,
+        crate::redact::EXAMPLES["reason"]
+    );
+    let mut reverse = overturned(0);
+    let Event::DecisionOverturned { reason, .. } = &mut reverse else {
+        unreachable!()
+    };
+    *reason = format!(
+        "-----BEGIN {}-----\nWatch\n-----END {}-----",
+        "PRIVATE KEY", "PRIVATE KEY"
+    );
+    clean.apply(&reverse);
+    assert_eq!(
+        clean.decisions[&DecisionId(1)].overturn_reason,
+        "[redacted:private-key]"
+    );
+    let mut w = ruled(true);
+    assert_eq!(stage(&w, "1"), Stage::Merging);
+    assert_eq!(
+        w.apply(&overturned(1)),
+        vec![Effect::RequestFix {
+            issue: issue("1"),
+            points: vec!["the fields are tested elsewhere".into()]
+        }]
+    );
+    assert_eq!(stage(&w, "1"), Stage::Fixing { round: 3 });
+    assert!(!w.issues[&issue("1")].review_ok);
+    assert_eq!(w.decisions[&DecisionId(1)].overturned_to, Some(1));
+
+    let mut w = ruled(false);
+    assert_eq!(stage(&w, "1"), Stage::Fixing { round: 3 });
+    assert_eq!(w.apply(&overturned(0)), vec![]);
+    assert_eq!(
+        stage(&w, "1"),
+        Stage::Fixing { round: 3 },
+        "the fix finishes"
+    );
+    assert_eq!(
+        w.apply(&Event::PullRequestReady {
+            issue: issue("1"),
+            pull: None,
+            pulls: Default::default(),
+            replies: Vec::new(),
+            tests: None,
+        }),
+        vec![]
+    );
+    assert_eq!(stage(&w, "1"), Stage::InReview { round: 4 });
+    assert_eq!(w.missing().start, vec![], "no reviewer is started");
+    assert_eq!(
+        w.apply(&Event::ChecksFinished {
+            issue: issue("1"),
+            passed: true,
+            failing: vec![],
+            on_main: Vec::new(),
+        }),
+        vec![Effect::Merge { issue: issue("1") }]
+    );
+    assert_eq!(stage(&w, "1"), Stage::Merging);
+
+    let mut w = ruled(false);
+    w.apply(&Event::PullRequestReady {
+        issue: issue("1"),
+        pull: None,
+        pulls: Default::default(),
+        replies: Vec::new(),
+        tests: None,
+    });
+    w.apply(&Event::ChecksFinished {
+        issue: issue("1"),
+        passed: true,
+        failing: vec![],
+        on_main: Vec::new(),
+    });
+    assert_eq!(stage(&w, "1"), Stage::InReview { round: 4 });
+    assert_eq!(
+        w.apply(&overturned(0)),
+        vec![Effect::Merge { issue: issue("1") }]
+    );
+
+    for approve in [true, false] {
+        let mut w = ruled(approve);
+        if !approve {
+            w.apply(&Event::PullRequestReady {
+                issue: issue("1"),
+                pull: None,
+                pulls: Default::default(),
+                replies: Vec::new(),
+                tests: None,
+            });
+            w.apply(&Event::ReviewFinished {
+                size: None,
+                opened: None,
+                took_ms: None,
+                issue: issue("1"),
+                round: 4,
+                verdict: Verdict::Approve,
+                failed: None,
+                open: None,
+            });
+            w.apply(&Event::ChecksFinished {
+                issue: issue("1"),
+                passed: true,
+                failing: vec![],
+                on_main: Vec::new(),
+            });
+        }
+        w.apply(&Event::Merged {
+            snapshot: None,
+            commit: None,
+            issue: issue("1"),
+            repo: None,
+        });
+        let before = w.issues[&issue("1")].clone();
+        assert_eq!(w.apply(&overturned(usize::from(approve))), vec![]);
+        let arbiter = |i: &Issue| -> Vec<(crate::model::Outcome, u64)> {
+            i.outcomes
+                .iter()
+                .filter(|c| c.role == Role::Arbiter)
+                .map(|c| (c.outcome, c.count))
+                .collect()
+        };
+        assert_eq!(arbiter(&before), [(crate::model::Outcome::Kept, 1)]);
+        assert_eq!(
+            arbiter(&w.issues[&issue("1")]),
+            [(crate::model::Outcome::Overturned, 1)]
+        );
+        let mut after = w.issues[&issue("1")].clone();
+        after.outcomes.clone_from(&before.outcomes);
+        assert_eq!(after, before);
+        assert_eq!(stage(&w, "1"), Stage::Done);
+        assert!(w.decisions[&DecisionId(1)].overturned_to.is_some());
+    }
+
+    let mut w = ruled(true);
+    w.apply(&overturned(1));
+    let after_first = w.clone();
+    let again = w.apply(&overturned(1));
+    assert_eq!(again, vec![]);
+    assert_eq!(w.issues, after_first.issues);
+    assert_eq!(w.decisions, after_first.decisions);
+
+    let mut w = working_on_one();
+    w.apply(&Event::DecisionMade {
+        decision: Decision {
+            id: DecisionId(1),
+            issue: issue("1"),
+            by: AgentId::new("refiner-1"),
+            kind: DecisionKind::Choice,
+            question: "Which connection?".into(),
+            options: vec!["a second connection".into(), "stay legacy".into()],
+            chosen: 1,
+            reason: "easiest to undo".into(),
+            overturned_to: None,
+            overturn_reason: String::new(),
+            outcome: None,
+            ran_as: None,
+            cost: None,
+            point: None,
+        },
+    });
+    let before = w.issues.clone();
+    assert_eq!(w.apply(&overturned(5)), vec![]);
+    assert_eq!(w.decisions[&DecisionId(1)].overturned_to, None);
+    assert_eq!(w.apply(&overturned(1)), vec![], "the option already chosen");
+    assert_eq!(w.apply(&overturned(0)), vec![]);
+    assert_eq!(w.decisions[&DecisionId(1)].overturned_to, Some(0));
+    assert_eq!(w.issues, before);
+}
+
+fn closing_an_issue_frees_its_folder_or_finishes_it_and_the_same_events_give_the_same_state() {
+    let mut w = working_on_one();
+    let closed = Event::IssueSynced {
+        labels: None,
+        issue: issue("1"),
+        title: "issue 1".into(),
+        milestone: Some(MilestoneId::new("m1")),
+        depends_on: vec![],
+        order: 1,
+        from_outside: false,
+        closed: true,
+    };
+    assert_eq!(
+        w.apply(&closed),
+        vec![Effect::ReleaseFolder {
+            folder: FolderId::new("f1")
+        }]
+    );
+    assert_eq!(stage(&w, "1"), Stage::Done);
+
+    let mut w = working_on_one();
+    w.apply(&started("author-1", Role::Author, "1"));
+    assert!(!w.issues[&issue("1")].has_merged);
+    let effects = w.apply(&Event::IssueSynced {
+        labels: None,
+        issue: issue("1"),
+        title: "issue 1".into(),
+        milestone: Some(MilestoneId::new("m1")),
+        depends_on: vec![],
+        order: 1,
+        from_outside: false,
+        closed: true,
+    });
+    assert_eq!(
+        effects,
+        [
+            Effect::StopAgent {
+                agent: AgentId::new("author-1")
+            },
+            Effect::ReleaseFolder {
+                folder: FolderId::new("f1")
+            }
+        ]
+    );
+    assert_eq!(stage(&w, "1"), Stage::Done);
+    assert_eq!(w.folders[&FolderId::new("f1")].holder, None);
+
+    let events = [
+        group(&["m2", "m1"], 2),
+        folder("f1"),
+        folder("f2"),
+        sync("1", "m1", 1, &[]),
+        sync("2", "m2", 2, &["1"]),
+        sync("3", "m2", 3, &[]),
+        planned("2"),
+        planned("3"),
+        Event::PullRequestReady {
+            issue: issue("3"),
+            pull: None,
+            pulls: Default::default(),
+            replies: Vec::new(),
+            tests: None,
+        },
+    ];
+    assert_eq!(World::replay(&events), World::replay(&events));
+}
+
+pub(crate) fn started(agent: &str, role: Role, key: &str) -> Event {
+    Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
+        agent: AgentId::new(agent),
+        group: GroupId::new("watch"),
+        role,
+        issue: Some(issue(key)),
+        machine: MachineId::new("morpork"),
+        folder: None,
+        fresh: None,
+        secret_digest: None,
+        runtime: None,
+        model: None,
+        session_id: None,
+    }
+}
+
+fn ended(agent: &str) -> Event {
+    Event::AgentChanged {
+        agent: AgentId::new(agent),
+        state: crate::model::AgentState::Ended,
+        lost: false,
+    }
+}
+
+/// Ends `agent`, takes the author `missing` asks for in its place, and returns
+/// that author's task as it starts.
+fn replace_author(w: &mut World, agent: &str, next: &str) -> String {
+    w.apply(&ended(agent));
+    crate::handover::answer_empty(w);
+    assert_eq!(w.missing().start, vec![author("1", "f1")]);
+    let launch = w
+        .launch(
+            &GroupId::new("watch"),
+            Role::Author,
+            &issue("1"),
+            Some(&FolderId::new("f1")),
+        )
+        .expect("launch");
+    assert_eq!(launch.agent, AgentId::new(next));
+    w.apply(&started(next, Role::Author, "1"));
+    launch.brief.task
+}
+
+/// Runs `temet-work ready` as `agent`, naming `pull` when there is one, with
+/// `replies` to the points of a block.
+fn run_ready(w: &mut World, agent: &str, pull: Option<&str>, replies: &[&str]) {
+    let ready = Command::Ready {
+        issue: issue("1"),
+        pull: pull.map(Into::into),
+        pulls: Default::default(),
+        replies: replies.iter().map(ToString::to_string).collect(),
+    };
+    for event in w.events(Some(&AgentId::new(agent)), &ready).expect("ready") {
+        w.apply(&event);
+    }
+}
+
+/// A world where author-1 works on issue 1 of a project whose code is
+/// ankh-morpork/watch, and has said pull request 57 is ready.
+fn pull_57_ready() -> World {
+    let mut w = World::default();
+    w.apply(&Event::ProjectAdded {
+        project: ProjectId::new("ankh"),
+        tracker: "fake".into(),
+        name: "city/ankh".into(),
+        code_host: Some("fake".into()),
+        repo: Some("ankh-morpork/watch".into()),
+    });
+    for event in [
+        group(&["m1"], 1),
+        folder("f1"),
+        sync("1", "m1", 1, &[]),
+        planned("1"),
+        started("author-1", Role::Author, "1"),
+    ] {
+        w.apply(&event);
+    }
+    run_ready(&mut w, "author-1", Some("57"), &[]);
+    w
+}
+
+/// What an author on issue 1 is told of its pull request 57.
+const GIVEN_57: &str = "- ankh (ankh-morpork/watch): pull request 57\n\
+                        Push your fixes to that pull request's branch. Do not open another pull \
+                        request.\n";
+
+#[test]
+fn replacement_authors_and_reviewers_receive_the_current_pull_requests() {
+    an_author_replacing_one_is_given_the_pull_request_to_fix_unless_it_replaced_one_after_a_block();
+    a_pull_request_a_person_closed_is_dropped_and_the_next_author_is_asked_for_another();
+    a_reviewer_of_one_or_several_repositories_is_given_the_replacement_of_a_closed_pull_request();
+    an_area_reviewer_is_told_to_read_each_pull_request_even_when_one_is_not_on_record();
+}
+
 fn an_author_replacing_one_is_given_the_pull_request_to_fix_unless_it_replaced_one_after_a_block() {
     let mut w = pull_57_ready();
     w.apply(&Event::ChecksFinished {
@@ -813,16 +2126,12 @@ fn block_two(w: &mut World, points: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-<<<<<<< HEAD
 #[test]
 fn review_points_and_conflicts_identify_the_repository() {
     a_block_point_naming_a_repository_reaches_the_author_and_a_single_repository_reviewer_is_told_as_before();
     each_repositorys_branch_is_kept_named_in_a_conflict_and_its_closed_pull_request_reopened_or_replaced_there();
 }
 
-||||||| parent of 6882380c (Group core workflow test cases)
-#[test]
-=======
 fn a_block_point_naming_a_repository_reaches_the_author_and_a_single_repository_reviewer_is_told_as_before()
  {
     let mut w = reviewing_two();
@@ -1147,7 +2456,13 @@ fn sent_to_58(w: &World, role: Role) {
     assert!(!text.contains("57"), "{text}");
 }
 
->>>>>>> 6882380c (Group core workflow test cases)
+#[test]
+fn closing_a_pull_request_updates_review_waivers_and_ci_recovery() {
+    a_pull_request_closed_in_review_or_with_the_arbiter_goes_back_to_its_author_and_while_fixing_keeps_the_stage();
+    a_closed_or_replaced_pull_request_ends_a_persons_review_waiver_and_its_stopped_reviewer_uses_no_start();
+    a_pull_request_closed_after_ci_failed_is_dropped_and_a_missing_agent_is_started_until_three_have_ended();
+}
+
 fn a_pull_request_closed_in_review_or_with_the_arbiter_goes_back_to_its_author_and_while_fixing_keeps_the_stage()
  {
     let mut w = watch_12_reviewing_57();
@@ -1732,7 +3047,6 @@ fn the_newest_agent_hears_a_closed_issue_frees_its_folder_once_its_agents_end_an
     );
 }
 
-<<<<<<< HEAD
 #[test]
 fn authors_and_reviewers_follow_fixes_rounds_and_ci_results() {
     an_author_hears_its_fixes_until_it_has_a_new_one_in_its_brief_and_a_reopened_issue_is_worked_again();
@@ -1742,9 +3056,6 @@ fn authors_and_reviewers_follow_fixes_rounds_and_ci_results() {
     no_reviewer_starts_or_hears_a_round_until_ci_has_passed_and_red_ci_goes_back_to_the_author();
 }
 
-||||||| parent of 6882380c (Group core workflow test cases)
-#[test]
-=======
 fn an_author_hears_its_fixes_until_it_has_a_new_one_in_its_brief_and_a_reopened_issue_is_worked_again()
  {
     let mut w = working_on_one();
@@ -2264,7 +3575,12 @@ fn no_reviewer_starts_or_hears_a_round_until_ci_has_passed_and_red_ci_goes_back_
     assert_eq!(w.missing().start, vec![round_2]);
 }
 
->>>>>>> 6882380c (Group core workflow test cases)
+#[test]
+fn arbiter_approval_send_back_and_conflict_end_the_turn() {
+    an_approving_arbiter_is_not_waited_on_or_replaced_and_a_later_block_leaves_it_to_rule();
+    a_send_back_or_conflict_stops_the_arbiter_uses_no_start_and_the_next_block_starts_only_one();
+}
+
 fn an_approving_arbiter_is_not_waited_on_or_replaced_and_a_later_block_leaves_it_to_rule() {
     let mut w = arbitrating();
     w.apply(&started("arbiter-1", Role::Arbiter, "1"));
@@ -2488,16 +3804,12 @@ fn a_send_back_or_conflict_stops_the_arbiter_uses_no_start_and_the_next_block_st
     assert_eq!(missing.given_up, Vec::<String>::new());
 }
 
-<<<<<<< HEAD
 #[test]
 fn merge_recovery_handles_tracker_closure_and_older_logs() {
     a_lost_merge_is_asked_for_again_and_a_tracker_close_while_merging_does_not_finish_it();
     an_older_log_replays_as_done_at_the_merge_and_an_ended_agent_stays_ended_after_a_late_update();
 }
 
-||||||| parent of 6882380c (Group core workflow test cases)
-#[test]
-=======
 fn a_lost_merge_is_asked_for_again_and_a_tracker_close_while_merging_does_not_finish_it() {
     let mut w = in_review();
     if let Some(i) = w.issues.get_mut(&issue("1")) {
@@ -2658,7 +3970,14 @@ fn area_issue(source: &str, key: &str) -> Event {
     }
 }
 
->>>>>>> 6882380c (Group core workflow test cases)
+#[test]
+fn area_issues_take_folders_and_name_each_repository_in_the_brief() {
+    a_group_takes_an_areas_issues_and_projects_and_works_one_in_its_plans_first_repository();
+    an_issue_holds_and_its_author_is_told_a_folder_per_repository_and_a_close_releases_them_all();
+    briefs_checks_and_conflicts_name_every_pull_request_or_the_repository_at_fault();
+    an_issue_takes_every_folder_on_the_first_repositorys_machine_or_none();
+}
+
 fn a_group_takes_an_areas_issues_and_projects_and_works_one_in_its_plans_first_repository() {
     let mut w = area_world();
     w.apply(&area_issue("guild", "GLD-12"));
@@ -2960,7 +4279,6 @@ fn briefs_checks_and_conflicts_name_every_pull_request_or_the_repository_at_faul
     );
 }
 
-<<<<<<< HEAD
 #[test]
 fn multi_repository_merges_keep_order_and_recover_old_or_replaced_pulls() {
     merges_go_in_the_plans_order_keep_a_refused_one_on_record_and_resume_after_a_replay();
@@ -2968,9 +4286,6 @@ fn multi_repository_merges_keep_order_and_recover_old_or_replaced_pulls() {
     a_new_pull_request_in_a_merged_repository_merges_again_and_a_close_after_the_first_merge_drops_nothing();
 }
 
-||||||| parent of 6882380c (Group core workflow test cases)
-#[test]
-=======
 fn merges_go_in_the_plans_order_keep_a_refused_one_on_record_and_resume_after_a_replay() {
     let mut w = merging_two();
     let effects = merged(&mut w, "ui");
@@ -3340,7 +4655,6 @@ mod person_merge;
 #[path = "world_pieces_tests.rs"]
 mod pieces;
 
-<<<<<<< HEAD
 fn review_flow(id: &IssueId, runs: bool, until: Option<&str>, at_ms: u64) -> Event {
     let Event::WorkflowSet { mut workflow } = crate::flow::tests::saved(
         id,
@@ -3380,10 +4694,6 @@ fn review_vote(id: &IssueId, world: &World, stage: &str, verdict: Verdict) -> Ev
 }
 
 #[test]
-||||||| parent of 6882380c (Group core workflow test cases)
-#[test]
-=======
->>>>>>> 6882380c (Group core workflow test cases)
 fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
     start_one_fix();
     start_at_stop();
