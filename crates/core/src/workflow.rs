@@ -11,8 +11,174 @@ use crate::command::Command;
 use crate::flow::workflow::{Input, check_workflow, decode_workflow_input};
 use crate::ids::{IssueId, ProjectId};
 use crate::model::{IssueWorkflow, WORKFLOW_BYTES, WORKFLOW_UNTIL_CHARS, WorkflowStages};
+use crate::version::{Guard, Refusal, Version};
 use crate::world::World;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stop {
+    #[default]
+    Keep,
+    Stage(String),
+    Clear,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edit {
+    pub issue: IssueId,
+    pub runs: bool,
+    #[serde(default)]
+    pub chain: bool,
+    #[serde(default)]
+    pub stop: Stop,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub issue: IssueId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<u64>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Plan {
+    pub workflows: Vec<IssueWorkflow>,
+    pub events: Vec<crate::Event>,
+}
+
+impl World {
+    pub fn workflow_claim_refusal(&self, issue: &IssueId) -> Option<String> {
+        let stream = crate::Stream::Issue(issue.clone());
+        if self.writes(&stream) {
+            return None;
+        }
+        let holder = self
+            .claims
+            .as_ref()?
+            .others
+            .get(&stream)
+            .map_or("another daemon", String::as_str);
+        Some(format!(
+            "{issue} is worked by {holder}, which holds its claim: send this to that daemon"
+        ))
+    }
+
+    pub(crate) fn workflow_plan(
+        &self,
+        by: Option<&crate::ids::AgentId>,
+        command: &Command,
+    ) -> Result<Plan, Refusal> {
+        if let Some(agent) = by {
+            return Err(format!("only a person can edit workflows: {agent} is an agent").into());
+        }
+        let mut guards = BTreeMap::new();
+        let (edit, apply) = match command {
+            Command::PreviewWorkflow { edit } => (edit, false),
+            Command::ApplyWorkflow {
+                edit,
+                members,
+                force,
+            } => {
+                for member in members {
+                    let guard = Guard {
+                        expect: member.expect.map(Version::Revision),
+                        force: *force,
+                    };
+                    if guards.insert(&member.issue, guard).is_some() {
+                        return Err(format!("duplicate workflow member {}", member.issue).into());
+                    }
+                }
+                (edit, true)
+            }
+            _ => return Err("expected a workflow edit".into()),
+        };
+        let root = self
+            .issues
+            .get(&edit.issue)
+            .ok_or_else(|| format!("{} has not synced", edit.issue))?;
+        if root.stage == crate::model::Stage::Done {
+            return Err(format!("{} is closed", edit.issue).into());
+        }
+        let mut targets = vec![(&root.id, Some(root))];
+        if edit.chain {
+            self.visit_dependencies(root, |_, id, issue| targets.push((id, issue)));
+        }
+        let mut plan = Plan::default();
+        for (id, issue) in targets {
+            let issue = issue.ok_or_else(|| format!("blocker {id} has not synced"))?;
+            let kept = self.workflows.get(id);
+            if apply {
+                let guard = guards
+                    .remove(id)
+                    .ok_or_else(|| format!("workflow membership changed: added {id}"))?;
+                if let Some(why) = self.workflow_claim_refusal(id) {
+                    return Err(why.into());
+                }
+                guard
+                    .check(Version::Revision(kept.map_or(0, |w| w.at_ms)))
+                    .map_err(|mut refusal| {
+                        refusal.why = format!("{id}: {}", refusal.why);
+                        refusal
+                    })?;
+            }
+            let mut row = kept.cloned().unwrap_or_else(|| IssueWorkflow {
+                issue: id.clone(),
+                stages: None,
+                agents: Default::default(),
+                agents_commit: None,
+                planned: false,
+                runs: edit.runs,
+                until: None,
+                at_ms: 0,
+            });
+            row.runs = edit.runs;
+            match &edit.stop {
+                Stop::Keep => {}
+                Stop::Clear => row.until = None,
+                Stop::Stage(stage) => {
+                    row.until = Some(stage.clone());
+                    let mut flow = self.selected_flow(id);
+                    flow.control = self.control_for(id, &flow, &row);
+                    if !(1..=WORKFLOW_UNTIL_CHARS).contains(&stage.chars().count())
+                        || flow.control.until().is_none()
+                    {
+                        return Err(format!("{id} has no valid stop stage {stage:?}").into());
+                    }
+                    if self.stop_state(issue, &flow) == crate::view::StopState::Past {
+                        return Err(format!("{id} has already passed {stage}").into());
+                    }
+                }
+            }
+            if apply && kept != Some(&row) {
+                let next = row
+                    .at_ms
+                    .checked_add(1)
+                    .ok_or_else(|| format!("{id}: workflow version exhausted"))?;
+                row.at_ms = self.clock.now_ms.max(next);
+                plan.events.push(crate::Event::WorkflowSet {
+                    workflow: row.clone(),
+                });
+            }
+            self.show_experiment(&mut row);
+            plan.workflows.push(row);
+        }
+        if let Some((id, _)) = guards.first_key_value() {
+            return Err(format!("workflow membership changed: removed {id}").into());
+        }
+        Ok(plan)
+    }
+
+    fn show_experiment(&self, row: &mut IssueWorkflow) {
+        if row.stages.is_none() {
+            row.stages = self
+                .experiment_stages(&row.issue)
+                .cloned()
+                .map(WorkflowStages::from_values);
+        }
+    }
+}
 
 /// The list to edit next, with its saved controls and the identities of loop rows.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -361,12 +527,7 @@ impl World {
             .filter(|w| wanted(&w.issue))
             .map(|w| {
                 let mut w = w.clone();
-                if w.stages.is_none() {
-                    w.stages = self
-                        .experiment_stages(&w.issue)
-                        .cloned()
-                        .map(WorkflowStages::from_values);
-                }
+                self.show_experiment(&mut w);
                 (w.issue.clone(), w)
             })
             .collect();

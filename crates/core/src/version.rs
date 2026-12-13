@@ -304,6 +304,8 @@ impl Command {
             | Self::Note { .. }
             | Self::Notes { .. }
             | Self::NotesAsRead { .. }
+            | Self::PreviewWorkflow { .. }
+            | Self::ApplyWorkflow { .. }
             | Self::Workflow { .. }
             | Self::StartStep { .. }
             | Self::ChangeStep { .. }

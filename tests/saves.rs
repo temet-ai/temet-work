@@ -157,7 +157,7 @@ fn a_saved_old_file_or_one_untrue_here_is_refused_and_the_last_good_one_stays() 
     let watch = dir.join("watch");
     checkout(&watch);
     let config = dir.join("config.toml");
-    let good = file(&watch);
+    let good = file(&watch.canonicalize().expect("checkout path"));
     std::fs::write(&config, &good).expect("write");
     let at = dir.join("d.sock");
     start(&at, &config, &good);

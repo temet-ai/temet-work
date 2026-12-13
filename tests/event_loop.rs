@@ -967,6 +967,66 @@ fn a_follower_hears_a_workflow_another_client_set() {
             workflows: vec![kept]
         }
     );
+    use temet_work_core::follow::CommandState;
+    use temet_work_core::workflow::{Edit, Member};
+    let edit = Edit {
+        issue: six.clone(),
+        runs: false,
+        chain: false,
+        stop: Default::default(),
+    };
+    let (dry, _) = timed(&at, Command::PreviewWorkflow { edit: edit.clone() });
+    assert!(
+        matches!(dry, Reply::Workflow {workflows} if !workflows[0].runs && workflows[0].at_ms == 20)
+    );
+    assert_eq!(raw_line(&mut follower, QUIET), None);
+    for (id, changed) in [("rota", true), ("stale", false)] {
+        let mut req = request(Command::ApplyWorkflow {
+            edit: edit.clone(),
+            members: vec![Member {
+                issue: six.clone(),
+                expect: Some(20),
+            }],
+            force: false,
+        });
+        req.client_id = Some(id.into());
+        let result = socket::send(&at, &req).unwrap();
+        assert_eq!(matches!(result, Reply::Workflow { .. }), changed);
+        let mut states = vec![];
+        let mut news = vec![];
+        while states.len() < 2 || news.len() < usize::from(changed) {
+            let line = raw_line(&mut follower, AT_ONCE).expect("workflow progress or news");
+            match serde_json::from_str::<Reply>(&line).unwrap() {
+                Reply::Progress { progress } => {
+                    assert_eq!(progress.id, id);
+                    states.push(progress.state);
+                }
+                row @ Reply::Workflow { .. } => news.push(row),
+                Reply::View { .. } => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(states[0], CommandState::Pending);
+        if changed {
+            assert_eq!(states[1], CommandState::Done);
+            assert_eq!(news, [result]);
+        } else {
+            assert!(matches!(
+                states[1],
+                CommandState::Refused {
+                    conflict: Some(_),
+                    ..
+                }
+            ));
+            assert!(news.is_empty());
+        }
+        while let Some(line) = raw_line(&mut follower, QUIET) {
+            assert!(matches!(
+                serde_json::from_str::<Reply>(&line).unwrap(),
+                Reply::View { .. }
+            ));
+        }
+    }
 }
 
 fn a_follower_hears_a_step_another_client_started() {

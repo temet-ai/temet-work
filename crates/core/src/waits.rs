@@ -1,7 +1,7 @@
 //! Reasons the next stage waits and the open issues it depends on.
 
 use crate::flow::Flow;
-use crate::ids::MachineId;
+use crate::ids::{IssueId, MachineId};
 use crate::model::{Issue, Role, Stage, Step};
 use crate::placement::Why;
 use crate::text;
@@ -273,13 +273,38 @@ impl World {
     pub(crate) fn dependencies(&self, issue: &Issue) -> (Vec<String>, Vec<Dependency>) {
         let mut open = Vec::new();
         let mut chain = Vec::new();
-        if issue.depends_on.is_empty() {
-            return (open, chain);
+        self.visit_dependencies(issue, |direct, id, on| {
+            if direct {
+                open.push(id.to_string());
+            }
+            chain.push(Dependency {
+                id: id.to_string(),
+                stage: on.map(|i| StageWord::from(i.stage)),
+            });
+        });
+        (open, chain)
+    }
+
+    pub(crate) fn visit_dependencies<'a>(
+        &'a self,
+        issue: &'a Issue,
+        visit: impl FnMut(bool, &'a IssueId, Option<&'a Issue>),
+    ) {
+        if !issue.depends_on.is_empty() {
+            self.walk(issue, |from| &from.depends_on, visit);
         }
+    }
+
+    pub(crate) fn walk<'a>(
+        &'a self,
+        issue: &'a Issue,
+        mut edges: impl FnMut(&'a Issue) -> &'a [IssueId],
+        mut visit: impl FnMut(bool, &'a IssueId, Option<&'a Issue>),
+    ) {
         let mut seen = BTreeSet::from([&issue.id]);
         let mut next = VecDeque::from([issue]);
         while let Some(from) = next.pop_front() {
-            for id in &from.depends_on {
+            for id in edges(from) {
                 if !seen.insert(id) {
                     continue;
                 }
@@ -287,16 +312,9 @@ impl World {
                 if on.is_some_and(|i| i.stage == Stage::Done) {
                     continue;
                 }
-                if from.id == issue.id {
-                    open.push(id.to_string());
-                }
                 next.extend(on);
-                chain.push(Dependency {
-                    id: id.to_string(),
-                    stage: on.map(|i| StageWord::from(i.stage)),
-                });
+                visit(from.id == issue.id, id, on);
             }
         }
-        (open, chain)
     }
 }

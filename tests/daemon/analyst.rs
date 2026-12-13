@@ -60,7 +60,8 @@ fn an_analysts_request_for_a_holdout_case_is_refused() {
     assert_eq!(analyst.role, Role::Analyst);
     let token = secret(&starts, "analyst-1");
 
-    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("analyst-holdout.sock");
+    let sockets = socket_folder();
+    let path = sockets.join("analyst-holdout.sock");
     let requests = socket::listen(&path, &person_file(&path)).expect("listen");
     let run = move |args: Vec<String>, analyst: Option<&str>| {
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"));

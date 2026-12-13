@@ -148,6 +148,15 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
         Ok(Reply::StepSession { rows }) => output(&temet_work_core::transcript::display(&rows)),
+        Ok(Reply::Workflow { workflows })
+            if matches!(
+                request.command,
+                temet_work_core::Command::PreviewWorkflow { .. }
+                    | temet_work_core::Command::ApplyWorkflow { .. }
+            ) =>
+        {
+            output(&cli::workflow_text(&workflows))
+        }
         Ok(Reply::View { view }) => match serde_json::to_string_pretty(&view) {
             Ok(json) => output(&json),
             Err(e) => {

@@ -54,6 +54,15 @@ impl World {
         let Some(w) = self.workflows.get(id) else {
             return Control::default();
         };
+        self.control_for(id, flow, w)
+    }
+
+    pub(super) fn control_for(
+        &self,
+        id: &IssueId,
+        flow: &Flow,
+        w: &crate::model::IssueWorkflow,
+    ) -> Control {
         let stop = w.until.as_ref().and_then(|name| {
             let selected = self.issues.get(id).map(|i| &i.selection);
             let target = flow.stage_by_name(name).or_else(|| {

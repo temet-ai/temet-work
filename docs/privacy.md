@@ -444,8 +444,23 @@ preparation jobs. Review checks waiting for a parallel stage keep their stage,
 repository, head and command settings. These use the issue's existing storage
 and retention rules.
 
+The workflow CLI sends a person-authenticated `preview_workflow` with the issue ID,
+run or wait, whether to include blockers and whether to keep, set or clear the stop.
+Unless this is a dry run, a successful preview leads to one `apply_workflow` to the
+same daemon with the same controls, a client ID and all previewed IDs with their
+versions or a force flag. Neither request fetches issues or roles. Each reply sends
+the caller every targeted workflow, including stage definitions, any saved role
+text and commit, planner ownership, mode, stop and version. The preview and member
+list are transient. The ordinary command log records the sender and command name
+for an apply or a refusal, with the outcome or refusal reason.
+
+Apply progress reaches both watch forms as described above. Only changed workflows
+produce saved events and rows. Full-view followers receive one workflow reply per
+committed change. Unchanged issues still participate in the shared store's claim
+and sequence checks. Preview, refused changes and unchanged rows produce no workflow news.
+
 The daemon keeps one row per issue in `temet_work.workflows` for each workflow set
-through `set_workflow` or a refiner's `plan_stages`. With `plan ISSUE --stages -`,
+through `apply_workflow`, `set_workflow` or a refiner's `plan_stages`. With `plan ISSUE --stages -`,
 the CLI sends the issue id to read the workflow version, then submits that version,
 the checks, any plan settings, repositories, bug test and stages together using
 the same credentials.
