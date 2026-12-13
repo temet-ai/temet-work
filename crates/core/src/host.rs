@@ -881,6 +881,15 @@ impl Host {
     /// next batch compare the whole world when the view shows it.
     fn note_applied(&mut self, event: &Event) {
         match event {
+            Event::AgentStarted {
+                issue: Some(issue),
+                agent,
+                role: crate::model::Role::Author,
+                ..
+            } if self.world.reserved_discussion(Some(issue), agent).is_none() => {
+                self.unheld.author_started(&self.world, issue);
+            }
+            Event::ProjectRemoved { project } => self.unheld.forget(project),
             Event::PullRequestReady {
                 issue, pull, pulls, ..
             } => {

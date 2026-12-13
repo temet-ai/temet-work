@@ -2934,11 +2934,15 @@ fn tidy_requires_a_fresh_creation_a_missing_worktree_and_a_matching_direct_tip()
         ),
         "{events:?}"
     );
+    let wt = issue_worktree(&r, "issue-12");
+    assert!(part.observations().iter().any(|seen| matches!(
+        seen, temet_work_core::unheld::Observation::Worktree { path, dirty: false, .. }
+        if Path::new(path) == wt
+    )));
     for e in events {
         w.apply(&e);
     }
     assert_eq!(prepare(&mut part, &w, 2), prepared(), "reuse has no proof");
-    let wt = issue_worktree(&r, "issue-12");
     let head = r.origin_main();
     let reference = "refs/heads/issue-12";
     let selected = |part: &mut Runners, w: &World, safe: bool| {

@@ -149,12 +149,11 @@ taken or placed. Placement does not depend on the latest reading. `World::missin
 asks for the start again once the machine has room.
 
 TemeT's shepherd duties are split between the daemon and scheduled work.
-The tidy command and gallery entries are tracked separately.
 
 | Duty | Where it runs |
 |---|---|
 | Survey issues and sessions | The daemon supplies the view and `temet-work status`. |
-| Close finished tabs | #600 covers `temet-work tidy`. The `morning-cleanup` gallery entry in #599 schedules it. |
+| Close finished tabs | `temet-work tidy` (#600). The `morning-cleanup` gallery entry in #599 schedules it. |
 | Remind or replace a stalled session | The daemon applies the reminder and replacement rules below. |
 | Ask a person a stalled agent's question | Dropped. The arbiter answers the agent (#530). |
 | Adopt open pull requests and uncommitted work | Problems lists the pull request and branch or the machine and worktree when no issue holds it. A person decides what to do with the work. |
@@ -164,9 +163,11 @@ The tidy command and gallery entries are tracked separately.
 After recovery in each batch, the host takes observations from the parts once.
 It matches a pull by code host, repository and number against an author's
 `ready` record. Before `ready`, the source must match the branch assigned to
-an author in that repository. A fork or a branch naming pattern alone is
+an author in that repository at launch. Changing the branch template later
+leaves the assignment intact. A fork or a branch naming pattern alone is
 insufficient. A paused issue or one being fixed still holds its pull. If the
-author replaces it, the earlier open pull can appear under Problems.
+author replaces it, the earlier open pull can appear under Problems. A
+close clears the line until the daemon observes the pull open again.
 
 The runner returns the state of the issue worktree and any old pool worktree
 it handles in the preparation script, even if setup then fails. The host checks

@@ -168,31 +168,23 @@ fn a_delivery_for_a_pull_request_no_longer_in_review_reads_nothing() {
     );
     assert!(read_at(&mut part, &reads, &mut w, 3_600_000).is_empty());
     assert!(part.observations().is_empty());
-    channel.changed(REPO, Some("59"));
-    let mut late = part.due(&w, 3_600_001).work;
-    assert_eq!(late.len(), 1);
-    channel.changed(REPO, Some("57"));
-    let mut failed = part.due(&w, 3_600_002).work;
-    assert_eq!(failed.len(), 1);
-    for key in ["1", "2", "3"] {
-        w.apply(&Event::IssueSynced {
-            labels: None,
-            issue: IssueId::new("ankh", key),
-            title: "The Watch".into(),
-            milestone: None,
-            depends_on: vec![],
-            order: 1,
-            from_outside: false,
-            closed: true,
-        });
-    }
+    let sync = |key: &str, closed| Event::IssueSynced {
+        labels: None,
+        issue: IssueId::new("ankh", key),
+        title: "The Watch".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 1,
+        from_outside: false,
+        closed,
+    };
+    w.apply(&sync("1", true));
+    w.apply(&sync("2", true));
     w.issues
         .get_mut(&IssueId::new("ankh", "1"))
         .unwrap()
         .merged
         .insert(ProjectId::new("ankh"));
-    let now = 3_600_003;
-    assert!(read_at(&mut part, &reads, &mut w, now).is_empty());
     let command = Command::Ci {
         issue: IssueId::new("ankh", "2"),
         json: true,
@@ -204,6 +196,28 @@ fn a_delivery_for_a_pull_request_no_longer_in_review_reads_nothing() {
     assert_eq!(part.observations(), [seen("58", true)]);
     assert_eq!(logs.lock().unwrap().len(), 1);
     assert_eq!(reads.lock().unwrap().len(), 4);
+    let active = IssueId::new("ankh", "3");
+    assert!(reads_pulls(&w, &w.issues[&active]));
+    assert!(part.reading.is_empty());
+    for number in ["57", "58", "60"] {
+        channel.changed(REPO, Some(number));
+    }
+    assert!(read_at(&mut part, &reads, &mut w, 3_600_001).is_empty());
+    assert!(part.observations().is_empty());
+    channel.changed(REPO, Some("59"));
+    let mut late = part.due(&w, 3_600_002).work;
+    assert_eq!(late.len(), 1);
+    w.apply(&sync("2", false));
+    let again = w.issues.get_mut(&IssueId::new("ankh", "2")).unwrap();
+    again.stage = Stage::InReview { round: 1 };
+    again.pulls.insert(ProjectId::new("ankh"), "58".into());
+    channel.changed(REPO, Some("58"));
+    let mut failed = part.due(&w, 3_600_003).work;
+    assert_eq!(failed.len(), 1);
+    w.apply(&sync("2", true));
+    w.apply(&sync("3", true));
+    let now = 3_600_004;
+    assert!(read_at(&mut part, &reads, &mut w, now).is_empty());
     for number in ["57", "58", "60"] {
         channel.changed(REPO, Some(number));
     }
@@ -223,7 +237,7 @@ fn a_delivery_for_a_pull_request_no_longer_in_review_reads_nothing() {
         assert!(read_at(&mut part, &reads, &mut w, now + 4).is_empty());
         assert_eq!(part.observations(), [seen("59", state == PullState::Open)]);
     }
-    assert_eq!(wakes.load(Ordering::Relaxed), 10);
+    assert_eq!(wakes.load(Ordering::Relaxed), 13);
     assert_eq!(
         reads.lock().unwrap()[3..],
         [

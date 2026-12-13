@@ -35,6 +35,15 @@ pub(crate) fn listed(key: &str) -> bool {
 
 type Location = (ProjectId, MachineId, PathBuf);
 
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+struct Assignment {
+    project: ProjectId,
+    issue: IssueId,
+    host: String,
+    repo: String,
+    branch: String,
+}
+
 fn location(project: &ProjectId, machine: &MachineId, path: &str) -> Location {
     let mut clean = PathBuf::new();
     for part in Path::new(path).components() {
@@ -49,13 +58,43 @@ fn location(project: &ProjectId, machine: &MachineId, path: &str) -> Location {
 
 #[derive(Default)]
 pub(crate) struct Unheld {
+    assigned: BTreeSet<Assignment>,
     replaced: BTreeSet<PullId>,
     applied: Option<u64>,
     pulls: BTreeMap<PullId, String>,
-    trees: BTreeMap<Location, FolderId>,
+    trees: BTreeMap<Location, (FolderId, usize)>,
 }
 
 impl Unheld {
+    pub fn forget(&mut self, project: &ProjectId) {
+        self.assigned.retain(|a| a.project != *project);
+    }
+
+    pub fn author_started(&mut self, w: &World, issue: &IssueId) {
+        let Some(i) = w.issues.get(issue) else { return };
+        let stage = w.launch_stage(issue, Role::Author);
+        for project in w.repos_of(i) {
+            let Some(p) = w.projects.get(&project).filter(|p| !p.leaving) else {
+                continue;
+            };
+            let (flow, _, default, _) =
+                w.stage_source(issue, &project, Role::Author, stage.as_deref());
+            let facts = if default {
+                Default::default()
+            } else {
+                flow.facts
+            };
+            let branch = w.issue_branch(issue, &project, facts.branch(&issue.key));
+            self.assigned.insert(Assignment {
+                project,
+                issue: issue.clone(),
+                host: p.code_host.clone(),
+                repo: p.repo.clone(),
+                branch,
+            });
+        }
+    }
+
     pub fn before_ready(
         &mut self,
         w: &World,
@@ -106,7 +145,6 @@ impl Unheld {
                 }
                 Observation::Pull { id, branch: None } => {
                     self.pulls.remove(&id);
-                    self.replaced.remove(&id);
                 }
                 Observation::Worktree {
                     project,
@@ -116,10 +154,17 @@ impl Unheld {
                     dirty,
                 } => {
                     let at = location(&project, &machine, &path);
-                    if dirty {
-                        self.trees.insert(at, folder);
-                    } else {
+                    if !dirty {
                         self.trees.remove(&at);
+                    } else if !self.trees.contains_key(&at) {
+                        let last = self
+                            .trees
+                            .iter()
+                            .filter(|((_, m, _), (f, _))| *m == machine && *f == folder)
+                            .map(|(_, (_, n))| *n)
+                            .max()
+                            .unwrap_or(0);
+                        self.trees.insert(at, (folder, last + 1));
                     }
                 }
             }
@@ -173,32 +218,20 @@ impl Unheld {
                 }
             }
         }
-        let mut templates = BTreeMap::new();
         let mut assigned = BTreeMap::new();
-        let authors: BTreeSet<_> = w
-            .agents
-            .values()
-            .filter(|a| a.role == Role::Author && a.discussion.is_none())
-            .filter_map(|a| a.issue.as_ref())
-            .collect();
-        for id in authors {
-            let Some(i) = w.issues.get(id) else { continue };
-            if i.stage == Stage::Done && new.is_empty() {
+        for a in &self.assigned {
+            let Some(i) = w.issues.get(&a.issue) else {
+                continue;
+            };
+            if (i.stage == Stage::Done && new.is_empty())
+                || i.pulls.contains_key(&a.project)
+                || projects.get(&a.project) != Some(&(&a.host, &a.repo))
+            {
                 continue;
             }
-            for repo in w.repos_of(i) {
-                let Some(&(host, name)) = projects.get(&repo) else {
-                    continue;
-                };
-                if i.pulls.contains_key(&repo) {
-                    continue;
-                }
-                let template = templates
-                    .entry(repo.clone())
-                    .or_insert_with(|| w.project_flow(&repo).facts.branch("{n}"));
-                let branch = w.issue_branch(id, &repo, template.replace("{n}", &id.key));
-                *assigned.entry((host, name, branch)).or_insert(false) |= i.stage != Stage::Done;
-            }
+            *assigned
+                .entry((&a.host, &a.repo, &a.branch))
+                .or_insert(false) |= i.stage != Stage::Done;
         }
         let configured: BTreeSet<_> = projects.into_values().collect();
         self.pulls.retain(|id, branch| {
@@ -206,7 +239,7 @@ impl Unheld {
             if !configured.contains(&(&id.host, &id.repo)) || merged.contains(&key) {
                 return false;
             }
-            let owner = assigned.get(&(&id.host, &id.repo, branch.clone()));
+            let owner = assigned.get(&(&id.host, &id.repo, &*branch));
             if new.contains(id)
                 && !ready.contains(&key)
                 && !self.replaced.contains(id)
@@ -239,15 +272,12 @@ impl Unheld {
         }
         self.trees
             .retain(|(project, _, _), _| w.projects.get(project).is_some_and(|p| !p.leaving));
-        let mut counts = BTreeMap::new();
-        for (at, folder) in &self.trees {
+        for (at, (folder, n)) in &self.trees {
             if held.contains(at) {
                 continue;
             }
             let (_, machine, path) = at;
             let base = format!("{TREE}{folder} on {machine}");
-            let n = counts.entry((folder, machine)).or_insert(0);
-            *n += 1;
             let key = if *n == 1 {
                 base
             } else {

@@ -109,10 +109,11 @@ alone. Keep credentials out of messages and notes.
 
 Each daemon keeps the host, repository, number and source branch of open
 author pulls it has observed, and the project, machine, folder ID and path of
-dirty author worktrees. When an author replaces a pull, the daemon remembers
-the old host, repository and number so it can match a late answer. It uses
-existing pull reads, accepted same-repository
-pull deliveries and the runner's preparation and removal scripts. Git checks
+dirty author worktrees. On an author start it records the issue, project,
+host, repository and assigned branch in memory. When an author replaces a
+pull, the daemon remembers the old host, repository and number across a
+close so it can match a late answer or a reopen. It uses existing pull reads,
+accepted same-repository pull deliveries and the runner's preparation and removal scripts. Git checks
 the working tree locally. The new script output reports clean or dirty for
 the target and old pool folder, without file names or contents.
 

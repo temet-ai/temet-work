@@ -5030,33 +5030,65 @@ fn unheld_pull_follows_issue_and_pull_state() {
     pass(&mut h, vec![], 1);
     pass(&mut h, vec![pull("fake", "city/ankh", "57", None)], 0);
     h.handle(6, ready("13", "63")).unwrap();
-    pass(
-        &mut h,
-        vec![pull("fake", "city/ankh", "59", Some("lamps"))],
-        1,
+    let replaced = "unheld pull fake city/ankh#59";
+    let lamps = |branch| pull("fake", "city/ankh", "59", branch);
+    pass(&mut h, vec![lamps(Some("lamps"))], 1);
+    pass(&mut h, vec![lamps(None)], 0);
+    pass(&mut h, vec![], 0);
+    assert!(!crate::text::text(h.world(), h.problems()).contains(replaced));
+    pass(&mut h, vec![lamps(Some("lamps"))], 1);
+    assert_eq!(h.view().problems[replaced], "branch lamps");
+    assert_eq!(
+        crate::text::text(h.world(), h.problems())
+            .matches(&format!("{replaced}: branch lamps"))
+            .count(),
+        1
     );
-    pass(&mut h, vec![pull("fake", "city/ankh", "59", None)], 0);
+    pass(&mut h, vec![lamps(None)], 0);
 
     h.world.apply(&crate::flow::tests::format_file(
         "ankh",
         "branch='lamps/{n}'",
     ));
+    h.world.apply(&synced("16"));
+    h.handle(
+        7,
+        start_on(
+            &IssueId::new("ankh", "16"),
+            AgentId::new("author-2"),
+            Role::Author,
+        ),
+    )
+    .unwrap();
+    pass(
+        &mut h,
+        vec![pull("fake", "city/ankh", "64", Some("lamps/16"))],
+        0,
+    );
     h.world.apply(&synced("14"));
     let id = IssueId::new("ankh", "14");
     let author = AgentId::new("author-1");
-    h.world.apply(&start_on(&id, author.clone(), Role::Author));
+    h.handle(8, start_on(&id, author.clone(), Role::Author))
+        .unwrap();
     h.world.apply(&Event::AgentChanged {
         agent: author,
         state: AgentState::Ended,
         lost: false,
     });
-    let custom = pull("fake", "city/ankh", "60", Some("lamps/14"));
-    pass(&mut h, vec![custom.clone()], 0);
     h.world.apply(&sync_in_m1("14", true));
+    h.world.apply(&crate::flow::tests::format_file(
+        "ankh",
+        "branch='watch-{n}'",
+    ));
+    assert_eq!(
+        h.world.project_flow(&id.project).facts.branch(&id.key),
+        "watch-14"
+    );
     pass(
         &mut h,
         vec![
-            custom,
+            pull("fake", "city/ankh", "60", Some("lamps/14")),
+            pull("fake", "city/ankh", "65", Some("watch-14")),
             pull("fake", "city/ankh", "61", Some("issue-14")),
             pull("fake", "city/ankh", "62", Some("lamps/15")),
         ],
@@ -5075,16 +5107,31 @@ fn unheld_pull_follows_issue_and_pull_state() {
         .insert(id.project.clone());
     pass(&mut h, vec![], 0);
 
-    let tree = |dirty| Observation::Worktree {
+    let tree_at = |path: &str, dirty| Observation::Worktree {
         project: id.project.clone(),
         machine: MachineId::new("morpork"),
         folder: FolderId::new("old-slot"),
-        path: "/srv/ankh/pool/../watch/".into(),
+        path: path.into(),
         dirty,
     };
-    pass(&mut h, vec![tree(true), tree(true)], 0);
+    let tree = |dirty| tree_at("/srv/ankh/pool/../watch/", dirty);
+    let sibling = "/srv/ankh/yard";
+    pass(
+        &mut h,
+        vec![tree(true), tree(true), tree_at(sibling, true)],
+        0,
+    );
     let work = "unheld worktree old-slot on morpork";
+    let second = format!("{work} (2)");
+    let check_sibling = |h: &Host| {
+        assert_eq!(h.view().problems[&second], "uncommitted changes");
+        assert!(
+            crate::text::text(h.world(), h.problems())
+                .contains(&format!("{second}: uncommitted changes in {sibling}"))
+        );
+    };
     assert_eq!(h.view().problems[work], "uncommitted changes");
+    check_sibling(&h);
     let folder = FolderId::new("f1");
     h.world.apply(&setup(1)[1]);
     let f = h.world.folders.get_mut(&folder).unwrap();
@@ -5092,15 +5139,23 @@ fn unheld_pull_follows_issue_and_pull_state() {
     f.work = Some("/srv/ankh/watch".into());
     pass(&mut h, vec![], 0);
     assert!(!h.problems().contains_key(work));
+    check_sibling(&h);
     h.world.folders.get_mut(&folder).unwrap().work = Some("/srv/ankh/other".into());
     pass(&mut h, vec![tree(true)], 0);
     assert!(h.problems().contains_key(work));
-    pass(&mut h, vec![tree(false)], 0);
+    pass(&mut h, vec![tree(false), tree_at(sibling, true)], 0);
     assert!(!h.problems().contains_key(work));
+    check_sibling(&h);
+    pass(&mut h, vec![tree_at(sibling, false)], 0);
+    assert!(!h.problems().contains_key(&second));
     pass(&mut h, vec![tree(true)], 0);
-    h.world.apply(&Event::ProjectRemoved {
-        project: id.project.clone(),
-    });
+    h.handle(
+        9,
+        Event::ProjectRemoved {
+            project: id.project.clone(),
+        },
+    )
+    .unwrap();
     pass(&mut h, vec![], 0);
     assert!(!h.problems().contains_key(work));
 }
