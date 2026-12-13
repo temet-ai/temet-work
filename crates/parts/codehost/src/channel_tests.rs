@@ -93,6 +93,7 @@ fn read_at(part: &mut CodeHosts, reads: &Reads, w: &mut World, now_ms: u64) -> V
 
 #[test]
 fn a_connected_channel_stops_the_timer_and_a_delivery_reads_the_pull_request_it_names() {
+    passive_review_observations();
     let channel = Arc::new(FakeChannel::default());
     let (mut part, reads) = part(&channel, &["57", "58", "59"]);
     let mut w = world();
@@ -826,4 +827,235 @@ fn repository_change_observations_reconcile() {
         w.projects.get_mut(&project).unwrap().repo = "city/guards".into();
         assert!(old_source.finish(&w).is_empty());
     }
+}
+
+fn passive_review_observations() {
+    let mut w = world();
+    let id = IssueId::new("ankh", "1");
+    let repo = id.project.clone();
+    w.issues.retain(|k, _| k == &id);
+    w.issues.get_mut(&id).unwrap().stage = Stage::Working;
+    w.apply(&Event::IssueFlowsEnabled);
+    let workflow = temet_work_core::model::IssueWorkflow {
+        issue: id.clone(),
+        stages: None,
+        agents: Default::default(),
+        agents_commit: None,
+        planned: false,
+        runs: false,
+        until: None,
+        at_ms: 1,
+    };
+    w.apply(&Event::WorkflowSet { workflow });
+    w.apply(&Event::PullRequestReady {
+        issue: id.clone(),
+        pull: Some("57".into()),
+        pulls: Default::default(),
+        replies: vec![],
+        tests: None,
+    });
+    assert!(w.issues[&id].waiting_for_review());
+    let channel = Arc::new(FakeChannel::default());
+    let host = FakeCodeHost {
+        channel: Some(channel.clone()),
+        ..Default::default()
+    };
+    let reads = host.reads.clone();
+    let answers = host.answers.clone();
+    let mut part = CodeHosts::default().every(30_000);
+    part.add(Box::new(host));
+    channel.connect(REPO);
+    let answer = |head: &str, draft, checks| {
+        answers.lock().unwrap().insert(
+            (REPO.into(), "57".into()),
+            Pull {
+                head: head.into(),
+                draft,
+                checks,
+                ..pull("57").1
+            },
+        );
+    };
+    for (t, head, draft, checks, expected, updates) in [
+        (0, "cafe", true, Some(Checks::Passed), PullChecks::Passed, 1),
+        (1, "cafe", true, None, PullChecks::Passed, 0),
+        (2, "cafe", false, None, PullChecks::Passed, 1),
+        (3, "beef", false, None, PullChecks::Unknown, 1),
+        (
+            4,
+            "beef",
+            false,
+            Some(Checks::Passed),
+            PullChecks::Passed,
+            1,
+        ),
+    ] {
+        answer(head, draft, checks);
+        if t != 0 {
+            channel.changed(REPO, Some("57"));
+        }
+        let result = due_here(&mut part, &w, t);
+        assert_eq!(
+            result
+                .events
+                .iter()
+                .filter(|e| matches!(e, Event::PullReadiness { .. }))
+                .count(),
+            updates,
+            "{t}"
+        );
+        for e in result.events {
+            assert!(!matches!(e, Event::ChecksFinished { .. }));
+            assert!(w.apply(&e).is_empty());
+        }
+        let obs = &w.issues[&id].selection.readiness[&repo];
+        assert_eq!(
+            (obs.head.as_str(), obs.draft, obs.checks),
+            (head, draft, expected)
+        );
+        let _ = temet_work_core::view::View::new(&w, &Default::default());
+        assert!(due_here(&mut part, &w, t).events.is_empty());
+        assert_eq!(reads.lock().unwrap().len() as u64, t + 1);
+    }
+    channel.drop_connection(REPO);
+    assert!(read_at(&mut part, &reads, &mut w, 29_999).is_empty());
+    assert_eq!(read_at(&mut part, &reads, &mut w, 30_004), ["57"]);
+    channel.connect(REPO);
+    assert_eq!(read_at(&mut part, &reads, &mut w, 30_005), ["57"]);
+    channel.changed(REPO, Some("57"));
+    let pending = part.due(&w, 30_006).work.pop().unwrap();
+    w.apply(&Event::PullHead {
+        issue: id.clone(),
+        repo: repo.clone(),
+        number: "57".into(),
+        head: "face".into(),
+    });
+    let Outcome::Done { events, .. } = part.settled(pending.wait(), &w, 30_007) else {
+        panic!("stale read")
+    };
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        Event::PullHead { .. } | Event::PullReadiness { .. } | Event::ChecksFinished { .. }
+    )));
+    assert!(w.issues[&id].selection.readiness.is_empty());
+    answer("face", false, Some(Checks::Pending));
+    assert_eq!(read_at(&mut part, &reads, &mut w, 30_008), ["57"]);
+    assert_eq!(
+        w.issues[&id].selection.readiness[&repo].checks,
+        PullChecks::Pending
+    );
+    for (t, state, head, changes) in [
+        (30_009, PullState::Merged, "face", 1),
+        (30_010, PullState::Merged, "face", 0),
+        (30_011, PullState::Open, "face", 1),
+        (30_012, PullState::Open, "", 1),
+        (30_013, PullState::Open, "", 0),
+        (30_014, PullState::Open, "face", 1),
+    ] {
+        answer(head, false, Some(Checks::Passed));
+        answers
+            .lock()
+            .unwrap()
+            .get_mut(&(REPO.into(), "57".into()))
+            .unwrap()
+            .state = state;
+        channel.changed(REPO, Some("57"));
+        let before = reads.lock().unwrap().len();
+        let result = due_here(&mut part, &w, t);
+        assert_eq!(reads.lock().unwrap().len(), before + 1, "{t}");
+        let mut writes = 0;
+        for e in result.events {
+            if w.stream(&e) == temet_work_core::Stream::Issue(id.clone()) {
+                assert!(matches!(e, Event::PullReadiness { .. }), "{t}: {e:?}");
+                writes += 1;
+            }
+            w.apply(&e);
+        }
+        assert_eq!(writes, changes, "{t}");
+        assert_eq!(
+            w.issues[&id].selection.readiness.contains_key(&repo),
+            state == PullState::Open && !head.is_empty(),
+            "{t}"
+        );
+    }
+    let mut active = w.clone();
+    let watch = temet_work_core::ids::GroupId::new("watch");
+    active.apply(&Event::GroupCreated {
+        group: watch.clone(),
+        name: "Watch".into(),
+        projects: vec![repo.clone()],
+        areas: vec![],
+        milestones: vec![],
+        refining_at_once: 1,
+        model: None,
+        queue_low: None,
+        investigate_every: None,
+        does: None,
+        agents: Default::default(),
+    });
+    active.issues.get_mut(&id).unwrap().group = Some(watch);
+    let mut workflow = active.workflows[&id].clone();
+    workflow.runs = true;
+    workflow.at_ms += 1;
+    active.apply(&Event::WorkflowSet { workflow });
+    assert!(active.issues[&id].active_review().is_some());
+    active.apply(&Event::ChecksFinished {
+        issue: id.clone(),
+        passed: true,
+        failing: vec![],
+        on_main: vec![],
+    });
+    let eligible = |w: &World, expected: bool| {
+        let view = temet_work_core::View::new(w, &Default::default());
+        let row = view.issues[0]
+            .stages
+            .iter()
+            .find(|s| s.stage == "review")
+            .unwrap();
+        let command = Command::StartStage {
+            issue: id.clone(),
+            stage: "review".into(),
+            guard: temet_work_core::version::Guard::FORCE,
+        };
+        let result = w.events(None, &command);
+        assert_eq!(result.is_ok(), expected, "{result:?}");
+        assert_eq!(row.can_start, expected);
+        assert_eq!(row.start_refusal, result.err());
+    };
+    eligible(&active, true);
+    for (t, head, ci, writes) in [
+        (30_015, "", false, 1),
+        (30_016, "face", true, 1),
+        (30_017, "face", false, 0),
+    ] {
+        answer(head, false, Some(Checks::Passed));
+        channel.changed(REPO, Some("57"));
+        let before = reads.lock().unwrap().len();
+        let result = due_here(&mut part, &active, t);
+        assert_eq!(
+            reads.lock().unwrap()[before..],
+            [(REPO.into(), "57".into(), ci)],
+            "{t}"
+        );
+        let mut changed = 0;
+        for e in result.events {
+            if active.stream(&e) == temet_work_core::Stream::Issue(id.clone()) {
+                assert!(matches!(e, Event::PullReadiness { .. }), "{e:?}");
+                changed += 1;
+            }
+            active.apply(&e);
+        }
+        assert_eq!(changed, writes, "{t}");
+        assert_eq!(active.issues[&id].checks_ok, Some(true));
+        eligible(&active, !head.is_empty());
+        assert!(due_here(&mut part, &active, t).events.is_empty());
+        assert_eq!(reads.lock().unwrap().len(), before + 1);
+    }
+    w.apply(&Event::PullClosed {
+        issue: id.clone(),
+        repo: repo.clone(),
+        number: "57".into(),
+    });
+    assert!(w.issues[&id].selection.readiness.is_empty());
+    assert!(!w.issues[&id].pulls.contains_key(&repo));
 }

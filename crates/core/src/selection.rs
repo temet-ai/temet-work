@@ -15,6 +15,10 @@ pub struct Selection {
     pub(crate) requests: u64,
     #[serde(default, skip_serializing_if = "zero")]
     pub(crate) fixes: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub readiness: BTreeMap<ProjectId, crate::workflow::PullReadiness>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) failed_check: Option<(ProjectId, String, String)>,
     pub stages: Vec<Selected>,
     pub merges: BTreeMap<ProjectId, Merge>,
     pub merge_execution: u32,
@@ -77,11 +81,20 @@ pub struct StageStart {
     pub execution: u32,
     pub fix: u64,
     pub recipient: Option<crate::ids::AgentId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seats: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<ProjectId, (String, String)>,
 }
 
 impl Selection {
     pub fn is_empty(&self) -> bool {
-        self.start.is_none() && self.requests == 0 && self.fixes == 0 && !self.has_execution()
+        self.readiness.is_empty()
+            && self.failed_check.is_none()
+            && self.start.is_none()
+            && self.requests == 0
+            && self.fixes == 0
+            && !self.has_execution()
     }
 
     pub(crate) fn has_execution(&self) -> bool {

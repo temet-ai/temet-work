@@ -5006,3 +5006,63 @@ fn start_one_fix() {
             .any(|e| matches!(e, Effect::RequestFix { .. }))
     );
 }
+
+pub(crate) fn review_submission() -> Vec<Event> {
+    let mut log = stopped_after_plan();
+    let id = issue("12");
+    let (w, _) = World::replay(&log);
+    let mut workflow = w.workflows[&id].clone();
+    workflow.runs = false;
+    workflow.at_ms += 1;
+    log.push(Event::WorkflowSet { workflow });
+    let (w, _) = World::replay(&log);
+    log.extend(w.events(None, &named(&w, &id, "implement")).unwrap());
+    log.extend([
+        prepared_watch(),
+        started("carrot", Role::Author, "12"),
+        Event::PullRequestReady {
+            issue: id.clone(),
+            pull: Some("57".into()),
+            pulls: Default::default(),
+            replies: vec![],
+            tests: None,
+        },
+        Event::PullHead {
+            issue: id.clone(),
+            repo: id.project.clone(),
+            number: "57".into(),
+            head: "cafe".into(),
+        },
+        observed(&id, "cafe"),
+    ]);
+    log
+}
+
+pub(crate) fn observed(id: &IssueId, head: &str) -> Event {
+    Event::PullReadiness {
+        issue: id.clone(),
+        repo: id.project.clone(),
+        withdrawn: false,
+        observation: crate::workflow::PullReadiness {
+            number: "57".into(),
+            head: head.into(),
+            draft: false,
+            conflicting: false,
+            checks: crate::workflow::PullChecks::Passed,
+        },
+    }
+}
+
+pub(crate) fn seat_ack(w: &World, id: &IssueId, name: &str, seat: Option<&str>) -> [Event; 2] {
+    let r = w.issues[id].review_request().unwrap();
+    [
+        started(name, r.role, &id.key),
+        Event::AgentStage {
+            location: None,
+            agent: AgentId::new(name),
+            stage: r.stage.clone(),
+            execution: r.execution,
+            seat: seat.map(str::to_owned),
+        },
+    ]
+}

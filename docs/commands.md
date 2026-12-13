@@ -64,7 +64,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work milestone PROJECT MILESTONE --cancel run\|pause\|resume\|stop` | a person only: takes back the time set for that action | no issue: while a time is set for it |
 | `temet-work move ISSUE STAGE` | a person only. `STAGE` is the project's planning or author stage (`plan` or `implement` by default). The words `new` and `ready` still work (see "Moving an issue") | to new: refining, ready, working, in review, fixing or with the arbiter; to ready: working, in review, fixing or with the arbiter; either only while none of its pull requests has merged. Every other move is refused with its reason |
 | `temet-work stop AGENT` | a person only: the terminal stops. For a workflow agent, no agent starts on its issue until a person runs `temet-work start ISSUE` (see "Stopping one agent") | no issue: while the agent runs, if this daemon started it and no person has stopped it |
-| `temet-work start ISSUE --stage STAGE` | A person requests a due session, sends its outstanding fix or starts a fresh discussion on a closed issue. | An eligible session stage |
+| `temet-work start ISSUE --stage STAGE` | A person starts a session, sends a fix, requests a review or opens a discussion on a closed issue. | A due session or review on an open issue, or a session stage on a closed issue |
 | `temet-work start ISSUE` | a person only: agents start on the issue again; the agent a person stopped stays stopped | any, while a person has stopped an agent of it and not started it since |
 | `temet-work assign ISSUE AGENT` | a person only: moves AGENT, a running refiner, reviewer or arbiter of the issue's group now on another issue of the same project, onto ISSUE; the agent of that role ISSUE had is unassigned and stopped, and the issue AGENT left gets a fresh one (see "Assigning an agent") | refining for a refiner, in review with no approval in for a reviewer, with the arbiter with no ruling in for an arbiter; not while paused |
 | `temet-work unassign ISSUE AGENT` | a person only: takes AGENT, of any role but the investigator, off ISSUE and stops its session at once; ISSUE gets a fresh agent of that role once it has ended, if its stage still needs one (see "Assigning an agent") | any, paused too |
@@ -1670,7 +1670,7 @@ Every other move is refused with its reason, and nothing is logged:
 
 The move is an event in the log, with the issue and the stage, so a restart keeps it.
 
-## Starting one session
+## Starting a named stage
 
 After a workflow stops at `plan-review`, run `temet-work start ankh#12 --stage implement`
 to prepare the worktree and start the author. The stop then reads `past` and still
@@ -1679,7 +1679,7 @@ Use the name shown in the issue's stage list for a custom workflow.
 
 Each stage row in the issue detail has `can_start`. When false, `start_refusal`
 explains what prevents a start. The daemon checks again when the request arrives.
-On an open issue a person can request only a due session. Dependencies, capacity, disk limits,
+On an open issue the named stage must be due. Dependencies, capacity, disk limits,
 milestone controls, a hold and a person's stop still apply. Use the daemon that
 holds the issue claim. A live author can receive a pending fix once. A replacement
 fix needs a new request while the workflow waits.
@@ -1690,6 +1690,27 @@ A stale request returns `changed` and the current version. Check the detail agai
 before trying again. `--force` skips only the version comparison. Watchers see
 pending and then done or refused by client id. Success confirms the request was
 saved. Check Problems for failures during preparation or launch.
+
+### Starting reviewers or an arbiter
+
+Run `temet-work start ankh#12 --stage review` to start the reviewers who still
+owe a verdict in this round. The daemon skips anyone already running, stopping
+or waiting for a launch. If a ruling is due, the same command starts only that
+stage’s arbiter. Under `wait`, request the ruling separately after the dispute.
+The request leaves `runs` and `until` unchanged.
+
+A plan review such as `--stage plan-review` uses the plan and the readers folder.
+For code review, each unmerged repository needs an open pull request with a
+known head. The stage row names a missing pull even while the author is working.
+A draft, a conflict, red main or failed, unknown or unfinished required checks
+block a manual start. The daemon reads the pulls on its usual schedule, including
+while the submission waits. Viewing the issue makes no extra request.
+
+An accepted request can run the outstanding rebase, stage checks and bug test
+before the reviewers start. After a rebase the daemon waits for the new head’s
+checks. A failed stage check follows the workflow’s usual failure route. A stop,
+a replacement push or a new round ends the permission for outstanding starts.
+If all reviewers have voted or are busy, check the stage row before trying again.
 
 ### Discussing a closed issue
 

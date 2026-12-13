@@ -233,7 +233,36 @@ fn logs() -> Vec<Vec<Event>> {
     assert_eq!(replayed.missing().start, loaded.missing().start);
     let prepared = crate::world::tests::prepared_watch();
     assert_eq!(replayed.apply(&prepared), loaded.apply(&prepared));
+    let mut review = crate::world::tests::review_submission();
+    let (w, _) = World::replay(&review);
+    let request = w
+        .events(None, &crate::world::tests::named(&w, &id, "review"))
+        .unwrap();
+    let wire = serde_json::to_string(&request).unwrap();
+    assert!(
+        wire.contains("angua")
+            && wire.contains("cafe")
+            && !wire.contains("/srv")
+            && !wire.contains("secret")
+    );
+    review.extend(request);
+    for consumed in [false, true] {
+        let (w, _) = World::replay(&review);
+        let loaded = World::from_loaded(w.objects(), Default::default());
+        assert_eq!(loaded.issues[&id].selection, w.issues[&id].selection);
+        assert_eq!(loaded.missing().start, w.missing().start);
+        assert_eq!(loaded.issues[&id].review_request().is_none(), consumed);
+        if !consumed {
+            review.extend(crate::world::tests::seat_ack(
+                &w,
+                &id,
+                "angua",
+                Some("angua"),
+            ));
+        }
+    }
     let mut all = vec![
+        review,
         pending,
         selected,
         experimented,

@@ -111,7 +111,24 @@ impl Preparation {
         }
     }
 
-    fn session(&self) -> bool {
+    pub(crate) fn replace_head(&mut self, repo: &ProjectId, head: &str, first: bool) {
+        if first && let Some(tests) = &mut self.submitted {
+            tests.head = head.to_owned();
+        }
+        for job in self
+            .jobs
+            .iter_mut()
+            .chain(&mut self.waiting)
+            .filter(|j| &j.repo == repo)
+        {
+            job.head = head.to_owned();
+        }
+        if self.pending() {
+            self.sequence += 1;
+        }
+    }
+
+    pub(crate) fn session(&self) -> bool {
         matches!(
             self.jobs.first().map(|j| &j.action),
             Some(Action::Check { session: true, .. })
@@ -159,7 +176,11 @@ impl Issue {
         let job = self.preparation.jobs.first()?;
         match self.stage {
             Stage::Working | Stage::Fixing { .. } if self.preparation.session() => Some(job),
-            Stage::InReview { .. } if !self.review_ok && !self.preparation.session() => Some(job),
+            Stage::InReview { .. } | Stage::Arbitration { .. }
+                if !self.review_ok && !self.preparation.session() =>
+            {
+                Some(job)
+            }
             _ => None,
         }
     }
@@ -354,6 +375,7 @@ impl World {
                     return;
                 }
                 if !passed {
+                    i.selection.failed_check = Some((repo.clone(), commit.clone(), stage.clone()));
                     i.preparation.cancel();
                     let point = format!(
                         "{} check failed in {repo} at {commit}\n{}",
@@ -465,6 +487,14 @@ impl World {
             );
         }
         self.next_stage_job(id, out, pass);
+        let i = self.issues.get_mut(id).unwrap();
+        if i.review_request().is_some()
+            && !i.preparation.session()
+            && !i.preparation.awaiting_push()
+        {
+            i.checks_ok = Some(true);
+            self.offer_requested(id, out);
+        }
     }
 
     pub(crate) fn check_pushed_head(
@@ -787,6 +817,125 @@ pub(crate) mod tests {
         assert!(!w.issues[&id].preparation.pending());
     }
 
+    pub(crate) fn add_check(log: &mut [Event], id: &IssueId, stage: &str, rebase: bool) {
+        let mut jobs = Vec::new();
+        if rebase {
+            jobs.push(Job {
+                repo: id.project.clone(),
+                head: "cafe".into(),
+                action: Action::Rebase {
+                    branch: "watch-12".into(),
+                },
+            });
+        }
+        jobs.push(Job {
+            repo: id.project.clone(),
+            head: "cafe".into(),
+            action: Action::Check {
+                stage: stage.into(),
+                session: stage == "implement",
+                run: Run {
+                    command: format!("make {stage}"),
+                    on: MachineId::new("morpork"),
+                    timeout_minutes: 5,
+                    check: None,
+                },
+            },
+        });
+        if rebase {
+            jobs.push(jobs[1].clone());
+        }
+        let ready = log
+            .iter_mut()
+            .find(|e| matches!(e, Event::PullRequestReady { .. }))
+            .unwrap();
+        let Event::PullRequestReady { tests, .. } = ready else {
+            unreachable!()
+        };
+        *tests = Some(ReadyTests {
+            paths: vec![],
+            preparation: jobs,
+            changes: vec![],
+            size: vec![],
+            base: "face".into(),
+            head: "cafe".into(),
+        });
+    }
+
+    fn manual_preparation() {
+        use crate::world::tests::{named, observed, review_submission};
+        let mut log = review_submission();
+        let id = IssueId::new("ankh", "12");
+        add_check(&mut log, &id, "review", true);
+        let (mut w, _) = World::replay(&log);
+        assert!(
+            !w.missing()
+                .start
+                .iter()
+                .any(|e| matches!(e, Effect::PrepareReview { .. }))
+        );
+        let request = w.events(None, &named(&w, &id, "review")).unwrap();
+        assert!(matches!(
+            w.apply(&request[0]).as_slice(),
+            [Effect::PrepareReview { .. }]
+        ));
+        let update = ResultOf::Updated(Update {
+            previous: "cafe".into(),
+            head: "feed".into(),
+            ..Default::default()
+        });
+        assert!(matches!(
+            finish(&mut w, &id, update).as_slice(),
+            [Effect::PrepareReview { .. }]
+        ));
+        assert!(w.issues[&id].selection.readiness.is_empty());
+        let mut failure = w.clone();
+        let effects = finish(&mut failure, &id, check("feed", false));
+        assert!(!effects.iter().any(|e| matches!(
+            e,
+            Effect::StartAgent {
+                role: Role::Reviewer,
+                ..
+            }
+        )));
+        assert!(failure.issues[&id].review_request().is_none());
+        assert!(
+            failure
+                .events(None, &named(&failure, &id, "review"))
+                .unwrap_err()
+                .contains("check failed")
+        );
+        assert!(finish(&mut w, &id, check("feed", true)).is_empty());
+        assert!(w.issues[&id].preparing().is_none());
+        assert!(w.missing().start.is_empty());
+        w.apply(&Event::PullHead {
+            issue: id.clone(),
+            repo: id.project.clone(),
+            number: "57".into(),
+            head: "feed".into(),
+        });
+        w.apply(&observed(&id, "feed"));
+        let effects = w.apply(&Event::ChecksFinished {
+            issue: id.clone(),
+            passed: true,
+            failing: vec![],
+            on_main: vec![],
+        });
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Effect::StartAgent {
+                        role: Role::Reviewer,
+                        ..
+                    }
+                ))
+                .count(),
+            1
+        );
+    }
+
     fn occupy_command(w: &mut World, effect: &Effect) -> crate::capacity::Slot {
         let machine = w.start_machine(effect).unwrap();
         w.slots.insert(
@@ -828,6 +977,7 @@ pub(crate) mod tests {
 
     #[test]
     fn review_stage_check_runs_after_rebase_sends_failure_to_on_revise_and_starts_no_reviewer() {
+        manual_preparation();
         {
             use crate::merge_check::tests as merging;
             let mut w = merging::watch();

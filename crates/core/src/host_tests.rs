@@ -44,7 +44,9 @@ impl Part for Brains {
             before: None,
             resume: None,
         };
-        if matches!(effect, Effect::Discuss { .. }) {
+        if matches!(effect, Effect::Discuss { .. })
+            || matches!(effect, Effect::StartAgent { issue, role:Role::Reviewer, .. } if world.issues[issue].review_request().is_some())
+        {
             return Outcome::later(Work::blocking(move || run));
         }
         Outcome::Done {
@@ -2546,6 +2548,19 @@ impl Part for Recorder {
         "recorder"
     }
     fn carry_out(&mut self, effect: &Effect, _world: &World, now_ms: u64) -> Outcome {
+        if let Effect::StartAgent {
+            issue,
+            role: Role::Reviewer,
+            ..
+        } = effect
+            && let Some(r) = _world.issues.get(issue).and_then(|i| i.review_request())
+        {
+            assert_eq!(r.seats.len(), 1);
+            assert_eq!(
+                _world.next_unstarted_seat(issue, &[]).unwrap().2,
+                r.seats[0]
+            );
+        }
         self.seen.lock().expect("seen").push(effect.clone());
         if matches!(effect, Effect::StartAgent { .. }) && now_ms < self.refuse_start_until {
             return Outcome::Failed("launch rate limit".into());
@@ -3473,6 +3488,7 @@ fn workflow_action(e: &Effect) -> bool {
 
 #[test]
 fn workflow_manual_wait_does_no_work_on_busy_and_idle_passes() {
+    outstanding_reviews();
     requested_work_is_offered_once();
     let id = ankh_one();
     let Event::WorkflowSet { mut workflow } = crate::flow::tests::saved(
@@ -4478,5 +4494,429 @@ fn closed_request_is_committer_only() {
             assert!(h.problems().values().any(|why| why.contains("held")));
             assert!(h.world.issues[&id].selection.start.is_none());
         }
+    }
+}
+
+fn outstanding_reviews() {
+    disputed_sibling();
+    delayed_review_run();
+    use crate::world::tests::{named, review_submission, seat_ack, started};
+    let id = IssueId::new("ankh", "12");
+    let (mut w, _) = World::replay(&review_submission());
+    let click = |w: &World| w.events(None, &named(w, &id, "review")).unwrap().remove(0);
+    let saved = w.workflows[&id].clone();
+    let mut full = w.clone();
+    let machine = full.reader_place(&full.issues[&id], Role::Reviewer).0;
+    full.slots.entry(machine).or_default().sessions = Some(0);
+    assert!(
+        full.events(None, &named(&full, &id, "review"))
+            .unwrap_err()
+            .contains("slot")
+    );
+    let request = click(&w);
+    let (mut follower, elsewhere) = recorded(w.clone(), Some(claims_of("clacks", true, &[])));
+    follower.follow(1, &request).unwrap();
+    follower.recover(2).unwrap();
+    assert!(Recorder::offered(&elsewhere, workflow_action).is_empty());
+    let mut failed = Host::new(w.clone(), vec![]);
+    failed.handle(1, request.clone()).unwrap();
+    assert!(!failed.problems().is_empty());
+    w.apply(&request);
+    let mut lost = w.clone();
+    let mut withdrawal = crate::world::tests::observed(&id, "cafe");
+    let Event::PullReadiness { withdrawn, .. } = &mut withdrawal else {
+        unreachable!()
+    };
+    *withdrawn = true;
+    lost.apply(&withdrawal);
+    assert!(lost.issues[&id].review_request().is_none());
+    assert!(!lost.missing().start.iter().any(workflow_action));
+    let mut changed = w.clone();
+    changed.apply(&Event::PullHead {
+        issue: id.clone(),
+        repo: id.project.clone(),
+        number: "57".into(),
+        head: "feed".into(),
+    });
+    assert!(changed.issues[&id].review_request().is_none());
+    assert!(!changed.missing().start.iter().any(workflow_action));
+    let mut stopped = w.clone();
+    stopped.apply(&Event::AgentStoppedByPerson {
+        agent: AgentId::new("carrot"),
+    });
+    assert!(stopped.issues[&id].review_request().is_none());
+    for e in seat_ack(&w, &id, "angua", Some("angua")) {
+        w.apply(&e);
+    }
+    let rev = w
+        .issues
+        .get_mut(&id)
+        .unwrap()
+        .flow
+        .as_mut()
+        .unwrap()
+        .review
+        .as_mut()
+        .unwrap();
+    rev.seats = ["angua", "vimes", "detritus", "cheery", "nobby"]
+        .map(String::from)
+        .into();
+    let generation = rev.generation;
+    let vote = |seat: &str, dispute: bool| Event::SeatReviewRecorded {
+        issue: id.clone(),
+        stage: "review".into(),
+        generation,
+        round: 1,
+        seat: seat.into(),
+        agent: None,
+        verdict: if dispute {
+            crate::event::Verdict::Block {
+                points: vec!["lamps".into()],
+            }
+        } else {
+            crate::event::Verdict::Approve
+        },
+        failed: vec![],
+        open: vec![],
+        dispute,
+        report: None,
+    };
+    w.apply(&vote("vimes", false));
+    let pending = crate::admission::Key::Seat {
+        issue: id.clone(),
+        role: Role::Reviewer,
+        stage: "review".into(),
+        seat: Some("detritus".into()),
+    };
+    w.checking
+        .insert(AgentId::new("detritus"), Some((pending, Some(generation))));
+    let (mut h, seen) = recorded(
+        w,
+        Some(claims_of("watch", false, std::slice::from_ref(&id))),
+    );
+    h.recover(1).unwrap();
+    assert!(Recorder::offered(&seen, workflow_action).is_empty());
+    let event = click(&h.world);
+    let Event::StageStartRequested { request, .. } = &event else {
+        unreachable!()
+    };
+    assert_eq!(request.seats, ["cheery", "nobby"]);
+    h.handle(2, event).unwrap();
+    assert!(
+        h.world
+            .events(None, &named(&h.world, &id, "review"))
+            .is_err()
+    );
+    let passes = |h: &mut Host, t| {
+        let mut events = h.flush(t).unwrap().batch.events;
+        h.recover(t + 1).unwrap();
+        h.handle(t + 2, Event::Held).unwrap();
+        h.handle(t + 3, Event::Resumed).unwrap();
+        events.extend(h.flush(t + 4).unwrap().batch.events);
+        events
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::StageStartRequested { .. }))
+            .count()
+    };
+    assert_eq!(passes(&mut h, 3), 1);
+    for (t, seat) in [(10, "nobby"), (20, "cheery")] {
+        for e in seat_ack(&h.world, &id, seat, Some(seat)) {
+            h.handle(t, e).unwrap();
+        }
+        assert_eq!(passes(&mut h, t + 1), 0);
+    }
+    let offers = Recorder::offered(&seen, workflow_action);
+    assert_eq!(offers.len(), 2, "{offers:?}");
+    for e in offers {
+        assert!(matches!(
+            e,
+            Effect::StartAgent {
+                role: Role::Reviewer,
+                ..
+            }
+        ));
+        assert_eq!(
+            h.world.start_machine(&e),
+            Some(h.world.reader_place(&h.world.issues[&id], Role::Reviewer).0)
+        );
+    }
+    assert!(h.world.issues[&id].review_request().is_none());
+    for seat in ["nobby", "cheery"] {
+        assert_eq!(
+            h.world
+                .steps_on(&id)
+                .filter(|s| s.stage == "review" && s.seat.as_deref() == Some(seat))
+                .count(),
+            1
+        );
+    }
+    h.world.checking.clear();
+    h.handle(26, started("detritus", Role::Reviewer, "12"))
+        .unwrap();
+    for seat in ["angua", "detritus", "nobby", "cheery"] {
+        h.handle(27, vote(seat, seat == "cheery")).unwrap();
+    }
+    assert_eq!(passes(&mut h, 28), 0);
+    assert_eq!(Recorder::offered(&seen, workflow_action).len(), 2);
+    let ruling = click(&h.world);
+    h.handle(34, ruling).unwrap();
+    assert_eq!(passes(&mut h, 35), 1);
+    for e in seat_ack(&h.world, &id, "vetinari", None) {
+        h.handle(40, e).unwrap();
+    }
+    assert_eq!(passes(&mut h, 41), 0);
+    assert_eq!(h.world.workflows[&id], saved);
+    assert!(h.world.issues[&id].review_request().is_none());
+    assert!(matches!(
+        Recorder::offered(&seen, workflow_action).as_slice(),
+        [
+            _,
+            _,
+            Effect::StartAgent {
+                role: Role::Arbiter,
+                ..
+            }
+        ]
+    ));
+}
+
+fn disputed_sibling() {
+    use crate::stage_check::{
+        Action,
+        tests::{add_check, check, finish},
+    };
+    use crate::world::tests::{named, review_submission, seat_ack};
+    let id = IssueId::new("ankh", "12");
+    let mut log = review_submission();
+    let Event::WorkflowSet { workflow: pair } = crate::flow::tests::saved(
+        &id,
+        serde_json::json!([
+            {"name":"plan"},
+            {"name":"plan-review","reviewers":["vimes"],"rounds":2,"on_revise":"plan"},
+            {"name":"implement","checkout":"worktree"},
+            {"name":"review","reviewers":["angua"]},
+            {"name":"audit","after":"implement","reviewers":["cheery"]},
+            {"name":"merge","after":["review","audit"],"merge":true}
+        ]),
+        1,
+    ) else {
+        unreachable!()
+    };
+    for e in &mut log {
+        if let Event::WorkflowSet { workflow } = e {
+            workflow.stages.clone_from(&pair.stages);
+        }
+    }
+    let start = |w: &World, stage: &str| w.events(None, &named(w, &id, stage)).unwrap().remove(0);
+    let disputed = |w: &World| {
+        w.issues[&id]
+            .review_for(Some("audit"))
+            .is_some_and(|r| r.arbitrating)
+    };
+    let dispute_audit = |w: &mut World| {
+        assert!(matches!(
+            w.apply(&start(w, "audit")).as_slice(),
+            [Effect::StartAgent {
+                role: Role::Reviewer,
+                ..
+            }]
+        ));
+        for e in seat_ack(w, &id, "cheery", Some("cheery")) {
+            w.apply(&e);
+        }
+        let b = w.issues[&id].review_for(Some("audit")).unwrap();
+        let dispute = Event::SeatReviewRecorded {
+            issue: id.clone(),
+            stage: b.stage.clone(),
+            generation: b.generation,
+            round: b.round,
+            seat: "cheery".into(),
+            agent: None,
+            verdict: crate::Verdict::Block {
+                points: vec!["lamps".into()],
+            },
+            failed: vec![1],
+            open: vec![],
+            dispute: true,
+            report: None,
+        };
+        assert!(!w.apply(&dispute).iter().any(workflow_action));
+        assert!(disputed(w));
+    };
+    let (mut ordered, _) = World::replay(&log);
+    ordered.apply(&start(&ordered, "review"));
+    for e in seat_ack(&ordered, &id, "angua", Some("angua")) {
+        ordered.apply(&e);
+    }
+    ordered.apply(&Event::AgentChanged {
+        agent: AgentId::new("angua"),
+        state: AgentState::Ended,
+        lost: false,
+    });
+    dispute_audit(&mut ordered);
+
+    add_check(&mut log, &id, "review", false);
+    let (mut w, _) = World::replay(&log);
+    dispute_audit(&mut w);
+    assert!(disputed(&w));
+    assert!(matches!(
+        w.apply(&start(&w, "review")).as_slice(),
+        [Effect::PrepareReview { .. }]
+    ));
+    assert!(
+        matches!(&w.issues[&id].preparing().unwrap().action,Action::Check{stage,..} if stage=="review")
+    );
+    assert!(matches!(
+        w.missing()
+            .start
+            .iter()
+            .filter(|e| workflow_action(e))
+            .collect::<Vec<_>>()
+            .as_slice(),
+        [Effect::PrepareReview { .. }]
+    ));
+    let mut failed = w.clone();
+    assert!(
+        !finish(&mut failed, &id, check("cafe", false))
+            .iter()
+            .chain(&failed.missing().start)
+            .any(workflow_action)
+    );
+    assert!(disputed(&failed));
+    assert!(failed.issues[&id].review_request().is_none());
+    assert!(failed.issues[&id].fix[0].contains("review check failed"));
+    assert!(matches!(
+        finish(&mut w, &id, check("cafe", true)).as_slice(),
+        [Effect::StartAgent {
+            role: Role::Reviewer,
+            ..
+        }]
+    ));
+    assert_eq!(w.next_unstarted_seat(&id, &[]).unwrap().0, "review");
+    assert!(disputed(&w));
+    let w = ordered;
+    assert!(disputed(&w));
+    assert_eq!(w.issues[&id].active_review().unwrap().stage, "review");
+    let (mut h, seen) = recorded(w, None);
+    h.recover(1).unwrap();
+    assert!(Recorder::offered(&seen, workflow_action).is_empty());
+    h.handle(2, start(&h.world, "audit")).unwrap();
+    h.recover(3).unwrap();
+    h.flush(4).unwrap();
+    assert_eq!(
+        h.world
+            .launch(&GroupId::new("watch"), Role::Arbiter, &id, None)
+            .unwrap()
+            .stage
+            .as_deref(),
+        Some("audit")
+    );
+    for e in seat_ack(&h.world, &id, "vetinari", None) {
+        h.handle(5, e).unwrap();
+    }
+    h.recover(6).unwrap();
+    assert!(matches!(
+        Recorder::offered(&seen, workflow_action).as_slice(),
+        [Effect::StartAgent {
+            role: Role::Arbiter,
+            ..
+        }]
+    ));
+    assert!(h.world.issues[&id].review_request().is_none());
+    assert!(
+        !h.world.issues[&id]
+            .active_review()
+            .unwrap()
+            .seat_done("angua")
+    );
+}
+
+fn delayed_review_run() {
+    use crate::world::tests::{named, observed, review_submission};
+    let id = IssueId::new("ankh", "12");
+    let (w, _) = World::replay(&review_submission());
+    let request = w.events(None, &named(&w, &id, "review")).unwrap().remove(0);
+    for replace in [true, false] {
+        let mut h = Host::new(w.clone(), vec![Box::new(Brains), Box::<Terms>::default()]).defer();
+        h.handle(1, request.clone()).unwrap();
+        let mut gather = h.flush(1).unwrap();
+        assert_eq!(gather.jobs.len(), 1);
+        let read = gather.jobs.pop().unwrap();
+        assert_eq!(read.part, GATHER);
+        h.settle(2, read.run()).unwrap();
+        h.recover(2).unwrap();
+        let mut batch = h.flush(3).unwrap();
+        assert_eq!(batch.jobs.len(), 1);
+        let job = batch.jobs.pop().unwrap();
+        assert_eq!(job.part, "brains");
+        assert!(job.origin.request.is_some());
+        let mut draft = observed(&id, "cafe");
+        let Event::PullReadiness { observation, .. } = &mut draft else {
+            unreachable!()
+        };
+        observation.draft = true;
+        h.handle(4, draft).unwrap();
+        h.settle(5, job.run()).unwrap();
+        assert!(
+            h.problems()
+                .values()
+                .any(|why| why.contains("no longer eligible")),
+            "{:?}",
+            h.problems()
+        );
+        assert!(h.requested_work.is_empty());
+        h.recover(6).unwrap();
+        assert!(h.flush(7).unwrap().jobs.is_empty());
+        assert!(!h.world.agents.values().any(|a| a.role == Role::Reviewer));
+        h.handle(8, observed(&id, "cafe")).unwrap();
+        h.recover(9).unwrap();
+        h.recover(10).unwrap();
+        let mut retry = h.flush(11).unwrap();
+        assert_eq!(retry.jobs.len(), 1);
+        if replace {
+            let i = h.world.issues.get_mut(&id).unwrap();
+            i.flow.as_mut().unwrap().review.as_mut().unwrap().round += 1;
+            i.round += 1;
+            h.handle(12, observed(&id, "cafe")).unwrap();
+            assert!(h.world.issues[&id].review_request().is_none());
+        }
+        h.settle(13, retry.jobs.pop().unwrap().run()).unwrap();
+        let starts = logged(&h)
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::AgentStarted {
+                    agent,
+                    role: Role::Reviewer,
+                    ..
+                } => Some(agent),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(starts.len(), usize::from(!replace), "{:?}", h.problems());
+        if let Some(agent) = starts.first() {
+            let r = h.world.issues[&id].review_request().unwrap();
+            h.handle(
+                14,
+                Event::AgentStage {
+                    agent: agent.clone(),
+                    stage: r.stage.clone(),
+                    execution: r.execution,
+                    seat: Some("angua".into()),
+                    location: None,
+                },
+            )
+            .unwrap();
+        }
+        h.recover(15).unwrap();
+        assert!(h.flush(16).unwrap().jobs.is_empty());
+        assert!(h.world.issues[&id].review_request().is_none());
+        assert_eq!(
+            h.world
+                .agents
+                .values()
+                .filter(|a| a.role == Role::Reviewer)
+                .count(),
+            starts.len()
+        );
     }
 }

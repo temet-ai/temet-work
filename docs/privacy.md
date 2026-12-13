@@ -502,6 +502,22 @@ bound to the resulting execution. It clears on launch, delivery or supersession.
 Request and fix counters remain in the issue. The request event contains no
 credential, checkout path or copy of the fix text.
 
+For a review the request also records the outstanding seat names or the arbiter
+role. A code review includes each unmerged repository’s pull number and head
+commit. The issue object retains the remaining seats until each start is
+acknowledged or the request expires. A rebase by this request updates its head.
+Replay and object loading use the same remaining work.
+
+The issue stream and object keep pull readiness by repository, pull number and
+head, with draft and conflict flags and the check state. If the host reports
+a merge or omits the head, the stream marks the previous observation as
+withdrawn and the issue drops it. A failed stage check
+also identifies the repository, commit and stage. These fields contain no
+checkout paths, credentials or check output. The daemon uses the usual pull
+and CI reads while a submitted review waits. Following the issue adds no code
+host request. Clients see the refusal reason, which can name a repository,
+pull number or stage. The normal session, step and brief records apply.
+
 A client following a closed issue receives its revision and stage rows,
 including start eligibility and any refusal reason. The issue stays off the
 open board.

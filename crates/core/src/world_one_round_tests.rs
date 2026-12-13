@@ -71,6 +71,56 @@ fn a_block_goes_to_the_arbiter_at_once_and_its_ruling_sends_back_only_the_upheld
     a_ruling_with_no_point_upheld_merges();
     a_ruling_that_leaves_a_point_unruled_is_refused();
     plan_review_rounds_dispute_fix_and_replay();
+    let id = IssueId::new("ankh", "12");
+    let (mut w, _) = World::replay(&crate::world::tests::review_submission());
+    let start = |w: &World| {
+        w.events(None, &crate::world::tests::named(w, &id, "review"))
+            .unwrap()
+            .remove(0)
+    };
+    w.apply(&start(&w));
+    let rev = w.issues[&id].active_review().unwrap();
+    let vote = Event::SeatReviewRecorded {
+        issue: id.clone(),
+        stage: rev.stage.clone(),
+        generation: rev.generation,
+        round: rev.round,
+        seat: "angua".into(),
+        agent: None,
+        verdict: Verdict::Block {
+            points: vec![LAMP.into()],
+        },
+        failed: vec![1],
+        open: vec![],
+        dispute: true,
+        report: None,
+    };
+    assert!(
+        !w.apply(&vote)
+            .iter()
+            .any(|e| matches!(e, Effect::StartAgent { .. }))
+    );
+    assert!(w.issues[&id].review_request().is_none());
+    let pending = w.missing().start;
+    assert!(
+        !pending.iter().any(|e| matches!(
+            e,
+            Effect::StartAgent { .. }
+                | Effect::StartReview { .. }
+                | Effect::RequestFix { .. }
+                | Effect::Merge { .. }
+                | Effect::RunStage { .. }
+        )),
+        "{pending:?}"
+    );
+    assert!(matches!(
+        w.apply(&start(&w)).as_slice(),
+        [Effect::StartAgent {
+            role: Role::Arbiter,
+            ..
+        }]
+    ));
+    assert!(!w.workflows[&id].runs);
 }
 
 #[test]
