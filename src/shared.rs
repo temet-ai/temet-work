@@ -340,6 +340,9 @@ impl Shared {
         };
         if let Some(issue) = command.issue().or(stopped) {
             let on = Stream::Issue(issue.clone());
+            if matches!(command, Command::StartStage { .. }) && !world.decides(&on) {
+                return Some(temet_work_core::workflow::START_CLAIM.into());
+            }
             if !world.writes(&on) {
                 let holder = self.claims.others.get(&on).map_or("another daemon", |d| d);
                 return Some(format!(

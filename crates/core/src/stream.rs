@@ -127,6 +127,7 @@ impl World {
             | E::Verified { issue: i, .. }
             | E::Retried { issue: i }
             | E::Moved { issue: i, .. }
+            | E::StageStartRequested { issue: i, .. }
             | E::IssueStartedByPerson { issue: i }
             | E::Assigned { issue: i, .. }
             | E::Unassigned { issue: i, .. }

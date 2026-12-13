@@ -280,6 +280,24 @@ impl World {
             if self.stopped_issues.contains_key(issue) || (!by_person && self.paused(i)) {
                 return Some(format!("{issue} is stopped or paused"));
             }
+            if let Some(request) = &i.selection.start
+                && request.role == launch.brief.role
+                && !by_person
+                && (request.recipient.is_some()
+                    || launch.stage.as_ref().is_some_and(|s| *s != request.stage)
+                    || !self.request_permits(
+                        i,
+                        &crate::Effect::StartAgent {
+                            issue: issue.clone(),
+                            group: launch.group.clone(),
+                            role: request.role,
+                            folder: launch.folder.clone(),
+                        },
+                    )
+                    || !self.session_allowed(launch))
+            {
+                return Some("the requested session is no longer eligible".into());
+            }
             if !by_person
                 && !launch
                     .resume

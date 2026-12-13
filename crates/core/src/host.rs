@@ -354,6 +354,7 @@ pub struct Host {
     snapshot: Snapshot,
     problems: BTreeMap<String, String>,
     refused_prompts: BTreeMap<String, u64>,
+    requested_work: BTreeSet<(crate::ids::IssueId, u64, String)>,
     tracker_reads: BTreeMap<crate::ids::ProjectId, crate::view::TrackerState>,
     /// Whether work waits for [`Host::flush`] instead of running in place.
     deferred: bool,
@@ -543,6 +544,7 @@ impl Host {
             snapshot,
             problems: BTreeMap::new(),
             refused_prompts: BTreeMap::new(),
+            requested_work: BTreeSet::new(),
             tracker_reads: BTreeMap::new(),
             deferred: false,
             queued: Vec::new(),
@@ -1735,6 +1737,12 @@ impl Host {
             }
             keep
         });
+        self.requested_work.retain(|(id, n, _)| {
+            issues
+                .get(id)
+                .is_some_and(|i| i.selection.start.is_some() && i.selection.requests == *n)
+                && self.world.decides(&crate::Stream::Issue(id.clone()))
+        });
         self.refused_prompts.retain(|key, _| {
             let keep = missing.start.iter().any(|e| e.describe() == *key);
             if !keep {
@@ -1976,6 +1984,24 @@ impl Host {
                             continue;
                         }
                     }
+                    let requested = match &effect {
+                        Effect::Prepare { issue, .. }
+                        | Effect::RequestFix { issue, .. }
+                        | Effect::ReadIssueBranches { issue, .. }
+                        | Effect::StartAgent { issue, .. } => self
+                            .world
+                            .issues
+                            .get(issue)
+                            .filter(|i| i.selection.start.is_some())
+                            .map(|i| (issue.clone(), i.selection.requests, effect.describe())),
+                        _ => None,
+                    };
+                    if requested
+                        .as_ref()
+                        .is_some_and(|key| self.requested_work.contains(key))
+                    {
+                        continue;
+                    }
                     let slot = match self.place(now_ms, &effect) {
                         Ok(slot) => slot,
                         Err(why) => {
@@ -1986,6 +2012,11 @@ impl Host {
                         }
                     };
                     let (part, mut outcome) = self.offer(&effect, now_ms);
+                    if let Some(key) = requested
+                        && !matches!(&outcome, Outcome::Done {effects,..} if !effects.is_empty())
+                    {
+                        self.requested_work.insert(key);
+                    }
                     let reads = self.stamp_start(&effect, &mut outcome, now_ms);
                     stack.extend(reads.into_iter().rev().map(Step::Effect));
                     let mut origin = Origin {
@@ -2651,6 +2682,7 @@ impl Host {
         self.creation_reads.clear();
         self.workflow_checks.clear();
         self.refused_prompts.clear();
+        self.requested_work.clear();
         let now = &self.world;
         world.checking = now.checking.keys().cloned().map(|id| (id, None)).collect();
         world.catalog = now.catalog.clone();

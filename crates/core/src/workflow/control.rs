@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Control {
+    requested: Option<String>,
     manual: bool,
     stop: Option<(String, HashSet<String>)>,
 }
@@ -24,10 +25,13 @@ impl Control {
     }
 
     pub(crate) fn allows(&self, stage: &str) -> bool {
-        !self.manual && !self.outside(stage)
+        self.requested.as_deref() == Some(stage) || (!self.manual && !self.outside(stage))
     }
 
     fn wait(&self, stage: &str) -> Option<Wait> {
+        if self.requested.as_deref() == Some(stage) {
+            return None;
+        }
         if let Some(until) = self.until()
             && self.outside(stage)
         {
@@ -85,6 +89,11 @@ impl World {
             Some((name.clone(), allowed))
         });
         Control {
+            requested: self
+                .issues
+                .get(id)
+                .and_then(|i| i.selection.start.as_ref())
+                .map(|s| s.stage.clone()),
             manual: !w.runs,
             stop,
         }
@@ -256,7 +265,7 @@ impl Pass {
             && row.stages.is_none()
             && w.issues
                 .get(id)
-                .is_none_or(|i| i.selection.stages.is_empty())
+                .is_none_or(|i| i.selection.stages.is_empty() && i.selection.start.is_none())
         {
             let key = (id.project.clone(), row.runs, row.until.clone());
             return self.inherited.entry(key).or_insert_with(resolve);
@@ -293,6 +302,9 @@ impl Pass {
             return true;
         };
         if i.selection.deferred.is_some() {
+            return false;
+        }
+        if !w.request_permits(i, effect) {
             return false;
         }
         let Some(def) = self.flow(w, id) else {
@@ -368,7 +380,7 @@ impl Flow {
         !self.control.allows(self.next_name(i))
     }
 
-    fn pending_name<'a>(&'a self, i: &'a Issue, deferred: &Deferred) -> Option<&'a str> {
+    pub(super) fn pending_name<'a>(&'a self, i: &'a Issue, deferred: &Deferred) -> Option<&'a str> {
         match deferred {
             Deferred::Advance { .. } => {
                 let state = i.flow.as_ref()?;

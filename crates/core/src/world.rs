@@ -577,6 +577,12 @@ fn mark(i: &Issue) -> u64 {
     )
         .hash(&mut h);
     let replies: usize = i.reviews.iter().map(|r| r.replies.len()).sum();
+    (
+        i.selection.requests,
+        i.selection.fixes,
+        i.selection.start.is_some(),
+    )
+        .hash(&mut h);
     i.preparation.sequence.hash(&mut h);
     i.pending_command()
         .map(|c| (&c.stage, c.step, &c.head, c.problem.is_some()))
@@ -1234,7 +1240,11 @@ impl World {
                     entry.review_waived = false;
                     entry.reviews.clear();
                     entry.flow = None;
-                    entry.selection = Default::default();
+                    entry.selection = crate::selection::Selection {
+                        requests: entry.selection.requests,
+                        fixes: entry.selection.fixes,
+                        ..Default::default()
+                    };
                     entry.send_backs = 0;
                     entry.escalations.clear();
                     entry.measured = None;
@@ -1529,6 +1539,12 @@ impl World {
                     && (*upto == 0 || *upto >= i.tells_from)
                     && let Some(flow) = i.flow.as_mut()
                     && flow.execution(stage) == Some(*generation)
+                    && i.selection.start.as_ref().is_none_or(|r| {
+                        r.recipient.is_none()
+                            || (seat.is_none()
+                                && flow.stage == *stage
+                                && r.execution == *generation)
+                    })
                 {
                     matched = true;
                     if let (Some(rev), Some(seat_name)) = (flow.review_mut(stage), seat.as_ref()) {
@@ -3301,6 +3317,19 @@ impl World {
                     self.person_stops.insert(agent.clone(), None);
                 }
             }
+            Event::StageStartRequested { issue, request } => {
+                if let Some(i) = self.issues.get_mut(issue) {
+                    i.selection.requests += 1;
+                    if request.recipient.is_some() {
+                        i.tells_from = self.applied;
+                    }
+                    i.selection.start = Some(request.clone());
+                    if i.selection.deferred.is_some() {
+                        self.resume_workflow(issue, &mut out, &mut workflows);
+                    }
+                    self.offer_requested(issue, &mut out);
+                }
+            }
             Event::IssueStartedByPerson { issue } => {
                 self.stopped_issues.remove(issue);
             }
@@ -3387,6 +3416,7 @@ impl World {
         {
             self.finish_pieces(&mut out);
         }
+        self.update_requests(event, &out, &mut workflows);
         if (self.issue_flows_enabled() || !self.workflows.is_empty())
             && let crate::Stream::Issue(id) = self.stream(event)
         {
@@ -3431,6 +3461,13 @@ impl World {
             {
                 p.listed_ms = None;
             }
+        }
+        if let Event::StageStartRequested { issue, .. } = event
+            && let Some(i) = self.issues.get_mut(issue)
+            && let Some(request) = &mut i.selection.start
+        {
+            request.execution = i.flow.as_ref().map_or(0, |f| f.generation);
+            request.round = i.round;
         }
         self.loop_steps(at, event, stage, &mut workflows);
         self.run_commands_in(at, &mut out, &mut workflows);
@@ -4160,7 +4197,7 @@ impl World {
     }
 
     /// Checks ordinary and lost-program start budgets scoped to `(issue, role, stage, seat)`.
-    fn seat_starts_ok(
+    pub(crate) fn seat_starts_ok(
         &self,
         issue: &IssueId,
         role: Role,
@@ -6553,7 +6590,7 @@ impl World {
 
 #[cfg(test)]
 #[path = "world_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "world_settings_tests.rs"]

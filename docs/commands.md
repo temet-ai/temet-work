@@ -63,6 +63,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work milestone PROJECT MILESTONE --cancel run\|pause\|resume\|stop` | a person only: takes back the time set for that action | no issue: while a time is set for it |
 | `temet-work move ISSUE STAGE` | a person only. `STAGE` is the project's planning or author stage (`plan` or `implement` by default). The words `new` and `ready` still work (see "Moving an issue") | to new: refining, ready, working, in review, fixing or with the arbiter; to ready: working, in review, fixing or with the arbiter; either only while none of its pull requests has merged. Every other move is refused with its reason |
 | `temet-work stop AGENT` | a person only: the agent's terminal is stopped, and no agent starts on its issue until a person runs `temet-work start ISSUE` (see "Stopping one agent") | no issue: while the agent runs, if this daemon started it and no person has stopped it |
+| `temet-work start ISSUE --stage STAGE` | A person requests one due session or sends its outstanding fix. | An open issue with an eligible session stage |
 | `temet-work start ISSUE` | a person only: agents start on the issue again; the agent a person stopped stays stopped | any, while a person has stopped an agent of it and not started it since |
 | `temet-work assign ISSUE AGENT` | a person only: moves AGENT, a running refiner, reviewer or arbiter of the issue's group now on another issue of the same project, onto ISSUE; the agent of that role ISSUE had is unassigned and stopped, and the issue AGENT left gets a fresh one (see "Assigning an agent") | refining for a refiner, in review with no approval in for a reviewer, with the arbiter with no ruling in for an arbiter; not while paused |
 | `temet-work unassign ISSUE AGENT` | a person only: takes AGENT, of any role but the investigator, off ISSUE and stops its session at once; ISSUE gets a fresh agent of that role once it has ended, if its stage still needs one (see "Assigning an agent") | any, paused too |
@@ -1659,6 +1660,27 @@ Every other move is refused with its reason, and nothing is logged:
 | An unknown stage name | the reply lists the planning and author stage names |
 
 The move is an event in the log, with the issue and the stage, so a restart keeps it.
+
+## Starting one session
+
+After a workflow stops at `plan-review`, run `temet-work start ankh#12 --stage implement`
+to prepare the worktree and start the author. The stop then reads `past` and still
+holds review. With `runs = false`, use `--stage plan` for the first session.
+Use the name shown in the issue's stage list for a custom workflow.
+
+Each stage row in the issue detail has `can_start`. When false, `start_refusal`
+explains what prevents a start. The daemon checks again when the request arrives.
+A person can request only a due session. Dependencies, capacity, disk limits,
+milestone controls, a hold and a person's stop still apply. Use the daemon that
+holds the issue claim. A live author can receive a pending fix once. A replacement
+fix needs a new request while the workflow waits.
+
+The CLI reads the issue version and sends `start_stage` once with the issue, stage,
+`expect` and a client id. Supply `--expect VERSION` to use a version already read.
+A stale request returns `changed` and the current version. Check the detail again
+before trying again. `--force` skips only the version comparison. Watchers see
+pending and then done or refused by client id. Success confirms the request was
+saved. Check Problems for failures during preparation or launch.
 
 ## Stopping one agent
 

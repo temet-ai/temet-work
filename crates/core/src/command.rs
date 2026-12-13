@@ -1102,6 +1102,12 @@ pub enum Command {
         /// The issue.
         issue: IssueId,
     },
+    StartStage {
+        issue: IssueId,
+        stage: String,
+        #[serde(flatten)]
+        guard: crate::version::Guard,
+    },
     /// A person moves a running refiner, reviewer or arbiter onto an issue whose
     /// stage needs that role now ([`World::assignment`]).
     Assign {
@@ -1393,6 +1399,7 @@ impl Command {
             | Self::Timeline { issue, .. }
             | Self::Runs { issue }
             | Self::Decisions { issue, .. }
+            | Self::StartStage { issue, .. }
             | Self::Start { issue } => Some(issue),
             Self::Plan { issue, .. }
             | Self::PlanStages { issue, .. }
@@ -3478,6 +3485,21 @@ impl World {
                 }
                 Event::AgentStoppedByPerson {
                     agent: agent.clone(),
+                }
+            }
+            Command::StartStage { issue, stage, .. } => {
+                if by.is_some() {
+                    return Err("only a person can start a named stage".into());
+                }
+                let item = self
+                    .issues
+                    .get(issue)
+                    .ok_or_else(|| format!("there is no issue {issue}"))?;
+                let flow = self.issue_flow(issue);
+                let target = flow.stage_by_name(stage).ok_or("unknown workflow stage")?;
+                Event::StageStartRequested {
+                    issue: issue.clone(),
+                    request: self.stage_start(item, &flow, target)?,
                 }
             }
             Command::Start { issue } => {

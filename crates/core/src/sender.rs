@@ -88,6 +88,9 @@ impl World {
                 ) {
                     return Err(format!("{name} is a person's command: {by} is an agent"));
                 }
+                if matches!(command, Command::StartStage { .. }) {
+                    return Err(format!("only a person can start a stage: {by} is an agent"));
+                }
                 if matches!(command, Command::Preview { .. }) {
                     return Err(format!(
                         "only a person can preview a stage prompt: {by} is an agent"
@@ -296,6 +299,7 @@ impl Command {
             Self::ResumeAgent { .. } => "resume_agent",
             Self::Stop { .. } => "stop",
             Self::Start { .. } => "start",
+            Self::StartStage { .. } => "start_stage",
             Self::Assign { .. } => "assign",
             Self::Unassign { .. } => "unassign",
         }
@@ -363,6 +367,7 @@ impl Command {
         matches!(
             self,
             Self::Preview { .. }
+                | Self::StartStage { .. }
                 | Self::Called { .. }
                 | Self::Points { .. }
                 | Self::ResumeAgent { .. }

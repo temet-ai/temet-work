@@ -3298,6 +3298,7 @@ fn workflow_action(e: &Effect) -> bool {
 
 #[test]
 fn workflow_manual_wait_does_no_work_on_busy_and_idle_passes() {
+    requested_work_is_offered_once();
     let id = ankh_one();
     let Event::WorkflowSet { mut workflow } = crate::flow::tests::saved(
         &id,
@@ -3548,6 +3549,33 @@ fn acknowledged_fix(mut world: World, ready: &Event, pause: Event, release: Even
             reason: "Uncommitted lamp repairs".into(),
         }),
     };
+    let mut manual = world.clone();
+    manual.apply(&failed);
+    manual.apply(&pause);
+    let click = crate::world::tests::named(&manual, &id, "implement");
+    let request = manual.events(None, &click).unwrap();
+    assert!(matches!(
+        manual.apply(&request[0]).as_slice(),
+        [Effect::RequestFix { .. }]
+    ));
+    let flow = manual.issues[&id].flow.as_ref().unwrap();
+    let current = flow.generation;
+    let name = flow.stage.clone();
+    for generation in [current + 1, current] {
+        manual.apply(&Event::StageTold {
+            issue: id.clone(),
+            stage: name.clone(),
+            generation,
+            seat: None,
+            upto: manual.applied,
+        });
+        assert_eq!(
+            manual.issues[&id].selection.start.is_none(),
+            generation == current
+        );
+    }
+    let reloaded = World::from_loaded(manual.objects(), Default::default());
+    assert!(!reloaded.missing().start.iter().any(workflow_action));
     let (mut host, seen) = recorded(world, None);
     host.handle(2, failed).unwrap();
     let actions = || Recorder::offered(&seen, workflow_action);
@@ -3929,4 +3957,103 @@ fn summary_budget_is_shared_and_oldest_first() {
     let idle = next.flush(3_600_101).unwrap();
     assert!(idle.jobs.is_empty() && idle.next_ms.is_none());
     assert_eq!(first.count(), 20);
+}
+
+fn requested_work_is_offered_once() {
+    use crate::world::tests::{named, prepared_watch, started, stopped_after_plan, waiting_fix};
+    let id = IssueId::new("ankh", "12");
+    let (w, _) = World::replay(&stopped_after_plan());
+    let request = w
+        .events(None, &named(&w, &id, "implement"))
+        .unwrap()
+        .remove(0);
+    let (mut follower, elsewhere) = recorded(w.clone(), Some(claims_of("clacks", true, &[])));
+    follower.follow(1, &request).unwrap();
+    follower.recover(2).unwrap();
+    follower.follow(3, &prepared_watch()).unwrap();
+    follower.flush(4).unwrap();
+    assert!(Recorder::offered(&elsewhere, workflow_action).is_empty());
+    let mut failed = Host::new(w.clone(), vec![]);
+    failed.handle(1, request.clone()).unwrap();
+    assert!(!failed.problems().is_empty());
+    let (mut h, seen) = recorded(
+        w,
+        Some(claims_of("watch", false, std::slice::from_ref(&id))),
+    );
+    h.handle(1, request).unwrap();
+    assert_eq!(
+        logged(&h)
+            .iter()
+            .filter(|e| matches!(e, Event::StageStartRequested { .. }))
+            .count(),
+        1
+    );
+    let passes = |h: &mut Host, n| {
+        h.flush(n).unwrap();
+        h.recover(n + 1).unwrap();
+        h.handle(n + 2, Event::Held).unwrap();
+        h.handle(n + 3, Event::Resumed).unwrap();
+        h.flush(n + 4).unwrap();
+    };
+    passes(&mut h, 2);
+    assert!(matches!(
+        Recorder::offered(&seen, workflow_action).as_slice(),
+        [Effect::Prepare { .. }]
+    ));
+    assert!(
+        h.world
+            .events(None, &named(&h.world, &id, "implement"))
+            .is_err()
+    );
+    let mut stopped = h.world.clone();
+    stopped.apply(&started("angua", Role::Refiner, "12"));
+    stopped.apply(&Event::AgentStoppedByPerson {
+        agent: AgentId::new("angua"),
+    });
+    assert!(stopped.issues[&id].selection.start.is_none());
+    stopped.apply(&Event::IssueStartedByPerson { issue: id.clone() });
+    assert!(!stopped.apply(&prepared_watch()).iter().any(workflow_action));
+    h.handle(7, prepared_watch()).unwrap();
+    passes(&mut h, 8);
+    h.handle(13, started("carrot", Role::Author, "12")).unwrap();
+    h.handle(14, prepared_watch()).unwrap();
+    assert!(matches!(
+        Recorder::offered(&seen, workflow_action).as_slice(),
+        [
+            Effect::Prepare { .. },
+            Effect::StartAgent {
+                role: Role::Author,
+                ..
+            }
+        ]
+    ));
+
+    let id = ankh_one();
+    let (mut h, seen) = recorded(waiting_fix(false), None);
+    let request = h
+        .world
+        .events(None, &named(&h.world, &id, "implement"))
+        .unwrap()
+        .remove(0);
+    h.handle(1, request).unwrap();
+    passes(&mut h, 2);
+    assert!(
+        h.world
+            .events(None, &named(&h.world, &id, "implement"))
+            .is_err()
+    );
+    h.handle(
+        7,
+        Event::Told {
+            issue: id.clone(),
+            upto: h.world.applied,
+        },
+    )
+    .unwrap();
+    h.recover(8).unwrap();
+    assert!(h.world.issues[&id].selection.start.is_none());
+    assert!(matches!(
+        Recorder::offered(&seen, workflow_action).as_slice(),
+        [Effect::RequestFix { .. }]
+    ));
 }

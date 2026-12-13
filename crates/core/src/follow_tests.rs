@@ -761,62 +761,87 @@ fn both_followers_hear_pending_and_the_actual_result_of_each_setting_edit() {
     use crate::reply::ConflictCode;
     use crate::version::{Guard, Target as RecordTarget};
     use crate::{Command, settings::Target};
-    let mut world = World::default();
-    let target = RecordTarget::Setting {
-        target: Target::Global,
-        role: None,
-        key: "sync_every".into(),
-    };
-    let seen = world.version(None, &target).unwrap();
-    let mut followers: [Vec<CommandProgress>; 2] = [vec![], vec![]];
-    let mut publish = |progress: CommandProgress| {
-        let line = serde_json::to_string(&crate::Reply::Progress { progress }).unwrap();
-        for follower in &mut followers {
-            let crate::Reply::Progress { progress } = serde_json::from_str(&line).unwrap() else {
-                panic!("not progress: {line}");
-            };
-            follower.push(progress);
-        }
-    };
-    for (id, value) in [("vimes-1", "30"), ("carrot-1", "60")] {
-        let command = Command::Set {
-            guard: Guard {
-                expect: Some(seen.clone()),
-                force: false,
-            },
-            target: Target::Global,
-            role: None,
-            key: "sync_every".into(),
-            value: value.into(),
-        };
-        publish(CommandProgress::pending(id.into()));
-        let result = match world.versioned_events(None, &command) {
-            Ok(events) => {
-                for event in events {
-                    world.apply_at(42, &event);
-                }
-                crate::Reply::Applied {
-                    text: value.into(),
-                    version: world.version(None, &target).unwrap(),
-                }
+    followed_start_decisions();
+    for start in [false, true] {
+        let (mut world, _) = World::replay(&crate::world::tests::stopped_after_plan());
+        let issue = IssueId::new("ankh", "12");
+        let target = if start {
+            RecordTarget::Issue {
+                issue: issue.clone(),
             }
-            Err(refusal) => crate::Reply::version_refused(refusal),
+        } else {
+            RecordTarget::Setting {
+                target: Target::Global,
+                role: None,
+                key: "sync_every".into(),
+            }
         };
-        publish(CommandProgress::finished(id.into(), &result).expect("terminal status"));
-    }
-    let current = world.version(None, &target).unwrap();
-    for follower in followers {
-        assert_eq!(
-            follower.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
-            ["vimes-1", "vimes-1", "carrot-1", "carrot-1"]
-        );
-        assert_eq!(follower[0].state, CommandState::Pending);
-        assert_eq!(follower[1].state, CommandState::Done);
-        assert_eq!(follower[2].state, CommandState::Pending);
-        assert!(matches!(&follower[3].state,
-            CommandState::Refused { why, conflict: Some(conflict) }
-                if why.contains("changed") && conflict.code == ConflictCode::Changed && conflict.current == current
-        ));
+        let seen = world.version(None, &target).unwrap();
+        let mut followers: [Vec<CommandProgress>; 2] = [vec![], vec![]];
+        let mut publish = |progress: CommandProgress| {
+            let line = serde_json::to_string(&crate::Reply::Progress { progress }).unwrap();
+            for follower in &mut followers {
+                let crate::Reply::Progress { progress } = serde_json::from_str(&line).unwrap()
+                else {
+                    panic!("not progress: {line}");
+                };
+                follower.push(progress);
+            }
+        };
+        for (id, value) in [("vimes-1", "30"), ("carrot-1", "60")] {
+            let command = if start {
+                Command::StartStage {
+                    issue: issue.clone(),
+                    stage: "implement".into(),
+                    guard: Guard {
+                        expect: Some(seen.clone()),
+                        force: false,
+                    },
+                }
+            } else {
+                Command::Set {
+                    guard: Guard {
+                        expect: Some(seen.clone()),
+                        force: false,
+                    },
+                    target: Target::Global,
+                    role: None,
+                    key: "sync_every".into(),
+                    value: value.into(),
+                }
+            };
+            publish(CommandProgress::pending(id.into()));
+            let result = match world.versioned_events(None, &command) {
+                Ok(events) => {
+                    for event in events {
+                        world.apply_at(42, &event);
+                    }
+                    crate::Reply::Applied {
+                        text: value.into(),
+                        version: world.version(None, &target).unwrap(),
+                    }
+                }
+                Err(refusal) => crate::Reply::version_refused(refusal),
+            };
+            publish(CommandProgress::finished(id.into(), &result).expect("terminal status"));
+        }
+        if start {
+            assert_eq!(world.issues[&issue].selection.requests, 1);
+        }
+        let current = world.version(None, &target).unwrap();
+        for follower in followers {
+            assert_eq!(
+                follower.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+                ["vimes-1", "vimes-1", "carrot-1", "carrot-1"]
+            );
+            assert_eq!(follower[0].state, CommandState::Pending);
+            assert_eq!(follower[1].state, CommandState::Done);
+            assert_eq!(follower[2].state, CommandState::Pending);
+            assert!(matches!(&follower[3].state,
+                CommandState::Refused { why, conflict: Some(conflict) }
+                    if why.contains("changed") && conflict.code == ConflictCode::Changed && conflict.current == current
+            ));
+        }
     }
 }
 
@@ -1227,4 +1252,121 @@ fn peer_questions_page_by_number() {
     assert!(newest.question.cut);
     assert_eq!(newest.answer.as_ref().unwrap().text, "West");
     assert!(issue.messages.is_empty());
+}
+
+fn followed_start_decisions() {
+    use crate::version::Guard;
+    use crate::world::tests::{named, prepared_watch, started, stopped_after_plan};
+    let id = IssueId::new("ankh", "12");
+    let (base, _) = World::replay(&stopped_after_plan());
+    let mut following = Following::default();
+    following.follow(&Followed::Issue(id.clone()));
+    let compare = |w: &World, name: &str, why: &str| {
+        let view = View::new(w, &Default::default());
+        let snapshot = Snapshot::of(&view, 1).heard_by(&following);
+        let Item::Detail(detail) = &snapshot.items[&Key::Detail(id.to_string())] else {
+            unreachable!()
+        };
+        let row = detail.stages.iter().find(|s| s.stage == name).unwrap();
+        let mut json = serde_json::to_value(row).unwrap();
+        let command = named(w, &id, name);
+        let result = w.events(None, &command);
+        assert_eq!(json["can_start"], result.is_ok(), "{name} {why}");
+        if why.is_empty() {
+            assert!(result.is_ok(), "{result:?}");
+            assert!(json.get("start_refusal").is_none());
+        } else {
+            let reason = result.unwrap_err();
+            assert!(reason.contains(why), "{why}: {reason}");
+            assert_eq!(json["start_refusal"], reason);
+            assert!(!reason.contains("/srv") && !reason.contains("secret"));
+            let mut forced = command;
+            forced.set_guard(Guard::FORCE).unwrap();
+            assert_eq!(w.events(None, &forced), Err(reason));
+        }
+        json.as_object_mut().unwrap().remove("can_start");
+        json.as_object_mut().unwrap().remove("start_refusal");
+        let old: crate::view::StageRow = serde_json::from_value(json).unwrap();
+        assert!(!old.can_start && old.start_refusal.is_none());
+    };
+    compare(&base, "implement", "");
+    compare(&base, "plan", "not due");
+    compare(&base, "review", "session stage");
+    assert!(
+        base.events(None, &named(&base, &id, "absent"))
+            .unwrap_err()
+            .contains("unknown")
+    );
+    let command = named(&base, &id, "implement");
+    let mut missing = command.clone();
+    missing.set_guard(Default::default()).unwrap();
+    assert!(base.events(None, &missing).is_err());
+    let mut w = base.clone();
+    w.folders.clear();
+    compare(&w, "implement", "worktree");
+    let mut w = base.clone();
+    w.issues
+        .get_mut(&id)
+        .unwrap()
+        .depends_on
+        .push(IssueId::new("ankh", "13"));
+    compare(&w, "implement", "waiting on");
+    let mut w = base.clone();
+    w.held = true;
+    compare(&w, "implement", "held");
+    w.held = false;
+    compare(&w, "implement", "");
+    w.stopped_issues.insert(id.clone(), AgentId::new("vimes"));
+    compare(&w, "implement", "person");
+    let mut w = base.clone();
+    w.claims = Some(crate::Claims {
+        global: true,
+        ..Default::default()
+    });
+    assert!(w.writes(&crate::Stream::Issue(id.clone())));
+    compare(&w, "implement", "claim");
+    let mut w = base.clone();
+    w.milestone_runs
+        .entry((id.project.clone(), crate::ids::MilestoneId::new("m1")))
+        .or_default()
+        .state = crate::milestone_run::RunState::Paused;
+    compare(&w, "implement", "milestone");
+    let mut w = base.clone();
+    let m = MachineId::new("morpork");
+    w.slots.entry(m.clone()).or_default().sessions = Some(0);
+    compare(&w, "implement", "slot");
+    w.slots.clear();
+    w.disk_limits.insert(m.clone(), 1);
+    w.disk_free.insert(
+        m,
+        model::DiskReading {
+            free_bytes: 0,
+            read_ms: 1,
+        },
+    );
+    compare(&w, "implement", "disk");
+    let mut w = base.clone();
+    w.groups.clear();
+    compare(&w, "implement", "group");
+    let mut w = base.clone();
+    w.issues.get_mut(&id).unwrap().stage = model::Stage::Done;
+    let closed = crate::view::issue_view(&w, &w.issues[&id]);
+    let refusal = w.events(None, &named(&w, &id, "implement")).unwrap_err();
+    assert!(refusal.contains("closed"));
+    assert_eq!(
+        closed
+            .stages
+            .iter()
+            .find(|row| row.stage == "implement")
+            .unwrap()
+            .start_refusal
+            .as_ref(),
+        Some(&refusal)
+    );
+    let mut w = base;
+    w.apply(&w.events(None, &command).unwrap()[0]);
+    compare(&w, "implement", "pending");
+    w.apply(&prepared_watch());
+    w.apply(&started("carrot", Role::Author, "12"));
+    compare(&w, "implement", "live");
 }

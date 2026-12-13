@@ -1265,7 +1265,7 @@ fn closing_an_issue_frees_its_folder_or_finishes_it_and_the_same_events_give_the
     assert_eq!(World::replay(&events), World::replay(&events));
 }
 
-fn started(agent: &str, role: Role, key: &str) -> Event {
+pub(crate) fn started(agent: &str, role: Role, key: &str) -> Event {
     Event::AgentStarted {
         effort: None,
         brief: None,
@@ -4387,6 +4387,9 @@ mod pieces;
 
 #[test]
 fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
+    start_one_fix();
+    start_at_stop();
+    start_waiting_plan();
     use crate::view::{StopState, View, WaitKind};
     let id = issue("12");
     let change = |runs, until: Option<&str>, at_ms| {
@@ -4554,6 +4557,7 @@ fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
     log.push(planned("12"));
     let approve = vote(&w, "plan-review", Verdict::Approve);
     let effects = w.apply(&approve);
+    assert!(w.events(None, &named(&w, &id, "implement")).is_err());
     log.push(approve);
     assert!(
         !effects
@@ -4655,4 +4659,306 @@ fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
     );
     assert_eq!(w.issues[&id].active_review().unwrap().stage, "parallel");
     assert!(w.apply(&release).is_empty());
+}
+
+pub(crate) fn named(w: &World, id: &IssueId, stage: &str) -> Command {
+    Command::StartStage {
+        issue: id.clone(),
+        stage: stage.into(),
+        guard: crate::version::Guard {
+            expect: Some(crate::version::Version::Revision(w.updated.revision(id))),
+            force: false,
+        },
+    }
+}
+
+pub(crate) fn stopped_after_plan() -> Vec<Event> {
+    let id = issue("12");
+    let Event::WorkflowSet { mut workflow } = crate::flow::tests::saved(
+        &id,
+        serde_json::json!([
+            {"name":"plan"},
+            {"name":"plan-review","reviewers":["vimes"],"rounds":2,"on_revise":"plan"},
+            {"name":"implement","checkout":"worktree"},
+            {"name":"review","reviewers":["angua"]},
+            {"name":"merge","merge":true}
+        ]),
+        1,
+    ) else {
+        unreachable!()
+    };
+    workflow.until = Some("plan-review".into());
+    let mut work = folder("f1");
+    if let Event::FolderAdded { kind, .. } = &mut work {
+        *kind = crate::model::FolderKind::Worktree {
+            checkout: "/srv/watch".into(),
+        };
+    }
+    let mut log = vec![
+        Event::ProjectAdded {
+            project: id.project.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        },
+        Event::IssueFlowsEnabled,
+        group(&["m1"], 2),
+        work,
+        Event::Held,
+        sync("12", "m1", 1, &[]),
+        Event::WorkflowSet { workflow },
+        Event::Resumed,
+        planned("12"),
+    ];
+    let (w, _) = World::replay(&log);
+    let review = w.issues[&id].active_review().unwrap();
+    log.push(Event::SeatReviewRecorded {
+        issue: id,
+        stage: review.stage.clone(),
+        generation: review.generation,
+        round: review.round,
+        seat: review.seats[0].clone(),
+        agent: None,
+        verdict: Verdict::Approve,
+        failed: vec![],
+        open: vec![],
+        dispute: false,
+        report: None,
+    });
+    log
+}
+
+pub(crate) fn prepared_watch() -> Event {
+    Event::FolderPrepared {
+        folder: FolderId::new("f1"),
+        issue: issue("12"),
+        commit: None,
+    }
+}
+
+fn start_at_stop() {
+    let id = issue("12");
+    let (mut w, _) = World::replay(&stopped_after_plan());
+    let stop = |w: &World| w.stop_state(&w.issues[&id], &w.issue_flow(&id));
+    assert_eq!(stop(&w), crate::view::StopState::At);
+    let saved = w.workflows[&id].clone();
+    assert!(w.issues[&id].folder.is_none());
+    let click = named(&w, &id, "implement");
+    let events = w.events(None, &click).unwrap();
+    assert_eq!(events.len(), 1);
+    let prep = w.apply(&events[0]);
+    assert_eq!(
+        prep,
+        [Effect::Prepare {
+            folder: FolderId::new("f1"),
+            issue: id.clone()
+        }]
+    );
+    assert_eq!(w.start_machine(&prep[0]), Some(MachineId::new("morpork")));
+    assert!(w.events(None, &click).is_err());
+    assert!(w.events(None, &named(&w, &id, "implement")).is_err());
+    for cancellation in [
+        Event::Moved {
+            issue: id.clone(),
+            stage: Stage::New,
+        },
+        {
+            let mut close = sync("12", "m1", 1, &[]);
+            if let Event::IssueSynced { closed, .. } = &mut close {
+                *closed = true;
+            }
+            close
+        },
+    ] {
+        let mut gone = w.clone();
+        gone.apply(&cancellation);
+        assert!(gone.issues[&id].selection.start.is_none());
+        assert!(!gone.apply(&prepared_watch()).contains(&author("12", "f1")));
+    }
+    let launch = w.apply(&prepared_watch());
+    assert_eq!(launch, [author("12", "f1")]);
+    assert_eq!(w.start_machine(&launch[0]), Some(MachineId::new("morpork")));
+    w.apply(&started("carrot", Role::Author, "12"));
+    assert_eq!(stop(&w), crate::view::StopState::Past);
+    assert!(w.issues[&id].selection.start.is_none());
+    let mut quit = w.clone();
+    quit.apply(&ended("carrot"));
+    assert!(!quit.missing().start.contains(&author("12", "f1")));
+    let again = named(&quit, &id, "implement");
+    let request = quit.events(None, &again).unwrap();
+    assert_eq!(quit.apply(&request[0]), [author("12", "f1")]);
+    assert!(
+        quit.versioned_events(None, &again)
+            .unwrap_err()
+            .current
+            .is_some()
+    );
+    let mut later = quit.clone();
+    later.issues.get_mut(&id).unwrap().round += 1;
+    assert!(!later.apply(&prepared_watch()).contains(&author("12", "f1")));
+    assert!(later.issues[&id].selection.start.is_none());
+    let ready = Event::PullRequestReady {
+        issue: id.clone(),
+        pull: Some("57".into()),
+        pulls: Default::default(),
+        replies: vec![],
+        tests: None,
+    };
+    for e in w.apply(&ready).into_iter().chain(w.missing().start) {
+        assert!(!matches!(
+            e,
+            Effect::StartReview { .. } | Effect::StartAgent { .. }
+        ));
+    }
+    assert_eq!(w.workflows[&id], saved);
+    assert!(!w.issue_flow(&id).control.allows("review"));
+}
+
+fn start_waiting_plan() {
+    for plan in ["plan", "survey"] {
+        let id = issue("12");
+        let stages = if plan == "plan" {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!([
+                {"name":plan},{"name":"plan-review","reviewers":["vimes"],"on_revise":plan},
+                {"name":"implement","checkout":"worktree"},{"name":"merge","merge":true}
+            ])
+        };
+        let mut log = vec![Event::IssueFlowsEnabled, group(&["m1"], 2), Event::Held];
+        for key in ["12", "13"] {
+            let Event::WorkflowSet { mut workflow } =
+                crate::flow::tests::saved(&issue(key), stages.clone(), 1)
+            else {
+                unreachable!()
+            };
+            workflow.runs = false;
+            log.extend([sync(key, "m1", 1, &[]), Event::WorkflowSet { workflow }]);
+        }
+        log.push(Event::Resumed);
+        let (mut w, actions) = World::replay(&log);
+        assert!(actions.is_empty() && w.missing().start.is_empty(), "{plan}");
+        let mut full = w.clone();
+        full.groups
+            .get_mut(&GroupId::new("watch"))
+            .unwrap()
+            .refining_at_once = 0;
+        assert!(
+            full.events(None, &named(&full, &id, plan))
+                .unwrap_err()
+                .contains("refiner slot")
+        );
+        let request = w.events(None, &named(&w, &id, plan)).unwrap();
+        assert_eq!(w.apply(&request[0]), [refiner("12")], "{plan}");
+        assert_eq!(w.issues[&id].selection.get(plan).unwrap().round, 1);
+        assert_eq!(w.issues[&issue("13")].stage, Stage::New);
+        w.apply(&started("carrot", Role::Refiner, "12"));
+        assert!(
+            !w.apply(&planned("12"))
+                .iter()
+                .any(|e| matches!(e, Effect::StartAgent { .. }))
+        );
+        assert!(!w.workflows[&id].runs);
+        assert!(w.issues[&id].selection.deferred.is_some(), "{plan}");
+        assert!(
+            !w.missing()
+                .start
+                .iter()
+                .any(|e| matches!(e, Effect::StartAgent { .. }))
+        );
+    }
+}
+
+pub(crate) fn waiting_fix(in_review: bool) -> World {
+    let mut w = pull_57_ready();
+    let id = issue("1");
+    if in_review {
+        w.issues
+            .get_mut(&id)
+            .unwrap()
+            .revised_from
+            .insert(id.project.clone(), "beef".into());
+    }
+    let Event::WorkflowSet { mut workflow } =
+        crate::flow::tests::saved(&id, serde_json::Value::Null, 1)
+    else {
+        unreachable!()
+    };
+    workflow.runs = false;
+    w.apply(&Event::WorkflowSet { workflow });
+    assert!(
+        !w.apply(&failure("lamps"))
+            .iter()
+            .any(|e| matches!(e, Effect::RequestFix { .. }))
+    );
+    w
+}
+
+fn failure(check: &str) -> Event {
+    Event::ChecksFinished {
+        issue: issue("1"),
+        passed: false,
+        failing: vec![check.into()],
+        on_main: vec![],
+    }
+}
+
+fn start_one_fix() {
+    let id = issue("1");
+    let mut w = waiting_fix(true);
+    let click = |w: &World| {
+        w.events(None, &named(w, &id, "implement"))
+            .unwrap()
+            .remove(0)
+    };
+    let first = click(&w);
+    assert!(matches!(
+        w.apply(&first).as_slice(),
+        [Effect::RequestFix { .. }]
+    ));
+    assert!(w.issues[&id].fixing_in_review());
+    let old = Event::Told {
+        issue: id.clone(),
+        upto: w.applied,
+    };
+    let before = named(&w, &id, "implement");
+    assert!(w.events(None, &before).is_err());
+    assert!(
+        !w.apply(&failure("bells"))
+            .iter()
+            .any(|e| matches!(e, Effect::RequestFix { .. }))
+    );
+    assert!(w.issues[&id].selection.start.is_none());
+    assert!(
+        w.versioned_events(None, &before)
+            .unwrap_err()
+            .current
+            .is_some()
+    );
+    assert!(
+        !w.missing()
+            .start
+            .iter()
+            .any(|e| matches!(e, Effect::RequestFix { .. }))
+    );
+    let next = click(&w);
+    assert!(
+        matches!(w.apply(&next).as_slice(),[Effect::RequestFix{points,..}] if points[0].contains("bells"))
+    );
+    w.apply(&old);
+    assert!(!w.issues[&id].told && w.issues[&id].selection.start.is_some());
+    w.apply(&Event::Told {
+        issue: id.clone(),
+        upto: w.applied,
+    });
+    assert!(w.issues[&id].told && w.issues[&id].selection.start.is_none());
+    assert!(w.events(None, &named(&w, &id, "implement")).is_err());
+    let w = World::from_loaded(w.objects(), Default::default());
+    assert!(
+        !w.missing()
+            .start
+            .iter()
+            .any(|e| matches!(e, Effect::RequestFix { .. }))
+    );
 }
