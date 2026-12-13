@@ -3607,7 +3607,7 @@ mod tests {
                 .iter()
                 .filter(|e| !matches!(e, Event::RepositoryObserved { .. }))
                 .count(),
-            4,
+            6,
             "the project that works still syncs"
         );
         assert!(
@@ -4181,7 +4181,7 @@ mod tests {
                 panic!("filing failed")
             };
             assert!(
-                matches!(events.last(),Some(Event::IssueFiled {unlabelled,..}) if *unlabelled==omitted),
+                matches!(events.get(1),Some(Event::IssueFiled {unlabelled,..}) if *unlabelled==omitted),
                 "{events:?}"
             );
         }

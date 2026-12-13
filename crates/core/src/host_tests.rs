@@ -3780,12 +3780,16 @@ fn summary_setting(key: &str, value: crate::settings::Value) -> Event {
 fn summary_fingerprints_call_once() {
     use crate::model::{Stage, StepResult, StepStart};
     let calls = SummaryCalls::default();
-    let mut host = calls.host(World::default());
+    let mut host = Host::new(World::default(), vec![Box::new(calls.clone())]);
     let id = IssueId::new("ankh", "1");
     host.handle(1, synced("1")).unwrap();
     assert!(host.flush(1).unwrap().jobs.is_empty());
     let body = host.world().observe_body(&id, "The clock").unwrap();
     host.handle(2, body).unwrap();
+    assert!(host.flush(2).unwrap().jobs.is_empty());
+    assert_eq!(calls.count(), 0);
+    assert!(host.world().summaries.history.is_empty());
+    let mut host = host.defer();
     let committed = host.world().objects();
     let failed = calls.dispatch(&mut host, 2);
     host.reload(World::from_loaded(committed, Default::default()));

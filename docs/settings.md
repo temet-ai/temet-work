@@ -168,6 +168,7 @@ result replaces a queued request. Closing an issue counts as a stage change.
 The daemon asks about the oldest change first, breaking ties by issue id.
 It runs one call at a time across all projects.
 
+An in-place `--once` pass saves the input for the running daemon to process.
 The reservation commits before the call starts. A fingerprint with a reservation
 is never tried again, even after a restart. Each call counts against the limit
 until an hour after it finishes. Work has 30 seconds to start and 30 seconds to

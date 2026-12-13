@@ -2183,7 +2183,9 @@ impl Host {
             .iter()
             .flat_map(|p| p.readiness_waits())
             .collect();
-        self.advance_summaries(now_ms)?;
+        if self.deferred {
+            self.advance_summaries(now_ms)?;
+        }
         self.report_blocked();
         self.report_parts();
         self.tell_problems(now_ms)?;
