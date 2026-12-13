@@ -190,8 +190,7 @@ fn failed(outcome: Outcome) -> String {
 
 /// Whether `dir` has HEAD detached at `commit`.
 fn detached_at(dir: &Path, commit: &str) -> bool {
-    !git_status(dir, &["symbolic-ref", "--quiet", "HEAD"]).0
-        && git(dir, &["rev-parse", "HEAD"]) == commit
+    git(dir, &["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]) == format!("{commit}\nHEAD")
 }
 
 /// Whether `checkout`'s list of worktrees names `wt`.
@@ -290,8 +289,11 @@ fn issue_worktree_picks_open_pull_or_linked_branch_and_skips_forks() {
             prepared_at(Some(commit.clone())),
             "{case}"
         );
-        assert_eq!(git(&wt, &["branch", "--show-current"]), expected, "{case}");
-        assert_eq!(git(&wt, &["rev-parse", "HEAD"]), *commit, "{case}");
+        assert_eq!(
+            git(&wt, &["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]),
+            format!("{commit}\n{expected}"),
+            "{case}"
+        );
         assert_eq!(
             carry_out_here(&mut part, &remove(LOCAL, &r.watch, &wt), &w, 0),
             removed(),
@@ -1332,6 +1334,7 @@ fn hooked(checkout: &Path) -> bool {
 #[test]
 fn a_missing_checkout_is_cloned_once_set_up_and_used_and_an_existing_one_as_it_is() {
     let r = repos("clone");
+    clone_waits_for_the_project_file_and_retries_failed_setup(&r);
 
     let checkout = clone_place(&r, "three");
     let w = clone_world(&r, 1, 3, &checkout, Some(HOOKS), true);
@@ -1361,10 +1364,14 @@ fn a_missing_checkout_is_cloned_once_set_up_and_used_and_an_existing_one_as_it_i
     assert!(!marked(&checkout), "the mark goes once the setup passed");
     assert!(!cloning(&r, "three").exists(), "no working folder is left");
     let main = r.origin_main();
+    let list = git(&checkout, &["worktree", "list", "--porcelain"]);
     for k in 1..=3 {
         let wt = checkout.join(format!(".claude/worktrees/issue-1{k}"));
-        assert_eq!(git(&wt, &["rev-parse", "HEAD"]), main);
-        assert!(listed(&checkout, &wt));
+        assert!(wt.join(".git").is_file(), "{}", wt.display());
+        assert!(
+            list.contains(&format!("worktree {}\nHEAD {main}\n", wt.display())),
+            "{list}"
+        );
     }
 
     let checkout = clone_place(&r, "main");
@@ -1432,14 +1439,11 @@ fn a_missing_checkout_is_cloned_once_set_up_and_used_and_an_existing_one_as_it_i
     );
 }
 
-#[test]
-fn a_clone_waits_for_the_project_file_and_a_failed_clone_or_setup_is_tried_again_until_it_passes() {
-    let r = repos("clone-held");
-
-    let checkout = clone_place(&r, "waits");
+fn clone_waits_for_the_project_file_and_retries_failed_setup(r: &Repos) {
+    let checkout = clone_place(r, "waits");
     let local = Local::new(&r.root);
     let mut part = local::part(local.clone());
-    let mut w = clone_world(&r, 1, 1, &checkout, None, false);
+    let mut w = clone_world(r, 1, 1, &checkout, None, false);
     assert_eq!(
         failed(prepare(&mut part, &w, 0)),
         format!(
@@ -1448,13 +1452,13 @@ fn a_clone_waits_for_the_project_file_and_a_failed_clone_or_setup_is_tried_again
         )
     );
     assert_eq!(local.runs(), 0, "nothing runs");
-    assert!(!checkout.exists() && !cloning(&r, "waits").exists());
+    assert!(!checkout.exists() && !cloning(r, "waits").exists());
     read_project_file(&mut w);
     set_setup(&mut w, HOOKS);
     assert_eq!(prepare(&mut part, &w, 1), prepared());
     assert!(hooked(&checkout) && !marked(&checkout));
 
-    let checkout = clone_place(&r, "marked");
+    let checkout = clone_place(r, "marked");
     git(
         &r.root,
         &[
@@ -1466,16 +1470,16 @@ fn a_clone_waits_for_the_project_file_and_a_failed_clone_or_setup_is_tried_again
     );
     put(&checkout, ".git/temet-work-setup", "");
     prepared_here(
-        &r,
-        &clone_world(&r, 2, 1, &checkout, Some(HOOKS), true),
+        r,
+        &clone_world(r, 2, 1, &checkout, Some(HOOKS), true),
         "a checkout left with its marker runs setup before anything else",
     );
     assert!(hooked(&checkout) && !marked(&checkout));
 
-    let checkout = clone_place(&r, "fails");
+    let checkout = clone_place(r, "fails");
     let local = Local::new(&r.root);
     let mut part = local::part(local.clone());
-    let mut w = clone_world(&r, 3, 1, &checkout, None, true);
+    let mut w = clone_world(r, 3, 1, &checkout, None, true);
     let nowhere = r.root.join("klatch.git").display().to_string();
     w.clone_addresses
         .insert(ProjectId::new("watch"), nowhere.clone());
@@ -1488,7 +1492,7 @@ fn a_clone_waits_for_the_project_file_and_a_failed_clone_or_setup_is_tried_again
         "{why}"
     );
     assert!(why.contains("klatch.git"), "git's own last line: {why}");
-    assert!(!checkout.exists() && !cloning(&r, "fails").exists());
+    assert!(!checkout.exists() && !cloning(r, "fails").exists());
     assert_eq!(local.runs(), 1);
     assert_eq!(failed(prepare(&mut part, &w, PREPARE_AGAIN_MS - 1)), why);
     assert_eq!(local.runs(), 1);
@@ -1497,11 +1501,11 @@ fn a_clone_waits_for_the_project_file_and_a_failed_clone_or_setup_is_tried_again
     assert_eq!(prepare(&mut part, &w, PREPARE_AGAIN_MS), prepared());
     assert!(checkout.join("README").exists());
 
-    let checkout = clone_place(&r, "setup");
+    let checkout = clone_place(r, "setup");
     let local = Local::new(&r.root);
     let mut part = local::part(local.clone());
     let broken = "echo broken hooks >&2; exit 3";
-    let w = clone_world(&r, 4, 1, &checkout, Some(broken), true);
+    let w = clone_world(r, 4, 1, &checkout, Some(broken), true);
     assert_eq!(
         failed(prepare(&mut part, &w, 0)),
         format!(
@@ -1515,7 +1519,7 @@ fn a_clone_waits_for_the_project_file_and_a_failed_clone_or_setup_is_tried_again
         "no worktree is made"
     );
     assert!(marked(&checkout), "the mark holds the setup owed");
-    let w = clone_world(&r, 4, 1, &checkout, Some(HOOKS), true);
+    let w = clone_world(r, 4, 1, &checkout, Some(HOOKS), true);
     assert_eq!(prepare(&mut part, &w, PREPARE_AGAIN_MS), prepared());
     assert!(hooked(&checkout) && !marked(&checkout));
     assert!(checkout.join(".claude/worktrees/issue-12").exists());
@@ -1570,14 +1574,11 @@ fn remove_old_readers_folder(r: &Repos, old: &Path, root: &Path) -> Program {
     )
 }
 
-#[test]
-fn a_readers_folder_is_a_worktree_at_origins_head_moved_on_to_a_newer_one_while_in_use() {
-    let r = repos("readers");
-
-    let (path, _) = readers_of_watch(&r, "in-use");
+fn readers_move_to_a_newer_head_while_in_use(r: &Repos) {
+    let (path, _) = readers_of_watch(r, "in-use");
     put(&path, "notes.txt", "the dragon\n");
     assert_eq!(
-        verdict(&r, &refresh_readers_folder(&r, "in-use")),
+        verdict(r, &refresh_readers_folder(r, "in-use")),
         Some(runner::prepare::Said::Done { commit: None })
     );
     assert_eq!(
@@ -1588,10 +1589,10 @@ fn a_readers_folder_is_a_worktree_at_origins_head_moved_on_to_a_newer_one_while_
     assert!(!path.join(".git").exists(), "still a plain folder");
     std::fs::remove_dir_all(&path).expect("rm");
     assert!(
-        is_done(&verdict(&r, &refresh_readers_folder(&r, "in-use"))),
+        is_done(&verdict(r, &refresh_readers_folder(r, "in-use"))),
         "one in use finds nothing at the place and makes the worktree"
     );
-    assert!(worktree_of_checkout(&r, &path));
+    assert!(worktree_of_checkout(r, &path));
     assert_eq!(
         git(&r.watch, &["status", "--porcelain"]),
         "",
@@ -1599,7 +1600,7 @@ fn a_readers_folder_is_a_worktree_at_origins_head_moved_on_to_a_newer_one_while_
     );
     let head = r.push_to_origin("The Night Watch, at Pseudopolis Yard\n");
     assert_eq!(
-        verdict(&r, &refresh_readers_folder(&r, "in-use")),
+        verdict(r, &refresh_readers_folder(r, "in-use")),
         Some(runner::prepare::Said::Done {
             commit: Some(head.clone())
         })
@@ -1609,18 +1610,18 @@ fn a_readers_folder_is_a_worktree_at_origins_head_moved_on_to_a_newer_one_while_
         "one in use moves to the newer head"
     );
 
-    let (path, _) = readers_of_watch(&r, "plain");
+    let (path, _) = readers_of_watch(r, "plain");
     put(&path, "notes.txt", "the dragon\n");
     put(&path, "scratch/plan", "find it\n");
     assert_eq!(
-        verdict(&r, &readers_folder(&r, "plain")),
+        verdict(r, &readers_folder(r, "plain")),
         Some(runner::prepare::Said::Done {
             commit: Some(head.clone())
         })
     );
     assert!(detached_at(&path, &head));
     assert!(
-        worktree_of_checkout(&r, &path),
+        worktree_of_checkout(r, &path),
         "the plain folder is replaced"
     );
     assert!(!path.join("notes.txt").exists() && !path.join("scratch").exists());
@@ -1628,32 +1629,32 @@ fn a_readers_folder_is_a_worktree_at_origins_head_moved_on_to_a_newer_one_while_
     put(&path, "README", "Nobby was here\n");
     let newer = "The Night Watch, at the Watch House in Treacle Mine Road\n";
     let head = r.push_to_origin(newer);
-    assert!(is_done(&verdict(&r, &readers_folder(&r, "plain"))));
+    assert!(is_done(&verdict(r, &readers_folder(r, "plain"))));
     assert!(detached_at(&path, &head));
     assert_eq!(read(&path, "README").as_deref(), Some(newer));
     assert_eq!(git(&r.watch, &["status", "--porcelain"]), "");
 
     let old_root = r.root.join("old-readers");
     let old = old_root.join("watch");
-    let new = readers_of_watch(&r, "plain").0;
+    let new = readers_of_watch(r, "plain").0;
     let wt = old.to_str().expect("utf-8");
     git(&r.watch, &["worktree", "add", "--quiet", "--detach", wt]);
     assert!(listed(&r.watch, &old));
     assert!(is_done(&verdict(
-        &r,
-        &remove_old_readers_folder(&r, &old, &old_root)
+        r,
+        &remove_old_readers_folder(r, &old, &old_root)
     )));
     assert!(!old.exists() && !listed(&r.watch, &old), "the old worktree");
     assert!(new.exists() && listed(&r.watch, &new), "the new one stays");
     put(&old, "notes.txt", "the dragon\n");
     assert!(is_done(&verdict(
-        &r,
-        &remove_old_readers_folder(&r, &old, &old_root)
+        r,
+        &remove_old_readers_folder(r, &old, &old_root)
     )));
     assert!(!old.exists(), "a plain old folder goes too");
     assert!(is_done(&verdict(
-        &r,
-        &remove_old_readers_folder(&r, &old, &old_root)
+        r,
+        &remove_old_readers_folder(r, &old, &old_root)
     )));
     assert!(old_root.exists(), "the readers' folder of the daemon stays");
 }
@@ -2368,7 +2369,8 @@ mod unpushed {
         let watch = r.root.join("night watch; true");
         std::fs::rename(&r.watch, &watch).expect("move checkout");
         let local = Local::new(&r.root);
-        let inspect = |branch: Option<&str>, expected: &str| {
+        let seed = git(&r.seed, &["rev-parse", "HEAD"]);
+        let inspect = |head: &str, branch: Option<&str>, expected: &str| {
             let mut program = check(&[
                 Target {
                     project: ProjectId::new("guild"),
@@ -2408,40 +2410,41 @@ mod unpushed {
             let lines = out.split_whitespace().collect::<Vec<_>>().join(" ");
             assert_eq!(
                 lines,
-                format!(
-                    "unpushed 0 0 0 0 {} unpushed 1 {expected} {}",
-                    git(&r.seed, &["rev-parse", "HEAD"]).trim(),
-                    git(&watch, &["rev-parse", "HEAD"]).trim()
-                ),
+                format!("unpushed 0 0 0 0 {seed} unpushed 1 {expected} {head}"),
                 "{branch:?}"
             );
         };
-        inspect(None, "0 0 0");
+        let head = git(&watch, &["rev-parse", "HEAD"]);
+        inspect(&head, None, "0 0 0");
         git(&watch, &["switch", "-qc", "lanterns"]);
         put(&watch, "README", "New lanterns\n");
         put(&watch, "street notes", "Treacle Mine Road\n");
-        inspect(None, "2 0 0");
+        inspect(&head, None, "2 0 0");
         git(&watch, &["add", "."]);
         git(&watch, &["commit", "-qm", "Fix the lanterns"]);
-        inspect(None, "0 1 0");
-        inspect(Some("main"), "0 1 0");
+        let head = git(&watch, &["rev-parse", "HEAD"]);
+        inspect(&head, None, "0 1 0");
+        inspect(&head, Some("main"), "0 1 0");
         git(&watch, &["push", "-q", "origin", "lanterns"]);
-        inspect(None, "0 0 0");
-        inspect(Some("main"), "0 1 0");
-        inspect(Some("lanterns"), "0 0 0");
-        inspect(Some("missing; false"), "0 0 0");
+        inspect(&head, None, "0 0 0");
+        inspect(&head, Some("main"), "0 1 0");
+        inspect(&head, Some("lanterns"), "0 0 0");
+        inspect(&head, Some("missing; false"), "0 0 0");
         put(&watch, "README", "More lanterns\n");
         git(&watch, &["commit", "-qam", "Light the bridge"]);
-        inspect(Some("lanterns"), "0 1 0");
+        let head = git(&watch, &["rev-parse", "HEAD"]);
+        inspect(&head, Some("lanterns"), "0 1 0");
         git(&watch, &["push", "-q", "origin", "lanterns"]);
         git(&watch, &["switch", "--detach", "-q"]);
-        inspect(None, "0 0 0");
+        inspect(&head, None, "0 0 0");
         let meta = watch.join(".git");
         std::fs::create_dir(meta.join("rebase-merge")).expect("rebase");
-        inspect(None, "0 0 1");
+        inspect(&head, None, "0 0 1");
         std::fs::remove_dir(meta.join("rebase-merge")).expect("finish rebase");
         put(&watch, ".git/MERGE_HEAD", r.origin_main());
-        inspect(None, "0 0 1");
+        inspect(&head, None, "0 0 1");
+        assert_eq!(git(&r.seed, &["rev-parse", "HEAD"]), seed);
+        assert_eq!(git(&watch, &["rev-parse", "HEAD"]), head);
     }
 }
 
@@ -2452,6 +2455,7 @@ fn schedule_checkout_on_the_selected_machine() {
     use scheduled::{requested, settle};
     use temet_work_core::schedule_run::Phase;
     let r = repos("scheduled");
+    readers_move_to_a_newer_head_while_in_use(&r);
     let head = r.push_to_origin("Lanterns");
     put(&r.watch, "README", "still editing");
     let p = ProjectId::new("watch");
@@ -2519,11 +2523,6 @@ fn schedule_checkout_on_the_selected_machine() {
         assert_eq!(start.machine.as_deref(), Some("tower"), "{case}");
         assert_eq!(start.cwd, PathBuf::from(&e.cwd), "{case}");
         assert_eq!(
-            e.commit.as_deref(),
-            Some(git(&start.cwd, &["rev-parse", "HEAD"]).as_str()),
-            "{case}"
-        );
-        assert_eq!(
             local.runs() - before,
             if matches!(case, "one" | "two" | "read") {
                 6
@@ -2534,6 +2533,11 @@ fn schedule_checkout_on_the_selected_machine() {
         );
         if mode == "folder" {
             assert_eq!(start.cwd, PathBuf::from(&e.checkout));
+            assert_eq!(
+                e.commit.as_deref(),
+                Some(git(&start.cwd, &["rev-parse", "HEAD"]).as_str()),
+                "{case}"
+            );
             if case != "dirty" {
                 assert_eq!(
                     read(&start.cwd, "target-ready").as_deref(),
@@ -2542,6 +2546,7 @@ fn schedule_checkout_on_the_selected_machine() {
                 );
             }
         } else {
+            assert_eq!(e.commit.as_ref(), Some(&head), "{case}");
             assert!(detached_at(&start.cwd, &head), "{case}");
         }
         if case == "one" {
