@@ -142,6 +142,7 @@ impl World {
             | E::DependencyLinked { issue: i, .. }
             | E::IssueBranchesRead { issue: i, .. }
             | E::PullBranch { issue: i, .. }
+            | E::PullReadiness { issue: i, .. }
             | E::PullHead { issue: i, .. }
             | E::PullClosed { issue: i, .. }
             | E::MergeRefused { issue: i, .. } => issue(i),

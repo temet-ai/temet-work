@@ -1,8 +1,10 @@
 //! Reading and validating issue workflows.
 
 mod control;
+mod review;
 mod start;
 pub(crate) use control::{Control, Pass};
+pub use review::{PullChecks, PullReadiness};
 pub use start::START_CLAIM;
 
 pub(crate) fn automatic() -> bool {

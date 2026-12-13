@@ -13,6 +13,7 @@ use temet_work_core::ids::{IssueId, ProjectId};
 use temet_work_core::model::{Addresses, Channel as ChannelState, Issue, MainRed, Stage};
 use temet_work_core::settings::Scope;
 use temet_work_core::tests_changed::{ReadyTests, TestChange};
+use temet_work_core::workflow::{PullChecks, PullReadiness};
 use temet_work_core::{Answer, At, Command, Due, Effect, Event, Note, Outcome, Part, Work, World};
 
 mod changes;
@@ -2148,9 +2149,69 @@ impl Aim {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ReviewInput {
+    generation: u32,
+    sequence: u64,
+    round: u8,
+    passive: bool,
+    pulls: BTreeMap<ProjectId, String>,
+    heads: BTreeMap<ProjectId, String>,
+    merged: BTreeSet<ProjectId>,
+}
+
+impl From<&Issue> for ReviewInput {
+    fn from(i: &Issue) -> Self {
+        Self {
+            generation: i.flow.as_ref().map_or(0, |f| f.generation),
+            sequence: i.preparation.sequence,
+            round: i.round,
+            passive: i.waiting_for_review(),
+            pulls: i.pulls.clone(),
+            heads: i.heads.clone(),
+            merged: i.merged.iter().cloned().collect(),
+        }
+    }
+}
+
+fn readiness(
+    pull: &Pull,
+    previous: Option<&PullReadiness>,
+    main: Option<&Result<Vec<CheckRun>, String>>,
+) -> PullReadiness {
+    let checks = match &pull.checks {
+        None => previous
+            .filter(|p| p.head == pull.head && p.number == pull.number)
+            .map_or(PullChecks::Unknown, |p| p.checks),
+        Some(Checks::Passed) => PullChecks::Passed,
+        Some(Checks::None) => PullChecks::None,
+        Some(Checks::Pending) => PullChecks::Pending,
+        Some(Checks::Failed { failing }) => {
+            if main.is_some_and(|runs| {
+                runs.as_ref().is_ok_and(|runs| {
+                    runs.iter()
+                        .any(|r| r.state == RunState::Failed && failing.contains(&r.name))
+                })
+            }) {
+                PullChecks::MainRed
+            } else {
+                PullChecks::Failed
+            }
+        }
+    };
+    PullReadiness {
+        number: pull.number.clone(),
+        head: pull.head.clone(),
+        draft: pull.draft,
+        conflicting: pull.conflicting,
+        checks,
+    }
+}
+
 /// What reading an issue's pull requests found: each one's repository, number
 /// and what the code host said.
 struct PullsRead {
+    input: ReviewInput,
     observations: changes::Reads,
     execution: u32,
     merged: Vec<Event>,
@@ -3011,17 +3072,24 @@ impl CodeHosts {
         read: Vec<(ProjectId, String, Result<Pull, String>)>,
         main: &BTreeMap<ProjectId, Result<Vec<CheckRun>, String>>,
     ) -> Result<Vec<Event>, String> {
+        let passive = issue.waiting_for_review();
         let several = issue.pulls.len() > 1;
-        let (mut failed, mut pending) = (Vec::new(), false);
+        let mut failed = Vec::new();
+        let mut pending = issue.pulls.iter().any(|(repo, number)| {
+            !issue.merged.contains(repo) && !read.iter().any(|(r, n, _)| r == repo && n == number)
+        });
         let mut on_main: Vec<MainRed> = Vec::new();
         let mut events = Vec::new();
         let (mut conflict, mut closed) = (None, Vec::new());
         for (repo, number, pull) in read {
-            if issue.merged.contains(&repo) || issue.pulls.get(&repo) != Some(&number) {
-                continue;
+            let mut pull = pull?;
+            if issue.merged.contains(&repo)
+                || issue.pulls.get(&repo) != Some(&number)
+                || pull.number != number
+            {
+                return Ok(Vec::new());
             }
             let number = &number;
-            let mut pull = pull?;
             if !pull.branch.is_empty()
                 && (issue.branches.get(&repo) != Some(&pull.branch)
                     || issue.fork_pulls.contains(&repo) != pull.from_fork)
@@ -3035,7 +3103,7 @@ impl CodeHosts {
                 });
             }
             if pull.state == PullState::Open
-                && (issue.preparing().is_some()
+                && ((issue.preparing().is_some() && !passive)
                     || issue.preparation.stale(&repo, &pull.head)
                     || (pull.head.is_empty() && issue.preparation.awaiting_head(&repo)))
             {
@@ -3070,6 +3138,24 @@ impl CodeHosts {
                     number: number.clone(),
                     head: pull.head.clone(),
                 });
+            }
+            if issue.stage != Stage::Merging
+                && pull.state != PullState::Closed
+                && (issue.flow.is_some() || passive)
+            {
+                let previous = issue.selection.readiness.get(&repo);
+                let current = (pull.state == PullState::Open && !pull.head.is_empty())
+                    .then(|| readiness(&pull, previous, main.get(&repo)));
+                if previous != current.as_ref()
+                    && let Some(observation) = current.as_ref().or(previous)
+                {
+                    events.push(Event::PullReadiness {
+                        issue: issue.id.clone(),
+                        repo: repo.clone(),
+                        observation: observation.clone(),
+                        withdrawn: current.is_none(),
+                    });
+                }
             }
             let key = (issue.id.clone(), repo.clone(), number.clone());
             if issue.stage == Stage::Merging {
@@ -3107,7 +3193,7 @@ impl CodeHosts {
             if conflict.is_some() {
                 continue;
             }
-            if pull.state == PullState::Open && pull.conflicting {
+            if !passive && pull.state == PullState::Open && pull.conflicting {
                 conflict = Some(Event::PullConflicts {
                     issue: issue.id.clone(),
                     repo: Some(repo),
@@ -3155,7 +3241,7 @@ impl CodeHosts {
                 }
             }
         }
-        if issue.stage == Stage::Merging {
+        if issue.stage == Stage::Merging || passive {
             events.extend(closed);
             return Ok(events);
         }
@@ -4223,9 +4309,27 @@ fn ready_checked(world: &World, checked: ReadyChecked) -> Outcome {
         ));
     }
     let event = with_tests(world, event, &found);
+    let mut events = vec![event];
+    for t in found
+        .iter()
+        .filter(|t| t.paths.is_none() && !t.head.is_empty())
+    {
+        if world
+            .issues
+            .get(&issue)
+            .is_some_and(|i| world.repos_of(i).first() != Some(&t.project))
+        {
+            events.push(Event::PullHead {
+                issue: issue.clone(),
+                repo: t.project.clone(),
+                number: t.number.clone(),
+                head: t.head.clone(),
+            });
+        }
+    }
     match world.issues.get(&issue).map(|i| i.stage) {
         Some(Stage::Working | Stage::Fixing { .. }) => Outcome::Done {
-            events: vec![event],
+            events,
             effects: Vec::new(),
         },
         Some(now) => Outcome::Failed(format!(
@@ -4314,7 +4418,8 @@ fn reads_pulls(world: &World, i: &Issue) -> bool {
     if let Some(job) = i.pending_command() {
         return !job.pre && !i.pulls.is_empty();
     }
-    matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. })
+    world.observes_waiting_review(i)
+        || matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. })
         || (i.stage == Stage::Merging
             && world.person_merges(&i.id)
             && i.pulls.keys().any(|p| !i.merged.contains(p)))
@@ -4402,7 +4507,7 @@ impl Part for CodeHosts {
                         self.connected.contains(repo) && !i.preparation.awaiting_head(repo)
                     });
             let preparing = i.preparing().is_some();
-            let reported = i.checks_ok.is_some();
+            let reported = i.checks_ok.is_some() && !i.waiting_for_review();
             let changed = match self.reviewed.get_mut(&issue) {
                 None => true,
                 Some((round, pulls, was, preparing_before)) => {
@@ -4449,7 +4554,7 @@ impl Part for CodeHosts {
             } else if rechecked {
                 self.recheck.remove(&issue);
             }
-            let ci = i.checks_ok.is_none() && i.main_red.is_empty();
+            let ci = !reported && i.main_red.is_empty();
             let mut reads = Vec::new();
             let mut missing = None;
             for repo in world.repos_of(i) {
@@ -4476,6 +4581,8 @@ impl Part for CodeHosts {
                 .map(|(repo, number, _)| (repo.clone(), number.clone()))
                 .collect();
             let execution = i.selection.merge_execution;
+            let input = ReviewInput::from(i);
+            let lost_input = input.clone();
             let run_repos: BTreeSet<_> = reads
                 .iter()
                 .filter(|(repo, ..)| {
@@ -4536,6 +4643,7 @@ impl Part for CodeHosts {
                         pulls.push((repo, number, pull));
                     }
                     PullsRead {
+                        input,
                         observations,
                         execution,
                         issue,
@@ -4545,6 +4653,7 @@ impl Part for CodeHosts {
                     }
                 },
                 move |why| PullsRead {
+                    input: lost_input,
                     observations: changes::Reads::default(),
                     execution,
                     merged: Vec::new(),
@@ -4719,6 +4828,7 @@ impl Part for CodeHosts {
         let note = match note.downcast::<PullsRead>() {
             Ok(read) => {
                 let PullsRead {
+                    input,
                     observations,
                     execution,
                     issue,
@@ -4734,6 +4844,13 @@ impl Part for CodeHosts {
                         effects: vec![],
                     };
                 };
+                if input != ReviewInput::from(i) {
+                    self.reviewed.remove(&issue);
+                    return Outcome::Done {
+                        events: observed,
+                        effects: vec![],
+                    };
+                }
                 if execution != i.selection.merge_execution || merged.iter().any(|event| {
                     matches!(event, Event::Merged { repo: Some(repo), .. } if i.merged.contains(repo)
                         || !pulls.iter().any(|(p, n, _)| p == repo && i.pulls.get(p) == Some(n)))
@@ -6996,6 +7113,42 @@ mod tests {
             ));
             let polled = work_reports(&mut part(host(Checks::Passed, Checks::Pending)), &w, 0);
             assert_eq!(polled.events, vec![], "svc is still running");
+            let mut w = w;
+            w.issues.get_mut(&gld()).unwrap().flow = Some(Default::default());
+            let mut fake = host(Checks::Passed, Checks::Pending);
+            fake.pulls[0].1.head = "cafe".into();
+            fake.pulls[1].1.head = "beef".into();
+            fake.pulls[1].1.draft = true;
+            let reads = fake.reads.clone();
+            let mut hosts = part(fake).every(30_000);
+            let first = work_reports(&mut hosts, &w, 0);
+            assert_eq!(
+                first
+                    .events
+                    .iter()
+                    .filter(|e| matches!(e, Event::PullReadiness { .. }))
+                    .count(),
+                2
+            );
+            for e in first.events {
+                w.apply(&e);
+            }
+            assert!(w.issues[&gld()].selection.readiness[&pid("svc")].draft);
+            assert!(work_reports(&mut hosts, &w, 30_000).events.is_empty());
+            assert_eq!(reads.lock().unwrap().len(), 4);
+            let pending = hosts.due(&w, 60_000).work.pop().unwrap();
+            w.issues
+                .get_mut(&gld())
+                .unwrap()
+                .pulls
+                .insert(pid("ui"), "3".into());
+            let Outcome::Done { events, .. } = hosts.settled(pending.wait(), &w, 60_001) else {
+                unreachable!()
+            };
+            assert!(!events.iter().any(|e| matches!(
+                e,
+                Event::PullReadiness { .. } | Event::ChecksFinished { .. }
+            )));
         }
 
         #[test]
@@ -7150,6 +7303,7 @@ mod tests {
             let mut part = part(host(Checks::Passed, Checks::Passed));
             part.reading.insert(gld());
             let lost = PullsRead {
+                input: ReviewInput::from(&w.issues[&gld()]),
                 observations: changes::Reads::default(),
                 execution: 0,
                 merged: Vec::new(),

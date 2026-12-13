@@ -136,6 +136,42 @@ fn reviewer_brief(w: &World) -> String {
 #[test]
 fn a_bug_test_holds_the_review_until_its_run_for_the_round_whatever_it_shows_and_without_one_ci_suffices()
  {
+    let id = IssueId::new("ankh", "12");
+    let mut log = crate::world::tests::review_submission();
+    for e in &mut log {
+        if let Event::PlanWritten { plan, .. } = e {
+            plan.bug_test = Some(BUG_TEST.into());
+        }
+    }
+    let (mut manual, _) = World::replay(&log);
+    let request = manual
+        .events(None, &crate::world::tests::named(&manual, &id, "review"))
+        .unwrap();
+    assert!(
+        !manual
+            .missing()
+            .start
+            .iter()
+            .any(|e| matches!(e, Effect::RunBugTest { .. }))
+    );
+    assert!(matches!(
+        manual.apply(&request[0]).as_slice(),
+        [Effect::RunBugTest { round: 1, .. }]
+    ));
+    let result = Event::BugTestRan {
+        issue: id.clone(),
+        round: 1,
+        run: run(RunOutcome::Failed, RunOutcome::Passed),
+    };
+    manual.apply(&result);
+    assert!(manual.apply(&result).is_empty());
+    assert!(matches!(
+        manual.missing().start.as_slice(),
+        [Effect::StartAgent {
+            role: Role::Reviewer,
+            ..
+        }]
+    ));
     let mut w = working(Some(BUG_TEST));
     let effects = w.apply(&ready(vec![]));
     assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round: 1 });

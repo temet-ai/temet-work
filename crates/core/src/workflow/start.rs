@@ -18,10 +18,13 @@ impl World {
         if !self.decides(&Stream::Issue(i.id.clone())) {
             return Err(START_CLAIM.into());
         }
-        if stage.kind != Kind::Session {
-            return Err("only a session stage can be started here".into());
+        if i.stage == Stage::Done && stage.kind != Kind::Session {
+            return Err("only a session stage can start a discussion".into());
         }
-        if i.stage != Stage::Done && !i.merged.is_empty() {
+        if !matches!(stage.kind, Kind::Session | Kind::Review) {
+            return Err("only a session stage or review can be started here".into());
+        }
+        if i.stage != Stage::Done && stage.kind != Kind::Review && !i.merged.is_empty() {
             return Err("the issue is closed or merged".into());
         }
         if self.held {
@@ -32,6 +35,9 @@ impl World {
         }
         if i.selection.start.is_some() {
             return Err("a stage start is already pending".into());
+        }
+        if stage.kind == Kind::Review {
+            return self.review_start(i, flow, stage);
         }
         let role = if stage.is_worktree() {
             Role::Author
@@ -54,6 +60,8 @@ impl World {
             ));
             return Ok(StageStart {
                 discussion: Some(agent),
+                seats: vec![],
+                inputs: Default::default(),
                 stage: stage.name.clone(),
                 role,
                 recipient: None,
@@ -144,6 +152,8 @@ impl World {
             stage: stage.name.clone(),
             role,
             recipient,
+            seats: Vec::new(),
+            inputs: Default::default(),
             round: i.round,
             execution: i.flow.as_ref().map_or(0, |f| f.generation),
             fix: i.selection.fixes,
@@ -203,7 +213,7 @@ impl World {
         Ok(group)
     }
 
-    fn start_group(&self, i: &Issue, role: Role) -> Result<&Group, String> {
+    pub(super) fn start_group(&self, i: &Issue, role: Role) -> Result<&Group, String> {
         let group = self
             .stage_group(i, Step::of(role))
             .and_then(|id| self.groups.get(&id))
@@ -218,7 +228,7 @@ impl World {
             });
         }
         if !i.pieces.is_empty()
-            || i.preparing().is_some()
+            || (i.preparing().is_some() && !matches!(role, Role::Reviewer | Role::Arbiter))
             || (i.pending_command().is_some() && !i.fixing_in_review())
         {
             return Err("other work on this issue must finish first".into());
@@ -299,7 +309,7 @@ impl World {
         })
     }
 
-    fn check_room(&self, effect: &Effect) -> Result<(), String> {
+    pub(super) fn check_room(&self, effect: &Effect) -> Result<(), String> {
         if self.waits_for_disk(effect) {
             return Err("the machine is low on disk space".into());
         }
@@ -320,6 +330,10 @@ impl World {
             return;
         };
         if request.discussion.is_some() {
+            return;
+        }
+        if request.review() {
+            self.offer_review_request(i, out);
             return;
         }
         let Some(group) = &i.group else { return };
@@ -356,6 +370,9 @@ impl World {
         let Some(r) = &i.selection.start else {
             return true;
         };
+        if r.review() {
+            return self.review_permits(i, r, e);
+        }
         let matches = match e {
             Effect::RequestFix { points, .. } => {
                 r.recipient.is_some()
@@ -389,9 +406,11 @@ impl World {
                 _ => return,
             },
         };
-        let Some(i) = self.issues.get(&id) else {
+        let Some(i) = self.issues.get_mut(&id) else {
             return;
         };
+        i.forget_obsolete_pulls();
+        let i = &self.issues[&id];
         if i.selection
             .start
             .as_ref()
@@ -406,6 +425,10 @@ impl World {
                 event,
                 Event::WorkflowSet { .. } | Event::WorkflowRenamed { .. }
             );
+        if i.selection.start.as_ref().is_some_and(StageStart::review) && !replaced {
+            self.update_review_request(&id, event, pass);
+            return;
+        }
         let expired = i.selection.start.as_ref().is_some_and(|r| {
             i.round != r.round
                 || i.flow.as_ref().map_or(0, |f| f.generation) != r.execution

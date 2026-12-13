@@ -128,7 +128,7 @@ pub enum Performed {
 /// Where a job came from, so what it brings back is filed in the right place.
 #[derive(Clone)]
 struct Origin {
-    request: Option<(crate::ids::IssueId, u64)>,
+    request: Option<(crate::ids::IssueId, u64, String)>,
     slot: Option<crate::capacity::Slot>,
     checking: Option<Box<Effect>>,
     /// The effect it carries out, by its description, which keys its problem.
@@ -2172,9 +2172,68 @@ impl Host {
                             continue;
                         }
                     }
+                    let mut scoped = None;
                     let requested = match &effect {
                         Effect::Discuss { issue, request, .. } => {
                             Some((issue.clone(), *request, effect.describe()))
+                        }
+                        Effect::StartAgent { issue, role, .. }
+                            if self
+                                .world
+                                .issues
+                                .get(issue)
+                                .is_some_and(|i| i.review_request().is_some()) =>
+                        {
+                            let i = &self.world.issues[issue];
+                            let r = i.review_request().unwrap();
+                            if *role != r.role || !self.world.request_permits(i, &effect) {
+                                continue;
+                            }
+                            let key = |seat: &str| {
+                                (
+                                    issue.clone(),
+                                    i.selection.requests,
+                                    format!("{} {seat}", effect.describe()),
+                                )
+                            };
+                            let seat = if *role == crate::model::Role::Reviewer {
+                                let Some(seat) = r.seats.iter().find(|s| {
+                                    !self.requested_work.contains(&key(s))
+                                        && !self.world.review_busy(
+                                            issue,
+                                            &r.stage,
+                                            r.execution,
+                                            Some(s),
+                                        )
+                                }) else {
+                                    continue;
+                                };
+                                Some(seat)
+                            } else {
+                                None
+                            };
+                            let mut view = i.for_review(Some(&r.stage)).into_owned();
+                            if let Some(seat) = seat {
+                                view.selection.start.as_mut().unwrap().seats = vec![seat.clone()];
+                            }
+                            scoped = Some((issue.clone(), view));
+                            Some(key(seat.map_or("", String::as_str)))
+                        }
+                        Effect::PrepareReview {
+                            issue, sequence, ..
+                        } if self.world.issues[issue].review_request().is_some() => Some((
+                            issue.clone(),
+                            self.world.issues[issue].selection.requests,
+                            format!("{} {sequence}", effect.describe()),
+                        )),
+                        Effect::RunBugTest { issue, .. }
+                            if self.world.issues[issue].review_request().is_some() =>
+                        {
+                            Some((
+                                issue.clone(),
+                                self.world.issues[issue].selection.requests,
+                                effect.describe(),
+                            ))
                         }
                         Effect::Prepare { issue, .. }
                         | Effect::RequestFix { issue, .. }
@@ -2211,7 +2270,14 @@ impl Host {
                             continue;
                         }
                     };
-                    let (part, mut outcome) = self.offer(&effect, now_ms);
+                    let (part, mut outcome) = if let Some((id, view)) = scoped {
+                        let original = self.world.issues.insert(id.clone(), view).unwrap();
+                        let result = self.offer(&effect, now_ms);
+                        self.world.issues.insert(id, original);
+                        result
+                    } else {
+                        self.offer(&effect, now_ms)
+                    };
                     let discussion = effect.discussion_request();
                     if discussion.is_some() && matches!(outcome, Outcome::NotMine) {
                         outcome = Outcome::Failed("no part in this build does this".into());
@@ -2220,21 +2286,22 @@ impl Host {
                         self.requested_work
                             .insert((id.clone(), *n, effect.describe()));
                     }
-                    let request = discussion.or_else(|| {
-                        requested.and_then(|key| {
-                            let pending = match &outcome {
-                                Outcome::Later { .. } => true,
-                                Outcome::Done { effects, .. } => effects.is_empty(),
-                                Outcome::Failed(_) | Outcome::NotMine => false,
-                            };
-                            if !pending {
-                                return None;
-                            }
-                            let identity = (key.0.clone(), key.1);
-                            self.requested_work.insert(key);
-                            Some(identity)
-                        })
-                    });
+                    let request = discussion
+                        .map(|(id, n)| (id, n, effect.describe()))
+                        .or_else(|| {
+                            requested.and_then(|key| {
+                                let pending = match &outcome {
+                                    Outcome::Later { .. } => true,
+                                    Outcome::Done { effects, .. } => effects.is_empty(),
+                                    Outcome::Failed(_) | Outcome::NotMine => false,
+                                };
+                                if !pending {
+                                    return None;
+                                }
+                                self.requested_work.insert(key.clone());
+                                Some(key)
+                            })
+                        });
                     let reads = self.stamp_start(&effect, &mut outcome, now_ms);
                     stack.extend(reads.into_iter().rev().map(Step::Effect));
                     let mut origin = Origin {
@@ -2340,20 +2407,23 @@ impl Host {
         outcome: Outcome,
     ) {
         match &outcome {
-            Outcome::Failed(why) => self.fail_discussion(stack, origin.request.clone(), why),
+            Outcome::Failed(why) => self.fail_discussion(
+                stack,
+                origin.request.as_ref().map(|(id, n, _)| (id.clone(), *n)),
+                why,
+            ),
             Outcome::Done { events, effects } if events.is_empty() && effects.is_empty() => self
                 .fail_discussion(
                     stack,
-                    origin.request.clone(),
+                    origin.request.as_ref().map(|(id, n, _)| (id.clone(), *n)),
                     "discussion launch did not start",
                 ),
             _ => {}
         }
         if matches!(outcome, Outcome::Failed(_) | Outcome::NotMine)
-            && let Some((id, n)) = origin.request.take()
-            && let Some(effect) = &origin.effect
+            && let Some(key) = origin.request.take()
         {
-            self.requested_work.remove(&(id, n, effect.clone()));
+            self.requested_work.remove(&key);
         }
         let change = self.keep_place(&mut origin.slot, &outcome);
         if origin.effect.is_none() && origin.ticket.is_none() {

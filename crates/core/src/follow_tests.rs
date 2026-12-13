@@ -1291,7 +1291,102 @@ fn followed_start_decisions() {
     };
     compare(&base, "implement", "");
     compare(&base, "plan", "not due");
-    compare(&base, "review", "session stage");
+    compare(&base, "review", "missing pull request for ankh");
+    let (ready, _) = World::replay(&crate::world::tests::review_submission());
+    assert!(ready.issues[&id].waiting_for_review());
+    compare(&ready, "review", "");
+    use crate::workflow::PullChecks;
+    for (why, checks) in [
+        ("draft", PullChecks::Passed),
+        ("conflicts", PullChecks::Passed),
+        ("CI is unknown", PullChecks::Unknown),
+        ("CI is pending", PullChecks::Pending),
+        ("CI failed", PullChecks::Failed),
+        ("main is red", PullChecks::MainRed),
+        ("check failed", PullChecks::Passed),
+    ] {
+        let mut blocked = ready.clone();
+        let i = blocked.issues.get_mut(&id).unwrap();
+        let obs = i.selection.readiness.get_mut(&id.project).unwrap();
+        obs.checks = checks;
+        obs.draft = why == "draft";
+        obs.conflicting = why == "conflicts";
+        if why == "check failed" {
+            i.selection.failed_check = Some((id.project.clone(), "cafe".into(), "review".into()));
+        }
+        let before = blocked.clone();
+        compare(&blocked, "review", why);
+        assert_eq!(blocked, before, "{why}");
+        blocked.issues.get_mut(&id).unwrap().selection.failed_check = None;
+        blocked.apply(&crate::world::tests::observed(&id, "cafe"));
+        compare(&blocked, "review", "");
+    }
+    let mut active = ready.clone();
+    let request = active.events(None, &named(&active, &id, "review")).unwrap();
+    assert_eq!(active.apply(&request[0]).len(), 1);
+    for e in crate::world::tests::seat_ack(&active, &id, "angua", Some("angua")) {
+        active.apply(&e);
+    }
+    compare(&active, "review", "busy");
+    let mut returned = active.clone();
+    returned.apply(&Event::ChecksFinished {
+        issue: id.clone(),
+        passed: false,
+        failing: vec!["lamps".into()],
+        on_main: vec![],
+    });
+    compare(&returned, "review", "CI failed");
+    let mut voted = active.clone();
+    let rev = voted
+        .issues
+        .get_mut(&id)
+        .unwrap()
+        .flow
+        .as_mut()
+        .unwrap()
+        .review
+        .as_mut()
+        .unwrap();
+    rev.seat_state.entry("angua".into()).or_default().verdict = Some(model::SeatVerdict {
+        agent: None,
+        approve: true,
+        points: vec![],
+        failed: vec![],
+        open: vec![],
+        dispute: false,
+    });
+    compare(&voted, "review", "have voted");
+    let mut ruling = active.clone();
+    let rev = ruling.issues[&id].active_review().unwrap().clone();
+    ruling.apply(&Event::SeatReviewRecorded {
+        issue: id.clone(),
+        stage: rev.stage.clone(),
+        generation: rev.generation,
+        round: rev.round,
+        seat: "angua".into(),
+        agent: None,
+        verdict: crate::event::Verdict::Block {
+            points: vec!["lamps".into()],
+        },
+        failed: vec![1],
+        open: vec![],
+        dispute: true,
+        report: None,
+    });
+    compare(&ruling, "review", "");
+    let key = crate::admission::Key::Seat {
+        issue: id.clone(),
+        role: Role::Arbiter,
+        stage: "review".into(),
+        seat: None,
+    };
+    ruling.checking.insert(
+        crate::ids::AgentId::new("vimes"),
+        Some((key, Some(rev.generation))),
+    );
+    compare(&ruling, "review", "arbiter");
+    ruling.checking.clear();
+    compare(&ruling, "review", "");
     assert!(
         base.events(None, &named(&base, &id, "absent"))
             .unwrap_err()

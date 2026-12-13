@@ -1437,6 +1437,12 @@ pub enum Event {
         #[serde(default)]
         from_fork: bool,
     },
+    PullReadiness {
+        issue: IssueId,
+        repo: ProjectId,
+        observation: crate::workflow::PullReadiness,
+        withdrawn: bool,
+    },
     /// The code host read the commit at the head of one of an issue's pull
     /// requests. Logged the first time a read finds it, and again only when it
     /// changes.
@@ -1862,6 +1868,7 @@ kinds!(
     OfferingOverturned,
     IssueBranchesRead,
     PullBranch,
+    PullReadiness,
     PullHead,
     PullClosed,
     MergeRefused,

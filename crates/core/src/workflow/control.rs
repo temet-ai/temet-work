@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Control {
-    requested: Option<String>,
+    pub(super) requested: Option<String>,
     manual: bool,
     milestone: Option<std::sync::Arc<HashSet<String>>>,
     stop: Option<(String, HashSet<String>)>,
@@ -369,7 +369,13 @@ impl Pass {
             Effect::RunStage { .. } => i
                 .pending_command()
                 .is_some_and(|job| job.step.is_some() || def.control.allows(&job.stage)),
-            Effect::PrepareReview { .. } => def.control.allows(def.next_name(i)),
+            Effect::PrepareReview { .. } => {
+                i.selection
+                    .start
+                    .as_ref()
+                    .is_some_and(|r| r.review() && def.control.allows(&r.stage))
+                    || def.control.allows(def.next_name(i))
+            }
             _ => true,
         }
     }
@@ -557,6 +563,11 @@ impl World {
         let item = self.issues.get_mut(id).unwrap();
         let due = item.selection.deferred.take().unwrap();
         if !matches!(*due, Deferred::Advance { .. })
+            && !item
+                .selection
+                .start
+                .as_ref()
+                .is_some_and(|r| r.review() && matches!(*due, Deferred::Resume(_)))
             && flow
                 .pending_name(item, &due)
                 .is_some_and(|s| !flow.control.allows(s))

@@ -292,7 +292,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "this review is not due",
           "column": 1,
           "after": [
             "plan"
@@ -317,7 +317,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "missing pull request for unseen",
           "column": 3,
           "after": [
             "implement"
@@ -330,7 +330,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "only a session stage or review can be started here",
           "column": 4,
           "after": [
             "review"
@@ -505,7 +505,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "this review is not due",
           "column": 1,
           "after": [
             "plan"
@@ -530,7 +530,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "missing pull request for watch",
           "column": 3,
           "after": [
             "implement"
@@ -543,7 +543,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "only a session stage or review can be started here",
           "column": 4,
           "after": [
             "review"
@@ -724,7 +724,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "this review is not due",
           "column": 1,
           "after": [
             "plan"
@@ -753,7 +753,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "missing pull request for watch",
           "column": 3,
           "after": [
             "implement"
@@ -766,7 +766,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "only a session stage or review can be started here",
           "column": 4,
           "after": [
             "review"
@@ -978,7 +978,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "a person stopped this issue",
           "column": 1,
           "after": [
             "plan"
@@ -1003,7 +1003,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "a person stopped this issue",
           "column": 3,
           "after": [
             "implement"
@@ -1016,7 +1016,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "only a session stage or review can be started here",
           "column": 4,
           "after": [
             "review"
@@ -1214,7 +1214,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "this review is not due",
           "column": 1,
           "after": [
             "plan"
@@ -1242,7 +1242,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "missing pull request for watch",
           "column": 3,
           "after": [
             "implement"
@@ -1255,7 +1255,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "only a session stage or review can be started here",
           "column": 4,
           "after": [
             "review"
@@ -1466,7 +1466,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "this review is not due",
           "column": 1,
           "after": [
             "plan"
@@ -1491,7 +1491,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "watch pull request 41 readiness is unknown",
           "column": 3,
           "after": [
             "implement"
@@ -1507,7 +1507,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "only a session stage or review can be started here",
           "column": 4,
           "after": [
             "review"
@@ -1748,7 +1748,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "this review is not due",
           "column": 1,
           "after": [
             "plan"
@@ -1777,7 +1777,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "watch pull request 52 readiness is unknown",
           "column": 3,
           "after": [
             "implement"
@@ -1790,7 +1790,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage can be started here",
+          "start_refusal": "only a session stage or review can be started here",
           "column": 4,
           "after": [
             "review"

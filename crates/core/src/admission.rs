@@ -316,6 +316,18 @@ impl World {
             if self.stopped_issues.contains_key(issue) || (!by_person && self.paused(i)) {
                 return Some(format!("{issue} is stopped or paused"));
             }
+            if !by_person
+                && matches!(launch.brief.role, Role::Reviewer | Role::Arbiter)
+                && let Some(r) = i.review_request()
+                && (r.role != launch.brief.role
+                    || !r.targets(
+                        launch.stage.as_deref().unwrap_or_default(),
+                        launch.execution.unwrap_or_default(),
+                        launch.seat.as_deref(),
+                    ))
+            {
+                return Some("this review seat was not requested".into());
+            }
             if let Some(request) = &i.selection.start
                 && request.role == launch.brief.role
                 && !by_person

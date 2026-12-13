@@ -32,6 +32,7 @@ fn launch_of(w: &World, role: Role, folder: Option<&str>) -> crate::launch::Laun
 
 #[test]
 fn the_next_rounds_agents_resume_or_start_fresh_by_how_the_last_ones_ended() {
+    named_reviews();
     crate::flow::tests::edited_round();
     a_reviewer_lost_while_its_author_fixed_is_resumed_for_the_next_round();
     an_author_whose_context_was_renewed_starts_fresh_and_one_that_ended_otherwise_hears_its_fixes();
@@ -179,4 +180,62 @@ fn unassigning_the_latest_reviewer_does_not_resume_an_older_one() {
     });
     w.apply(&ended("reviewer-2"));
     assert_eq!(launch_of(&w, Role::Reviewer, None).resume, None);
+}
+
+fn named_reviews() {
+    use crate::world::tests::{named, stopped_after_plan};
+    let id = IssueId::new("ankh", "12");
+    for (plan, code) in [("plan-review", "review"), ("inspect", "audit")] {
+        let mut log = stopped_after_plan();
+        log.pop();
+        let result = log.pop().unwrap();
+        let Event::WorkflowSet { mut workflow } = crate::flow::tests::saved(
+            &id,
+            serde_json::json!([
+                {"name":"plan"},{"name":plan,"reviewers":["vimes"],"on_revise":"plan"},
+                {"name":"implement","checkout":"worktree"},{"name":code,"reviewers":["angua"]},{"name":"merge","merge":true}
+            ]),
+            2,
+        ) else {
+            unreachable!()
+        };
+        workflow.runs = false;
+        log.extend([Event::WorkflowSet { workflow }, result]);
+        let (mut w, _) = World::replay(&log);
+        w.readers = Some("/readers".into());
+        let before = w.clone();
+        assert_eq!(
+            w.events(None, &named(&w, &id, code)),
+            Err("missing pull request for ankh".into())
+        );
+        assert_eq!(before, w);
+        let mut two = w.clone();
+        two.projects.remove(&id.project);
+        let i = two.issues.get_mut(&id).unwrap();
+        i.plan.as_mut().unwrap().repos = vec![id.project.clone(), ProjectId::new("guild")];
+        i.pulls.insert(id.project.clone(), "57".into());
+        assert_eq!(
+            two.events(None, &named(&two, &id, code)),
+            Err("missing pull request for guild".into())
+        );
+        let req = w.events(None, &named(&w, &id, plan)).unwrap();
+        assert!(matches!(
+            w.apply(&req[0]).as_slice(),
+            [Effect::StartAgent {
+                role: Role::Reviewer,
+                folder: None,
+                ..
+            }]
+        ));
+        let launch = w
+            .launch(&GroupId::new("watch"), Role::Reviewer, &id, None)
+            .unwrap();
+        assert_eq!(launch.stage.as_deref(), Some(plan));
+        assert_eq!(launch.seat.as_deref(), Some("vimes"));
+        assert!(launch.brief.folder.is_some());
+        assert_eq!(
+            launch.brief.folder,
+            w.readers_folder(&id.project, &launch.machine)
+        );
+    }
 }

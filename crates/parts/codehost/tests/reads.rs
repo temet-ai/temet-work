@@ -1618,6 +1618,9 @@ fn the_ready_check_lists_a_removed_test_and_assertion_and_the_reviewer_is_told_t
         let mut after = w.clone();
         after.apply(event);
         let i = &after.issues[&watch_12()];
+        assert_eq!(i.pulls[&watch_project()], number);
+        assert!(!i.heads[&watch_project()].is_empty());
+        assert!(i.selection.readiness.is_empty());
         let task = brief::write(
             Role::Reviewer,
             i,

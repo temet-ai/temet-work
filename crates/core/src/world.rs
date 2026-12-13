@@ -587,6 +587,13 @@ fn mark(i: &Issue) -> u64 {
         i.selection.start.is_some(),
     )
         .hash(&mut h);
+    (
+        &i.heads,
+        &i.selection.readiness,
+        &i.selection.failed_check,
+        i.selection.start.as_ref().map(|s| &s.seats),
+    )
+        .hash(&mut h);
     i.preparation.sequence.hash(&mut h);
     i.pending_command()
         .map(|c| (&c.stage, c.step, &c.head, c.problem.is_some()))
@@ -2077,6 +2084,8 @@ impl World {
                 if let Some(i) = self.issues.get_mut(issue)
                     && !i.preparation.pending()
                 {
+                    i.selection.readiness.clear();
+                    i.selection.failed_check = None;
                     i.paths = tests.as_ref().map(|t| t.paths.clone()).unwrap_or_default();
                     if i.block_to_answer().is_some()
                         && let Some(r) = i
@@ -2109,10 +2118,14 @@ impl World {
                         i.closed.remove(&repo);
                     }
                     if matches!(i.stage, Stage::Working | Stage::Fixing { .. }) {
-                        if let Some(submitted) = tests
-                            .as_ref()
-                            .filter(|t| !t.preparation.is_empty() || flow_def.has_commands())
-                        {
+                        if let Some(submitted) = tests.as_ref() {
+                            for path in &submitted.paths {
+                                if i.pulls.get(&path.repo) == Some(&path.pull)
+                                    && !path.head.is_empty()
+                                {
+                                    i.heads.insert(path.repo.clone(), path.head.clone());
+                                }
+                            }
                             for job in &submitted.preparation {
                                 if !job.head.is_empty() {
                                     i.heads.insert(job.repo.clone(), job.head.clone());
@@ -2313,6 +2326,12 @@ impl World {
                     match i.stage {
                         Stage::InReview { .. } | Stage::Arbitration { .. } => {
                             i.checks_ok = Some(*passed);
+                            if !passed
+                                && i.pulls.len() == 1
+                                && let Some(obs) = i.selection.readiness.values_mut().next()
+                            {
+                                obs.checks = crate::workflow::PullChecks::Failed;
+                            }
                             if *passed {
                                 if i.pending_command().is_some() && i.active_review().is_none() {
                                     break 'checks;
@@ -2775,6 +2794,12 @@ impl World {
                     && let Stage::InReview { round } | Stage::Arbitration { round } = i.stage
                 {
                     i.review_ok = false;
+                    if let Some(obs) = repo
+                        .as_ref()
+                        .and_then(|repo| i.selection.readiness.get_mut(repo))
+                    {
+                        obs.conflicting = true;
+                    }
                     let which = repo
                         .as_ref()
                         .filter(|_| i.pulls.len() > 1)
@@ -2861,6 +2886,28 @@ impl World {
                     i.branches.insert(repo.clone(), branch.clone());
                 }
             }
+            Event::PullReadiness {
+                issue,
+                repo,
+                observation,
+                withdrawn,
+            } => {
+                if let Some(i) = self.issues.get_mut(issue)
+                    && i.pulls.get(repo) == Some(&observation.number)
+                    && i.heads.get(repo) == Some(&observation.head)
+                    && !i.preparation.stale(repo, &observation.head)
+                    && !i.merged.contains(repo)
+                    && i.stage != Stage::Done
+                {
+                    if !withdrawn {
+                        i.selection
+                            .readiness
+                            .insert(repo.clone(), observation.clone());
+                    } else if i.selection.readiness.get(repo) == Some(observation) {
+                        i.selection.readiness.remove(repo);
+                    }
+                }
+            }
             Event::PullHead {
                 issue,
                 repo,
@@ -2885,10 +2932,29 @@ impl World {
                 if let Some(i) = self.issues.get_mut(issue)
                     && !i.in_pre_worktree_review()
                     && i.pulls.get(repo) == Some(number)
-                    && !i.preparation.pending()
+                    && (!i.preparation.pending() || i.waiting_for_review())
                     && !i.preparation.stale(repo, head)
                 {
                     i.preparation.saw_head(repo);
+                    if i.waiting_for_review() && i.heads.get(repo).is_some_and(|h| h != head) {
+                        i.preparation.replace_head(repo, head);
+                        if let Some(crate::selection::Deferred::Submit {
+                            tests: Some(tests), ..
+                        }) = i.selection.deferred.as_deref_mut()
+                            && first.as_ref() == Some(repo)
+                        {
+                            tests.head.clone_from(head);
+                        }
+                        if matches!(
+                            i.selection.deferred.as_deref(),
+                            Some(crate::selection::Deferred::Resume(
+                                Stage::Arbitration { .. }
+                            ))
+                        ) {
+                            i.selection.deferred = None;
+                            i.stage = Stage::Arbitration { round: i.round };
+                        }
+                    }
                     let before = i.heads.insert(repo.clone(), head.clone());
                     let moved = before.as_ref().filter(|b| *b != head);
                     if moved.is_some()
@@ -2999,6 +3065,12 @@ impl World {
                 if let Some(i) = self.issues.get_mut(issue)
                     && i.pulls.get(repo) == Some(number)
                 {
+                    if i.waiting_for_review() {
+                        i.selection.deferred = None;
+                        i.stage = Stage::InReview {
+                            round: i.round.max(1),
+                        };
+                    }
                     i.preparation.cancel();
                 }
                 let repos = self
@@ -3421,8 +3493,25 @@ impl World {
                         });
                         return out;
                     }
+                    workflows.reopened(issue);
                     if i.selection.deferred.is_some() {
                         self.resume_workflow(issue, &mut out, &mut workflows);
+                    }
+                    if request.review() {
+                        let def = workflows.definition(self, issue);
+                        let i = self.issues.get_mut(issue).unwrap();
+                        if !i.preparation.session() {
+                            if i.review_for(Some(&request.stage)).is_none()
+                                && let Some(flow) = &mut i.flow
+                            {
+                                def.activate_reviews(flow, true);
+                                i.sync_review();
+                            }
+                            if !request.inputs.is_empty() {
+                                i.checks_ok = Some(true);
+                            }
+                            self.resume_checks(issue, &mut out, &mut workflows);
+                        }
                     }
                     self.offer_requested(issue, &mut out);
                 }
@@ -3531,6 +3620,15 @@ impl World {
                 self.recheck_member(&id, &mut out, &mut workflows);
             }
         }
+        if let Event::BugTestRan { issue, .. } | Event::ChecksFinished { issue, .. } = event
+            && self
+                .issues
+                .get(issue)
+                .is_some_and(|i| i.review_request().is_some())
+            && out.iter().any(|e| matches!(e, Effect::StartReview { .. }))
+        {
+            self.offer_requested(issue, &mut out);
+        }
         self.update_requests(event, &out, &mut workflows);
         if let crate::Stream::Issue(id) = self.stream(event)
             && (self.issue_flows_enabled()
@@ -3582,6 +3680,7 @@ impl World {
         if let Event::StageStartRequested { issue, .. } = event
             && let Some(i) = self.issues.get_mut(issue)
             && let Some(request) = &mut i.selection.start
+            && !request.review()
         {
             request.execution = i.flow.as_ref().map_or(0, |f| f.generation);
             request.round = i.round;
@@ -4306,8 +4405,11 @@ impl World {
                 rev.seats
                     .iter()
                     .find(|seat| {
-                        self.seat_starts_ok(issue, Role::Reviewer, Some(&rev.stage), Some(seat))
-                            .is_ok()
+                        i.review_request()
+                            .is_none_or(|r| r.targets(&rev.stage, rev.generation, Some(seat)))
+                            && self
+                                .seat_starts_ok(issue, Role::Reviewer, Some(&rev.stage), Some(seat))
+                                .is_ok()
                             && available(&rev.stage, rev.generation, seat)
                             && !rev.seat_done(seat)
                             && self
@@ -4482,6 +4584,10 @@ impl World {
                     !old.blocks_next(i) && i.active_reviews().all(|r| old.control.allows(&r.stage))
                 })
             {
+                continue;
+            }
+            if i.review_request().is_some() {
+                self.offer_requested(&i.id, &mut out.start);
                 continue;
             }
             if let Some(prepare) = i.prepare_effect() {
@@ -4872,6 +4978,8 @@ impl World {
         if role == Role::Arbiter
             && let Some(r) = i.active_reviews().find(|r| {
                 r.arbitrating
+                    && i.review_request()
+                        .is_none_or(|request| request.targets(&r.stage, r.generation, None))
                     && pass
                         .flow(self, id)
                         .is_none_or(|f| f.control.allows(&r.stage))
@@ -5409,21 +5517,7 @@ impl World {
                 && (i.flow.is_some() || flow_def.has_parallel_stages() || flow_def.has_commands())
             {
                 let flow = i.flow.get_or_insert_with(Default::default);
-                if flow.stage != author.name {
-                    flow.enter(&author.name);
-                }
-                let downstream = flow_def.descendants(&author.name);
-                flow.completed
-                    .retain(|name| !downstream.contains(name.as_str()));
-                flow.retain_reviews(|r| !downstream.contains(r.stage.as_str()));
-                flow.completed.extend(
-                    flow_def
-                        .ancestors(&author.name)
-                        .into_iter()
-                        .map(str::to_owned),
-                );
-                flow.completed.insert(author.name.clone());
-                flow.revised_by = None;
+                flow_def.complete_submission(flow, author);
                 flow_def.activate_reviews(flow, true);
                 if let Some(r) = &flow.review {
                     flow.stage.clone_from(&r.stage);
