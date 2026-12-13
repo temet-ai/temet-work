@@ -86,6 +86,13 @@ fn started(w: &mut World, command: &Command) -> IssueStep {
 }
 
 #[test]
+fn starting_a_step_checks_the_machine_sender_stage_and_seat() {
+    a_stages_start_is_refused_after_another_machines_a_recent_or_one_newer_than_the_client_read();
+    a_start_is_refused_for_an_agent_an_unheld_issue_a_bad_seat_or_a_field_over_its_cap();
+    seats_of_one_stage_start_their_own_steps_and_a_check_is_no_second_start();
+    a_step_start_keeps_the_clients_agent_and_base_and_starts_no_agent();
+}
+
 fn a_stages_start_is_refused_after_another_machines_a_recent_or_one_newer_than_the_client_read() {
     two_starts_of_one_stage_from_two_machines_give_one_step_and_one_refusal();
     a_start_within_a_minute_of_the_stages_last_is_refused_unless_again();
@@ -132,6 +139,13 @@ fn a_start_within_a_minute_of_the_stages_last_is_refused_unless_again() {
 }
 
 #[test]
+fn step_numbers_versions_and_text_survive_import_and_readback() {
+    step_ids_follow_on_and_a_change_keeps_the_other_fields_at_the_version_the_client_read();
+    imports_number_and_version_steps_after_what_the_issue_held();
+    steps_are_objects_a_project_reads_in_one_answer_in_their_wire_forms();
+    a_steps_setup_and_texts_are_kept_and_shared_between_steps();
+}
+
 fn step_ids_follow_on_and_a_change_keeps_the_other_fields_at_the_version_the_client_read() {
     ids_follow_on_per_issue();
     a_change_to_one_field_keeps_the_others_and_applies_after_the_end();
@@ -230,6 +244,13 @@ fn a_change_to_one_field_keeps_the_others_and_applies_after_the_end() {
 }
 
 #[test]
+fn step_leases_follow_claims_imports_and_expiry() {
+    a_step_its_machine_does_not_renew_ends_as_lost_once();
+    a_daemon_takes_steps_with_an_issues_claim_and_refuses_a_write_before_its_rows();
+    a_done_or_never_taken_issues_steps_are_kept_under_its_projects_holder();
+    an_imported_open_step_holds_a_lease_that_moves_with_it();
+}
+
 fn a_step_its_machine_does_not_renew_ends_as_lost_once() {
     a_step_not_renewed_for_three_minutes_ends_as_lost();
     a_renewal_from_another_machine_or_of_an_ended_step_renews_nothing();
@@ -345,7 +366,6 @@ fn imported(step: u32, stage: &str, started_ms: u64) -> ImportedStep {
     }
 }
 
-#[test]
 fn imports_number_and_version_steps_after_what_the_issue_held() {
     two_machines_imports_with_colliding_ids_end_numbered_in_started_order();
     an_import_gives_versions_above_any_the_issue_held_and_refuses_a_step_that_disagrees();
@@ -411,7 +431,6 @@ fn two_machines_imports_with_colliding_ids_end_numbered_in_started_order() {
     );
 }
 
-#[test]
 fn a_start_is_refused_for_an_agent_an_unheld_issue_a_bad_seat_or_a_field_over_its_cap() {
     an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_its_cap();
     a_step_keeps_a_body_as_large_as_a_stages_gathered_context();
@@ -519,7 +538,6 @@ fn a_step_keeps_a_body_as_large_as_a_stages_gathered_context() {
     assert_eq!(Value::Object(kept[0].body.clone()), gathered);
 }
 
-#[test]
 fn steps_are_objects_a_project_reads_in_one_answer_in_their_wire_forms() {
     a_projects_open_steps_are_read_in_one_answer();
     the_steps_are_kept_as_objects_and_a_loaded_world_holds_them();
@@ -736,7 +754,6 @@ fn end(w: &mut World, on: &IssueId, step: u32) {
     .expect("ended");
 }
 
-#[test]
 fn seats_of_one_stage_start_their_own_steps_and_a_check_is_no_second_start() {
     two_seats_of_one_stage_each_start_a_step_and_a_seat_starts_one_at_a_time();
     a_stages_check_is_no_second_start_of_its_session();
@@ -968,7 +985,6 @@ fn the_lease_loop_is_called_when_a_lease_passes_and_loses_its_step_once() {
     assert_eq!(next, None);
 }
 
-#[test]
 fn a_daemon_takes_steps_with_an_issues_claim_and_refuses_a_write_before_its_rows() {
     a_daemon_that_gains_an_issues_claim_gives_its_open_steps_a_whole_lease();
     a_daemon_that_does_not_decide_for_an_issue_neither_takes_nor_lapses_its_steps();
@@ -1118,7 +1134,6 @@ fn a_step_written_while_its_issues_events_wait_for_its_rows_is_refused() {
     );
 }
 
-#[test]
 fn a_done_or_never_taken_issues_steps_are_kept_under_its_projects_holder() {
     a_done_issues_steps_are_imported_and_changed_under_its_projects_holder_and_none_starts_there();
     an_open_step_on_a_done_issue_ends_as_lost_under_its_projects_holder_alone();
@@ -1399,7 +1414,6 @@ fn an_import_that_numbers_a_step_again_gives_it_a_version_no_earlier_read_matche
     }
 }
 
-#[test]
 fn an_imported_open_step_holds_a_lease_that_moves_with_it() {
     an_imported_open_step_holds_a_lease_and_ends_as_lost_when_not_renewed();
     an_import_that_moves_a_renewed_step_moves_its_lease_with_it();
@@ -1781,7 +1795,6 @@ pub(crate) fn texts_put(host: &mut Host) -> std::collections::BTreeMap<String, S
         .collect()
 }
 
-#[test]
 fn a_steps_setup_and_texts_are_kept_and_shared_between_steps() {
     loop_prompt_texts();
     a_step_start_keeps_its_setup();
@@ -1983,7 +1996,6 @@ fn a_daemon_that_holds_only_the_issue_keeps_its_texts() {
     );
 }
 
-#[test]
 fn a_step_start_keeps_the_clients_agent_and_base_and_starts_no_agent() {
     a_step_start_and_its_manifest_start_no_agent();
     a_step_with_no_runtime_reads_no_manifest();

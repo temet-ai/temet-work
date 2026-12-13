@@ -82,6 +82,12 @@ fn read(w: &World, on: &IssueId) -> Vec<IssueWorkflow> {
 }
 
 #[test]
+fn workflow_versions_and_contents_survive_edits_and_readback() {
+    a_set_is_kept_with_its_until_and_stages_read_back_per_project_and_a_second_replaces_it();
+    a_forced_set_increases_the_version_and_an_older_event_cannot_replace_it();
+    the_workflows_are_kept_as_objects_and_their_wire_forms_are_the_contracts();
+}
+
 fn a_set_is_kept_with_its_until_and_stages_read_back_per_project_and_a_second_replaces_it() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -209,7 +215,6 @@ fn a_set_is_kept_with_its_until_and_stages_read_back_per_project_and_a_second_re
     assert!(w.check(None, &neither).is_err());
 }
 
-#[test]
 fn a_forced_set_increases_the_version_and_an_older_event_cannot_replace_it() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -315,6 +320,11 @@ fn expecting(command: Command, read: u64) -> Command {
 }
 
 #[test]
+fn refused_edits_preserve_the_saved_workflow() {
+    a_set_on_an_issue_not_held_from_an_agent_without_the_token_or_too_large_is_refused_and_a_read_admitted();
+    refused_workflow_edits_leave_the_record_and_version_unchanged();
+}
+
 fn a_set_on_an_issue_not_held_from_an_agent_without_the_token_or_too_large_is_refused_and_a_read_admitted()
  {
     let mut w = world();
@@ -516,7 +526,6 @@ fn plan_stages_follow_the_writer_across_control_changes_clear_and_replay() {
     assert_eq!(kept.until.as_deref(), Some("build"));
 }
 
-#[test]
 fn the_workflows_are_kept_as_objects_and_their_wire_forms_are_the_contracts() {
     plan_stages_follow_the_writer_across_control_changes_clear_and_replay();
     let six = issue("ankh", "6");
@@ -711,7 +720,6 @@ fn submit(
     Ok(())
 }
 
-#[test]
 fn refused_workflow_edits_leave_the_record_and_version_unchanged() {
     let mut w = world();
     let six = issue("ankh", "6");
@@ -1002,6 +1010,12 @@ fn project_world(six: &IssueId, flow: &str) -> World {
 }
 
 #[test]
+fn workflow_edits_preserve_stage_identity_roles_and_overrides() {
+    workflow_renames_follow_identity_across_edits_and_preserve_the_submitted_form();
+    workflow_roles_follow_the_selected_program_and_survive_reload();
+    workflow_mode_changes_keep_inherited_stages_and_saved_overrides();
+}
+
 fn workflow_renames_follow_identity_across_edits_and_preserve_the_submitted_form() {
     let six = issue("ankh", "6");
     for (identity, prior) in [("key", "plan"), ("renamed_from", "plan"), ("key", "rota")] {
@@ -1121,7 +1135,6 @@ fn runtimes(w: &mut World, default: &str) {
     );
 }
 
-#[test]
 fn workflow_roles_follow_the_selected_program_and_survive_reload() {
     let six = issue("ankh", "6");
     let mut w = project_world(&six, "[[stage]]\nname='plan'");
@@ -1368,6 +1381,11 @@ fn apply(edit: &Edit, rows: &[IssueWorkflow], force: bool) -> Command {
 }
 
 #[test]
+fn workflow_batches_preview_apply_or_refuse_the_whole_change() {
+    workflow_preview_and_apply_walk_each_open_branch_once();
+    workflow_batch_refusals_leave_every_record_untouched();
+}
+
 fn workflow_preview_and_apply_walk_each_open_branch_once() {
     for (case, keys, edges) in [
         ("single", vec!["12"], 0),
@@ -1449,7 +1467,6 @@ fn workflow_preview_and_apply_walk_each_open_branch_once() {
     }
 }
 
-#[test]
 fn workflow_batch_refusals_leave_every_record_untouched() {
     for (case, reason) in [
         ("stale", "changed"),
@@ -1560,7 +1577,6 @@ fn workflow_batch_refusals_leave_every_record_untouched() {
     }
 }
 
-#[test]
 fn workflow_mode_changes_keep_inherited_stages_and_saved_overrides() {
     use crate::experiment::{Better, ExperimentResult, Judge, Origin, Start, Variant};
     let (mut w, mut edit) = chain();

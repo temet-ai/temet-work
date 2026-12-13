@@ -4323,6 +4323,11 @@ mod tests {
     }
 
     #[test]
+    fn ready_tracks_pull_requests_and_replies_across_rounds() {
+        ready_needs_the_pull_request_the_first_time_only_and_keeps_a_point_as_written();
+        ready_puts_replies_on_the_round_its_fix_answers_and_a_reviewer_that_has_not_heard_it_is_refused();
+    }
+
     fn ready_needs_the_pull_request_the_first_time_only_and_keeps_a_point_as_written() {
         {
             let mut w = refining();
@@ -4423,7 +4428,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn ready_puts_replies_on_the_round_its_fix_answers_and_a_reviewer_that_has_not_heard_it_is_refused()
      {
         {
@@ -4521,6 +4525,12 @@ mod tests {
     }
 
     #[test]
+    fn steps_choices_and_rulings_check_the_sender_and_issue() {
+        a_step_is_the_senders_own_a_person_may_only_rule_and_a_ruling_is_a_recorded_decision();
+        a_choice_is_a_numbered_decision_of_an_agent_on_its_issue_that_moves_no_work_or_is_refused_why();
+        an_agent_puts_a_question_to_the_arbiter_whose_ruling_reaches_the_asker_as_a_message_and_a_decision();
+    }
+
     fn a_step_is_the_senders_own_a_person_may_only_rule_and_a_ruling_is_a_recorded_decision() {
         {
             let mut w = refining();
@@ -4869,7 +4879,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn a_choice_is_a_numbered_decision_of_an_agent_on_its_issue_that_moves_no_work_or_is_refused_why()
      {
         {
@@ -5171,7 +5180,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn an_agent_puts_a_question_to_the_arbiter_whose_ruling_reaches_the_asker_as_a_message_and_a_decision()
      {
         use crate::effect::Effect;
@@ -5561,6 +5569,14 @@ mod plan_settings {
     }
 
     #[test]
+    fn refiner_and_person_settings_resolve_the_author_model_and_machine() {
+        a_plans_settings_are_the_refiners_task_level_events_first_and_its_model_is_the_authors();
+        a_plain_model_is_logged_for_its_agents_runtime_and_one_for_another_runtime_is_refused();
+        a_persons_model_overturns_the_refiners_an_unset_names_the_set_key_and_a_refiner_sets_only_the_authors();
+        a_refiners_task_level_machine_is_overturned_kept_or_removed_by_a_person();
+        a_refiners_brief_says_its_model_is_the_authors();
+    }
+
     fn a_plans_settings_are_the_refiners_task_level_events_first_and_its_model_is_the_authors() {
         a_refused_staged_plan_returns_no_partial_batch();
         a_staged_plan_checks_the_writer_again_when_its_role_arrives();
@@ -5641,7 +5657,6 @@ mod plan_settings {
         w
     }
 
-    #[test]
     fn a_plain_model_is_logged_for_its_agents_runtime_and_one_for_another_runtime_is_refused() {
         {
             let mut w = on_alpha();
@@ -5737,7 +5752,6 @@ mod plan_settings {
         }
     }
 
-    #[test]
     fn a_persons_model_overturns_the_refiners_an_unset_names_the_set_key_and_a_refiner_sets_only_the_authors()
      {
         {
@@ -5877,7 +5891,6 @@ mod plan_settings {
         }
     }
 
-    #[test]
     fn a_refiners_task_level_machine_is_overturned_kept_or_removed_by_a_person() {
         {
             let mut w = refining();
@@ -5958,6 +5971,12 @@ mod plan_settings {
     }
 
     #[test]
+    fn setting_and_unsetting_require_the_right_role_key_and_stage() {
+        a_refiners_project_key_unknown_key_wrong_kind_or_role_on_a_shared_setting_is_refused();
+        an_agent_may_not_set_ci_cost_permission_runtime_or_runner_but_a_refiner_may_set_merge_and_model();
+        a_refiners_set_after_refining_and_an_unset_of_what_is_not_set_are_refused();
+    }
+
     fn a_refiners_project_key_unknown_key_wrong_kind_or_role_on_a_shared_setting_is_refused() {
         {
             let w = refining();
@@ -6096,7 +6115,6 @@ mod plan_settings {
         assert_eq!(w.issues[&issue()].plan, None);
     }
 
-    #[test]
     fn a_refiners_brief_says_its_model_is_the_authors() {
         let w = refining();
         let launch = w
@@ -6122,7 +6140,6 @@ mod plan_settings {
         );
     }
 
-    #[test]
     fn an_agent_may_not_set_ci_cost_permission_runtime_or_runner_but_a_refiner_may_set_merge_and_model()
      {
         {
@@ -6200,7 +6217,6 @@ mod plan_settings {
         }
     }
 
-    #[test]
     fn a_refiners_set_after_refining_and_an_unset_of_what_is_not_set_are_refused() {
         {
             let mut w = refining();
@@ -6346,6 +6362,13 @@ mod plan_settings {
     }
 
     #[test]
+    fn decisions_and_rule_proposals_record_the_persons_choice_and_reason() {
+        overturn_is_a_persons_with_who_and_why_and_refused_with_the_reason_for_each_bad_request();
+        rule_proposed_is_made_once_per_decision_and_shows_in_the_rules_section_of_status();
+        proposal_keep_and_drop_move_the_rule_and_refuse_the_rest_with_why();
+        status_and_briefs_print_kept_rules_and_decisions_cleaned_and_an_overturns_reason_is_stored_cleaned();
+    }
+
     fn overturn_is_a_persons_with_who_and_why_and_refused_with_the_reason_for_each_bad_request() {
         {
             let w = decided();
@@ -6379,7 +6402,6 @@ mod plan_settings {
         }
     }
 
-    #[test]
     fn rule_proposed_is_made_once_per_decision_and_shows_in_the_rules_section_of_status() {
         {
             let mut w = decided();
@@ -6456,7 +6478,6 @@ mod plan_settings {
         w
     }
 
-    #[test]
     fn proposal_keep_and_drop_move_the_rule_and_refuse_the_rest_with_why() {
         let mut w = with_rule();
         let agent = AgentId::new("author-1");
@@ -6497,7 +6518,6 @@ mod plan_settings {
         );
     }
 
-    #[test]
     fn status_and_briefs_print_kept_rules_and_decisions_cleaned_and_an_overturns_reason_is_stored_cleaned()
      {
         {

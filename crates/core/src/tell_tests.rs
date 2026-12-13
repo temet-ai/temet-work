@@ -203,6 +203,13 @@ fn issue_text(w: &World) -> String {
 }
 
 #[test]
+fn messages_wait_for_a_turn_or_resume_the_addressed_session() {
+    a_reviewers_question_reaches_the_running_author_after_its_turn_and_is_listed();
+    a_tell_to_the_refiner_after_its_plan_resumes_its_session_and_stops_it_after_its_turn();
+    an_agent_with_a_message_waiting_is_not_stopped_and_one_waiting_on_an_answer_is_not_reminded();
+    a_tell_resuming_nothing_from_a_wrong_sender_or_that_cannot_be_delivered_is_refused_not_queued();
+}
+
 fn a_reviewers_question_reaches_the_running_author_after_its_turn_and_is_listed() {
     let (mut w, mut log) = in_review();
     let effects = told(
@@ -265,7 +272,6 @@ fn a_reviewers_question_reaches_the_running_author_after_its_turn_and_is_listed(
     assert_eq!(on.messages[0].heard_by, Some(agent("author-1")));
 }
 
-#[test]
 fn a_tell_to_the_refiner_after_its_plan_resumes_its_session_and_stops_it_after_its_turn() {
     let (mut w, mut log) = in_review();
     let effects = told(
@@ -381,7 +387,6 @@ fn a_tell_to_the_refiner_after_its_plan_resumes_its_session_and_stops_it_after_i
     );
 }
 
-#[test]
 fn an_agent_with_a_message_waiting_is_not_stopped_and_one_waiting_on_an_answer_is_not_reminded() {
     let (mut w, mut log) = in_review();
     told(
@@ -474,7 +479,6 @@ fn an_agent_with_a_message_waiting_is_not_stopped_and_one_waiting_on_an_answer_i
     );
 }
 
-#[test]
 fn a_tell_resuming_nothing_from_a_wrong_sender_or_that_cannot_be_delivered_is_refused_not_queued() {
     let (w, _) = in_review_with("gamma");
     let why = w
@@ -584,6 +588,11 @@ fn a_tell_resuming_nothing_from_a_wrong_sender_or_that_cannot_be_delivered_is_re
 }
 
 #[test]
+fn queued_messages_are_delivered_in_order_within_the_prompt_limit() {
+    pending_messages_fit_the_resume_prompt_and_the_rest_remain_queued();
+    a_working_author_hears_its_messages_oldest_first_once_and_an_oversized_one_waits();
+}
+
 fn pending_messages_fit_the_resume_prompt_and_the_rest_remain_queued() {
     let (mut w, mut log) = in_review();
     let full = "a".repeat(super::MESSAGE_BYTES);
@@ -605,7 +614,6 @@ fn pending_messages_fit_the_resume_prompt_and_the_rest_remain_queued() {
     );
 }
 
-#[test]
 fn a_working_author_hears_its_messages_oldest_first_once_and_an_oversized_one_waits() {
     let (mut w, mut log) = in_review();
     let author = agent("author-1");
@@ -749,6 +757,12 @@ fn detail(w: &World) -> crate::follow::IssueDetail {
 }
 
 #[test]
+fn peer_questions_are_delivered_linked_and_paged_by_number() {
+    peer_questions_link_replies_on_the_same_issue();
+    peer_questions_use_the_existing_delivery_paths();
+    peer_questions_page_by_number();
+}
+
 fn peer_questions_link_replies_on_the_same_issue() {
     let (mut w, mut log) = in_review();
     let id = watch_12();
@@ -882,7 +896,6 @@ fn peer_questions_link_replies_on_the_same_issue() {
     assert_eq!(detail(&again).peer_questions, d.peer_questions);
 }
 
-#[test]
 fn peer_questions_use_the_existing_delivery_paths() {
     let (mut w, mut log) = in_review();
     let id = watch_12();
@@ -1060,7 +1073,6 @@ pub(crate) fn many_questions() -> World {
     w
 }
 
-#[test]
 fn peer_questions_page_by_number() {
     let mut w = many_questions();
     let id = watch_12();

@@ -42,6 +42,13 @@ fn lease(holder: Option<&str>) -> ClientLease {
 }
 
 #[test]
+fn loop_and_view_readings_open_and_clear_problems_at_their_thresholds() {
+    a_quiet_hour_opens_nothing_and_readings_list_the_loop_even_when_idle();
+    a_loop_busy_half_the_time_opens_one_problem_and_clears_once_it_is_quiet();
+    a_problem_open_less_than_its_hold_stays_open_when_the_reading_drops();
+    views_over_five_percent_of_ten_minutes_or_over_six_hundred_open_their_problem();
+}
+
 fn a_quiet_hour_opens_nothing_and_readings_list_the_loop_even_when_idle() {
     let mut health = Health::new(Budgets::default());
     for s in (0..3_600u64).step_by(10) {
@@ -71,6 +78,11 @@ fn a_quiet_hour_opens_nothing_and_readings_list_the_loop_even_when_idle() {
 }
 
 #[test]
+fn write_and_change_request_problems_identify_their_source() {
+    record_writes_over_budget_or_unchanged_open_one_problem_naming_the_record_once();
+    refused_or_over_budget_change_requests_open_a_problem_for_their_command_and_reads_do_not();
+}
+
 fn record_writes_over_budget_or_unchanged_open_one_problem_naming_the_record_once() {
     let mut health = Health::new(Budgets::default());
     let mut opened = Vec::new();
@@ -125,7 +137,6 @@ fn record_writes_over_budget_or_unchanged_open_one_problem_naming_the_record_onc
     assert_eq!(writes, SOURCES);
 }
 
-#[test]
 fn refused_or_over_budget_change_requests_open_a_problem_for_their_command_and_reads_do_not() {
     let mut health = Health::new(Budgets::default());
     for i in 0..31u64 {
@@ -166,6 +177,13 @@ fn refused_or_over_budget_change_requests_open_a_problem_for_their_command_and_r
 }
 
 #[test]
+fn lease_restart_and_client_problems_follow_their_lifetimes() {
+    leases_that_churn_or_lapse_are_problems_until_taken_again_or_past_their_term_and_a_given_lease_is_none();
+    a_daemon_that_restarted_over_and_over_is_a_problem_naming_why_until_ten_minutes_after_its_start(
+    );
+    a_clients_problem_opens_at_once_clears_at_once_and_lapses_unless_reported_again();
+}
+
 fn leases_that_churn_or_lapse_are_problems_until_taken_again_or_past_their_term_and_a_given_lease_is_none()
  {
     let mut health = Health::new(Budgets::default());
@@ -269,7 +287,6 @@ fn leases_that_churn_or_lapse_are_problems_until_taken_again_or_past_their_term_
     assert!(!lapsed.contains(&"health: lease lapsed drive/mac-0 of ankh".to_string()));
 }
 
-#[test]
 fn a_loop_busy_half_the_time_opens_one_problem_and_clears_once_it_is_quiet() {
     let mut health = Health::new(Budgets::default());
     let mut opened = Vec::new();
@@ -286,7 +303,6 @@ fn a_loop_busy_half_the_time_opens_one_problem_and_clears_once_it_is_quiet() {
     assert!(changed.cleared[0].1.contains("0% of the last 10 minutes"));
 }
 
-#[test]
 fn a_problem_open_less_than_its_hold_stays_open_when_the_reading_drops() {
     let mut health = Health::new(Budgets::default());
     for _ in 0..12 {
@@ -302,7 +318,6 @@ fn a_problem_open_less_than_its_hold_stays_open_when_the_reading_drops() {
     assert_eq!(health.update(T0 + HOLD_MS).cleared.len(), 1);
 }
 
-#[test]
 fn a_daemon_that_restarted_over_and_over_is_a_problem_naming_why_until_ten_minutes_after_its_start()
 {
     let mut text = String::new();
@@ -342,7 +357,6 @@ fn a_daemon_that_restarted_over_and_over_is_a_problem_naming_why_until_ten_minut
     assert!(health.problems().is_empty());
 }
 
-#[test]
 fn a_clients_problem_opens_at_once_clears_at_once_and_lapses_unless_reported_again() {
     let mut health = Health::new(Budgets::default());
     health.report(T0, "ankh", "git/mac", Some("120 git processes a minute"));
@@ -368,7 +382,6 @@ fn a_clients_problem_opens_at_once_clears_at_once_and_lapses_unless_reported_aga
     );
 }
 
-#[test]
 fn views_over_five_percent_of_ten_minutes_or_over_six_hundred_open_their_problem() {
     let mut health = Health::new(Budgets::default());
     for i in 0..400u64 {

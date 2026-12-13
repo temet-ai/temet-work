@@ -9,6 +9,13 @@ const AT: u64 = 1_800_000_000_000;
 const ERROR: &str = "API Error: 529 overloaded";
 
 #[test]
+fn launches_respect_quota_claims_and_existing_sessions() {
+    quota_pauses_every_machine_preserves_one_probe_and_reopens_only_after_its_success();
+    every_launch_counts_across_roles_cancellation_replay_and_machine_or_account_bursts();
+    the_final_launch_gate_rechecks_demand_claims_and_existing_sessions();
+    shared_daemons_use_the_single_globally_admitted_issue();
+}
+
 fn quota_pauses_every_machine_preserves_one_probe_and_reopens_only_after_its_success() {
     let mut w = world(&events());
     let key = crate::quota::Key::new("hex", None);
@@ -130,7 +137,6 @@ fn quota_pauses_every_machine_preserves_one_probe_and_reopens_only_after_its_suc
     assert!(w.quotas.is_empty());
 }
 
-#[test]
 fn every_launch_counts_across_roles_cancellation_replay_and_machine_or_account_bursts() {
     use crate::admission::{BURST, BURST_MS, Key, Phase, STARTS, WINDOW_MS};
     for role in [
@@ -229,7 +235,6 @@ fn every_launch_counts_across_roles_cancellation_replay_and_machine_or_account_b
     assert!(w.launch_wait(&launch, "hex", AT + BURST_MS).is_none());
 }
 
-#[test]
 fn the_final_launch_gate_rechecks_demand_claims_and_existing_sessions() {
     use crate::launch::Program;
     use std::sync::{
@@ -412,6 +417,13 @@ fn end(w: &mut World, id: &str) {
 }
 
 #[test]
+fn account_failures_pause_once_and_recover_through_a_single_probe() {
+    failures_across_issues_or_in_one_pause_the_account_and_duplicates_or_working_updates_are_no_turns();
+    replay_and_object_reload_keep_failures_and_the_recovery_attempt();
+    cooldown_admits_one_probe_that_a_failure_or_a_lost_start_releases();
+    declared_accounts_keep_their_own_streaks_and_a_named_accounts_probe_keeps_it();
+}
+
 fn failures_across_issues_or_in_one_pause_the_account_and_duplicates_or_working_updates_are_no_turns()
  {
     let mut w = world(&outage_events());
@@ -486,7 +498,6 @@ fn failures_across_issues_or_in_one_pause_the_account_and_duplicates_or_working_
     assert_eq!(w.health[&account()].failures, 1);
 }
 
-#[test]
 fn replay_and_object_reload_keep_failures_and_the_recovery_attempt() {
     let all = outage_events();
     let mut live = World::default();
@@ -531,7 +542,6 @@ impl Part for Starter {
     }
 }
 
-#[test]
 fn cooldown_admits_one_probe_that_a_failure_or_a_lost_start_releases() {
     let mut w = world(&outage_events());
     end(&mut w, "refiner-1");
@@ -586,7 +596,6 @@ fn cooldown_admits_one_probe_that_a_failure_or_a_lost_start_releases() {
     }
 }
 
-#[test]
 fn declared_accounts_keep_their_own_streaks_and_a_named_accounts_probe_keeps_it() {
     let mut w = world(&events());
     for (id, name) in [("refiner-1", "vimes"), ("refiner-2", "carrot")] {
@@ -714,7 +723,6 @@ fn a_failed_turn_uses_its_roles_reminder_setting_and_a_usage_limit_error_breaks_
     assert_eq!(w.health[&account()].retry_ms, Some(AT + 2 * MINUTE));
 }
 
-#[test]
 fn shared_daemons_use_the_single_globally_admitted_issue() {
     let mut w = world(&outage_events());
     end(&mut w, "refiner-1");
