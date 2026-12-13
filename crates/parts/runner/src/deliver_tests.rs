@@ -406,6 +406,47 @@ fn text_that_stays_after_two_more_enters_is_listed_and_never_typed_again() {
         Some("author-1: the message stays unsent in its input box after 2 more Enter presses")
     );
     assert_eq!(sends(&fake), 1, "typed once");
+
+    let mut w = world(true);
+    let (mut part, mut fake) = started(&mut w);
+    let tell = delivery_message(&mut w, true);
+    fake.show_input(&TerminalId(T1.into()), Some(""));
+    fake.answer_sends(Delivery::NotStarted);
+    fake.leave_sent_text(None);
+    let outcome = carry_out_here(&mut part, &tell, &w, 0);
+    let Outcome::Done { events, .. } = outcome else {
+        panic!("not done")
+    };
+    assert_eq!((sends(&fake), enters(&fake)), (1, deliver::ENTERS));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::MessageNotHeard { message: 1, .. }))
+            .count(),
+        1
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::MessageHeard { .. }))
+    );
+    let failure = events
+        .iter()
+        .find_map(|e| match e {
+            Event::MessageNotHeard { why, .. } => Some(why),
+            _ => None,
+        })
+        .unwrap();
+    assert!(failure.contains("input box"));
+    assert!(part.problem().unwrap().contains("message stays unsent"));
+    let later = due_here(&mut part, &w, 10 * SEND_AGAIN_MS);
+    assert_eq!(sends(&fake), 1);
+    assert!(
+        later
+            .events
+            .iter()
+            .all(|e| !matches!(e, Event::MessageHeard { .. }))
+    );
 }
 
 #[test]
