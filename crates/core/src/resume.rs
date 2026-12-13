@@ -17,6 +17,9 @@ impl World {
     pub(crate) fn candidates(&self) -> BTreeMap<(&IssueId, Role), Candidates<'_>> {
         let mut roles = BTreeMap::new();
         for a in self.agents.values() {
+            if a.discussion.is_some() {
+                continue;
+            }
             let Some(issue) = &a.issue else { continue };
             let group = roles
                 .entry((issue, a.role))
@@ -45,6 +48,9 @@ impl World {
             .agents
             .get(id)
             .ok_or_else(|| format!("there is no agent {id}"))?;
+        if old.discussion.is_some() {
+            return Err("start a fresh discussion by stage".into());
+        }
         if old.state != AgentState::Ended {
             return Err(format!("{id} is still live"));
         }
@@ -65,6 +71,18 @@ impl World {
             return Err(format!(
                 "a person stopped {stopped} on {issue}; run temet-work start {issue} first"
             ));
+        }
+        if self.issues.get(issue).is_some_and(|i| {
+            i.selection
+                .start
+                .as_ref()
+                .is_some_and(|r| r.discussion.is_some())
+        }) || self
+            .agents
+            .values()
+            .any(|a| a.discussion.is_some() && a.works_on(issue))
+        {
+            return Err("a discussion is pending or live".into());
         }
         let candidates = &roles[&(issue, old.role)];
         let current = self.issues.get(issue);

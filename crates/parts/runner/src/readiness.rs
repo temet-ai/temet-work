@@ -364,7 +364,7 @@ impl Runners {
             });
         }
         match result {
-            ResultOfCheck::Failed(why) if launch.cut.is_some() => {
+            ResultOfCheck::Failed(why) if launch.cut.is_some() || launch.discussion.is_some() => {
                 self.resuming.remove(&agent);
                 match cleanup {
                     Some(c) => Outcome::later(self.clean(launch.agent.clone(), c, Some(why))),

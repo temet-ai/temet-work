@@ -700,6 +700,48 @@ pub fn written(
     (brief, prompt.spans)
 }
 
+pub(crate) fn discussion(
+    role: Role,
+    issue: &Issue,
+    stage: &str,
+    source: Option<&str>,
+    folder: Option<PathBuf>,
+    reads: ReadersFolder,
+    limit: usize,
+) -> (Brief, crate::prompt::Prompt) {
+    let id = &issue.id;
+    let closure = if issue.has_merged || !issue.merged.is_empty() {
+        "merged"
+    } else if issue.closed_by_loop {
+        "closed by the loop"
+    } else {
+        "closed"
+    };
+    let context = match reads {
+        ReadersFolder::Empty => "The readers folder has no checkout.".to_owned(),
+        ReadersFolder::Checkout(p) => {
+            format!("The shared readers checkout of {p} may differ from the code at closure.")
+        }
+    };
+    let mut text = format!(
+        "{MARKER} Discuss {id} ({closure}) with the person at stage {stage}. Wait for their questions. Leave files, the tracker and workflow unchanged.\n{context}\nRead history with temet-work issue {id}, temet-work thread {id} and temet-work notes {id}.\n"
+    );
+    let short = |s: &str| s.chars().take(240).collect::<String>();
+    text.push_str(&format!(
+        "{} ({})",
+        short(&issue.title),
+        short(source.unwrap_or("tracker"))
+    ));
+    for (project, pull) in issue.pulls.iter().take(4) {
+        text.push_str(&format!("\nPull {project} {}", short(pull)));
+    }
+    for check in issue.plan.iter().flat_map(|p| &p.checks).take(4) {
+        text.push_str(&format!("\nPlan check: {}", short(&check.done_when)));
+    }
+    let prompt = fit::layout(vec![Part::Whole(text)], limit);
+    session_brief(role, issue, folder, prompt)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stage(
     role: Role,
@@ -732,6 +774,15 @@ pub(crate) fn stage(
     let mut parts = rule_parts(parts, &notes, rules, &passages, Some(&issue.id), context.0);
     parts.insert(0, Part::Whole(format!("{MARKER} ")));
     let prompt = fit::layout(parts, context.1);
+    session_brief(role, issue, folder, prompt)
+}
+
+fn session_brief(
+    role: Role,
+    issue: &Issue,
+    folder: Option<PathBuf>,
+    prompt: crate::prompt::Prompt,
+) -> (Brief, crate::prompt::Prompt) {
     let task = prompt.text();
     let brief = Brief {
         role,

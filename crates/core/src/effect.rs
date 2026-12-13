@@ -9,6 +9,12 @@ use crate::model::Role;
 /// One thing for the daemon to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
+    Discuss {
+        issue: IssueId,
+        stage: String,
+        role: Role,
+        request: u64,
+    },
     Summarize(Box<crate::summary::Request>),
     RunSchedule {
         project: ProjectId,
@@ -452,6 +458,16 @@ pub enum Effect {
 }
 
 impl Effect {
+    pub(crate) fn discussion_request(&self) -> Option<(IssueId, u64)> {
+        match self {
+            Self::Discuss { issue, request, .. } => Some((issue.clone(), *request)),
+            Self::Run { launch, .. } if launch.discussion.is_some() => {
+                Some((launch.brief.issue.clone()?, launch.discussion?))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether only the daemon that logged the event it came from carries it
     /// out: an analyst's start, a replay, a lesson and an offering's filing,
     /// each of which a daemon that follows the event must not repeat.
@@ -459,6 +475,7 @@ impl Effect {
         matches!(
             self,
             Self::Summarize(_)
+                | Self::Discuss { .. }
                 | Self::RunSchedule { .. }
                 | Self::Analyse { .. }
                 | Self::Replay { .. }
@@ -526,6 +543,12 @@ impl Effect {
             Self::Close { issue } => format!("close {issue} in its tracker"),
             Self::ReadIssue { issue } => format!("read {issue} from its tracker"),
             Self::ReleaseFolder { folder } => format!("release folder {folder}"),
+            Self::Discuss { issue, stage, .. } => format!("discuss {issue} at {stage}"),
+            Self::Run { launch, .. } if launch.discussion.is_some() => format!(
+                "discuss {} at {}",
+                launch.brief.issue.as_ref().unwrap(),
+                launch.stage.as_ref().unwrap()
+            ),
             Self::Run { launch, .. } => format!("run {}", launch.agent),
             Self::ResumeAgent { agent, .. } => format!("resume {agent}"),
             Self::StopAgent { agent } => format!("stop {agent}"),

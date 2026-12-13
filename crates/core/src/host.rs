@@ -410,6 +410,8 @@ pub struct Host {
     /// with when each was committed: applied, not carried out, once the rows
     /// are back.
     followed_parked: Vec<(u64, Event)>,
+    recover_discussions: bool,
+    discussion_slots: BTreeMap<crate::capacity::Slot, Effect>,
     /// Whether to check the loaded parents for pieces completed by another daemon.
     recover_pieces: bool,
     /// Whether every open step's lease is to be raised to a whole one at the
@@ -578,6 +580,8 @@ impl Host {
             disk_samples: BTreeMap::new(),
             disk_scope_changed: true,
             followed_parked: Vec::new(),
+            recover_discussions: true,
+            discussion_slots: Default::default(),
             recover_pieces: true,
             raise_all: true,
             raise: BTreeSet::new(),
@@ -864,6 +868,30 @@ impl Host {
     /// Counts `event`, about to be applied, toward [`Host::shown`], and makes the
     /// next batch compare the whole world when the view shows it.
     fn note_applied(&mut self, event: &Event) {
+        match event {
+            Event::DiscussionFailed {
+                issue,
+                stage,
+                why,
+                request,
+            } if self.world.issues.get(issue).is_some_and(|i| {
+                i.selection.requests == *request && i.selection.start.is_some()
+            }) =>
+            {
+                self.problems
+                    .insert(format!("discuss {issue} at {stage}"), why.clone());
+            }
+            Event::AgentNotStarted { agent, why } => {
+                if let Some(a) = self.world.agents.get(agent)
+                    && a.discussion.is_some()
+                    && let (Some(issue), Some(stage)) = (&a.issue, &a.stage)
+                {
+                    self.problems
+                        .insert(format!("discuss {issue} at {stage}"), why.clone());
+                }
+            }
+            _ => {}
+        }
         if let Event::SummarySettled {
             reservation,
             outcome: Some(result),
@@ -1011,6 +1039,10 @@ impl Host {
         let changed = self.world.claims != claims;
         self.world.claims = claims;
         if changed {
+            self.recover_discussions = true;
+            self.discussion_slots.retain(|_, e| self.world.acts_on(e));
+            self.requested_work
+                .retain(|(id, _, _)| self.world.decides(&crate::Stream::Issue(id.clone())));
             for part in &mut self.parts {
                 part.claims_changed(&self.world);
             }
@@ -1539,6 +1571,7 @@ impl Host {
             .iter()
             .filter(|(s, _)| {
                 self.world.decides(&s.owner)
+                    && !self.discussion_slots.contains_key(*s)
                     && !self.world.active_slots.contains(*s)
                     && !wanted.contains(*s)
             })
@@ -1719,6 +1752,37 @@ impl Host {
     /// issues and investigations need and do not have (`World::missing`).
     pub fn recover(&mut self, now_ms: u64) -> Result<(), String> {
         let _graphs = crate::milestone_run::GraphPass::begin();
+        if std::mem::take(&mut self.recover_discussions) {
+            let failed = self
+                .world
+                .issues
+                .values()
+                .filter_map(|i| {
+                    let r = i.selection.start.as_ref()?;
+                    r.discussion.as_ref()?;
+                    let n = i.selection.requests;
+                    if !self.world.decides(&crate::Stream::Issue(i.id.clone()))
+                        || self
+                            .requested_work
+                            .iter()
+                            .any(|(id, k, _)| id == &i.id && *k == n)
+                        || self
+                            .discussion_slots
+                            .values()
+                            .any(|e| e.discussion_request() == Some((i.id.clone(), n)))
+                    {
+                        return None;
+                    }
+                    Some(Step::Event(Event::DiscussionFailed {
+                        issue: i.id.clone(),
+                        stage: r.stage.clone(),
+                        request: n,
+                        why: "discussion launch interrupted before terminal reservation".into(),
+                    }))
+                })
+                .collect();
+            self.run(now_ms, failed)?;
+        }
         if std::mem::take(&mut self.recover_pieces) {
             let mut finished = Vec::new();
             self.world.finish_pieces(&mut finished);
@@ -1903,6 +1967,27 @@ impl Host {
         );
     }
 
+    fn fail_discussion(
+        &self,
+        stack: &mut Vec<Step>,
+        identity: Option<(crate::ids::IssueId, u64)>,
+        why: &str,
+    ) {
+        if let Some((issue, request)) = identity
+            && let Some(i) = self.world.issues.get(&issue)
+            && i.selection.requests == request
+            && let Some(r) = &i.selection.start
+            && r.discussion.is_some()
+        {
+            stack.push(Step::Event(Event::DiscussionFailed {
+                issue,
+                request,
+                stage: r.stage.clone(),
+                why: why.into(),
+            }));
+        }
+    }
+
     fn run(&mut self, now_ms: u64, mut stack: Vec<Step>) -> Result<(), String> {
         let mut steps = 0;
         while let Some(mut step) = stack.pop() {
@@ -1921,11 +2006,26 @@ impl Host {
                     self.parked.push(e);
                 }
                 Step::Event(e) if !self.world.writes(&self.world.stream(&e)) => {}
-                Step::Effect(effect)
-                    if !self.world.acts_on(&effect) || self.world.waits_for_outage(&effect) => {}
+                Step::Effect(effect) if !self.world.acts_on(&effect) => {}
+                Step::Effect(effect) if self.world.waits_for_outage(&effect) => {
+                    self.fail_discussion(
+                        &mut stack,
+                        effect.discussion_request(),
+                        "the runtime account is unavailable",
+                    );
+                }
                 Step::Followed(at_ms, e) => {
                     self.note_applied(&e);
                     let effects = self.world.apply_redacted_at(at_ms, &e);
+                    if let Event::SlotGranted {
+                        slot,
+                        ticket: Some(_),
+                    } = &e
+                        && self.world.granted(slot)
+                        && let Some(effect) = self.discussion_slots.remove(slot)
+                    {
+                        stack.push(Step::Effect(effect));
+                    }
                     self.invalidate_held_schedules(&e, &mut stack);
                     self.lists.applied(&self.world, &e, at_ms);
                     stack.extend(
@@ -2004,17 +2104,26 @@ impl Host {
                         launch, runtime, ..
                     } = &effect
                     {
+                        if let Some((id, n)) = effect.discussion_request()
+                            && !self.requested_work.contains(&(id, n, effect.describe()))
+                        {
+                            continue;
+                        }
                         let why = self.world.launch_refused(launch).or_else(|| {
                             self.world
                                 .launch_wait(launch, runtime, now_ms)
                                 .map(|w| w.reason)
                         });
                         if let Some(why) = why {
+                            self.fail_discussion(&mut stack, effect.discussion_request(), &why);
                             self.problems.insert(effect.describe(), why);
                             continue;
                         }
                     }
                     let requested = match &effect {
+                        Effect::Discuss { issue, request, .. } => {
+                            Some((issue.clone(), *request, effect.describe()))
+                        }
                         Effect::Prepare { issue, .. }
                         | Effect::RequestFix { issue, .. }
                         | Effect::ReadIssueBranches { issue, .. }
@@ -2035,6 +2144,15 @@ impl Host {
                     let slot = match self.place(now_ms, &effect) {
                         Ok(slot) => slot,
                         Err(why) => {
+                            if matches!(effect, Effect::Discuss { .. })
+                                && let Some(slot) = self.world.slot_for(&effect)
+                                && self.world.requests.contains_key(&slot)
+                                && !self.world.granted(&slot)
+                            {
+                                self.discussion_slots.insert(slot, effect);
+                                continue;
+                            }
+                            self.fail_discussion(&mut stack, effect.discussion_request(), &why);
                             if matches!(effect, Effect::ResumeAgent { .. }) {
                                 self.problems.insert(effect.describe(), why);
                             }
@@ -2042,18 +2160,28 @@ impl Host {
                         }
                     };
                     let (part, mut outcome) = self.offer(&effect, now_ms);
-                    let request = requested.and_then(|key| {
-                        let pending = match &outcome {
-                            Outcome::Later { .. } => true,
-                            Outcome::Done { effects, .. } => effects.is_empty(),
-                            Outcome::Failed(_) | Outcome::NotMine => false,
-                        };
-                        if !pending {
-                            return None;
-                        }
-                        let identity = (key.0.clone(), key.1);
-                        self.requested_work.insert(key);
-                        Some(identity)
+                    let discussion = effect.discussion_request();
+                    if discussion.is_some() && matches!(outcome, Outcome::NotMine) {
+                        outcome = Outcome::Failed("no part in this build does this".into());
+                    }
+                    if let Some((id, n)) = &discussion {
+                        self.requested_work
+                            .insert((id.clone(), *n, effect.describe()));
+                    }
+                    let request = discussion.or_else(|| {
+                        requested.and_then(|key| {
+                            let pending = match &outcome {
+                                Outcome::Later { .. } => true,
+                                Outcome::Done { effects, .. } => effects.is_empty(),
+                                Outcome::Failed(_) | Outcome::NotMine => false,
+                            };
+                            if !pending {
+                                return None;
+                            }
+                            let identity = (key.0.clone(), key.1);
+                            self.requested_work.insert(key);
+                            Some(identity)
+                        })
                     });
                     let reads = self.stamp_start(&effect, &mut outcome, now_ms);
                     stack.extend(reads.into_iter().rev().map(Step::Effect));
@@ -2159,6 +2287,16 @@ impl Host {
         mut origin: Origin,
         outcome: Outcome,
     ) {
+        match &outcome {
+            Outcome::Failed(why) => self.fail_discussion(stack, origin.request.clone(), why),
+            Outcome::Done { events, effects } if events.is_empty() && effects.is_empty() => self
+                .fail_discussion(
+                    stack,
+                    origin.request.clone(),
+                    "discussion launch did not start",
+                ),
+            _ => {}
+        }
         if matches!(outcome, Outcome::Failed(_) | Outcome::NotMine)
             && let Some((id, n)) = origin.request.take()
             && let Some(effect) = &origin.effect
@@ -2360,7 +2498,7 @@ impl Host {
             && self.world.pending_creations.contains(id)
             && w.workflow_status(&self.world) == Ok(false)
             && let Some(issue) = w.created_issue()
-            && self.world.decides(&crate::Stream::Issue(issue.clone()))
+            && self.world.holds_claim(&crate::Stream::Issue(issue.clone()))
         {
             self.handle(
                 now_ms,
@@ -2413,7 +2551,7 @@ impl Host {
                 continue;
             }
             if record.workflow_status(&self.world) != Ok(false)
-                || !self.world.decides(&crate::Stream::Issue(issue.clone()))
+                || !self.world.holds_claim(&crate::Stream::Issue(issue.clone()))
                 || self.workflow_checks.values().any(|x| x == &id)
             {
                 continue;
@@ -2916,6 +3054,8 @@ impl Host {
         self.parked.clear();
         self.followed_parked.clear();
         self.recover_pieces = true;
+        self.recover_discussions = true;
+        self.discussion_slots.clear();
         self.rows_out.clear();
         self.rows_asked.clear();
         self.workflow_owners.clear();

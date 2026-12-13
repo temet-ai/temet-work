@@ -1263,7 +1263,7 @@ fn followed_start_decisions() {
     following.follow(&Followed::Issue(id.clone()));
     let compare = |w: &World, name: &str, why: &str| {
         let view = View::new(w, &Default::default());
-        let snapshot = Snapshot::of(&view, 1).heard_by(&following);
+        let snapshot = Snapshot::for_followers(&view, w, 1).heard_by(&following);
         let Item::Detail(detail) = &snapshot.items[&Key::Detail(id.to_string())] else {
             unreachable!()
         };
@@ -1351,19 +1351,59 @@ fn followed_start_decisions() {
     compare(&w, "implement", "group");
     let mut w = base.clone();
     w.issues.get_mut(&id).unwrap().stage = model::Stage::Done;
-    let closed = crate::view::issue_view(&w, &w.issues[&id]);
-    let refusal = w.events(None, &named(&w, &id, "implement")).unwrap_err();
-    assert!(refusal.contains("closed"));
-    assert_eq!(
-        closed
-            .stages
-            .iter()
-            .find(|row| row.stage == "implement")
-            .unwrap()
-            .start_refusal
-            .as_ref(),
-        Some(&refusal)
+    w.readers = Some("/srv/readers".into());
+    compare(&w, "plan", "");
+    compare(&w, "implement", "");
+    for stage in ["plan-review", "review", "merge"] {
+        compare(&w, stage, "session stage");
+    }
+    w.held = true;
+    compare(&w, "plan", "held");
+    w.held = false;
+    w.stopped_issues.insert(id.clone(), AgentId::new("vimes"));
+    compare(&w, "plan", "person");
+    w.stopped_issues.clear();
+    w.claims = Some(crate::Claims {
+        projects: [id.project.clone()].into(),
+        ..Default::default()
+    });
+    compare(&w, "plan", "");
+    w.claims.as_mut().unwrap().paused = Some("paused".into());
+    compare(&w, "plan", "claim");
+    w.claims.as_mut().unwrap().paused = None;
+    w.claims
+        .as_mut()
+        .unwrap()
+        .others
+        .insert(crate::Stream::Issue(id.clone()), "clacks".into());
+    compare(&w, "implement", "claim");
+    w.claims = None;
+    w.readers = None;
+    compare(&w, "implement", "readers");
+    w.readers = Some("/srv/readers".into());
+    let machine = MachineId::new(crate::world::LOCAL);
+    w.slots.entry(machine.clone()).or_default().sessions = Some(0);
+    compare(&w, "implement", "slot");
+    w.slots.clear();
+    w.disk_limits.insert(machine.clone(), 1);
+    w.disk_free.insert(
+        machine,
+        model::DiskReading {
+            free_bytes: 0,
+            read_ms: 1,
+        },
     );
+    compare(&w, "plan", "disk");
+    w.disk_limits.clear();
+    let stale = named(&w, &id, "plan");
+    assert!(w.events(Some(&AgentId::new("vimes")), &stale).is_err());
+    assert!(w.events(None, &named(&w, &id, "absent")).is_err());
+    w.apply(&w.events(None, &stale).unwrap()[0]);
+    compare(&w, "implement", "pending");
+    assert!(w.events(None, &stale).is_err());
+    let l = w.launch_discussion(&id, 1).unwrap();
+    w.apply(&started(&l.agent.0, Role::Refiner, "12"));
+    compare(&w, "implement", "live");
     let mut w = base;
     w.apply(&w.events(None, &command).unwrap()[0]);
     compare(&w, "implement", "pending");

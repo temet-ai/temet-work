@@ -112,6 +112,7 @@ impl World {
                 .issues
                 .get(id)
                 .and_then(|i| i.selection.start.as_ref())
+                .filter(|s| s.discussion.is_none())
                 .map(|s| s.stage.clone()),
             milestone: None,
             manual: !w.runs,

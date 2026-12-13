@@ -89,6 +89,16 @@ impl World {
             return Err("a scheduled session can only send its own run result".into());
         }
         let carried = sender.proof.as_ref().and_then(|p| self.holder(p));
+        if command.changes()
+            && sender
+                .by
+                .as_ref()
+                .and_then(|id| self.agents.get(id))
+                .or(carried)
+                .is_some_and(|a| a.discussion.is_some())
+        {
+            return Err("a discussion session is read-only".into());
+        }
         let analyst_cases = matches!(command, Command::Cases { .. })
             && sender
                 .by
@@ -688,6 +698,19 @@ mod tests {
         assert!(scheduled.admit(&session, &result("wrong".into())).is_err());
         assert!(scheduled.admit(&session, &Command::Hold).is_err());
         assert!(scheduled.admit(&session, &result(run.id)).is_ok());
+        let mut discussion = w.clone();
+        discussion
+            .agents
+            .get_mut(&AgentId::new("reviewer-1"))
+            .unwrap()
+            .discussion = Some(1);
+        let who = sender(Some("reviewer-1"), Some("b"), Peer::NONE);
+        assert!(
+            discussion
+                .admit(&who, &approve())
+                .unwrap_err()
+                .contains("read-only")
+        );
         let review = |s: Sender| w.admit(&s, &approve());
         assert_eq!(
             review(sender(Some("reviewer-1"), Some("b"), Peer::NONE)),

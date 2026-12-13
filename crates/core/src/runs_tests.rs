@@ -307,6 +307,22 @@ fn an_issue_refined_worked_reviewed_twice_fixed_and_merged_lists_each_stage_and_
 {
     let rows = rows();
     let stages = runs(&rows);
+    let mut closed = world().replay_at(rows.iter().map(|(at, e)| (*at, e))).0;
+    closed.readers = Some("/srv/readers".into());
+    let id = watch_12();
+    let event = closed
+        .events(None, &crate::world::tests::named(&closed, &id, "plan"))
+        .unwrap()
+        .remove(0);
+    closed.apply(&event);
+    let launch = closed.launch_discussion(&id, 1).unwrap();
+    let mut later = rows.clone();
+    later.extend([
+        (8200, event),
+        (8300, start(&launch.agent.0, Role::Refiner, "local", "hex")),
+        (8400, ended(&launch.agent.0)),
+    ]);
+    assert_eq!(runs(&later), stages);
     let seen: Vec<(Stage, Vec<Seen>)> = stages
         .iter()
         .map(|s| {

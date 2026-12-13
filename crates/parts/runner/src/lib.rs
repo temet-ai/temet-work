@@ -2091,6 +2091,7 @@ impl Runners {
             .values()
             .filter(|a| !world.before_move(a) && world.looks_after(&a.id))
             .filter(|a| world.person_stopped(&a.id).is_none())
+            .filter(|a| a.discussion.is_none())
             .filter_map(|a| {
                 if world.quota_paused(a) {
                     if !matches!(
@@ -2549,7 +2550,7 @@ impl Runners {
             return Outcome::Failed(wait.reason);
         }
         if self.plugins_missing(world, launch, runtime) {
-            if launch.cut.is_some() {
+            if launch.discussion.is_some() || launch.cut.is_some() {
                 let key = temet_work_core::admission::Key::for_launch(launch);
                 let wait = self.plugin_waits.remove(&key).expect("missing plugins");
                 return Outcome::Failed(wait.reason);
@@ -2741,15 +2742,16 @@ impl Runners {
                 effects: Vec::new(),
             };
         }
-        let by_person = launch.resume.as_ref().is_some_and(|r| r.by_person);
-        if by_person {
+        let manual_resume = launch.resume.as_ref().is_some_and(|r| r.by_person);
+        let by_person = manual_resume || launch.discussion.is_some();
+        if manual_resume {
             match resume {
                 Some(ResumeRun::Try { .. }) => {}
                 Some(ResumeRun::Skipped { why, .. }) => return Outcome::Failed(why.clone()),
                 None => return Outcome::Failed("the runtime supplied no resume program".into()),
             }
         }
-        let fresh = hears.is_empty() && !by_person;
+        let fresh = hears.is_empty() && !manual_resume;
         let resume = match resume {
             Some(ResumeRun::Try {
                 from,
@@ -3030,6 +3032,14 @@ impl Runners {
         world: &World,
         now_ms: u64,
     ) -> Outcome {
+        if !self.starting.contains_key(&agent)
+            && world
+                .agents
+                .get(&AgentId::new(&agent))
+                .is_some_and(|a| a.discussion.is_some())
+        {
+            return Outcome::done();
+        }
         let seat = self.starting.remove(&agent).flatten();
         let cancelled = self.cancelled_starts.remove(&agent);
         let id = AgentId::new(agent.clone());
@@ -5082,6 +5092,16 @@ impl Part for Runners {
                     && !self.started_here.contains(name)
                     && world.launch_pending(&a.id)
                 {
+                    if a.discussion.is_some()
+                        && !a.not_started
+                        && a.state != AgentState::Ended
+                        && world.looks_after(&a.id)
+                    {
+                        events.push(Event::AgentNotStarted {
+                            agent: a.id.clone(),
+                            why: "discussion launch interrupted before a terminal was found".into(),
+                        });
+                    }
                     events.push(Event::LaunchSettled {
                         agent: a.id.clone(),
                     });
@@ -12450,6 +12470,7 @@ mod tests {
 
     #[test]
     fn after_a_restart_an_agent_waiting_on_its_limit_is_still_continued() {
+        discussion_at_limit();
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
         let base = w.clone();
@@ -13781,6 +13802,111 @@ mod tests {
             agents: Default::default(),
         });
         events
+    }
+
+    fn discussion_at_limit() {
+        let mut w = World::replay(&group_of(1, &["1"])).0;
+        at_stage(&mut w, temet_work_core::model::Stage::Done);
+        w.readers = Some("/srv/readers".into());
+        let issue = IssueId::new("ankh", "1");
+        let command = temet_work_core::Command::StartStage {
+            issue: issue.clone(),
+            stage: "implement".into(),
+            guard: temet_work_core::version::Guard::FORCE,
+        };
+        w.apply(&w.events(None, &command).unwrap()[0]);
+        let launch = w.launch_discussion(&issue, 1).unwrap();
+        let agent = launch.agent.clone();
+        let cwd = launch.brief.folder.clone().unwrap();
+        let run = Effect::Run {
+            launch: Box::new(launch),
+            runtime: "fake".into(),
+            program: Program {
+                argv: vec!["cat".into()],
+                env: vec![],
+            },
+            before: Some(Program {
+                argv: vec!["trust".into()],
+                env: vec![],
+            }),
+            resume: None,
+        };
+        let mut fake = FakeRunner::default();
+        let mut part = Runners::default();
+        part.add(Box::new(fake.clone()));
+        let Outcome::Done { events, .. } = carry(&mut part, &run, &w) else {
+            panic!("discussion start")
+        };
+        assert!(matches!(
+            events.as_slice(),
+            [
+                Event::AgentStarted { folder: None, .. },
+                Event::AgentByPerson { .. },
+                Event::LaunchPending { .. },
+                Event::LaunchSettled { .. }
+            ]
+        ));
+        let mut interrupted = w.clone();
+        apply(&mut interrupted, &events[..3]);
+        let (mut recovered, inventory) = shared();
+        *inventory.list.lock().unwrap() = Some(vec![]);
+        let failure = still(&mut recovered, &mut interrupted, 1);
+        assert!(
+            failure
+                .iter()
+                .any(|e| matches!(e,Event::AgentNotStarted{why,..} if why.contains("interrupted")))
+        );
+        assert!(interrupted.agents[&agent].not_started && !interrupted.launch_pending(&agent));
+        assert!(
+            inventory
+                .fake
+                .lock()
+                .unwrap()
+                .starts()
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
+        apply(&mut w, &events);
+        assert_eq!(fake.starts().lock().unwrap()[0].cwd, cwd);
+        let t = TerminalId("t1".into());
+        for now in [1, 60_001] {
+            still(&mut part, &mut w, now);
+        }
+        fake.work(&t);
+        still(&mut part, &mut w, 120_001);
+        fake.end_in_error(&t, LIMIT);
+        still(&mut part, &mut w, nov27(16, 50));
+        drop(part);
+        let mut again = Runners::default();
+        again.add(Box::new(fake.clone()));
+        fake.reconnect();
+        for now in [nov27(17, 5), nov27(18, 5)] {
+            still(&mut again, &mut w, now);
+            assert!(w.missing().start.is_empty());
+        }
+        assert_eq!(fake.send_attempts(), 0);
+        assert!(fake.typed().lock().unwrap().is_empty());
+        let (samples, actions): (Vec<_>, Vec<_>) = calls_of(&fake.calls())
+            .into_iter()
+            .partition(|call| call.contains("df -Pk"));
+        assert_eq!(samples.len(), 6);
+        assert_eq!(actions, ["exec on here: trust", "start on here"]);
+        fake.end_program(&t);
+        for now in [nov27(18, 6), nov27(18, 7)] {
+            still(&mut again, &mut w, now);
+        }
+        assert_eq!(w.agents[&agent].state, AgentState::Ended);
+        assert_eq!(w.issues[&issue].stage, temet_work_core::model::Stage::Done);
+        assert_eq!(fake.starts().lock().unwrap().len(), 1);
+        assert_eq!(
+            calls_of(&fake.calls())
+                .iter()
+                .filter(|s| s.starts_with("stop "))
+                .count(),
+            1
+        );
+        assert!(w.missing().start.is_empty());
     }
 
     struct CheckedPrograms;

@@ -1128,6 +1128,12 @@ pub enum Event {
         /// The issue.
         issue: IssueId,
     },
+    DiscussionFailed {
+        issue: IssueId,
+        request: u64,
+        stage: String,
+        why: String,
+    },
     StageStartRequested {
         issue: IssueId,
         request: crate::selection::StageStart,
@@ -1806,6 +1812,7 @@ kinds!(
     Moved,
     AgentStoppedByPerson,
     IssueStartedByPerson,
+    DiscussionFailed,
     StageStartRequested,
     SlotRequested,
     SlotGranted,

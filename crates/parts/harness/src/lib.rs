@@ -1377,6 +1377,12 @@ impl Part for Harnesses {
             return self.read_corpus(ask);
         }
         let manual = match effect {
+            Effect::Discuss { issue, request, .. } => {
+                match world.launch_discussion(issue, *request) {
+                    Ok(launch) => Some(launch),
+                    Err(why) => return Outcome::Failed(why),
+                }
+            }
             Effect::ResumeAgent { agent, at } => match world.launch_resume(agent) {
                 Ok(mut launch) => {
                     if let Some(at) = at {
@@ -1392,8 +1398,8 @@ impl Part for Harnesses {
             _ => None,
         };
         let (group, role, issue, folder) = match effect {
-            Effect::ResumeAgent { .. } => {
-                let launch = manual.as_ref().expect("resume launch");
+            Effect::Discuss { .. } | Effect::ResumeAgent { .. } => {
+                let launch = manual.as_ref().expect("manual launch");
                 (
                     launch.group.clone(),
                     launch.brief.role,
@@ -1558,6 +1564,9 @@ impl Part for Harnesses {
                     let issue = launch.brief.issue.as_ref().unwrap();
                     let stage = &stage.as_ref().unwrap().name;
                     let problem = session::problem(issue, stage, runtime.id(), &why);
+                    if launch.discussion.is_some() {
+                        return Outcome::Failed(why.to_string());
+                    }
                     self.validation.report(problem);
                     return Outcome::done();
                 }
@@ -3397,6 +3406,65 @@ mod tests {
 
     #[test]
     fn a_start_in_flight_is_not_made_twice() {
+        for fail in [false, true] {
+            let mut w = with_agents(&[(Role::Author, "away", "hex", Some("high"))]);
+            let id = IssueId::new("ankh", "1");
+            w.readers = Some("/srv/readers".into());
+            w.issues.get_mut(&id).unwrap().stage = temet_work_core::model::Stage::Done;
+            let command = temet_work_core::Command::StartStage {
+                issue: id,
+                stage: "implement".into(),
+                guard: temet_work_core::version::Guard::FORCE,
+            };
+            let start = w.apply(&w.events(None, &command).unwrap()[0]).remove(0);
+            let (mut part, n) = away(fail);
+            let Outcome::Later { work, .. } = part.carry_out(&start, &w, 0) else {
+                panic!("discussion")
+            };
+            assert!(
+                matches!(part.carry_out(&start,&w,0),Outcome::Done{events,effects} if events.is_empty() && effects.is_empty())
+            );
+            let result = part.settled(work.wait(), &w, 0);
+            assert_eq!(asked(&n), 1);
+            if fail {
+                assert!(matches!(result, Outcome::Failed(_)));
+                continue;
+            }
+            let Outcome::Done { events, effects } = result else {
+                panic!("program")
+            };
+            assert!(events.is_empty());
+            let [
+                Effect::Run {
+                    launch,
+                    resume: None,
+                    before: Some(_),
+                    program,
+                    ..
+                },
+            ] = effects.as_slice()
+            else {
+                panic!("{effects:?}")
+            };
+            assert_eq!(launch.discussion, Some(1));
+            assert!(launch.folder.is_none() && launch.resume.is_none());
+            assert_eq!(
+                launch.brief.folder.as_deref(),
+                Some(Path::new("/srv/readers/ankh"))
+            );
+            assert_eq!(program.argv[1], launch.brief.task);
+            for word in [
+                "ankh#1",
+                "implement",
+                "closed",
+                "temet-work thread",
+                "temet-work notes",
+                "Wait for their questions",
+            ] {
+                assert!(launch.brief.task.contains(word), "{word}");
+            }
+            assert!(!launch.brief.task.contains("temet-work ready"));
+        }
         let world = world_with_issue();
         let (mut part, n) = away(false);
         let Outcome::Later { work, .. } = part.carry_out(&start(Role::Author, "1"), &world, 0)

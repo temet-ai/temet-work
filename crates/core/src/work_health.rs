@@ -39,7 +39,7 @@ impl World {
             || path.is_empty()
             || path == f.path
             || !(i.folder.as_ref() == Some(id) || i.other_folders.contains(id))
-            || !self.decides(&Stream::Issue(issue.clone()))
+            || !self.holds_claim(&Stream::Issue(issue.clone()))
         {
             return None;
         }
@@ -169,7 +169,7 @@ impl World {
                 steps.insert(id, s);
             }
         }
-        for a in self.agents.values() {
+        for a in self.agents.values().filter(|a| a.discussion.is_none()) {
             let Some(issue) = a
                 .issue
                 .as_ref()
@@ -250,7 +250,7 @@ impl World {
             limits.insert(p, budget);
         }
         for (id, item) in self.work_health() {
-            if !self.decides(&Stream::Issue(id.clone())) {
+            if !self.holds_claim(&Stream::Issue(id.clone())) {
                 continue;
             }
             let limit = limits.get(&id.project).copied().unwrap_or_default();

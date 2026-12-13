@@ -233,7 +233,15 @@ impl World {
     /// What the readers' folder a running reader runs in is, on the machine it
     /// runs on; empty for an author.
     pub fn reads_of(&self, agent: &Agent) -> ReadersFolder {
-        match self.readers_project(agent.role, agent.issue.as_ref(), &agent.group) {
+        match self.readers_project(
+            if agent.discussion.is_some() {
+                Role::Refiner
+            } else {
+                agent.role
+            },
+            agent.issue.as_ref(),
+            &agent.group,
+        ) {
             Some(project) => self.readers_folder_on(&project, &agent.machine),
             None => ReadersFolder::Empty,
         }
@@ -296,7 +304,15 @@ impl World {
                 && a.folder.is_none()
                 && a.machine == *machine
                 && self
-                    .readers_project(a.role, a.issue.as_ref(), &a.group)
+                    .readers_project(
+                        if a.discussion.is_some() {
+                            Role::Refiner
+                        } else {
+                            a.role
+                        },
+                        a.issue.as_ref(),
+                        &a.group,
+                    )
                     .as_ref()
                     == Some(project)
         })
@@ -311,7 +327,11 @@ impl World {
         }
         let folder = launch.brief.folder.as_ref()?;
         let project = self.readers_project(
-            launch.brief.role,
+            if launch.discussion.is_some() {
+                Role::Refiner
+            } else {
+                launch.brief.role
+            },
             launch.brief.issue.as_ref(),
             &launch.group,
         )?;

@@ -36,7 +36,8 @@ pub enum Key {
 
 impl Launch {
     pub fn same_target(&self, other: &Self) -> bool {
-        self.machine == other.machine
+        self.discussion == other.discussion
+            && self.machine == other.machine
             && self.account == other.account
             && self.execution == other.execution
             && self.variant == other.variant
@@ -264,6 +265,23 @@ impl World {
             let Some(i) = self.issues.get(issue) else {
                 return Some(format!("{issue} no longer exists"));
             };
+            if let Some(n) = launch.discussion {
+                let mut current = match self.launch_discussion(issue, n) {
+                    Ok(l) => l,
+                    Err(why) => return Some(why),
+                };
+                current
+                    .brief
+                    .session_id
+                    .clone_from(&launch.brief.session_id);
+                return (!self.session_allowed(launch)
+                    || current.agent != launch.agent
+                    || current.group != launch.group
+                    || current.stage != launch.stage
+                    || !current.same_target(launch)
+                    || current.brief != launch.brief)
+                    .then(|| format!("discussion placement or settings changed on {issue}"));
+            }
             let owns = if by_person {
                 launch.resume.as_ref().is_some_and(|r| {
                     self.acts_on(&crate::Effect::ResumeAgent {
@@ -272,7 +290,7 @@ impl World {
                     })
                 })
             } else {
-                self.decides(&crate::Stream::Issue(issue.clone()))
+                self.holds_claim(&crate::Stream::Issue(issue.clone()))
             };
             if !owns {
                 return Some(format!("this daemon no longer owns the launch on {issue}"));
@@ -428,7 +446,9 @@ impl World {
             return None;
         }
         let role = launch.brief.role;
-        let current = if let Some(resume) = launch.resume.as_ref().filter(|r| r.by_person) {
+        let current = if launch.discussion.is_some() {
+            Some(launch.clone())
+        } else if let Some(resume) = launch.resume.as_ref().filter(|r| r.by_person) {
             self.launch_resume(&resume.from).ok()
         } else if let Some(id) = &launch.brief.issue {
             if self

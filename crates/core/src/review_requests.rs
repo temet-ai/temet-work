@@ -39,7 +39,7 @@ impl World {
         }
         let issue = a.issue.as_ref()?;
         let i = self.issues.get(issue)?;
-        if !self.needs(i, Role::Reviewer) || !self.decides(&Stream::Issue(issue.clone())) {
+        if !self.needs(i, Role::Reviewer) || !self.holds_claim(&Stream::Issue(issue.clone())) {
             return None;
         }
         let step = self.agent_step(issue, agent)?;

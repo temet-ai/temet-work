@@ -1714,7 +1714,7 @@ fn status_of(
     (status, None)
 }
 
-fn stage_rows(
+pub(crate) fn stage_rows(
     world: &World,
     i: &model::Issue,
     flow: &Flow,
@@ -1807,10 +1807,18 @@ fn stage_rows(
             } else if Some(stage) == review {
                 i.round
             } else if Some(stage) == refine {
-                u8::from(i.plan.is_some() || agents.iter().any(|a| a.role == Role::Refiner))
+                u8::from(
+                    i.plan.is_some()
+                        || agents
+                            .iter()
+                            .any(|a| a.discussion.is_none() && a.role == Role::Refiner),
+                )
             } else if Some(stage) == author && done {
                 i.round.max(u8::from(
-                    i.has_merged || agents.iter().any(|a| a.role == Role::Author),
+                    i.has_merged
+                        || agents
+                            .iter()
+                            .any(|a| a.discussion.is_none() && a.role == Role::Author),
                 ))
             } else {
                 0

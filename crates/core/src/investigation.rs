@@ -331,6 +331,7 @@ impl World {
             .map(crate::variants::Variant::passages)
             .unwrap_or_default();
         Some(Launch {
+            discussion: None,
             initial: None,
             check: None,
             agent: investigation.agent.clone(),

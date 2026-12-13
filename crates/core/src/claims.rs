@@ -89,9 +89,7 @@ impl World {
         self.claims.as_ref().is_none_or(|c| c.writes(stream))
     }
 
-    /// Whether this daemon decides for `stream` ([`Claims::decides`]); a lone
-    /// daemon decides for every stream.
-    pub fn decides(&self, stream: &Stream) -> bool {
+    pub(crate) fn holds_claim(&self, stream: &Stream) -> bool {
         self.claims.as_ref().is_none_or(|c| c.decides(stream))
     }
 
@@ -102,7 +100,7 @@ impl World {
         if self.claims.is_none() {
             return true;
         }
-        let issue = |i: &IssueId| self.decides(&Stream::Issue(i.clone()));
+        let issue = |i: &IssueId| self.holds_claim(&Stream::Issue(i.clone()));
         match effect {
             Effect::StartAgent { issue: i, .. }
             | Effect::Retitle { issue: i, .. }
@@ -125,7 +123,8 @@ impl World {
             | Effect::Prepare { issue: i, .. } => issue(i),
             Effect::RequestVerdict { read } => issue(&read.issue),
             Effect::CheckWorkflow(read) => issue(&read.issue),
-            Effect::CheckReady { event } => self.decides(&self.stream(event)),
+            Effect::CheckReady { event } => self.holds_claim(&self.stream(event)),
+            Effect::Discuss { issue, .. } => self.decides(&Stream::Issue(issue.clone())),
             Effect::ResumeAgent { agent, .. } => self.decides_manual_agent(agent),
             Effect::StopAgent { agent } => self.looks_after(agent),
             Effect::File {
@@ -179,23 +178,27 @@ impl World {
         if self.agents.get(agent).is_some_and(|a| a.by_person) {
             self.decides_manual_agent(agent)
         } else {
-            self.decides(&self.agent_stream(agent))
+            self.holds_claim(&self.agent_stream(agent))
         }
     }
 
     fn decides_manual_agent(&self, agent: &crate::ids::AgentId) -> bool {
-        let stream = self.agent_stream(agent);
-        if self.decides(&stream) {
+        self.decides(&self.agent_stream(agent))
+    }
+
+    /// The active owner of a stream, including the project owner for unclaimed closed issues.
+    pub fn decides(&self, stream: &Stream) -> bool {
+        if self.holds_claim(stream) {
             return true;
         }
-        let Stream::Issue(issue) = &stream else {
+        let Stream::Issue(issue) = stream else {
             return false;
         };
         self.issues
             .get(issue)
             .is_some_and(|i| i.stage == crate::model::Stage::Done)
-            && self.writes(&stream)
-            && self.decides(&Stream::Project(issue.project.clone()))
+            && self.writes(stream)
+            && self.holds_claim(&Stream::Project(issue.project.clone()))
     }
 
     /// The stops this daemon owes for agents it started on a stream another
@@ -216,7 +219,8 @@ impl World {
 
     /// Whether this daemon must stop its own live agent after another daemon took the stream.
     pub fn must_let_go(&self, agent: &crate::model::Agent) -> bool {
-        agent.state != crate::model::AgentState::Ended
+        agent.discussion.is_none()
+            && agent.state != crate::model::AgentState::Ended
             && self.claims.as_ref().is_some_and(|claims| {
                 claims.others.contains_key(&self.agent_stream(&agent.id))
                     && Self::started_by(claims, agent)

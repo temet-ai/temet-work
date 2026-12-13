@@ -442,7 +442,11 @@ impl Scorer {
             } if matches!(
                 role,
                 Role::Refiner | Role::Author | Role::Reviewer | Role::Arbiter
-            ) =>
+            ) && self
+                .world
+                .agents
+                .get(agent)
+                .is_none_or(|a| a.discussion.is_none()) =>
             {
                 self.starts.push(LoopStart {
                     agent: agent.clone(),

@@ -816,6 +816,12 @@ impl World {
     /// folder a refiner, reviewer, arbiter or investigator runs in, as it was
     /// worked out when the agent started. None when it runs in no folder.
     pub fn agent_folder(&self, agent: &Agent) -> Option<std::path::PathBuf> {
+        if agent.discussion.is_some() {
+            return self.readers_folder(
+                &self.folders_of(self.issues.get(agent.issue.as_ref()?)?),
+                &agent.machine,
+            );
+        }
         if let Some(f) = agent.folder.as_ref().and_then(|f| self.folders.get(f)) {
             return Some(std::path::PathBuf::from(f.work_path()));
         }
@@ -1263,7 +1269,9 @@ impl World {
                         self.agents
                             .values()
                             .filter(|a| {
-                                a.issue.as_ref() == Some(issue) && a.state != AgentState::Ended
+                                a.discussion.is_none()
+                                    && a.issue.as_ref() == Some(issue)
+                                    && a.state != AgentState::Ended
                             })
                             .map(|a| Effect::StopAgent {
                                 agent: a.id.clone(),
@@ -1315,17 +1323,24 @@ impl World {
                 base,
                 issue_text,
             } => {
+                let discussion = issue.as_ref().and_then(|id| {
+                    let i = self.issues.get(id)?;
+                    let r = i.selection.start.as_ref()?;
+                    (r.discussion.as_ref() == Some(agent))
+                        .then(|| (i.selection.requests, r.stage.clone()))
+                });
                 if !self.agents.contains_key(agent) {
                     *self.counters.agents.entry(*role).or_default() += 1;
                 }
-                let called = issue
-                    .as_ref()
-                    .and_then(|id| self.issues.get(id))
-                    .is_some_and(|i| {
-                        !self.needs(i, *role) && !self.unheard(&i.id, *role).is_empty()
-                    });
+                let called = discussion.is_none()
+                    && issue
+                        .as_ref()
+                        .and_then(|id| self.issues.get(id))
+                        .is_some_and(|i| {
+                            !self.needs(i, *role) && !self.unheard(&i.id, *role).is_empty()
+                        });
                 let held = match issue.as_ref().and_then(|id| self.issues.get(id)) {
-                    _ if *role != Role::Author => Vec::new(),
+                    _ if discussion.is_some() || *role != Role::Author => Vec::new(),
                     Some(i) if folder.is_none() || *folder == i.folder => {
                         i.folder.iter().chain(&i.other_folders).cloned().collect()
                     }
@@ -1385,7 +1400,8 @@ impl World {
                         variant: None,
                         used: None,
                         called,
-                        by_person: false,
+                        by_person: discussion.is_some(),
+                        discussion: discussion.as_ref().map(|(n, _)| *n),
                         worked_since_heard: false,
                         stopped_idle: false,
                         heads: issue
@@ -1393,13 +1409,20 @@ impl World {
                             .and_then(|id| self.issues.get(id))
                             .map(|i| i.heads.clone())
                             .unwrap_or_default(),
-                        stage: stage_name.clone(),
-                        execution,
+                        stage: discussion
+                            .as_ref()
+                            .map(|(_, s)| s.clone())
+                            .or_else(|| stage_name.clone()),
+                        execution: execution.filter(|_| discussion.is_none()),
                         seat: seat.clone(),
                     },
                 );
                 if let Some(id) = issue {
                     self.keep_start_texts(id, brief.iter().chain(issue_text).cloned());
+                    if discussion.is_some() {
+                        self.issues.get_mut(id).unwrap().selection.start = None;
+                        return out;
+                    }
                 }
                 if let Some(id) = issue
                     && self.issues.get(id).is_some_and(|i| i.started_by.is_none())
@@ -1771,7 +1794,9 @@ impl World {
                 if let Some(a) = self.agents.get_mut(agent)
                     && a.state != AgentState::Ended
                 {
-                    if let Some(i) = a.issue.as_ref().and_then(|id| self.issues.get_mut(id)) {
+                    if a.discussion.is_none()
+                        && let Some(i) = a.issue.as_ref().and_then(|id| self.issues.get_mut(id))
+                    {
                         if *state == AgentState::Ended {
                             i.finish_questions(
                                 a.role,
@@ -1886,7 +1911,11 @@ impl World {
                 };
                 let before = added(self);
                 crate::used::record(self, agent, *tokens, *cost_cents, *requests);
-                let issue = self.agents.get(agent).and_then(|a| a.issue.clone());
+                let issue = self
+                    .agents
+                    .get(agent)
+                    .filter(|a| a.discussion.is_none())
+                    .and_then(|a| a.issue.clone());
                 if let Some(issue) = issue {
                     let change = added(self) - before;
                     self.spend_on(&issue, change);
@@ -3343,7 +3372,9 @@ impl World {
                 if let Some(a) = self.agents.get(agent)
                     && !self.person_stops.contains_key(agent)
                 {
-                    if let Some(issue) = &a.issue {
+                    if a.discussion.is_none()
+                        && let Some(issue) = &a.issue
+                    {
                         if let Some(i) = self.issues.get_mut(issue) {
                             i.lose_recipient(a.role, "a person stopped the recipient");
                         }
@@ -3355,6 +3386,18 @@ impl World {
                     self.person_stops.insert(agent.clone(), None);
                 }
             }
+            Event::DiscussionFailed { issue, request, .. } => {
+                if let Some(i) = self.issues.get_mut(issue)
+                    && i.selection.requests == *request
+                    && i.selection
+                        .start
+                        .as_ref()
+                        .is_some_and(|r| r.discussion.is_some())
+                {
+                    i.selection.start = None;
+                }
+                return out;
+            }
             Event::StageStartRequested { issue, request } => {
                 if let Some(i) = self.issues.get_mut(issue) {
                     i.selection.requests += 1;
@@ -3362,6 +3405,15 @@ impl World {
                         i.tells_from = self.applied;
                     }
                     i.selection.start = Some(request.clone());
+                    if request.discussion.is_some() {
+                        out.push(Effect::Discuss {
+                            issue: issue.clone(),
+                            role: request.role,
+                            stage: request.stage.clone(),
+                            request: i.selection.requests,
+                        });
+                        return out;
+                    }
                     if i.selection.deferred.is_some() {
                         self.resume_workflow(issue, &mut out, &mut workflows);
                     }
@@ -4117,6 +4169,9 @@ impl World {
 
     /// Whether `agent` belongs to `i`'s active flow execution when stage tracking is present.
     pub fn agent_is_active_for_stage(&self, agent: &Agent, i: &Issue) -> bool {
+        if agent.discussion.is_some() {
+            return false;
+        }
         let Some(flow) = i.flow.as_ref() else {
             return true;
         };
@@ -4190,6 +4245,7 @@ impl World {
                 a.role == role
                     && a.works_on(issue)
                     && !self.before_move(a)
+                    && a.discussion.is_none()
                     && (stage.is_none() || a.stage.as_deref() == stage)
                     && (seat.is_none() || a.seat.as_deref() == seat)
                     && active_gen.is_some_and(|g| a.execution == Some(g))
@@ -4777,6 +4833,9 @@ impl World {
     /// The folder `agent` runs in: the work folder it was started in, else, for
     /// a reader, its readers' folder, made on the agent's machine.
     pub fn folder_of(&self, agent: &Agent) -> Option<std::path::PathBuf> {
+        if agent.discussion.is_some() {
+            return self.agent_folder(agent);
+        }
         if let Some(f) = agent.folder.as_ref().and_then(|f| self.folders.get(f)) {
             return Some(std::path::PathBuf::from(f.work_path()));
         }
@@ -4847,6 +4906,61 @@ impl World {
         seat_override: Option<&str>,
         extra_n: u64,
     ) -> Option<Launch> {
+        self.build_launch(
+            group,
+            role,
+            issue,
+            folder,
+            stage_override,
+            seat_override,
+            extra_n,
+            None,
+        )
+    }
+
+    pub fn launch_discussion(&self, issue: &IssueId, request: u64) -> Result<Launch, String> {
+        let i = self.issues.get(issue).ok_or("unknown issue")?;
+        let r = i
+            .selection
+            .start
+            .as_ref()
+            .filter(|r| r.discussion.is_some() && request == i.selection.requests)
+            .ok_or("discussion request expired")?;
+        let group = self.discussion_group(i, r.role)?;
+        if !self
+            .issue_flow(issue)
+            .stage_by_name(&r.stage)
+            .is_some_and(|s| {
+                s.kind == crate::flow::Kind::Session && s.is_worktree() == (r.role == Role::Author)
+            })
+        {
+            return Err("the named session stage has changed".into());
+        }
+        self.build_launch(
+            &group.id,
+            r.role,
+            issue,
+            None,
+            Some(&r.stage),
+            None,
+            0,
+            r.discussion.as_ref(),
+        )
+        .ok_or_else(|| "cannot place discussion".into())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_launch(
+        &self,
+        group: &GroupId,
+        role: Role,
+        issue: &IssueId,
+        folder: Option<&FolderId>,
+        stage_override: Option<&str>,
+        seat_override: Option<&str>,
+        extra_n: u64,
+        discussion: Option<&AgentId>,
+    ) -> Option<Launch> {
         if role == Role::Investigator {
             return None;
         }
@@ -4872,10 +4986,10 @@ impl World {
                 f.machine.clone(),
                 Some(std::path::PathBuf::from(f.work_path())),
             ),
-            None if role == Role::Author => (MachineId::new(LOCAL), None),
+            None if role == Role::Author && discussion.is_none() => (MachineId::new(LOCAL), None),
             None => self.reader_place(i, role),
         };
-        let reads = if folder.is_none() && role != Role::Author {
+        let reads = if folder.is_none() && (role != Role::Author || discussion.is_some()) {
             self.reader_reads(i, role)
         } else {
             crate::placement::ReadersFolder::Empty
@@ -4884,7 +4998,7 @@ impl World {
         let mut sandbox =
             self.sandbox_at(&Scope::Task(issue.clone()), role, path.as_deref(), &repos);
         let mut held = Vec::new();
-        if role == Role::Author {
+        if role == Role::Author && discussion.is_none() {
             for f in folder
                 .or(i.folder.as_ref())
                 .into_iter()
@@ -4912,81 +5026,105 @@ impl World {
             seat_name.as_deref(),
         );
         let mut resumed = None;
-        let (mut resume, fresh) = match self.resume_with_prompt(
-            issue,
-            role,
-            &machine,
-            folder,
-            &chosen,
-            stage_name.as_deref(),
-            execution,
-            seat_name.as_deref(),
-            &mut resumed,
-        ) {
-            Ok(resume) => (Some(resume), None),
-            Err(why) => (None, Some(why)),
+        let (mut resume, fresh) = if discussion.is_some() {
+            (None, None)
+        } else {
+            match self.resume_with_prompt(
+                issue,
+                role,
+                &machine,
+                folder,
+                &chosen,
+                stage_name.as_deref(),
+                execution,
+                seat_name.as_deref(),
+                &mut resumed,
+            ) {
+                Ok(resume) => (Some(resume), None),
+                Err(why) => (None, Some(why)),
+            }
         };
         let account = match &resume {
             Some(r) => self.agents.get(&r.from).and_then(|a| a.account.clone()),
             None => self.start_account(&Scope::Task(issue.clone()), role, &chosen, &machine),
         };
-        let variant = self.variant_of(&Scope::Task(issue.clone()), role);
-        let mut n = n;
-        let agent = loop {
-            let candidate = self.agent_id(role, n);
-            if !self.agents.contains_key(&candidate) && !self.checking.contains_key(&candidate) {
-                break candidate;
-            }
-            n += 1;
+        let variant = if discussion.is_some() {
+            None
+        } else {
+            self.variant_of(&Scope::Task(issue.clone()), role)
         };
+        let mut n = n;
+        let agent = discussion.cloned().unwrap_or_else(|| {
+            loop {
+                let candidate = self.agent_id(role, n);
+                if !self.agents.contains_key(&candidate) && !self.checking.contains_key(&candidate)
+                {
+                    break candidate;
+                }
+                n += 1;
+            }
+        });
         let variant_folder = self.variant_folder_of(variant.as_ref(), &agent);
         let passages = variant
             .as_ref()
             .map(crate::variants::Variant::passages)
             .unwrap_or_default();
-        let heard: Vec<_> = self
-            .brief_notes_for(issue, role)
-            .into_iter()
-            .cloned()
-            .collect();
-        let evidence = self.evidence(i, role, stage_name.as_deref(), &heard);
         let limit = self.prompt_limit(issue);
-        let (written, prompt) = brief::stage(
-            role,
-            &i.for_review(stage_name.as_deref()),
-            self.source_name(issue),
-            &self.area_repos(issue),
-            brief::Workplace {
-                folder: path,
-                shared: false,
+        let (written, prompt) = if discussion.is_some() {
+            brief::discussion(
+                role,
+                i,
+                stage_override?,
+                self.source_name(issue),
+                path,
                 reads,
-                held,
-                notes: self.brief_notes_for_stage(
-                    issue,
-                    &repos,
-                    role,
-                    stage_name.as_deref(),
-                    seat_name.as_deref(),
-                ),
-                issue_notes: heard,
-                passages,
-                handover: if role == Role::Author {
-                    self.handover_text(issue)
-                } else {
-                    None
+                limit,
+            )
+        } else {
+            let heard: Vec<_> = self
+                .brief_notes_for(issue, role)
+                .into_iter()
+                .cloned()
+                .collect();
+            let evidence = self.evidence(i, role, stage_name.as_deref(), &heard);
+            let (written, prompt) = brief::stage(
+                role,
+                &i.for_review(stage_name.as_deref()),
+                self.source_name(issue),
+                &self.area_repos(issue),
+                brief::Workplace {
+                    folder: path,
+                    shared: false,
+                    reads,
+                    held,
+                    notes: self.brief_notes_for_stage(
+                        issue,
+                        &repos,
+                        role,
+                        stage_name.as_deref(),
+                        seat_name.as_deref(),
+                    ),
+                    issue_notes: heard,
+                    passages,
+                    handover: if role == Role::Author {
+                        self.handover_text(issue)
+                    } else {
+                        None
+                    },
                 },
-            },
-            &self.pulled(i),
-            &self.rules_for(issue, group),
-            (evidence, limit),
-        );
-        let prompt = prompt.with_heads(self, i);
+                &self.pulled(i),
+                &self.rules_for(issue, group),
+                (evidence, limit),
+            );
+            (written, prompt.with_heads(self, i))
+        };
         let spans = prompt.spans.clone();
         let prompts = crate::prompt::Modes::new(prompt, resumed, resume.as_ref(), limit);
         if let (Some(resume), Some(rendered)) = (&mut resume, &prompts.resume) {
             resume.message = rendered.text();
         }
         Some(Launch {
+            discussion: discussion.map(|_| i.selection.requests),
             prompts,
             initial: None,
             check: None,
@@ -5002,7 +5140,7 @@ impl World {
             config_home: None,
             variant_folder,
             stage: stage_name,
-            execution,
+            execution: execution.filter(|_| discussion.is_none()),
             seat: seat_name,
             brief: crate::launch::Brief {
                 runtime: chosen.runtime,
@@ -5107,7 +5245,8 @@ impl World {
             .agents
             .values()
             .filter(|a| {
-                a.issue.as_ref() == Some(issue)
+                a.discussion.is_none()
+                    && a.issue.as_ref() == Some(issue)
                     && a.role == role
                     && (stage.is_none() || a.stage.as_deref() == stage)
                     && (seat.is_none() || a.seat.as_deref() == seat)
