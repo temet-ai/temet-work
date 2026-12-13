@@ -980,7 +980,9 @@ fn a_folder_on_another_machine_is_prepared_switched_back_and_removed_there() {
     );
     for command in [
         r#"git -C "$checkout" worktree prune"#,
-        r#"git -C "$checkout" worktree add "$mode" "$branch" "$path" "$start""#,
+        r#"git -C "$checkout" worktree add -B "$branch" "$path" "origin/$branch""#,
+        r#"git -C "$checkout" worktree add "$path" "$branch""#,
+        r#"git -C "$checkout" worktree add -b "$branch" "$path" "origin/$default""#,
         r#"fetch_origin "$checkout""#,
         r#"git -C "$1" fetch --quiet origin"#,
         "git -C \"$1\" remote set-head origin --auto",
