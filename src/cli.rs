@@ -136,6 +136,7 @@ temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--n
                                             followed by what proves it if you name it; --check
                                             replaces them, --no-checks removes them all, and with
                                             neither they stay; --send hands it to a refiner now
+temet-work tidy [PROJECT] [--dry-run]      preview or clean finished work on each machine
 temet-work read-tracker PROJECT            a person's: read the project's tracker now
 temet-work hold                             a person's: hold the daemon, so no issue is taken, no
                                             investigation starts, and an issue with nothing merged
@@ -1562,6 +1563,20 @@ pub fn request(
             issue: issue()?,
             stage: arg(2, "STAGE")?.into(),
         },
+        "tidy" => {
+            let mut project = None;
+            let mut dry_run = false;
+            for value in &args[1..] {
+                match value.as_str() {
+                    "--dry-run" if !dry_run => dry_run = true,
+                    p if !p.starts_with('-') && !p.trim().is_empty() && project.is_none() => {
+                        project = Some(ProjectId::new(p))
+                    }
+                    _ => return Err("usage: temet-work tidy [PROJECT] [--dry-run]".into()),
+                }
+            }
+            Command::Tidy { project, dry_run }
+        }
         "read-tracker" => Command::ReadTracker {
             project: ProjectId::new(arg(1, "PROJECT")?),
         },

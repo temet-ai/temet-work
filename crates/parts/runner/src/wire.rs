@@ -14,10 +14,19 @@ pub const MAJOR: u32 = 1;
 
 /// The contract's minor version, raised for any change that is not major, such as an added
 /// method or optional field or a changed description.
-pub const MINOR: u32 = 1;
+pub const MINOR: u32 = 2;
 
 /// The trait methods no request names, which stay in this process.
-pub const IN_PROCESS: &[&str] = &["id", "is_default", "feed", "wake_with", "exec_within"];
+pub const IN_PROCESS: &[&str] = &[
+    "id",
+    "is_default",
+    "feed",
+    "wake_with",
+    "exec_within",
+    "tracks_terminals",
+    "start_with_core",
+    "tidy_terminals",
+];
 
 /// A call to a runner or its feed, by its method's name.
 #[derive(

@@ -176,6 +176,7 @@ fn merged_by(listed: &Value, commit: &str) -> Option<PullOfCommit> {
 
 /// The GitHub service.
 pub struct GitHub {
+    lease: ::codehost::tidy::Lease,
     /// The API, or why there is none, as in the sandbox.
     api: Result<Calls, String>,
     /// The host the web and clone addresses name.
@@ -196,6 +197,12 @@ impl Default for GitHub {
 }
 
 impl GitHub {
+    #[cfg(any(test, feature = "fixture"))]
+    pub fn with_lease(mut self, lease: ::codehost::tidy::Lease) -> Self {
+        self.lease = lease;
+        self
+    }
+
     /// A GitHub code host that calls `api`, whose addresses are on github.com,
     /// and that follows no channel.
     pub fn with(api: Api) -> Self {
@@ -206,6 +213,7 @@ impl GitHub {
     /// channels on `channels` when given, with addresses on github.com.
     pub fn on(api: Result<Arc<Api>, String>, channels: Option<Arc<Channels>>) -> Self {
         Self {
+            lease: Default::default(),
             api: api.map(Calls),
             host: GITHUB.into(),
             logs: Mutex::default(),
@@ -796,7 +804,15 @@ fn observed_runs(runs: &[Value], branch: Option<&str>) -> Vec<ObservedRun> {
         .collect()
 }
 
+mod tidy;
 impl CodeHost for GitHub {
+    fn delete_branch<'a>(
+        &'a self,
+        repo: &'a str,
+        targets: &'a [::codehost::tidy::Delete],
+    ) -> Call<'a, Vec<::codehost::tidy::Checked>> {
+        Box::pin(self.delete_sources(repo, targets))
+    }
     fn changes(&self) -> feed::Offers {
         feed::Offers {
             reads: feed::CODE,
@@ -901,7 +917,13 @@ impl CodeHost for GitHub {
             self.api()?
                 .put(&format!("/repos/{repo}/pulls/{number}/merge"), &body)
                 .await
-                .map(|_| ())
+                .and_then(|result| {
+                    if result["merged"] == true {
+                        Ok(())
+                    } else {
+                        Err(CodeHostError::Other("merge was not confirmed".into()))
+                    }
+                })
         })
     }
 

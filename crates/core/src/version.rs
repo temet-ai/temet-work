@@ -350,6 +350,7 @@ impl Command {
             | Self::BriefParts { .. }
             | Self::OverturnOffering { .. }
             | Self::Refine { .. }
+            | Self::Tidy { .. }
             | Self::ReadTracker { .. }
             | Self::Hold
             | Self::Resume

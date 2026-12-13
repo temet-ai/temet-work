@@ -46,6 +46,7 @@ pub mod schedule;
 pub mod stage_check;
 mod stage_run;
 mod startup;
+pub mod tidy;
 pub mod unpushed;
 pub mod wire;
 
@@ -270,6 +271,25 @@ impl std::error::Error for RunnerError {}
 /// One runner, added by a service. The part calls it from work only, several
 /// calls at once, so a runner keeps what its calls share safe itself.
 pub trait Runner: Send + Sync {
+    /// Whether successful starts and closes should retain terminal evidence.
+    fn tracks_terminals(&self) -> bool {
+        false
+    }
+
+    fn start_with_core(&self, start: &Start) -> Result<(TerminalId, Option<String>), RunnerError> {
+        self.start(start).map(|terminal| (terminal, None))
+    }
+
+    /// Inspect this machine's live inventory once and act only on proved launches.
+    fn tidy_terminals(
+        &self,
+        _on: Option<&str>,
+        _terminals: &[temet_work_core::tidy::Terminal],
+        _dry_run: bool,
+    ) -> Result<tidy::Terminals, RunnerError> {
+        Err(RunnerError::Other("terminal cleanup is not offered".into()))
+    }
+
     /// A short, stable id: the name of the service that adds it (`herdr`).
     fn id(&self) -> &'static str;
 
@@ -633,7 +653,7 @@ enum Called {
         agent: String,
         runner: usize,
         machine: Option<String>,
-        result: Result<TerminalId, NotUp>,
+        result: StartedTerminal,
         prompt: Option<prompt::Prompt>,
         /// For a start that was to resume a session: whether it did, or why
         /// the fresh program started instead.
@@ -793,6 +813,8 @@ fn sign_in_found(result: Result<String, RunnerError>) -> Result<Option<Vec<Strin
 /// one of them could not run. `None` when a program printed no verdict.
 #[derive(Clone)]
 struct Prepared {
+    revision: u64,
+    created: Option<String>,
     folder: FolderId,
     issue: IssueId,
     machine: MachineId,
@@ -904,6 +926,7 @@ impl Terminals {
 #[derive(Default)]
 pub struct Runners {
     schedules: schedule::Schedules,
+    tidying: Option<u64>,
     prompt_dir: Option<PathBuf>,
     first: BTreeMap<String, startup::Pending>,
     checks: readiness::Checks,
@@ -2702,6 +2725,9 @@ impl Runners {
             }
         };
         let secret_digest = digest(&secret);
+        if self.adapters[chosen].runner.tracks_terminals() {
+            labels.insert("launch".into(), secret_digest.0.clone());
+        }
         let mut added = vec![
             (AGENT_VAR.to_string(), launch.agent.0.clone()),
             (SECRET_VAR.to_string(), secret),
@@ -3030,7 +3056,7 @@ impl Runners {
         agent: String,
         runner: usize,
         machine: Option<String>,
-        result: Result<TerminalId, NotUp>,
+        result: StartedTerminal,
         world: &World,
         now_ms: u64,
     ) -> Outcome {
@@ -3050,7 +3076,11 @@ impl Runners {
             .get(&id)
             .is_some_and(|a| a.state == AgentState::Ended);
         let key = (runner, machine.clone(), seat);
-        let result = match result {
+        let launch = result
+            .as_ref()
+            .ok()
+            .and_then(|(terminal, core)| self.opened(world, &id, runner, terminal, core.clone()));
+        let result = match result.map(|(terminal, _)| terminal) {
             Err(NotUp { sent: true, .. }) if self.terminals.contains_key(&agent) => {
                 Ok(self.terminals[&agent].1.clone())
             }
@@ -3062,22 +3092,28 @@ impl Runners {
                 self.started_here.remove(&agent);
                 self.terminals
                     .insert(agent.clone(), (runner, terminal.clone()));
-                Outcome::later(self.stop_work(
-                    &agent,
-                    runner,
-                    terminal,
-                    if ended { Stop::Ended } else { Stop::Asked },
-                ))
+                Outcome::Later {
+                    events: launch.into_iter().collect(),
+                    work: self.stop_work(
+                        &agent,
+                        runner,
+                        terminal,
+                        if ended { Stop::Ended } else { Stop::Asked },
+                    ),
+                }
             }
             Ok(terminal) => {
                 self.start_failed.remove(&key);
                 self.terminals.insert(agent.clone(), (runner, terminal));
                 self.started_here.insert(agent);
                 Outcome::Done {
-                    events: world
-                        .pending_prompt(&id)
-                        .then(|| Event::PromptDelivered { agent: id.clone() })
+                    events: launch
                         .into_iter()
+                        .chain(
+                            world
+                                .pending_prompt(&id)
+                                .then(|| Event::PromptDelivered { agent: id.clone() }),
+                        )
                         .chain([Event::LaunchSettled { agent: id.clone() }])
                         .collect(),
                     effects: Vec::new(),
@@ -3127,6 +3163,10 @@ impl Runners {
             .agents
             .get(&id)
             .is_some_and(|a| a.state == AgentState::Ended);
+        let closed = result
+            .as_ref()
+            .ok()
+            .and_then(|()| self.closed(world, &id, runner, &terminal));
         let how = match &result {
             Ok(()) => Ok(Ended::Stopped),
             Err(RunnerError::Gone | RunnerError::Unknown(_)) => Ok(Ended::NotThere),
@@ -3140,10 +3180,13 @@ impl Runners {
                     self.unknown.remove(&agent);
                     self.end_session(&agent);
                     return Outcome::Done {
-                        events: world
-                            .launch_pending(&id)
-                            .then_some(Event::LaunchSettled { agent: id })
+                        events: closed
                             .into_iter()
+                            .chain(
+                                world
+                                    .launch_pending(&id)
+                                    .then_some(Event::LaunchSettled { agent: id }),
+                            )
                             .collect(),
                         effects: Vec::new(),
                     };
@@ -3234,8 +3277,9 @@ impl Runners {
         self.counts.remove(&agent);
         let idle = (reminded && !lost).then(|| Event::StoppedAfterReminders { agent: id.clone() });
         Outcome::Done {
-            events: idle
+            events: closed
                 .into_iter()
+                .chain(idle)
                 .chain(
                     world
                         .launch_pending(&id)
@@ -3711,6 +3755,8 @@ impl Runners {
         self.preparing.insert(folder.clone());
         let machine = f.machine.clone();
         let done = Prepared {
+            revision: world.updated.revision(issue),
+            created: None,
             folder: folder.clone(),
             issue: issue.clone(),
             machine: machine.clone(),
@@ -3729,13 +3775,15 @@ impl Runners {
                         .map(|out| prepare::said(&out)),
                     None => Ok(Some(prepare::Said::Done { commit: None })),
                 };
+                let mut created = None;
                 let git = match cloned {
                     Ok(Some(prepare::Said::Done { .. })) => {
                         let mut delays = waits.into_iter();
                         loop {
-                            let result = held
-                                .exec_within(on, &git, prepare::WITHIN)
-                                .map(|out| prepare::said(&out));
+                            let result = held.exec_within(on, &git, prepare::WITHIN).map(|out| {
+                                created = prepare::created(&out);
+                                prepare::said(&out)
+                            });
                             let Ok(Some(prepare::Said::RefLock { .. })) = result else {
                                 break result;
                             };
@@ -3762,7 +3810,11 @@ impl Runners {
                     },
                     other => other,
                 };
-                Called::Prepared(Prepared { result, ..done })
+                Called::Prepared(Prepared {
+                    created,
+                    result,
+                    ..done
+                })
             },
             move |e| {
                 Called::Prepared(Prepared {
@@ -4006,6 +4058,8 @@ impl Runners {
     /// the issue, or the effect fails with the reason, listed under Problems.
     fn after_prepare(&mut self, world: &World, prepared: Prepared, now_ms: u64) -> Outcome {
         let Prepared {
+            revision,
+            created,
             folder,
             issue,
             machine,
@@ -4032,13 +4086,21 @@ impl Runners {
             Ok(Some(prepare::Said::Done { commit })) => {
                 eprintln!("prepared: {folder} ({path}{place}) for {issue}");
                 self.unprepared.remove(&(folder.clone(), issue.clone()));
+                let evidence = created
+                    .filter(|_| revision == world.updated.revision(&issue))
+                    .and_then(|origin| {
+                        tidy::created(world, &folder, &issue, &machine, &path, origin)
+                    });
                 self.not_switched.remove(&(machine, path.clone()));
                 return Outcome::Done {
-                    events: vec![Event::FolderPrepared {
-                        folder,
-                        issue,
-                        commit,
-                    }],
+                    events: evidence
+                        .into_iter()
+                        .chain([Event::FolderPrepared {
+                            folder,
+                            issue,
+                            commit,
+                        }])
+                        .collect(),
                     effects: Vec::new(),
                 };
             }
@@ -4362,13 +4424,15 @@ fn not_heard(issue: &IssueId, hears: &[u32], why: &str) -> Vec<Event> {
         .collect()
 }
 
+type StartedTerminal = Result<(TerminalId, Option<String>), NotUp>;
+
 fn start_selected(
     held: &Held,
     agent: &str,
     chosen: Result<Start, NotUp>,
     resumed: bool,
     request: Option<prompt::Request>,
-) -> (Result<TerminalId, NotUp>, Option<prompt::Prompt>) {
+) -> (StartedTerminal, Option<prompt::Prompt>) {
     let mut prompt = None;
     let result = chosen.and_then(|mut start| {
         if !resumed && let Some(request) = request {
@@ -4503,20 +4567,14 @@ fn select_start(
 
 /// Starts `start`'s terminal for `agent`, on `place`, and says so on standard
 /// error, with `how` after the terminal's id.
-fn start_now(
-    held: &Held,
-    agent: &str,
-    start: &Start,
-    place: &str,
-    how: &str,
-) -> Result<TerminalId, NotUp> {
-    match held.start(start) {
-        Ok(terminal) => {
+fn start_now(held: &Held, agent: &str, start: &Start, place: &str, how: &str) -> StartedTerminal {
+    match held.start_with_core(start) {
+        Ok((terminal, core)) => {
             eprintln!(
                 "started: {agent} on {place} in {} (terminal {terminal}){how}",
                 start.cwd.display()
             );
-            Ok(terminal)
+            Ok((terminal, core))
         }
         Err(e) => {
             eprintln!("not started: {agent} on {place}: {e}");
@@ -4733,6 +4791,13 @@ impl Part for Runners {
         self.check_candidate(w, t, now)
     }
 
+    fn tidy(
+        &mut self,
+        request: &temet_work_core::tidy::Request,
+        checks: &mut Option<temet_work_core::tidy::Checks>,
+    ) -> Outcome {
+        self.start_tidy(request, checks)
+    }
     fn id(&self) -> &'static str {
         "runner"
     }
@@ -4814,6 +4879,7 @@ impl Part for Runners {
 
     fn reloaded(&mut self, _: &World, _: &World) {
         self.schedules.reload();
+        self.tidying = None;
         self.checks.invalidate();
     }
 
@@ -5300,6 +5366,10 @@ impl Part for Runners {
             Ok(answer) => return self.schedule_reply(world, now_ms, *answer),
             Err(note) => note,
         };
+        let note = match note.downcast::<tidy::Progress>() {
+            Ok(progress) => return self.tidy_progress(world, *progress),
+            Err(note) => note,
+        };
         let Ok(called) = note.downcast::<Called>() else {
             return Outcome::done();
         };
@@ -5514,17 +5584,29 @@ impl Part for Runners {
                     first.terminal = Some(terminal);
                     self.fail_first(&agent, "first prompt start was not confirmed", now_ms)
                 } else if let Some(file) = prompt
-                    && let Ok(terminal) = &result
+                    && let Ok((terminal, core)) = &result
                     && let Some(first) = self.first.get_mut(&agent)
                 {
                     first.ready(terminal.clone(), file, now_ms);
                     self.terminals
                         .insert(agent.clone(), (runner, terminal.clone()));
-                    if ended || self.cancelled_starts.contains(&agent) {
+                    let mut outcome = if ended || self.cancelled_starts.contains(&agent) {
                         self.fail_first(&agent, "first prompt cancelled", now_ms)
                     } else {
                         Outcome::done()
+                    };
+                    if let Some(opened) = self.opened(
+                        world,
+                        &AgentId::new(agent.clone()),
+                        runner,
+                        terminal,
+                        core.clone(),
+                    ) && let Outcome::Done { events, .. } | Outcome::Later { events, .. } =
+                        &mut outcome
+                    {
+                        events.insert(0, opened);
                     }
+                    outcome
                 } else {
                     self.first.remove(&agent);
                     self.after_start(agent.clone(), runner, machine, result, world, now_ms)
@@ -6222,6 +6304,77 @@ mod tests {
         let mut part = Runners::default();
         part.add(Box::new(FakeRunner::default()));
         part
+    }
+
+    #[test]
+    fn tidy_only_records_a_confirmed_launch_and_stop() {
+        let mut w = world();
+        let agent = run(&mut runners(), &mut w, &["lamp"]);
+        let mut part = Runners::default();
+        part.add(Box::new(
+            FakeRunner::default().with_cleanup(Default::default()),
+        ));
+        let terminal = TerminalId("t7".into());
+        let failed = NotUp {
+            why: "offline".into(),
+            sent: false,
+        };
+        let Outcome::Done { events, .. } =
+            part.after_start(agent.0.clone(), 0, None, Err(failed), &w, 0)
+        else {
+            panic!("failed launch")
+        };
+        assert!(!events.iter().any(|e| matches!(e, Event::TidyProof { .. })));
+        let Outcome::Done { events, .. } = part.after_start(
+            agent.0.clone(),
+            0,
+            None,
+            Ok((terminal.clone(), Some("watch".into()))),
+            &w,
+            0,
+        ) else {
+            panic!("launch")
+        };
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::TidyProof { .. }))
+                .count(),
+            1
+        );
+        for e in events {
+            w.apply(&e);
+        }
+        w.apply(&Event::AgentChanged {
+            agent: agent.clone(),
+            state: AgentState::Ended,
+            lost: false,
+        });
+        for (result, count) in [(Err(RunnerError::Gone), 0), (Ok(()), 1), (Ok(()), 0)] {
+            let stopped = Stopped {
+                agent: agent.0.clone(),
+                runner: 0,
+                terminal: terminal.clone(),
+                stop: Stop::Ended,
+                result,
+            };
+            let Outcome::Done { events, .. } = part.after_stop(stopped, &w, 1) else {
+                panic!("stop")
+            };
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, Event::TidyProof { .. }))
+                    .count(),
+                count
+            );
+            for e in events {
+                w.apply(&e);
+            }
+        }
+        let recorded = w.launch_proof(&agent).unwrap();
+        assert!(recorded.closed && recorded.ended);
+        assert_eq!(recorded.core.as_deref(), Some("watch"));
     }
 
     #[test]

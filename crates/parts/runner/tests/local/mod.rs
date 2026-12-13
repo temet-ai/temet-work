@@ -166,6 +166,7 @@ impl Repos {
 /// was sent, as herdr-core runs one there, and records where it was sent.
 #[derive(Clone)]
 pub struct Local {
+    bin: Option<PathBuf>,
     home: PathBuf,
     terminals: Option<runner::fake::FakeRunner>,
     programs: Arc<Mutex<Vec<Program>>>,
@@ -177,10 +178,16 @@ impl Local {
     pub fn new(home: &Path) -> Self {
         Self {
             home: home.to_path_buf(),
+            bin: None,
             terminals: None,
             programs: Arc::default(),
             sent: Arc::default(),
         }
+    }
+
+    pub fn with_bin(mut self, bin: PathBuf) -> Self {
+        self.bin = Some(bin);
+        self
     }
 
     pub fn with_terminals(mut self, fake: runner::fake::FakeRunner) -> Self {
@@ -240,6 +247,16 @@ impl Runner for Local {
             .args(&program.argv[1..])
             .envs(program.env.iter().cloned());
         hermetic(&mut command, &self.home);
+        if let Some(bin) = &self.bin {
+            let path = std::env::var_os("PATH").unwrap();
+            command.env(
+                "PATH",
+                std::env::join_paths(
+                    std::iter::once(bin.clone()).chain(std::env::split_paths(&path)),
+                )
+                .unwrap(),
+            );
+        }
         let out = command
             .output()
             .map_err(|e| RunnerError::Other(e.to_string()))?;

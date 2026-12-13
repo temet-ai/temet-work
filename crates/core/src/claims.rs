@@ -139,6 +139,7 @@ impl World {
             | Effect::CheckStages { .. }
             | Effect::Lesson { .. }
             | Effect::ForgetLesson { .. } => self.decides(&Stream::Global),
+            Effect::Tidy { project, dry_run } => self.allow_tidy(project, *dry_run).is_ok(),
             Effect::RunSchedule { project, .. }
             | Effect::RunAfterMerge { project }
             | Effect::RemoveWorktree { project, .. }
@@ -290,6 +291,7 @@ impl World {
             | ObjectKey::Experiment(_)
             | ObjectKey::Write(_) => Stream::Global,
             ObjectKey::Merge(key) => key.stream(),
+            ObjectKey::Tidy(stream) => stream.clone(),
             ObjectKey::SlotRequest(slot) => slot.owner.clone(),
             ObjectKey::Launches(key) => key.stream(),
             ObjectKey::Record(p, _, _) | ObjectKey::RecordTop(p) | ObjectKey::Text(p, _) => {

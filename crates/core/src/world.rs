@@ -174,6 +174,7 @@ impl World {
 /// Everything the loop knows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct World {
+    pub tidy: BTreeMap<crate::Stream, crate::tidy::Ledger>,
     pub history: BTreeMap<crate::history::Key, crate::history::Record>,
     pub gathered: BTreeMap<(IssueId, String), crate::prompt::Gather>,
     pub reads_issue_branches: bool,
@@ -930,6 +931,10 @@ impl World {
                     f.switch_back = None;
                 }
             }
+            Event::TidyProof { issue, proof } => self.record_tidy(issue, proof),
+            Event::TidyStarted { reservation } => self.reserve_tidy(reservation),
+            Event::Tidied { report } => self.retire_tidy(report),
+            Event::TidyFinished { request } => self.finish_tidy(*request),
             Event::FolderPrepared {
                 folder,
                 issue,
@@ -1220,6 +1225,7 @@ impl World {
                     tells_from: 0,
                     questions: Vec::new(),
                     flow: None,
+                    tidy: Default::default(),
                     selection: Default::default(),
                 });
                 entry.was_open |= !*closed;
@@ -1243,6 +1249,7 @@ impl World {
                     entry.forget_checks();
                     entry.paths.clear();
                     entry.pulls.clear();
+                    entry.tidy.reopen();
                     entry.merged.clear();
                     entry.branches.clear();
                     entry.fork_pulls.clear();
@@ -1793,6 +1800,7 @@ impl World {
                         && let Some(i) = a.issue.as_ref().and_then(|id| self.issues.get_mut(id))
                     {
                         if *state == AgentState::Ended {
+                            i.tidy.ended(a);
                             i.finish_questions(
                                 a.role,
                                 Some(agent),
@@ -2088,6 +2096,9 @@ impl World {
                                 && let Some(flow) = &mut i.flow
                             {
                                 flow.waived_reviews.clear();
+                            }
+                            if previous.is_some() {
+                                i.tidy.replace(&repo);
                             }
                             i.merged.remove(&repo);
                             i.branches.remove(&repo);
@@ -3008,6 +3019,7 @@ impl World {
                         _ => None,
                     }
                 {
+                    i.tidy.replace(repo);
                     i.pulls.remove(repo);
                     i.merged.remove(repo);
                     let branch = i
@@ -5846,6 +5858,7 @@ impl World {
         if target_pre {
             if let Some(i) = self.issues.get_mut(issue_id) {
                 i.heads.clear();
+                i.tidy.reopen();
                 i.branches.clear();
                 i.fork_pulls.clear();
                 i.pulls.clear();

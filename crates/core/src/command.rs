@@ -23,6 +23,10 @@ use crate::world::World;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(remote = "Self", tag = "command", rename_all = "snake_case")]
 pub enum Command {
+    Tidy {
+        project: Option<ProjectId>,
+        dry_run: bool,
+    },
     /// A page of changes to one repository.
     Changes {
         project: ProjectId,
@@ -1356,6 +1360,7 @@ impl Command {
             | Self::BriefParts { .. }
             | Self::OverturnOffering { .. }
             | Self::ReadTracker { .. }
+            | Self::Tidy { .. }
             | Self::Hold
             | Self::Changes { .. }
             | Self::Emit { .. }
@@ -3386,6 +3391,13 @@ impl World {
                     key: bound,
                     by: who,
                 }
+            }
+            Command::Tidy { project, dry_run } => {
+                if let Some(by) = by {
+                    return Err(format!("tidy is a person's: {by} is an agent"));
+                }
+                self.allow_tidy(project, *dry_run)?;
+                return Ok(None);
             }
             Command::ReadTracker { project } => {
                 if let Some(by) = by {

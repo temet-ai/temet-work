@@ -62,11 +62,23 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_merge_and_comment_are_counted() {
+    fn tidy_is_not_offered_and_a_refused_merge_and_comment_are_counted() {
         let root = root("refused");
         let folder = made(&root);
         let mut host = crate::codehost::Local::new(folder.clone());
         let mut tracker = crate::tracker::Local::new(folder.clone());
+        let branch = ::codehost::tidy::Delete {
+            number: PULL.into(),
+            branch: "rota".into(),
+            head: "a".repeat(40),
+            dry_run: false,
+            retired: false,
+            defer: false,
+        };
+        assert!(
+            host.delete_branch(PROJECT, &[branch])
+                .is_err_and(|e| ::codehost::is_not_offered(&e))
+        );
         assert!(folder.refused(PROJECT).is_empty());
         assert!(host.merge(PROJECT, PULL, "squash", None).is_err());
         assert!(tracker.comment(PROJECT, "1", "Ook").is_err());

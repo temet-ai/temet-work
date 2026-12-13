@@ -287,7 +287,7 @@ impl Runners {
                     agent,
                     pending.runner,
                     pending.machine,
-                    Ok(terminal),
+                    Ok((terminal, None)),
                     world,
                     now,
                 )

@@ -11,6 +11,7 @@ use serde_json::Value;
 
 /// The GitLab service.
 pub struct GitLab {
+    lease: ::codehost::tidy::Lease,
     transport: Box<dyn Transport>,
     /// The host `glab` reaches, which the web addresses name.
     host: String,
@@ -25,9 +26,16 @@ impl Default for GitLab {
 }
 
 impl GitLab {
+    #[cfg(any(test, feature = "fixture"))]
+    pub fn with_lease(mut self, lease: ::codehost::tidy::Lease) -> Self {
+        self.lease = lease;
+        self
+    }
+
     /// A GitLab code host that runs `glab` through `transport`, on gitlab.com.
     pub fn with(transport: Box<dyn Transport>) -> Self {
         Self {
+            lease: Default::default(),
             transport,
             host: "gitlab.com".into(),
         }
@@ -166,7 +174,15 @@ fn merged_by(listed: &[Value], commit: &str) -> Option<PullOfCommit> {
     })
 }
 
+mod tidy;
 impl BlockingCodeHost for GitLab {
+    fn delete_branch(
+        &mut self,
+        repo: &str,
+        targets: &[::codehost::tidy::Delete],
+    ) -> Result<Vec<::codehost::tidy::Checked>, CodeHostError> {
+        self.delete_sources(repo, targets)
+    }
     fn changes(&self) -> ::codehost::feed::Offers {
         ::codehost::feed::Offers {
             reads: ::codehost::feed::PULLS,
@@ -226,7 +242,12 @@ impl BlockingCodeHost for GitLab {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string(),
-            head: String::new(),
+            head: v
+                .get("sha")
+                .or_else(|| v.pointer("/diff_refs/head_sha"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .into(),
             runs: None,
         })
     }

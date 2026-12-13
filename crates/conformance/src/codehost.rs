@@ -83,6 +83,20 @@ pub fn check_blocking(
 /// first step that failed, in words.
 pub fn check(host: &dyn CodeHost, harness: &dyn Harness) -> Result<(), String> {
     let repo = harness.repo();
+    let invalid = ::codehost::tidy::Delete {
+        number: harness.pull(),
+        branch: "rota".into(),
+        head: String::new(),
+        dry_run: true,
+        retired: false,
+        defer: false,
+    };
+    match block_on(host.delete_branch(&repo, &[invalid])) {
+        Ok(result) if matches!(result.as_slice(), [item] if !item.local_safe && matches!(item.action, ::codehost::tidy::Action::Keep(_))) =>
+            {}
+        Err(e) if ::codehost::is_not_offered(&e) => (),
+        other => return Err(format!("an unverified branch must be kept: {other:?}")),
+    }
     let expected = harness.linked();
     let (at, key) = match &expected {
         LinkedCheck::Expect(case) => (case.repo.as_str(), case.issue.as_str()),

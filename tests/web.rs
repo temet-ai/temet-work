@@ -432,6 +432,7 @@ fn index(c: &Command) -> usize {
         Command::ApplyWorkflow { .. } => 108,
         Command::StartStage { .. } => 109,
         Command::RunNote { .. } => 110,
+        Command::Tidy { .. } => 111,
     }
 }
 
@@ -588,6 +589,10 @@ fn commands() -> Vec<Command> {
             send: true,
         },
         Command::ReadTracker { project: watch() },
+        Command::Tidy {
+            project: Some(watch()),
+            dry_run: true,
+        },
         Command::Hold,
         Command::Resume,
         Command::Move {

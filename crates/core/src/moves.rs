@@ -232,6 +232,7 @@ impl World {
         i.review_ok = false;
         i.forget_checks();
         i.pulls.clear();
+        i.tidy.reopen();
         i.merged.clear();
         i.branches.clear();
         i.fork_pulls.clear();

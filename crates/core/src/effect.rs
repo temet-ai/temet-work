@@ -15,6 +15,10 @@ pub enum Effect {
         role: Role,
         request: u64,
     },
+    Tidy {
+        project: Option<ProjectId>,
+        dry_run: bool,
+    },
     Summarize(Box<crate::summary::Request>),
     RunSchedule {
         project: ProjectId,
@@ -538,6 +542,7 @@ impl Effect {
             Self::RunMergeCheck { issue, repo } => {
                 format!("check {issue} before merging in {repo}")
             }
+            Self::Tidy { project, dry_run } => crate::tidy::describe(project, *dry_run),
             Self::RunAfterMerge { project } => format!("run after merge of {project}"),
             Self::Reopen { issue } => format!("reopen {issue} in its tracker"),
             Self::Close { issue } => format!("close {issue} in its tracker"),

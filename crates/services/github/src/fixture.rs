@@ -686,6 +686,50 @@ mod pulls {
                 .insert(path.into(), reply);
         }
 
+        pub fn tidy(&self, case: &str) {
+            let base = format!("/repos/{WATCH}");
+            let head = "a".repeat(40);
+            let source = if case == "fork" {
+                "lancre/watch"
+            } else {
+                WATCH
+            };
+            self.reply(&base,Reply::Json(200,json!({"full_name":WATCH,"clone_url":format!("https://example.com/{WATCH}.git"),
+                "default_branch":if case=="default"{"rota"}else{"main"},"delete_branch_on_merge":case=="auto"})));
+            self.reply(&format!("{base}/pulls/12"),Reply::Json(200,json!({"number":12,"merged":true,
+                "head":{"repo":{"full_name":source},"ref":"rota","sha":head},"base":{"repo":{"full_name":WATCH}},
+                "merge_commit_sha":"c".repeat(40)})));
+            self.reply(
+                &format!("{base}/pulls?state=open&head=ankh-morpork:rota&per_page=1"),
+                Reply::Json(
+                    200,
+                    if case == "open" {
+                        json!([{}])
+                    } else {
+                        json!([])
+                    },
+                ),
+            );
+            self.reply(
+                &format!("{base}/pulls?state=open&base=rota&per_page=1"),
+                Reply::Json(
+                    200,
+                    if case == "destination" {
+                        json!([{"base":{"ref":"rota"}}])
+                    } else {
+                        json!([])
+                    },
+                ),
+            );
+            self.reply(
+                &format!("{base}/git/ref/heads/rota"),
+                Reply::Json(
+                    if case == "absent" { 404 } else { 200 },
+                    json!({"ref":"refs/heads/rota","object":{"type":"commit","sha":head}}),
+                ),
+            );
+        }
+
         /// The code-host service, reaching this fake.
         pub fn github(&self) -> crate::codehost::GitHub {
             crate::codehost::GitHub::with(Api::new(&self.base, Some("a-test-token")).expect("api"))

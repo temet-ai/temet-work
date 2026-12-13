@@ -215,6 +215,15 @@ copy_instructions "$checkout" "$path"
 echo "done $(git -C "$path" rev-parse HEAD 2>/dev/null)"
 "#;
 
+pub(super) const IDENTITY: &str = r#"identity() {
+    log=$(git -C "$1" rev-parse --path-format=absolute --git-path "logs/refs/heads/$2") || return 1
+    [ -f "$log" ] && [ ! -L "$log" ] || return 1
+    IFS= read -r birth < "$log" || return 1
+    case $birth in 0000000000000000000000000000000000000000*) ;; *) return 1;; esac
+    printf '%s\n%s\n' "$3" "$birth" | git -C "$1" hash-object --stdin
+}
+"#;
+
 /// Makes `$2` a worktree of checkout `$1` on branch `$3` (from the remote's copy of it, else
 /// the default branch), keeps `$4` out of `git status`, removes the old pool worktree `$5`
 /// under `$6`, and copies in the instruction files; a worktree already there stays as it is.
@@ -224,6 +233,7 @@ branch=$3
 worktrees=$4
 legacy=$5
 pool=$6
+created=
 echo "preparing the worktree $path of $checkout on $branch" >&2
 if ! worktree_of "$path" "$checkout"; then
 	run "git -C $checkout worktree prune" git -C "$checkout" worktree prune
@@ -234,17 +244,21 @@ if ! worktree_of "$path" "$checkout"; then
 	parent=$(dirname "$path")
 	run "mkdir -p $parent" mkdir -p "$parent"
 	if git -C "$checkout" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
-		start=origin/$branch
+		run "git -C $checkout worktree add -B $branch $path origin/$branch" git -C "$checkout" worktree add -B "$branch" "$path" "origin/$branch"
+	elif [ "$?" != 1 ]; then
+		fail "cannot check origin's branch"
 	elif git -C "$checkout" show-ref --verify --quiet "refs/heads/$branch"; then
-		start=
-	else
-		default_branch "$checkout"
-		start=origin/$default
-	fi
-	if [ -n "$start" ]; then
-		run "git -C $checkout worktree add -B $branch $path $start" git -C "$checkout" worktree add -B "$branch" "$path" "$start"
-	else
 		run "git -C $checkout worktree add $path $branch" git -C "$checkout" worktree add "$path" "$branch"
+	elif [ "$?" != 1 ]; then
+		fail "cannot check local branch"
+	else
+		fetch=$(git -C "$checkout" config --get-all remote.origin.fetch || :)
+		if [ "$fetch" = '+refs/heads/*:refs/remotes/origin/*' ]; then
+			url=$(git -C "$checkout" remote get-url origin) || fail "cannot read origin"
+			created=yes
+		fi
+		default_branch "$checkout"
+		run "git -C $checkout worktree add -b $branch $path origin/$default" git -C "$checkout" worktree add -b "$branch" "$path" "origin/$default"
 	fi
 fi
 if [ -n "$legacy" ] && [ -n "$pool" ] && [ "$legacy" != "$path" ]; then
@@ -258,7 +272,12 @@ if [ -n "$legacy" ] && [ -n "$pool" ] && [ "$legacy" != "$path" ]; then
 fi
 exclude_worktrees "$checkout" "$worktrees"
 copy_instructions "$checkout" "$path"
-echo "done $(git -C "$path" rev-parse HEAD 2>/dev/null)"
+if [ "$created" = yes ] && digest=$(identity "$checkout" "$branch" "$url"); then
+	created=" created $digest"
+else
+	created=
+fi
+echo "done $(git -C "$path" rev-parse HEAD 2>/dev/null)$created"
 "#;
 
 /// Clones the repository at `$4` into the checkout `$1` when nothing is there,
@@ -402,7 +421,7 @@ pub struct IssueWorktree<'a> {
 /// The program that makes an issue's own worktree ([`IssueWorktree`]).
 pub fn issue_worktree(w: IssueWorktree) -> Program {
     script(
-        &format!("{COPY_INSTRUCTIONS}{ISSUE_WORKTREE}"),
+        &format!("{COPY_INSTRUCTIONS}{IDENTITY}{ISSUE_WORKTREE}"),
         &[w.checkout, w.path, w.branch, w.worktrees, w.legacy, w.pool],
         true,
     )
@@ -545,6 +564,19 @@ pub enum Said {
         /// The last lines it printed, at most [`LAST_LINES`], blank ones left out.
         last: Vec<String>,
     },
+}
+
+/// Only the create-only worktree path can emit a checkout identity.
+pub fn created(stdout: &str) -> Option<String> {
+    let fields: Vec<_> = stdout.split_whitespace().collect();
+    match fields.as_slice() {
+        ["done", head, "created", origin]
+            if temet_work_core::tidy::full_oid(head) && temet_work_core::tidy::full_oid(origin) =>
+        {
+            Some((*origin).into())
+        }
+        _ => None,
+    }
 }
 
 /// Reads a verdict from what a program printed on standard output; `None`

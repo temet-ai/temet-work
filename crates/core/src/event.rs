@@ -61,6 +61,19 @@ impl Event {
 /// One thing that happened.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Event {
+    TidyProof {
+        issue: IssueId,
+        proof: Box<crate::tidy::Proof>,
+    },
+    TidyStarted {
+        reservation: Box<crate::tidy::Reservation>,
+    },
+    Tidied {
+        report: Box<crate::tidy::Report>,
+    },
+    TidyFinished {
+        request: u64,
+    },
     IssueBodyObserved {
         issue: IssueId,
         hash: String,
@@ -1708,6 +1721,10 @@ macro_rules! kinds {
 }
 
 kinds!(
+    TidyProof,
+    TidyStarted,
+    Tidied,
+    TidyFinished,
     IssueBodyObserved,
     SummaryStarted,
     SummarySettled,

@@ -64,6 +64,8 @@ pub struct FakeRunner {
 /// What a fake runner holds.
 #[derive(Debug)]
 struct Fake {
+    offline: Option<String>,
+    cleanup: Option<Arc<Mutex<Cleanup>>>,
     id: &'static str,
     next: u64,
     terms: BTreeMap<TerminalId, Term>,
@@ -172,11 +174,32 @@ impl Default for FakeRunner {
     }
 }
 
+#[derive(Default, Debug)]
+pub struct Cleanup {
+    pub lists: usize,
+    pub signals: Vec<(u64, &'static str)>,
+    pub waits: usize,
+    pub closes: usize,
+    pub deletions: usize,
+}
+
 impl FakeRunner {
+    pub fn offline(self, machine: &str) -> Self {
+        self.fake().offline = Some(machine.into());
+        self
+    }
+
+    pub fn with_cleanup(self, cleanup: Arc<Mutex<Cleanup>>) -> Self {
+        self.fake().cleanup = Some(cleanup);
+        self
+    }
+
     /// A fake runner with the given id.
     pub fn named(id: &'static str) -> Self {
         Self {
             inner: Arc::new(Mutex::new(Fake {
+                offline: None,
+                cleanup: None,
                 id,
                 next: 1,
                 terms: BTreeMap::new(),
@@ -575,6 +598,24 @@ impl Fake {
                 program: program.clone(),
             });
         }
+        if machine.is_some() && machine == self.offline.as_deref() {
+            return Err(RunnerError::Unreached("offline".into()));
+        }
+        if let Some(counts) = &self.cleanup
+            && program.argv.get(3).is_some_and(|s| s == "tidy")
+        {
+            let mut state = counts.lock().unwrap();
+            let mut out = String::from("ready\n");
+            for _ in program.argv[6..].as_chunks::<4>().0 {
+                if state.deletions > 0 {
+                    out.push_str("absent\n");
+                    continue;
+                }
+                out.push_str("removed\n");
+                state.deletions += usize::from(program.argv[5] == "apply");
+            }
+            return Ok(out);
+        }
         if let Some(e) = &self.exec_error {
             return Err(e.clone());
         }
@@ -726,6 +767,59 @@ impl Fake {
 }
 
 impl Runner for FakeRunner {
+    fn start_with_core(&self, start: &Start) -> Result<(TerminalId, Option<String>), RunnerError> {
+        self.start(start)
+            .map(|terminal| (terminal, Some("watch".into())))
+    }
+
+    fn tracks_terminals(&self) -> bool {
+        self.fake().cleanup.is_some()
+    }
+
+    fn tidy_terminals(
+        &self,
+        _on: Option<&str>,
+        terminals: &[crate::tidy::Terminal],
+        dry_run: bool,
+    ) -> Result<crate::tidy::Terminals, RunnerError> {
+        use crate::tidy::{Action, Item, Terminals};
+        let fake = self.fake();
+        let mut state = fake
+            .cleanup
+            .as_ref()
+            .expect("tracking enabled")
+            .lock()
+            .unwrap();
+        state.lists += 1;
+        let mut result = Terminals::default();
+        for t in terminals {
+            let target = if t.closed {
+                format!("process 12 ({})", t.terminal)
+            } else {
+                format!("tab {}", t.terminal)
+            };
+            result.items.push(Item {
+                target,
+                action: Action::Remove,
+            });
+            if !dry_run {
+                if t.closed {
+                    state.signals.push((0, "TERM"));
+                } else {
+                    state.closes += 1;
+                }
+                result.finished.push(t.clone());
+            }
+        }
+        if !dry_run && terminals.iter().any(|t| t.closed) {
+            state.waits += 1;
+            state.lists += 1;
+            for _ in terminals.iter().filter(|t| t.closed) {
+                state.signals.push((5000, "KILL"));
+            }
+        }
+        Ok(result)
+    }
     fn id(&self) -> &'static str {
         self.fake().id
     }

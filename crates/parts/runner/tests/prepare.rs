@@ -980,7 +980,9 @@ fn a_folder_on_another_machine_is_prepared_switched_back_and_removed_there() {
     );
     for command in [
         r#"git -C "$checkout" worktree prune"#,
-        r#"git -C "$checkout" worktree add -B "$branch" "$path" "$start""#,
+        r#"git -C "$checkout" worktree add -B "$branch" "$path" "origin/$branch""#,
+        r#"git -C "$checkout" worktree add "$path" "$branch""#,
+        r#"git -C "$checkout" worktree add -b "$branch" "$path" "origin/$default""#,
         r#"fetch_origin "$checkout""#,
         r#"git -C "$1" fetch --quiet origin"#,
         "git -C \"$1\" remote set-head origin --auto",
@@ -2725,4 +2727,314 @@ fn schedule_checkout_on_the_selected_machine() {
     );
     assert!(!paths[4].exists() && !Path::new(&scratch).exists());
     assert!(paths[5].is_dir() && paths[6].is_dir());
+}
+
+fn tidy_run(
+    part: &mut Runners,
+    w: &mut World,
+    dry_run: bool,
+    safe: bool,
+) -> Vec<temet_work_core::tidy::Item> {
+    use temet_work_core::tidy::{Action, Checked, Checks};
+    let request = w.tidy_request(&None, dry_run).unwrap();
+    let answers = request
+        .sources()
+        .into_keys()
+        .map(|s| {
+            (
+                s,
+                Checked {
+                    action: if safe {
+                        Action::Absent
+                    } else {
+                        Action::Keep("open pull request".into())
+                    },
+                    local_safe: safe,
+                    write: None,
+                },
+            )
+        })
+        .collect();
+    let mut checks: Option<Checks> = Some(Box::pin(async move { answers }));
+    let mut outcome = part.tidy(&request, &mut checks);
+    for _ in 0..2 {
+        let Outcome::Later { events, work } = outcome else {
+            panic!("{outcome:?}")
+        };
+        for e in events {
+            w.apply(&e);
+        }
+        outcome = part.settled(work.wait(), w, 1);
+    }
+    let Outcome::Done { events, .. } = outcome else {
+        panic!("{outcome:?}")
+    };
+    let mut items = Vec::new();
+    for e in events {
+        if !dry_run {
+            w.apply(&e);
+        }
+        if let Event::Tidied { report } = e {
+            items.extend(report.items);
+        }
+    }
+    items
+}
+
+#[test]
+fn tidy_requires_a_fresh_creation_a_missing_worktree_and_a_matching_direct_tip() {
+    use temet_work_core::model::Stage;
+    use temet_work_core::tidy::{Action, Proof, Source, proof};
+    let r = repos("tidy");
+    let mut part = local::part(Local::new(&r.root));
+    let mut w = worktree_world(&r, 1, LOCAL, None);
+    let project = ProjectId::new("watch");
+    let repo = "ankh-morpork/watch";
+    w.apply(&Event::ProjectAdded {
+        project: project.clone(),
+        tracker: "fake".into(),
+        name: repo.into(),
+        code_host: None,
+        repo: None,
+    });
+    w.folders.get_mut(&folder()).unwrap().holder = Some(issue());
+    let Outcome::Done { events, .. } = prepare_raw(&mut part, &w, 1) else {
+        panic!("prepare")
+    };
+    assert!(
+        matches!(
+            events.as_slice(),
+            [Event::TidyProof { .. }, Event::FolderPrepared { .. }]
+        ),
+        "{events:?}"
+    );
+    for e in events {
+        w.apply(&e);
+    }
+    assert_eq!(prepare(&mut part, &w, 2), prepared(), "reuse has no proof");
+    let wt = issue_worktree(&r, "issue-12");
+    let head = r.origin_main();
+    let reference = "refs/heads/issue-12";
+    let selected = |part: &mut Runners, w: &World, safe: bool| {
+        let items = tidy_run(part, &mut w.clone(), false, safe);
+        items
+            .into_iter()
+            .filter(|item| item.action == Action::Remove)
+            .count()
+    };
+    assert_eq!(selected(&mut part, &w, true), 0);
+    let i = w.issues.get_mut(&issue()).unwrap();
+    i.stage = Stage::Merging;
+    i.folder = Some(folder());
+    i.pulls.insert(project.clone(), "12".into());
+    w.apply(&proof(
+        &issue(),
+        Proof::Merged(Source {
+            project: project.clone(),
+            host: "fake".into(),
+            repo: repo.into(),
+            number: "12".into(),
+            branch: "issue-12".into(),
+            head: head.clone(),
+        }),
+    ));
+    w.apply(&Event::Merged {
+        issue: issue(),
+        repo: Some(project),
+        snapshot: None,
+        commit: Some("b".repeat(40)),
+    });
+    assert!(w.folders[&folder()].removing.is_some());
+    assert_eq!(selected(&mut part, &w, true), 0, "removal pending");
+    w.apply(&Event::WorktreeRemoved { folder: folder() });
+    assert_eq!(selected(&mut part, &w, true), 0, "worktree exists");
+    git(&r.watch, &["worktree", "remove", wt.to_str().unwrap()]);
+    git(&r.watch, &["switch", "issue-12"]);
+    assert_eq!(selected(&mut part, &w, true), 0, "checked out");
+    git(
+        &r.watch,
+        &["commit", "--allow-empty", "-m", "Keep my changes"],
+    );
+    let ahead = git(&r.watch, &["rev-parse", "HEAD"]);
+    git(&r.watch, &["switch", "main"]);
+    assert_eq!(selected(&mut part, &w, true), 0, "local-only commit");
+    assert_eq!(git(&r.watch, &["rev-parse", reference]), ahead);
+    git(&r.watch, &["update-ref", reference, &head, &ahead]);
+    assert_eq!(selected(&mut part, &w, false), 0, "open pull");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = r.root.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        put(
+            &bin,
+            "git",
+            format!(
+                r#"#!/bin/sh
+set -eu
+export PATH=${{PATH#*:}}
+if [ "$1" = update-ref ] && [ "$3" = -d ]; then
+    git update-ref {reference} {ahead} {head}
+    echo moved >> "$HOME/updates"
+fi
+exec git "$@"
+"#
+            ),
+        );
+        std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut race = local::part(Local::new(&r.root).with_bin(bin));
+        let mut changed = w.clone();
+        let items = tidy_run(&mut race, &mut changed, false, true);
+        assert_eq!(read(&r.root, "updates").as_deref(), Some("moved\n"));
+        assert_eq!(git(&r.watch, &["rev-parse", reference]), ahead);
+        assert!(
+            !items.iter().any(|i| i.action == Action::Remove),
+            "{items:?}"
+        );
+        assert!(
+            items.iter().any(|i| matches!(i.action, Action::Failed(_))),
+            "{items:?}"
+        );
+        let request = changed.tidy_request(&None, false).unwrap();
+        let [branch] = request.machines[&MachineId::new(LOCAL)].branches.as_slice() else {
+            panic!("local proof retired")
+        };
+        assert!(!branch.local_done);
+        git(&r.watch, &["update-ref", reference, &head, &ahead]);
+    }
+    git(&r.watch, &["symbolic-ref", reference, "refs/heads/main"]);
+    assert_eq!(selected(&mut part, &w, true), 0, "symbolic");
+    git(&r.watch, &["update-ref", "--no-deref", reference, &head]);
+    git(
+        &r.watch,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/issue-12",
+        ],
+    );
+    assert_eq!(selected(&mut part, &w, true), 0, "default");
+    git(
+        &r.watch,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    git(
+        &r.watch,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.com/lancre/watch",
+        ],
+    );
+    assert_eq!(selected(&mut part, &w, true), 0, "origin changed");
+    git(
+        &r.watch,
+        &["remote", "set-url", "origin", r.origin.to_str().unwrap()],
+    );
+    let mut other = w.clone();
+    other.folders.get_mut(&folder()).unwrap().kind = FolderKind::Worktree {
+        checkout: r.seed.display().to_string(),
+    };
+    git(&r.seed, &["branch", "issue-12", &head]);
+    assert_eq!(
+        selected(&mut part, &other, true),
+        0,
+        "same name in another checkout"
+    );
+    assert_eq!(git(&r.seed, &["rev-parse", reference]), head);
+    let preview = tidy_run(&mut part, &mut w, true, true);
+    assert_eq!(git(&r.watch, &["rev-parse", reference]), head);
+    assert_eq!(
+        preview
+            .iter()
+            .filter(|i| i.action == Action::Remove)
+            .count(),
+        1,
+        "{preview:?}"
+    );
+    let fake = runner::fake::FakeRunner::default();
+    let counts = std::sync::Arc::new(std::sync::Mutex::new(runner::fake::Cleanup::default()));
+    let mut fixtures = local::part(fake.with_cleanup(counts.clone()));
+    let mut fixture = w.clone();
+    for (name, closed) in [("vimes", true), ("carrot", false)] {
+        use temet_work_core::ids::AgentId;
+        use temet_work_core::model::AgentState;
+        use temet_work_core::tidy::Terminal;
+        let agent = AgentId::new(name);
+        let digest = runner::digest(name);
+        fixture.apply(&Event::AgentStarted {
+            agent: agent.clone(),
+            issue: Some(issue()),
+            group: GroupId::new("watch"),
+            machine: MachineId::new(LOCAL),
+            role: Role::Author,
+            folder: None,
+            fresh: None,
+            secret_digest: Some(digest.clone()),
+            runtime: None,
+            model: None,
+            effort: None,
+            session_id: None,
+            base: None,
+            brief: None,
+            issue_text: None,
+        });
+        let terminal = Terminal {
+            core: Some("watch".into()),
+            agent: agent.clone(),
+            launch: digest.0,
+            issue: issue(),
+            group: "watch".into(),
+            started: fixture.agents[&agent].started,
+            machine: MachineId::new(LOCAL),
+            runner: "fake".into(),
+            terminal: name.into(),
+            closed: false,
+            ended: false,
+        };
+        fixture.apply(&proof(&issue(), Proof::Opened(terminal.clone())));
+        if closed {
+            fixture.apply(&proof(&issue(), Proof::Closed(terminal)));
+        }
+        fixture.apply(&Event::AgentChanged {
+            agent,
+            state: AgentState::Ended,
+            lost: false,
+        });
+    }
+    let mut fixture =
+        World::from_loaded(fixture.objects().without_done_plans(), Default::default());
+    let before = tidy_run(&mut fixtures, &mut fixture, true, true);
+    assert_eq!(
+        before.iter().filter(|i| i.action == Action::Remove).count(),
+        3,
+        "{before:?}"
+    );
+    {
+        let c = counts.lock().unwrap();
+        assert_eq!(
+            (c.lists, c.signals.len(), c.waits, c.closes, c.deletions),
+            (1, 0, 0, 0, 0)
+        );
+    }
+    assert_eq!(tidy_run(&mut fixtures, &mut fixture, false, true), before);
+    assert!(tidy_run(&mut fixtures, &mut fixture, false, true).is_empty());
+    let c = counts.lock().unwrap();
+    assert_eq!((c.lists, c.waits, c.closes, c.deletions), (3, 1, 1, 1));
+    assert_eq!(c.signals, [(0, "TERM"), (5000, "KILL")]);
+    let initial = w.clone();
+    assert_eq!(tidy_run(&mut part, &mut w, false, true), preview);
+    assert!(!git_status(&r.watch, &["rev-parse", "--verify", reference]).0);
+    git(&r.watch, &["branch", "issue-12", &head]);
+    assert_eq!(
+        selected(&mut part, &initial, true),
+        0,
+        "recreated at the same head"
+    );
+    assert!(tidy_run(&mut part, &mut w, false, true).is_empty());
+    assert_eq!(git(&r.watch, &["rev-parse", reference]), head);
 }

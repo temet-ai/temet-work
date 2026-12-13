@@ -2983,3 +2983,27 @@ fn offers_reads_agent_files_at_one_default_head() {
         "{calls:?}"
     );
 }
+
+#[test]
+fn tidy_delete_compares_the_head_on_the_receiving_side() {
+    use codehost::tidy::{Delete, Lease};
+    let dir = scratch("tidy");
+    let origin = Origin::new(&dir, "watch");
+    let reference = "refs/heads/rota";
+    let a = origin.commit(None, &[("lamp", "a")], "Lamp", reference);
+    let b = origin.commit(Some(&a), &[("lamp", "b")], "Rota", reference);
+    let url = origin.bare.to_str().unwrap();
+    let mut target = Delete {
+        number: "12".into(),
+        branch: "rota".into(),
+        head: a,
+        dry_run: false,
+        retired: false,
+        defer: false,
+    };
+    assert!(Lease::Git.remove(url, &target).is_err());
+    assert_eq!(git(&origin.bare, &["rev-parse", reference]), b);
+    target.head = b;
+    Lease::Git.remove(url, &target).expect("matched head");
+    assert!(git(&origin.bare, &["for-each-ref", reference]).is_empty());
+}

@@ -450,3 +450,70 @@ fn local_passes_the_code_host_contract_and_counts_the_merge_it_refuses() {
     assert!(refused.starts_with("merge:"), "{refused}");
     assert_eq!(folder.refused(local::fixture::PROJECT).len(), 1);
 }
+
+#[test]
+fn tidy_delete_branch_runs_through_every_fixture() {
+    use ::codehost::{
+        Blocked, CodeHost,
+        tidy::{Action, Delete, Lease, Ref},
+    };
+    use std::sync::{Arc, Mutex};
+    let head = "a".repeat(40);
+    let target = Delete {
+        number: "12".into(),
+        branch: "rota".into(),
+        head: head.clone(),
+        dry_run: false,
+        retired: false,
+        defer: false,
+    };
+    let mut fake = fake();
+    fake.pulls.push((
+        WATCH.into(),
+        Pull {
+            branch: "rota".into(),
+            head: head.clone(),
+            state: PullState::Merged,
+            ..pull("12", Checks::Passed)
+        },
+    ));
+    fake.tidy
+        .refs
+        .lock()
+        .unwrap()
+        .insert("rota".into(), head.clone());
+    let removed = fake.tidy.removed.clone();
+    let state = || {
+        Arc::new(Mutex::new(Ref {
+            tip: Some(head.clone()),
+            attempts: 0,
+        }))
+    };
+    let (gh, gl) = (state(), state());
+    let rest = Pulls::new();
+    rest.tidy("apply");
+    let github = rest
+        .github()
+        .host("example.com")
+        .with_lease(Lease::Fixture(gh.clone()));
+    let gitlab = GitLab::with(Box::new(gitlab::fixture::Tidy("apply", Arc::default())))
+        .host("example.com")
+        .with_lease(Lease::Fixture(gl.clone()));
+    let fake = Blocked::new(fake);
+    let gitlab = Blocked::new(gitlab);
+    for host in [&fake as &dyn CodeHost, &github, &gitlab] {
+        for dry_run in [true, false] {
+            let targets = [Delete {
+                dry_run,
+                ..target.clone()
+            }];
+            let result =
+                temet_work_core::work::block_on(host.delete_branch(WATCH, &targets)).unwrap();
+            assert_eq!(result[0].action, Action::Remove, "{}", host.id());
+        }
+    }
+    assert_eq!(*removed.lock().unwrap(), ["rota"]);
+    for state in [gh, gl] {
+        assert_eq!(state.lock().unwrap().attempts, 1);
+    }
+}

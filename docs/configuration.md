@@ -1115,9 +1115,20 @@ dependencies. A `setup` that fails starts no author, and `temet-work status` sho
 naming the command, the worktree, the exit code and the last lines of its output.
 
 When the issue finishes and no agent of it still runs there, temet-work removes its worktree
-(once), and the folder is free for the next issue; the branch stays in the checkout. Lowering
-`authors` removes the folders no issue holds. temet-work never changes the files or the
-branch of your checkout at `path`; it makes worktrees of it.
+once and frees the folder for the next issue. Lowering `authors` removes the folders
+no issue holds. The branch stays in the checkout until a separate
+[`temet-work tidy` run](commands.md#cleaning-up-finished-work) can verify that
+the daemon made it here and merged the matching pull request. Tidy leaves
+your checked-out branch, worktree files, local-only commits and branches
+from before the daemon kept that evidence alone. An open pull or merge
+request protects both its source and destination. A reopened issue needs fresh
+evidence. A missing or changed branch creation entry in the local reflog also
+protects the branch. Use `temet-work tidy PROJECT --dry-run` to inspect each checkout first.
+
+Remote branch removal needs Git write access over HTTPS on the daemon machine.
+For herdr process and tab cleanup, each selected machine needs Python 3 with
+the standard library and access to its own herdr-core socket. A machine
+that cannot verify its terminal inventory skips this cleanup.
 
 ### The main folder
 
