@@ -201,10 +201,50 @@ fn reads_the_daemon_host() {
 }
 
 fn reads_listen_as_an_address_and_a_port() {
-    let c = Config::parse("listen = \"100.64.0.2:7420\"\n").expect("config");
-    assert_eq!(c.listen, Some("100.64.0.2:7420".parse().expect("address")));
-    let c = Config::parse("listen = \"[::1]:7420\"\n").expect("config");
-    assert_eq!(c.listen, Some("[::1]:7420".parse().expect("address")));
+    for address in ["100.64.0.2:7420", "[::1]:7420"] {
+        let c = Config::parse(&format!(r#"listen = "{address}""#)).expect("config");
+        assert_eq!(
+            c.listen,
+            Some(Listen {
+                address: address.parse().expect("address"),
+                tls: None
+            }),
+            "{address}"
+        );
+    }
+    let c = Config::parse(r#"listen = { address = "[::1]:7420", certificate = "/srv/tls.crt", key = "/srv/tls.key" }"#).expect("TLS config");
+    assert_eq!(
+        c.listen,
+        Some(Listen {
+            address: "[::1]:7420".parse().expect("address"),
+            tls: Some(crate::tls::Files::beside(Path::new("/srv/token"))),
+        })
+    );
+    for (fields, missing) in [
+        (
+            r#"address = "[::1]:7420", certificate = "/srv/tls.crt""#,
+            "key",
+        ),
+        (
+            r#"address = "[::1]:7420", key = "/srv/tls.key""#,
+            "certificate",
+        ),
+        (r#"address = "[::1]:7420""#, "certificate"),
+        (
+            r#"certificate = "/srv/tls.crt", key = "/srv/tls.key""#,
+            "address",
+        ),
+        (
+            r#"address = "[::1]:7420", key = "/srv/tls.key", cert = "/srv/tls.crt""#,
+            "cert",
+        ),
+    ] {
+        let error = Config::parse(&format!("listen = {{ {fields} }}")).expect_err(fields);
+        assert!(
+            error.contains("listen") && error.contains(missing),
+            "{fields}: {error}"
+        );
+    }
 }
 
 fn a_listen_that_is_not_an_address_and_a_port_is_refused_naming_the_key() {

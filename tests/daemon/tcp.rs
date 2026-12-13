@@ -10,6 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use temet_work::socket::{self, Local, Pending, Reply, Tcp, Transport};
+use temet_work::tls::{Files, Fingerprint};
 use temet_work::token::TOKEN_VAR;
 use temet_work_core::event::Verdict;
 use temet_work_core::ids::{DecisionId, GroupId, ProjectId, RuleId};
@@ -35,9 +36,13 @@ fn token_in(dir: &Path) -> (PathBuf, String) {
 /// A listener on 127.0.0.1, at a port the kernel picks, for the token file at
 /// `token`, with the hello wait `within`: its address and its requests. Its
 /// person-token file, beside the token file, holds [`PERSON`].
-fn loopback_within(token: &Path, within: Duration) -> (SocketAddr, Receiver<Pending>) {
-    let mut tcp =
-        socket::listen_tcp("127.0.0.1:0".parse().expect("an address"), token).expect("it listens");
+fn loopback_within(
+    token: &Path,
+    within: Duration,
+    files: Option<Files>,
+) -> (SocketAddr, Receiver<Pending>) {
+    let mut tcp = socket::listen_tcp("127.0.0.1:0".parse().expect("an address"), token, files)
+        .expect("it listens");
     tcp.hello_within = within;
     let at = tcp.listener.local_addr().expect("bound");
     let person = person_file(&token.with_file_name("tcp.sock"));
@@ -45,7 +50,7 @@ fn loopback_within(token: &Path, within: Duration) -> (SocketAddr, Receiver<Pend
 }
 
 fn loopback(token: &Path) -> (SocketAddr, Receiver<Pending>) {
-    loopback_within(token, socket::HELLO_WITHIN)
+    loopback_within(token, socket::HELLO_WITHIN, None)
 }
 
 /// A hello line from the machine lancre.
@@ -103,8 +108,154 @@ fn tcp(at: SocketAddr, token: &str) -> Tcp {
     Tcp {
         address: at.to_string(),
         token: Some(token.to_string()),
+        tls: None,
         deadline: socket::SSH_DEADLINE,
     }
+}
+
+fn make_token(dir: &Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
+        .arg("token")
+        .args(args)
+        .env("XDG_CONFIG_HOME", dir)
+        .output()
+        .expect("it runs")
+}
+
+fn certificate(dir: &Path, new: bool) -> String {
+    let out = make_token(dir, if new { &["--tls", "--new"] } else { &["--tls"] });
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).expect("output");
+    let (line, listen) = text.split_once("\n\n").expect("fingerprint and listen");
+    let files = Files::beside(&dir.join("temet-work/token"));
+    for path in [&files.certificate, &files.key] {
+        assert_eq!(std::fs::metadata(path).expect("made").mode() & 0o777, 0o600);
+    }
+    let parsed = Config::parse(&listen.replace("HOST:PORT", "127.0.0.1:0")).expect("listen");
+    assert_eq!(parsed.listen.expect("listener").tls, Some(files));
+    line.strip_prefix("SHA-256 fingerprint: ")
+        .expect("fingerprint")
+        .to_owned()
+}
+
+fn loopback_tls(dir: &Path) -> (SocketAddr, Receiver<Pending>, String, String) {
+    let (path, token) = token_in(dir);
+    let pin = certificate(dir, false);
+    let (at, requests) = loopback_within(&path, socket::HELLO_WITHIN, Some(Files::beside(&path)));
+    (at, requests, token, pin)
+}
+
+fn pinned(at: SocketAddr, token: &str, pin: &str) -> Tcp {
+    Tcp {
+        tls: Some(Fingerprint::parse(pin).expect("valid fingerprint")),
+        ..tcp(at, token)
+    }
+}
+
+pub(super) fn a_tls_client_with_the_right_fingerprint_runs_status() {
+    let dir = scratch();
+    let (at, requests, token, pin) = loopback_tls(&dir);
+    let (mut host, _) = host();
+    host.advance(0).expect("advance");
+    let file = dir.join("temet-work/tls-fingerprint");
+    let address = format!("tcps://{at}");
+    let missing = cli_to(&address, &dir, None, &["status"])
+        .wait_with_output()
+        .expect("exit");
+    let error = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        error.contains("tls-fingerprint") && error.contains("?sha256="),
+        "{error}"
+    );
+    std::fs::write(&file, "bogus").expect("bad file");
+    let query = format!("{address}?sha256={pin}");
+    answer_status(
+        cli_to(&query, &dir, None, &["status"]),
+        &requests,
+        &mut host,
+    );
+    let pairs = pin
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| std::str::from_utf8(pair).unwrap())
+        .collect::<Vec<_>>()
+        .join(":");
+    std::fs::write(&file, format!("{}\n", pairs.to_uppercase())).expect("pin file");
+    answer_status(
+        cli_to(&address, &dir, None, &["status"]),
+        &requests,
+        &mut host,
+    );
+    let wrong = pinned(at, "wrong", &pin)
+        .send(&Request::new(None, Command::Status))
+        .expect_err("wrong token");
+    assert!(
+        wrong.contains("check that the token") && !wrong.contains(&token),
+        "{wrong}"
+    );
+    assert!(requests.try_recv().is_err());
+}
+
+fn refused_pin(at: SocketAddr, token: &str, given: &str, seen: &str, requests: &Receiver<Pending>) {
+    let error = pinned(at, token, given)
+        .send(&Request::new(None, Command::Status))
+        .expect_err("refused");
+    assert!(
+        error.contains(given) && error.contains(seen) && !error.contains(token),
+        "{error}"
+    );
+    assert!(requests.try_recv().is_err(), "a request reached the loop");
+}
+
+pub(super) fn a_client_given_another_fingerprint_is_refused_before_its_hello() {
+    let dir = scratch();
+    let (at, requests, token, pin) = loopback_tls(&dir);
+    refused_pin(at, &token, &"ab".repeat(32), &pin, &requests);
+}
+
+pub(super) fn a_plain_tcp_client_on_a_tls_listener_gets_nothing_back() {
+    let dir = scratch();
+    let (at, requests, token, _) = loopback_tls(&dir);
+    let lines = format!("{}{STATUS}", hello(&token, Some(temet_work::BUILD)));
+    let mut stream = TcpStream::connect(at).expect("connected");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    stream.write_all(lines.as_bytes()).expect("written");
+    let first = stream.read(&mut [0]).map_err(|e| e.kind());
+    assert!(
+        matches!(first, Ok(0) | Err(std::io::ErrorKind::ConnectionReset)),
+        "{first:?}"
+    );
+    assert!(requests.try_recv().is_err(), "a request reached the loop");
+}
+
+pub(super) fn a_new_certificate_is_served_without_a_restart() {
+    let dir = scratch();
+    let (at, requests, token, old) = loopback_tls(&dir);
+    let (mut host, _) = host();
+    host.advance(0).expect("advance");
+    let status = Request::new(None, Command::Status);
+    let again = make_token(&dir, &["--tls"]);
+    assert_eq!(again.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&again.stderr).contains("--new"));
+    let before = through(pinned(at, &token, &old), &status, &requests, &mut host).expect("status");
+    assert!(
+        matches!(&before, Reply::Done { text } if text.contains("ankh#1")),
+        "{before:?}"
+    );
+    let new = certificate(&dir, true);
+    assert_ne!(new, old);
+    let after =
+        through(pinned(at, &token, &new), &status, &requests, &mut host).expect("new certificate");
+    assert_eq!(after, before);
+    refused_pin(at, &token, &old, &new, &requests);
+    let files = Files::beside(&dir.join("temet-work/token"));
+    std::fs::set_permissions(&files.key, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    assert!(pinned(at, &token, &new).send(&status).is_err());
+    assert!(requests.try_recv().is_err());
 }
 
 pub(super) fn a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_delivered()
@@ -156,7 +307,7 @@ pub(super) fn a_connection_without_the_right_token_first_is_closed_with_nothing_
 pub(super) fn a_connection_that_sends_no_first_line_in_time_is_closed_with_nothing_sent() {
     let dir = scratch();
     let (path, _) = token_in(&dir);
-    let (at, requests) = loopback_within(&path, Duration::from_millis(20));
+    let (at, requests) = loopback_within(&path, Duration::from_millis(20), None);
     let started = Instant::now();
     let mut stream = TcpStream::connect(at).expect("it connects");
     stream
@@ -177,14 +328,16 @@ pub(super) fn listening_is_refused_in_one_line_naming_a_missing_token_file_an_op
     let dir = scratch();
     let any: SocketAddr = "127.0.0.1:0".parse().expect("an address");
     let missing = dir.join("temet-work/token");
-    let e = socket::listen_tcp(any, &missing).err().expect("refused");
+    let e = socket::listen_tcp(any, &missing, None)
+        .err()
+        .expect("refused");
     assert!(
         e.contains(&missing.display().to_string()) && e.contains("run temet-work token"),
         "{e}"
     );
     let (path, _) = token_in(&dir);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
-    let open = socket::listen_tcp(any, &path).err().expect("refused");
+    let open = socket::listen_tcp(any, &path, None).err().expect("refused");
     assert!(
         open.contains(&path.display().to_string()) && open.contains("0644"),
         "{open}"
@@ -192,12 +345,38 @@ pub(super) fn listening_is_refused_in_one_line_naming_a_missing_token_file_an_op
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
     let held = TcpListener::bind(any).expect("bound");
     let taken = held.local_addr().expect("its address");
-    let busy = socket::listen_tcp(taken, &path).err().expect("refused");
+    let busy = socket::listen_tcp(taken, &path, None)
+        .err()
+        .expect("refused");
     assert!(
         busy.starts_with(&format!("cannot listen on {taken}")),
         "{busy}"
     );
-    for line in [e, open, busy] {
+    let files = Files::beside(&path);
+    let tls_error = || {
+        socket::listen_tcp(any, &path, Some(files.clone()))
+            .err()
+            .expect("bad TLS files")
+    };
+    let missing_cert = tls_error();
+    assert!(missing_cert.contains("tls.crt"), "{missing_cert}");
+    certificate(&dir, false);
+    std::fs::set_permissions(&files.key, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    let open_key = tls_error();
+    assert!(
+        open_key.contains("tls.key") && open_key.contains("0644"),
+        "{open_key}"
+    );
+    std::fs::remove_file(&files.key).expect("remove key");
+    let missing_key = tls_error();
+    assert!(missing_key.contains("tls.key"), "{missing_key}");
+    assert_eq!(make_token(&dir, &["--tls"]).status.code(), Some(1));
+    assert!(!files.key.exists());
+    assert_eq!(
+        make_token(&dir, &["--tls", "--person"]).status.code(),
+        Some(2)
+    );
+    for line in [e, open, busy, missing_cert, open_key, missing_key] {
         assert!(!line.contains('\n'), "one line: {line}");
     }
 }
@@ -329,10 +508,14 @@ pub(super) fn a_tcp_request_is_a_persons_only_with_the_person_token() {
 /// `temet-work ARGS` over TCP to `at`, with `xdg` as its `XDG_CONFIG_HOME`,
 /// as a person, and with the token in [`TOKEN_VAR`] when given.
 fn cli(at: SocketAddr, xdg: &Path, token: Option<&str>, args: &[&str]) -> std::process::Child {
+    cli_to(&format!("tcp://{at}"), xdg, token, args)
+}
+
+fn cli_to(address: &str, xdg: &Path, token: Option<&str>, args: &[&str]) -> std::process::Child {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"));
     command
         .args(args)
-        .env("TEMET_WORK_DAEMON", format!("tcp://{at}"))
+        .env("TEMET_WORK_DAEMON", address)
         .env("XDG_CONFIG_HOME", xdg)
         .env_remove(TOKEN_VAR)
         .env_remove("TEMET_WORK_AGENT")
@@ -345,6 +528,22 @@ fn cli(at: SocketAddr, xdg: &Path, token: Option<&str>, args: &[&str]) -> std::p
     command.spawn().expect("it runs")
 }
 
+fn answer_status(child: std::process::Child, requests: &Receiver<Pending>, host: &mut Host) {
+    let pending = requests
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a request");
+    assert_eq!(pending.request.command, Command::Status);
+    let reply = socket::answer(host, 1, &pending.request, &pending.peer).expect("answered");
+    pending.answer(reply);
+    let out = child.wait_with_output().expect("it ends");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("ankh#1"),
+        "{out:?}"
+    );
+    assert!(out.stderr.is_empty(), "{out:?}");
+}
+
 pub(super) fn the_command_line_runs_status_over_tcp_with_the_token_from_its_file_or_its_variable() {
     let dir = scratch();
     let (path, token) = token_in(&dir);
@@ -355,20 +554,7 @@ pub(super) fn the_command_line_runs_status_over_tcp_with_the_token_from_its_file
     token_in(&other);
     for (xdg, variable) in [(&dir, None), (&other, Some(token.as_str()))] {
         let child = cli(at, xdg, variable, &["status"]);
-        let pending = requests
-            .recv_timeout(Duration::from_secs(5))
-            .expect("a request");
-        assert_eq!(pending.request.command, Command::Status);
-        let reply =
-            socket::answer(&mut host, 1, &pending.request, &pending.peer).expect("answered");
-        pending.answer(reply);
-        let out = child.wait_with_output().expect("it ends");
-        assert_eq!(out.status.code(), Some(0), "{out:?}");
-        assert!(
-            String::from_utf8_lossy(&out.stdout).contains("ankh#1"),
-            "{out:?}"
-        );
-        assert!(out.stderr.is_empty(), "{out:?}");
+        answer_status(child, &requests, &mut host);
     }
 
     let out = cli(at, &dir, Some(&"0".repeat(64)), &["status"])
@@ -412,14 +598,7 @@ pub(super) fn temet_work_token_makes_a_file_only_its_user_reads_refuses_a_second
  {
     let dir = scratch();
     let path = dir.join("temet-work/token");
-    let token = |args: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
-            .arg("token")
-            .args(args)
-            .env("XDG_CONFIG_HOME", dir.path())
-            .output()
-            .expect("it runs")
-    };
+    let token = |args: &[&str]| make_token(&dir, args);
     let mode = || std::fs::metadata(&path).expect("there").mode() & 0o777;
     let out = token(&[]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");

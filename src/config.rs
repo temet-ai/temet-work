@@ -14,6 +14,13 @@ use temet_work_core::variants::{Do, Piece, Place, Variant};
 use temet_work_core::world::LOCAL;
 use temet_work_core::{Event, Host, World};
 
+/// The TCP listener and its optional TLS identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listen {
+    pub address: std::net::SocketAddr,
+    pub tls: Option<crate::tls::Files>,
+}
+
 /// The machine file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Config {
@@ -24,7 +31,7 @@ pub struct Config {
     /// An address and port the daemon listens on as well as its socket, for
     /// clients on other machines that hold its token (`crate::token`). Read
     /// when the daemon starts.
-    pub listen: Option<std::net::SocketAddr>,
+    pub listen: Option<Listen>,
     /// Where the database's address is, from `[store] database`: `env:NAME` or
     /// `file:PATH`. Read when the daemon starts; a daemon without it does not
     /// start.
@@ -791,19 +798,45 @@ fn secret_reference(v: &toml::Value, at: &str) -> Result<String, String> {
     ))
 }
 
-/// `listen` as written: an address and a port, such as `100.64.0.2:7420` or
-/// `[fd7a::1]:7420`. A host name is refused, so the daemon listens on the
-/// address a person chose and no other.
-fn listen(v: &toml::Value) -> Result<std::net::SocketAddr, String> {
-    let refused = |written: &str| {
-        format!(
-            "listen takes an address and a port in quotes, such as \"100.64.0.2:7420\", not {written}"
+/// A plain TCP address or a TLS listener with both PEM files.
+fn listen(v: &toml::Value) -> Result<Listen, String> {
+    let (address, tls) = if let Some(table) = v.as_table() {
+        if let Some(key) = table
+            .keys()
+            .find(|k| !matches!(k.as_str(), "address" | "certificate" | "key"))
+        {
+            return Err(format!(
+                "listen has no {key}: use address, certificate and key"
+            ));
+        }
+        let field = |k: &str| {
+            table
+                .get(k)
+                .ok_or_else(|| format!("listen needs {k}: give address, certificate and key"))
+        };
+        let path = |k: &str| -> Result<PathBuf, String> {
+            let path = word(field(k)?, &format!("listen.{k}"))?;
+            match path.strip_prefix("~/") {
+                Some(rest) => std::env::home_dir()
+                    .map(|home| home.join(rest))
+                    .ok_or_else(|| format!("listen.{k}: cannot expand ~, give the full path")),
+                None => Ok(path.into()),
+            }
+        };
+        (
+            field("address")?,
+            Some(crate::tls::Files {
+                certificate: path("certificate")?,
+                key: path("key")?,
+            }),
         )
+    } else {
+        (v, None)
     };
-    match v {
-        toml::Value::String(s) => s.trim().parse().map_err(|_| refused(&format!("\"{s}\""))),
-        other => Err(refused(&other.to_string())),
-    }
+    let address = address.as_str().and_then(|s| s.trim().parse().ok()).ok_or_else(|| {
+        format!("listen takes an address and a port in quotes, such as \"100.64.0.2:7420\", not {address}")
+    })?;
+    Ok(Listen { address, tls })
 }
 
 /// A whole number.

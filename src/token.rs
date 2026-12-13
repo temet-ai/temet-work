@@ -1,8 +1,8 @@
-//! The daemon's two tokens, each 64 hex digits in a file only its user can read and
-//! refused, naming it, when anyone else can: the TCP token (`token`) a client presents
-//! over unencrypted TCP, and the person token (`person-token`) that makes a request a person's.
+//! The TCP token admits a connection. The person token identifies a person's request.
+//! Plain TCP sends both unencrypted. With a certificate and key from `temet-work token --tls`
+//! in `listen`, `tcps://HOST:PORT?sha256=HEX` checks the fingerprint before sending either.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -77,26 +77,11 @@ pub fn read(path: &Path) -> Result<String, String> {
 /// for `kind`.
 pub fn read_as(path: &Path, kind: Kind) -> Result<String, String> {
     let (file, command) = (kind.file(), kind.command());
-    let meta = match std::fs::metadata(path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!(
-                "there is no {file} at {}: run {command} to make one",
-                path.display()
-            ));
-        }
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    let mode = meta.mode() & 0o777;
-    if mode & 0o077 != 0 {
-        return Err(format!(
-            "the {file} {} can be read or changed by others than its user (mode {mode:04o}): \
-             chmod 600 {}",
-            path.display(),
-            path.display()
-        ));
-    }
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut input = private_file(path, file, command)?;
+    let mut text = String::new();
+    input
+        .read_to_string(&mut text)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let token = text.trim();
     if token.is_empty() {
         return Err(format!(
@@ -105,6 +90,37 @@ pub fn read_as(path: &Path, kind: Kind) -> Result<String, String> {
         ));
     }
     Ok(token.to_string())
+}
+
+pub(crate) fn private_file(
+    path: &Path,
+    file: &str,
+    command: &str,
+) -> Result<std::fs::File, String> {
+    let input = match std::fs::File::open(path) {
+        Ok(input) => input,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!(
+                "there is no {file} at {}: run {command} to make one",
+                path.display()
+            ));
+        }
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let mode = input
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .mode()
+        & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(format!(
+            "the {file} {} can be read or changed by others than its user (mode {mode:04o}): \
+             chmod 600 {}",
+            path.display(),
+            path.display()
+        ));
+    }
+    Ok(input)
 }
 
 /// The token a TCP client sends: [`TOKEN_VAR`] when set, else the file at
@@ -184,55 +200,70 @@ pub fn person_for_mcp(shell: &Shell) -> Option<String> {
 
 /// What [`write`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Wrote {
-    /// The file holds a new token.
+pub(crate) enum Wrote {
+    /// The file was written.
     Made,
     /// A file was already there, and was left as it is.
     There,
 }
 
-/// Writes a new token to `path`, mode 0600, making its folder. It is written to a file
-/// beside `path` first, then with `replace` renamed over `path`, and without it
-/// hard-linked to `path`, which fails when anything is there.
 fn write(path: &Path, replace: bool) -> Result<Wrote, String> {
+    stage(path, format!("{}\n", random_hex()?).as_bytes())?.place(replace)
+}
+
+/// A private file written beside its destination.
+pub(crate) struct Staged<'a> {
+    path: &'a Path,
+    part: PathBuf,
+}
+
+impl Drop for Staged<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.part);
+    }
+}
+
+impl Staged<'_> {
+    pub(crate) fn place(self, replace: bool) -> Result<Wrote, String> {
+        let placed = if replace {
+            std::fs::rename(&self.part, self.path)
+        } else {
+            std::fs::hard_link(&self.part, self.path)
+        };
+        match placed {
+            Ok(()) => Ok(Wrote::Made),
+            Err(e) if !replace && e.kind() == std::io::ErrorKind::AlreadyExists => Ok(Wrote::There),
+            Err(e) => Err(format!("{}: {e}", self.path.display())),
+        }
+    }
+}
+
+pub(crate) fn stage<'a>(path: &'a Path, contents: &[u8]) -> Result<Staged<'a>, String> {
     let dir = path
         .parent()
         .ok_or_else(|| format!("{} has no folder", path.display()))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let token = random_hex()?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let part = dir.join(format!(
         ".{name}.{}.{}",
         std::process::id(),
         &random_hex()?[..16]
     ));
-    let written = std::fs::OpenOptions::new()
+    let failed = |e| format!("{}: {e}", path.display());
+    let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&part)
-        .and_then(|mut f| {
-            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            writeln!(f, "{token}")?;
-            if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) {
-                Ok(())
-            } else {
-                f.sync_all()
-            }
-        });
-    let placed = written.and_then(|()| {
-        if replace {
-            std::fs::rename(&part, path)
-        } else {
-            std::fs::hard_link(&part, path)
-        }
-    });
-    let _ = std::fs::remove_file(&part);
-    match placed {
-        Ok(()) => Ok(Wrote::Made),
-        Err(e) if !replace && e.kind() == std::io::ErrorKind::AlreadyExists => Ok(Wrote::There),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+        .map_err(failed)?;
+    let staged = Staged { path, part };
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(failed)?;
+    f.write_all(contents).map_err(failed)?;
+    if std::env::var_os("TEMET_WORK_SANDBOX").is_none_or(|v| v.is_empty()) {
+        f.sync_all().map_err(failed)?;
     }
+    Ok(staged)
 }
 
 /// `temet-work token [--new]`: writes a new TCP token to `path`, mode 0600,
@@ -296,7 +327,6 @@ pub fn ensure(path: &Path) -> Result<bool, String> {
 
 /// 256 random bits as 64 lowercase hex digits.
 fn random_hex() -> Result<String, String> {
-    use std::io::Read;
     let mut bytes = [0u8; 32];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))

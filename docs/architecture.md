@@ -53,14 +53,26 @@ with a token (`Tcp`), to the address the daemon's machine file names in `listen`
 private network. `TEMET_WORK_DAEMON` picks one. An SSH address carries the daemon's
 socket as its path (`ssh://omit/run/user/1000/temet-work/daemon.sock`), because sshd
 passes no environment and a second daemon on one machine has to be told apart; no path
-means the default socket. A TCP address is `tcp://HOST:PORT`. Each TCP connection sends
-a hello line first, with the token from the token file (`src/token.rs`), its build and its
-machine name; the daemon closes one without the right token with nothing sent back,
-refuses one at another build as the relay does, and then judges each request on it as it
-judges one on the socket ("Who sent a command", below). The token admits the connection
-and nothing more: it does not make the sender a person or an agent, and the traffic is not
-encrypted. A command exists once, in
-the daemon, and every front end uses it by name.
+means the default socket.
+
+A string in `listen` binds a plain `tcp://HOST:PORT` listener. A table with `address`,
+`certificate` and `key` binds a TLS-only listener. `temet-work token --tls` makes the
+self-signed certificate and key beside the TCP token. The daemon checks them at startup
+and reads them again on each connection's thread, so `--tls --new` takes effect on
+the next connection.
+
+For `tcps://HOST:PORT?sha256=HEX`, the client pins the SHA-256 digest of the daemon's
+DER certificate. Without the query it reads `tls-fingerprint` beside the token.
+The pin identifies the daemon independently of host name, expiry and public trust
+roots. Rustls verifies the handshake signature with the certificate's public key.
+The server reads TLS records outside the lock on its connection state, so a
+`watch_summary` writer can send updates while the reader waits for a request
+(`src/tls.rs`). The TLS handshake and hello share the first-line deadline.
+
+The first application line carries the TCP token (`src/token.rs`), build and machine
+name. The daemon closes a connection with a wrong token without an application reply
+and refuses another build as the relay does. Each request then goes through the same
+sender checks as on the socket ("Who sent a command", below).
 
 A local agent gets the absolute path of its daemon's listening socket in
 `TEMET_WORK_SOCKET` and an empty `TEMET_WORK_DAEMON`. The daemon resolves a relative

@@ -25,6 +25,9 @@ toml = "1"
 # the order of their keys (crates/services/codex, the trust step of an account).
 toml_edit = "0.25"
 sha2 = "0.11"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1.16", features = ["std"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 # Reads the clock time on an agent's error line in the daemon's time zone.
 jiff = { version = "1.0", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 rustix = "1.1"
@@ -142,6 +145,9 @@ serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+rcgen.workspace = true
 toml.workspace = true
 # The socket a service manager opened for the daemon (systemd's socket activation).
 listenfd.workspace = true
