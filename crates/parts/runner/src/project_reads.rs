@@ -44,7 +44,9 @@ pub fn helper(
 ) -> Result<String, String> {
     let request = serde_json::from_str(input).map_err(|_| "invalid project read")?;
     let result = match request {
-        Probe::Files { root, path } => checkout::documents(&root, path.as_deref()).map(Output::Files),
+        Probe::Files { root, path } => {
+            checkout::documents(&root, path.as_deref()).map(Output::Files)
+        }
         Probe::Sessions {
             machine,
             checkouts,
