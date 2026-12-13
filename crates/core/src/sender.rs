@@ -217,6 +217,7 @@ impl Command {
             Self::Arbitrate { .. } => "arbitrate",
             Self::Choose { .. } => "choose",
             Self::Tell { .. } => "tell",
+            Self::Refusal => "refusal",
             Self::Hear => "hear",
             Self::Heard { .. } => "heard",
             Self::Note { .. } => "note",

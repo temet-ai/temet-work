@@ -40,6 +40,7 @@ mod merge_check;
 pub mod prepare;
 mod project_of;
 mod prompt;
+mod readiness;
 pub mod rebase;
 pub mod stage_check;
 mod stage_run;
@@ -585,6 +586,8 @@ enum Sending {
 /// What a runner call brought back, for [`Part::settled`].
 enum Called {
     First(String, TerminalId, startup::Attempt),
+    Checked(u64, Box<readiness::ResultOfCheck>),
+    Cleaned(String, bool),
     StageRun {
         key: stage_run::Key,
         result: Result<String, RunnerError>,
@@ -861,6 +864,7 @@ impl Next {
 pub struct Runners {
     prompt_dir: Option<PathBuf>,
     first: BTreeMap<String, startup::Pending>,
+    checks: readiness::Checks,
     adapters: Vec<Adapter>,
     /// Each agent's terminal: the runner that holds it and its id there.
     terminals: BTreeMap<String, (usize, TerminalId)>,
@@ -2326,6 +2330,15 @@ impl Runners {
         self.pick(world, &scope, Role::Author)
     }
 
+    fn register_prompt(&mut self, agent: &str, runner: usize, machine: Option<String>, request: Option<&prompt::Request>) {
+        if let Some(request) = request {
+            self.first.insert(
+                agent.to_owned(),
+                startup::Pending::new(runner, machine, request.input.check, request.identity.clone()),
+            );
+        }
+    }
+
     /// Starts work that opens each runner's feed whose updates are not coming in,
     /// once the wait after the last try has passed, and notes the next try in
     /// `next`.
@@ -2380,6 +2393,9 @@ impl Runners {
             Ok(i) => i,
             Err(e) => return Outcome::Failed(e),
         };
+        if self.checks.busy(launch, runtime, chosen, self.due_ms) {
+            return Outcome::done();
+        }
         let machine = (launch.machine.0 != LOCAL).then(|| launch.machine.0.clone());
         let place = machine.clone().unwrap_or_else(|| "this machine".into());
         let seat = launch.execution.map(|execution| {
@@ -2573,7 +2589,7 @@ impl Runners {
                 program: resumed,
             }) => {
                 let mut check = check.clone();
-                check.env.extend(path);
+                check.env.extend(path.iter().cloned());
                 let mut resumed = resumed.clone();
                 resumed.env.extend(added);
                 self.resuming.insert(
@@ -2604,90 +2620,6 @@ impl Runners {
             machine: machine.clone(),
         };
         let agent = launch.agent.0.clone();
-        self.starting.insert(agent.clone(), seat);
-        self.started_here.insert(agent.clone());
-        let held = Arc::clone(&self.adapters[chosen].runner);
-        let request = launch.initial.clone().map(|input| {
-            let identity = secret_digest.0.clone();
-            self.first.insert(
-                agent.clone(),
-                startup::Pending::new(chosen, machine.clone(), input.check, identity.clone()),
-            );
-            prompt::Request {
-                dir: self
-                    .prompt_dir
-                    .clone()
-                    .unwrap_or_else(|| startup::directory(world.log.as_deref())),
-                identity,
-                task: brief.task.clone(),
-                role: brief.role.name(),
-                input,
-            }
-        });
-        let lost = (agent.clone(), machine.clone());
-        let work = Work::blocking_or(
-            move || {
-                let mut old_readers = None;
-                if let Some(r) = &readers {
-                    let place = start.machine.as_deref().unwrap_or("this machine");
-                    match r.run(&held, start.machine.as_deref(), place) {
-                        Ok(cleaned) => old_readers = cleaned,
-                        Err(why) if r.in_use => {
-                            eprintln!("starting {agent} in the folder as it stands: {why}");
-                        }
-                        Err(why) => {
-                            eprintln!("not started: {agent}: {why}");
-                            return Called::ReadersUnprepared {
-                                agent,
-                                checkout: r.key.clone(),
-                                why,
-                            };
-                        }
-                    }
-                }
-                let mut prompt = None;
-                let (result, resumed) = start_terminal(
-                    &held,
-                    &agent,
-                    start,
-                    before.as_ref(),
-                    resume.as_ref(),
-                    fresh,
-                    |start| {
-                        if let Some(request) = request {
-                            prompt = Some(request.prepare(&held, start)?);
-                        }
-                        Ok(())
-                    },
-                );
-                if result.is_err() {
-                    drop(prompt.take());
-                }
-                Called::Started {
-                    prompt,
-                    agent,
-                    runner: chosen,
-                    machine,
-                    result,
-                    resumed,
-                    readers_ready: readers.filter(|r| !r.in_use).map(|r| r.key),
-                    old_readers,
-                }
-            },
-            move |why| {
-                let (agent, machine) = lost;
-                Called::Started {
-                    agent,
-                    runner: chosen,
-                    machine,
-                    result: Err(NotUp { why, sent: true }),
-                    prompt: None,
-                    resumed: None,
-                    readers_ready: None,
-                    old_readers: None,
-                }
-            },
-        );
         let started = Event::AgentStarted {
             agent: launch.agent.clone(),
             group: launch.group.clone(),
@@ -2723,21 +2655,119 @@ impl Runners {
             agent: launch.agent.clone(),
             variant: temet_work_core::variants::VariantUsed::of(v),
         });
-        Outcome::Later {
-            events: std::iter::once(started)
-                .chain(by_person.then(|| Event::AgentByPerson {
-                    agent: launch.agent.clone(),
-                }))
-                .chain(under)
-                .chain(stage)
-                .chain(variant)
-                .chain(not_resumed)
-                .chain([Event::LaunchPending {
-                    agent: launch.agent.clone(),
-                }])
-                .collect(),
-            work,
+        let events = std::iter::once(started)
+            .chain(by_person.then(|| Event::AgentByPerson {
+                agent: launch.agent.clone(),
+            }))
+            .chain(under)
+            .chain(stage)
+            .chain(variant)
+            .chain(not_resumed)
+            .chain([Event::LaunchPending {
+                agent: launch.agent.clone(),
+            }])
+            .collect();
+        let request = launch.initial.clone().map(|input| {
+            let identity = secret_digest.0.clone();
+            prompt::Request {
+                dir: self
+                    .prompt_dir
+                    .clone()
+                    .unwrap_or_else(|| startup::directory(world.log.as_deref())),
+                identity,
+                task: brief.task.clone(),
+                role: brief.role.name(),
+                input,
+            }
+        });
+        if let Some(check) = &launch.check {
+            let mut pending = launch.clone();
+            if let Some(cleanup) = pending.check.as_mut().and_then(|c| c.cleanup.as_mut()) {
+                cleanup.env.extend(path);
+            }
+            let id = self.checks.reserve(pending, runtime, chosen, seat, events);
+            let held = Arc::clone(&self.adapters[chosen].runner);
+            let check = check.clone();
+            return Outcome::later(Work::blocking_or(
+                move || {
+                    let result = readiness::Attempt {
+                        request,
+                        held,
+                        agent,
+                        start,
+                        readers,
+                        before,
+                        resume,
+                        fresh,
+                    }
+                    .run(&check);
+                    Called::Checked(id, Box::new(result))
+                },
+                move |_| {
+                    Called::Checked(
+                        id,
+                        Box::new(readiness::ResultOfCheck::Failed(
+                            "readiness command interrupted".into(),
+                        )),
+                    )
+                },
+            ));
         }
+        self.starting.insert(agent.clone(), seat);
+        self.started_here.insert(agent.clone());
+        let held = Arc::clone(&self.adapters[chosen].runner);
+        self.register_prompt(&agent, chosen, machine.clone(), request.as_ref());
+        let lost = (agent.clone(), machine.clone());
+        let work = Work::blocking_or(
+            move || {
+                let mut old_readers = None;
+                if let Some(r) = &readers {
+                    let place = start.machine.as_deref().unwrap_or("this machine");
+                    match r.run(&held, start.machine.as_deref(), place) {
+                        Ok(cleaned) => old_readers = cleaned,
+                        Err(why) if r.in_use => {
+                            eprintln!("starting {agent} in the folder as it stands: {why}");
+                        }
+                        Err(why) => {
+                            eprintln!("not started: {agent}: {why}");
+                            return Called::ReadersUnprepared {
+                                agent,
+                                checkout: r.key.clone(),
+                                why,
+                            };
+                        }
+                    }
+                }
+                let (chosen_start, resumed) = select_start(
+                    &held, &agent, &start, before.as_ref(), resume.as_ref(), fresh,
+                );
+                let (result, prompt) = start_selected(&held, &agent, chosen_start, resumed == Some(Ok(())), request);
+                Called::Started {
+                    prompt,
+                    agent,
+                    runner: chosen,
+                    machine,
+                    result,
+                    resumed,
+                    readers_ready: readers.filter(|r| !r.in_use).map(|r| r.key),
+                    old_readers,
+                }
+            },
+            move |why| {
+                let (agent, machine) = lost;
+                Called::Started {
+                    agent,
+                    runner: chosen,
+                    machine,
+                    result: Err(NotUp { why, sent: true }),
+                    prompt: None,
+                    resumed: None,
+                    readers_ready: None,
+                    old_readers: None,
+                }
+            },
+        );
+        Outcome::Later { events, work }
     }
 
     /// Stops `agent`'s terminal for the loop ([`Effect::StopAgent`]). One whose
@@ -4114,18 +4144,35 @@ fn not_heard(issue: &IssueId, hears: &[u32], why: &str) -> Vec<Event> {
         .collect()
 }
 
-/// Starts `start`'s terminal for `agent` through `held`, after running `before`
-/// on its machine, or with `resume` the program that resumes a session when its
-/// check succeeds. Run in work.
-fn start_terminal(
+fn start_selected(
     held: &Held,
     agent: &str,
-    mut start: Start,
+    chosen: Result<Start, NotUp>,
+    resumed: bool,
+    request: Option<prompt::Request>,
+) -> (Result<TerminalId, NotUp>, Option<prompt::Prompt>) {
+    let mut prompt = None;
+    let result = chosen.and_then(|mut start| {
+        if !resumed && let Some(request) = request {
+            prompt = Some(request.prepare(held, &mut start)?);
+        }
+        let place = start.machine.as_deref().unwrap_or("this machine");
+        start_now(held, agent, &start, place, if resumed { ", resumed" } else { "" })
+    });
+    if result.is_err() {
+        prompt = None;
+    }
+    (result, prompt)
+}
+
+fn select_start(
+    held: &Held,
+    agent: &str,
+    start: &Start,
     before: Option<&Program>,
     resume: Option<&(Program, Program)>,
     fresh: bool,
-    prepare: impl FnOnce(&mut Start) -> Result<(), NotUp>,
-) -> (Result<TerminalId, NotUp>, Option<Result<(), String>>) {
+) -> (Result<Start, NotUp>, Option<Result<(), String>>) {
     let place = start.machine.as_deref().unwrap_or("this machine");
     if let Some(before) = before {
         if let Err(e) = held.exec(start.machine.as_deref(), before) {
@@ -4162,27 +4209,7 @@ fn start_terminal(
             Some(Err(why)),
         );
     }
-    if resumed_start.is_none()
-        && let Err(error) = prepare(&mut start)
-    {
-        return (Err(error), resumed);
-    }
-    let place = start.machine.as_deref().unwrap_or("this machine");
-    let how = if resumed_start.is_some() {
-        ", resumed"
-    } else {
-        ""
-    };
-    (
-        start_now(
-            held,
-            agent,
-            resumed_start.as_ref().unwrap_or(&start),
-            place,
-            how,
-        ),
-        resumed,
-    )
+    (Ok(resumed_start.unwrap_or_else(|| start.clone())), resumed)
 }
 
 /// Starts `start`'s terminal for `agent`, on `place`, and says so on standard
@@ -4450,6 +4477,18 @@ impl Part for Runners {
         }))))
     }
 
+    fn reloaded(&mut self, _: &World, _: &World) {
+        self.checks.invalidate();
+    }
+
+    fn claims_changed(&mut self, world: &World) {
+        self.checks.withdraw(world);
+    }
+
+    fn readiness_waits(&self) -> Vec<temet_work_core::admission::ReadinessWait> {
+        self.checks.waits()
+    }
+
     fn problem(&self) -> Option<String> {
         let problems: Vec<String> = self
             .adapters
@@ -4457,6 +4496,7 @@ impl Part for Runners {
             .filter_map(|a| a.feed.problem())
             .chain(self.stop_problems())
             .chain(self.retry_problems())
+            .chain(self.checks.problems())
             .chain(self.starting_problems())
             .chain(self.unreadable.iter().cloned())
             .chain(self.not_switched.values().cloned())
@@ -4485,6 +4525,7 @@ impl Part for Runners {
         let mut events = Vec::new();
         let mut work = Vec::new();
         let mut next = Next::after(now_ms);
+        self.due_checks(world, &mut next, &mut work);
         let mut seen: BTreeMap<AgentId, AgentState> = BTreeMap::new();
         let mut lists: Vec<(usize, Vec<Update>)> = Vec::new();
         let mut stops: BTreeMap<String, (usize, TerminalId)> = BTreeMap::new();
@@ -4895,6 +4936,13 @@ impl Part for Runners {
             return Outcome::done();
         };
         match *called {
+            Called::Checked(id, result) => self.checked(world, now_ms, id, *result),
+            Called::Cleaned(agent, ok) => {
+                if !ok {
+                    self.checks.cleanup_failed.insert(agent);
+                }
+                Outcome::done()
+            }
             Called::StageRun { key, result } => self.stage_ran(world, key, result, now_ms),
             Called::StageWork { key, result } => self.stage_work_ran(world, key, result, now_ms),
             Called::Unpushed { agent, result } => {
@@ -12915,6 +12963,280 @@ mod tests {
             agents: Default::default(),
         });
         events
+    }
+
+    struct CheckedPrograms;
+
+    impl Part for CheckedPrograms {
+        fn id(&self) -> &'static str {
+            "checked"
+        }
+        fn carry_out(&mut self, effect: &Effect, world: &World, now: u64) -> Outcome {
+            let mut result = Programs.carry_out(effect, world, now);
+            if let Outcome::Done { effects, .. } = &mut result
+                && let [
+                    Effect::Run {
+                        launch, program, ..
+                    },
+                ] = effects.as_mut_slice()
+            {
+                let key = launch.brief.issue.as_ref().unwrap().key.clone();
+                program.env.push(("WATCH".into(), key.clone()));
+                let cleanup = (key == "3").then(|| Program {
+                    argv: vec!["clean".into(), key.clone()],
+                    env: vec![],
+                });
+                launch.check = Some(Box::new(temet_work_core::launch::Readiness {
+                    program: Program {
+                        argv: vec!["check".into(), key],
+                        env: vec![],
+                    },
+                    resuming: None,
+                    cleanup,
+                    session: None,
+                }));
+            }
+            result
+        }
+    }
+
+    fn checked_host(fake: &FakeRunner, keys: &[&str], deferred: bool) -> temet_work_core::Host {
+        let mut runners = Runners::default();
+        runners.add(Box::new(fake.clone()));
+        let mut world = World::default();
+        world.health.insert(
+            Account {
+                runtime: "fake".into(),
+                machine: MachineId::new(LOCAL),
+                name: None,
+            },
+            temet_work_core::outage::Health {
+                failures: 1,
+                ..Default::default()
+            },
+        );
+        let mut h =
+            temet_work_core::Host::new(world, vec![Box::new(CheckedPrograms), Box::new(runners)]);
+        if deferred {
+            h = h.defer();
+        }
+        h.handle(
+            0,
+            Event::SettingSet {
+                scope: Scope::Global,
+                role: None,
+                key: "remind_after".into(),
+                value: temet_work_core::settings::Value::Number(200),
+                by: "person".into(),
+            },
+        )
+        .unwrap();
+        h.handle(
+            0,
+            Event::SettingSet {
+                scope: Scope::Task(IssueId::new("ankh", "1")),
+                role: None,
+                key: "starts".into(),
+                value: temet_work_core::settings::Value::Number(1),
+                by: "person".into(),
+            },
+        )
+        .unwrap();
+        for event in group_of(keys.len(), keys) {
+            h.handle(0, event).unwrap();
+        }
+        h
+    }
+
+    #[test]
+    fn readiness_holds_only_the_affected_launch() {
+        let fake = FakeRunner::default()
+            .prints("1", "wait endpoint watch.invalid:443 did not answer")
+            .prints("2", "ready")
+            .prints("3", "wait server ask timed out");
+        let mut h = checked_host(&fake, &["1", "2", "3"], false);
+        let starts = |key: &str| {
+            fake.starts()
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|s| s.labels["issue"] == format!("ankh#{key}"))
+                .count()
+        };
+        let checks = |key: &str| {
+            fake.calls().lock().unwrap().iter().filter(|call|matches!(call,fake::Call::Exec{program,..} if program.argv == ["check",key])).count()
+        };
+        let health = h.world().health.clone();
+        for (n, minute) in [0, 1, 3, 7, 15, 31, 61, 91].into_iter().enumerate() {
+            let now = minute * 60_000;
+            if n > 0 {
+                h.flush(now - 1).unwrap();
+                assert_eq!(checks("3"), n, "before {minute}");
+                assert_eq!(checks("1"), n.min(4), "before {minute}");
+            }
+            if minute == 7 {
+                let _ = fake.clone().prints("1", "ready");
+            }
+            h.flush(now).unwrap();
+            h.flush(now).unwrap();
+            assert_eq!(checks("1"), (n + 1).min(4), "minute {minute}");
+            assert_eq!(starts("1"), usize::from(minute >= 7), "minute {minute}");
+            assert_eq!((checks("2"), starts("2")), (1, 1));
+            assert_eq!((checks("3"), starts("3")), (n + 1, 0), "minute {minute}");
+            assert_eq!(h.world().health, health);
+            let cleaned = fake
+                .calls()
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(
+                    |c| matches!(c,fake::Call::Exec{program,..} if program.argv == ["clean","3"]),
+                )
+                .count();
+            assert_eq!(cleaned, n + 1, "cleanup at {minute}");
+            let view = h.view();
+            let waits = |id: &str, word: &str| {
+                view.issues
+                    .iter()
+                    .find(|i| i.id == id)
+                    .unwrap()
+                    .waits
+                    .iter()
+                    .any(|w| {
+                        w.kind == temet_work_core::view::WaitKind::Readiness
+                            && w.words.contains(word)
+                    })
+            };
+            assert_eq!(waits("ankh#1", "watch.invalid"), minute < 7);
+            assert!(waits("ankh#3", "server ask"));
+            assert!(h.problems().values().any(|s| s.contains("server ask")));
+            assert_eq!(
+                h.world().launches.values().flatten().count(),
+                1 + usize::from(minute >= 7)
+            );
+        }
+        for call in fake.calls().lock().unwrap().iter() {
+            if let fake::Call::Exec { program, .. } = call
+                && program.argv.first().is_some_and(|s| s == "check")
+            {
+                assert!(
+                    program
+                        .env
+                        .contains(&("WATCH".into(), program.argv[1].clone()))
+                );
+                assert!(
+                    !program.env.iter().any(
+                        |(k, v)| matches!(k.as_str(), SECRET_VAR | PERSON_VAR) && !v.is_empty()
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn checked_launches_start_once_while_still_wanted() {
+        let fake = FakeRunner::default()
+            .prints("1", "ready")
+            .prints("2", "ready")
+            .prints("3", "ready");
+        let mut h = checked_host(&fake, &["1", "2", "3"], true);
+        assert_eq!(h.world().checking.len(), 3);
+        assert!(h.world().agents.is_empty());
+        let mut jobs = h.flush(0).unwrap().jobs;
+        assert!(h.flush(1).unwrap().jobs.is_empty());
+        let first = jobs.remove(0);
+        for job in jobs.into_iter().rev() {
+            h.settle(2, job.run()).unwrap();
+        }
+        assert_eq!(h.world().agents.len(), 2);
+        assert!(fake.starts().lock().unwrap().is_empty());
+        let launches = h.flush(2).unwrap();
+        assert_eq!(launches.jobs.len(), 2);
+        for job in launches.jobs {
+            h.settle(3, job.run()).unwrap();
+        }
+        h.set_claims(Some(temet_work_core::Claims::default()));
+        h.set_claims(None);
+        h.settle(4, first.run()).unwrap();
+        assert!(h.world().checking.is_empty());
+        assert_eq!(h.world().agents.len(), 2);
+        assert_eq!(fake.starts().lock().unwrap().len(), 2);
+        assert_eq!(
+            fake.calls()
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| matches!(c,fake::Call::Exec{program,..} if program.argv[0]=="check"))
+                .count(),
+            3
+        );
+
+        for stale in [true, false] {
+            let fake = FakeRunner::default().prints("1", "ready");
+            let mut h = checked_host(&fake, &["1"], true);
+            let jobs = h.flush(0).unwrap().jobs;
+            if stale {
+                h.handle(1, Event::Held).unwrap();
+            }
+            for job in jobs {
+                h.settle(2, job.run()).unwrap();
+            }
+            let start = h.flush(3).unwrap();
+            for job in start.jobs {
+                h.settle(4, job.run()).unwrap();
+            }
+            assert_eq!(fake.starts().lock().unwrap().len(), usize::from(!stale));
+        }
+        for fallback in [false, true] {
+            let fake = FakeRunner::default();
+            let mut part = Runners::default();
+            part.add(Box::new(fake.clone()));
+            let mut w = world();
+            let id = IssueId::new("ankh", "1");
+            let issue = w.issues.get_mut(&id).unwrap();
+            issue.stage = temet_work_core::model::Stage::Refining;
+            issue.group = Some(GroupId::new("watch"));
+            w.daemon_host = Some("ankh".into());
+            w.apply(&Event::SettingSet {
+                scope: Scope::Task(id.clone()),
+                role: Some(Role::Refiner),
+                key: "machine".into(),
+                value: temet_work_core::settings::Value::Text("morpork".into()),
+                by: "person".into(),
+            });
+            let mut launch = w
+                .launch(&GroupId::new("watch"), Role::Refiner, &id, None)
+                .unwrap();
+            launch.check = Some(Box::new(temet_work_core::launch::Readiness {
+                program: Program {
+                    argv: vec!["test".into(), "readiness".into()],
+                    env: vec![],
+                },
+                resuming: None,
+                cleanup: None,
+                session: None,
+            }));
+            let mut resume = resume_lost();
+            if fallback && let ResumeRun::Try { check, .. } = &mut resume {
+                check.argv[0] = fake::FAIL_PROGRAM.into();
+            }
+            let run = Effect::Run {
+                launch: Box::new(launch),
+                before: None,
+                resume: Some(Box::new(resume)),
+                runtime: "fake".into(),
+                program: Program {
+                    argv: vec!["fresh".into()],
+                    env: vec![],
+                },
+            };
+            let _ = carry(&mut part, &run, &w);
+            assert_eq!(fake.calls().lock().unwrap().iter().filter(|c|matches!(c,fake::Call::Exec{machine:Some(m),program} if m=="morpork" && program.argv[1]=="readiness")).count(),1);
+            assert_eq!(
+                fake.starts().lock().unwrap()[0].program.argv[0],
+                if fallback { "fresh" } else { "resumed-agent" }
+            );
+        }
     }
 
     #[test]

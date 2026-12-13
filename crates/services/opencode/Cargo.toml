@@ -13,6 +13,7 @@ default = ["harness"]
 harness = ["dep:harness"]
 
 [dependencies]
+serde_json.workspace = true
 harness = { workspace = true, optional = true }
 
 [lints]

@@ -188,6 +188,16 @@ pub trait Part: Send {
         let _ = (before, restored);
     }
 
+    fn flow_problems(&mut self, _world: &World) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    fn claims_changed(&mut self, _world: &World) {}
+
+    fn readiness_waits(&self) -> Vec<admission::ReadinessWait> {
+        Vec::new()
+    }
+
     /// What is wrong for this part now, if anything, such as a tracker it
     /// cannot reach. The host lists it after every batch until it is `None`.
     fn problem(&self) -> Option<String> {

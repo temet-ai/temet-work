@@ -98,6 +98,15 @@ impl std::fmt::Display for Key {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadinessWait {
+    pub key: Key,
+    pub execution: Option<u32>,
+    pub until_ms: u64,
+    pub resume: Option<AgentId>,
+    pub reason: String,
+}
+
 /// Whether a recorded launch is awaiting a definite terminal outcome.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
@@ -340,6 +349,65 @@ impl World {
             }
         }
         None
+    }
+
+    pub fn still_wanted(&self, launch: &Launch, runtime: &str) -> bool {
+        let account = crate::model::Account {
+            runtime: runtime.into(),
+            machine: launch.machine.clone(),
+            name: launch.account.as_ref().map(|a| a.name.clone()),
+        };
+        if let Some(h) = self.health.get(&account).filter(|h| h.retry_ms.is_some())
+            && (h.agent.is_some() || !h.probe.as_ref().is_some_and(|p| p.matches_launch(launch)))
+        {
+            return false;
+        }
+        if self.launch_refused(launch).is_some() {
+            return false;
+        }
+        let role = launch.brief.role;
+        let current = if let Some(resume) = launch.resume.as_ref().filter(|r| r.by_person) {
+            self.launch_resume(&resume.from).ok()
+        } else if let Some(id) = &launch.brief.issue {
+            if self
+                .stage_group(&self.issues[id], crate::model::Step::of(role))
+                .as_ref()
+                != Some(&launch.group)
+                || (role == Role::Author && self.issues[id].folder != launch.folder)
+            {
+                return false;
+            }
+            self.launch_for(
+                &launch.group,
+                role,
+                id,
+                launch.folder.as_ref(),
+                launch.stage.as_deref(),
+                launch.seat.as_deref(),
+                0,
+            )
+        } else if role == Role::Analyst {
+            self.launch_analyst(&launch.group)
+        } else {
+            self.launch_investigator(&launch.group)
+        };
+        let Some(mut current) = current else {
+            return false;
+        };
+        current
+            .brief
+            .session_id
+            .clone_from(&launch.brief.session_id);
+        current.machine == launch.machine
+            && current.brief == launch.brief
+            && current.account == launch.account
+            && current.variant == launch.variant
+            && current.resume == launch.resume
+            && current.execution == launch.execution
+            && launch
+                .check
+                .as_ref()
+                .is_none_or(|c| c.session == self.session_stage(launch).and_then(|s| s.session))
     }
 
     /// Whether this work still has a launch or cancellation in flight.

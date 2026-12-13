@@ -27,6 +27,8 @@ pub use temet_work_core::launch::{
 };
 
 pub mod input;
+mod probe;
+pub mod session;
 pub use temet_work_core::launch::SignIn;
 pub use temet_work_core::model::{Account, AgentAccount, Reading, Role, SessionRequests};
 pub use temet_work_core::settings::Takes;
@@ -633,6 +635,8 @@ impl Harness for FakeHarness {
 /// The harness part: the harnesses compiled into this build, in the order they were added.
 #[derive(Default)]
 pub struct Harnesses {
+    validation: session::Validation,
+    checks: BTreeMap<&'static str, session::Adapter>,
     adapters: Vec<Box<dyn Harness>>,
     /// The runtimes' status line commands, by runtime.
     status_lines: Vec<Box<dyn StatusLines>>,
@@ -712,6 +716,11 @@ impl Harnesses {
     /// Adds a harness. The root package calls this once per compiled-in service.
     pub fn add(&mut self, adapter: Box<dyn Harness>) {
         self.adapters.push(adapter);
+    }
+
+    pub fn add_checked(&mut self, adapter: Box<dyn Harness>, check: session::Adapter) {
+        self.checks.insert(adapter.id(), check);
+        self.add(adapter);
     }
 
     /// Adds a runtime's status line command. The root package calls this for
@@ -1068,6 +1077,10 @@ fn list(ids: &[&str]) -> String {
 }
 
 impl Part for Harnesses {
+    fn flow_problems(&mut self, world: &World) -> Vec<(String, String)> {
+        self.session_problems(world)
+    }
+
     fn id(&self) -> &'static str {
         "harness"
     }
@@ -1229,12 +1242,20 @@ impl Part for Harnesses {
             Effect::Analyse { group } => (group.clone(), Role::Analyst, None, None),
             _ => return Outcome::NotMine,
         };
+        let reserved = |key: &Starting| {
+            self.starting.contains(key)
+                || world.checking.values().any(|k| k == key)
+                || world
+                    .readiness_waits
+                    .iter()
+                    .any(|w| w.key == key.0 && w.execution == key.1 && now_ms < w.until_ms)
+        };
         let launch = manual.clone().or_else(|| match issue {
             Some(issue) if role == Role::Reviewer => {
                 if world.issues.get(issue)?.active_review().is_some() {
                     let (stage, _, seat) =
                         world.next_seat_where(issue, |stage, generation, seat| {
-                            !self.starting.contains(&(
+                            !reserved(&(
                                 temet_work_core::admission::Key::Seat {
                                     issue: issue.clone(),
                                     role,
@@ -1286,7 +1307,7 @@ impl Part for Harnesses {
                         && world
                             .running_for(issue, role, Some(&r.stage), None)
                             .is_none()
-                        && !self.starting.contains(&(
+                        && !reserved(&(
                             temet_work_core::admission::Key::Seat {
                                 issue: issue.clone(),
                                 role,
@@ -1348,11 +1369,28 @@ impl Part for Harnesses {
         if let Some(why) = corpus_refused(runtime, self.corpus(runtime.id()).is_some(), &launch) {
             return Outcome::Failed(why);
         }
+        let stage = world.session_stage(&launch);
+        let table = stage.as_ref().and_then(|s| s.session.as_ref());
+        let adapter = self.checks.get(runtime.id()).copied();
+        let selected = if let Some(table) = table {
+            match self.validation.parse(runtime.id(), adapter.as_ref(), table) {
+                Ok(selected) => Some(selected),
+                Err(why) => {
+                    let issue = launch.brief.issue.as_ref().unwrap();
+                    let stage = &stage.as_ref().unwrap().name;
+                    let problem = session::problem(issue, stage, runtime.id(), &why);
+                    self.validation.report(problem);
+                    return Outcome::done();
+                }
+            }
+        } else {
+            None
+        };
         let takes_id = runtime.takes_session_id();
         let id = runtime.id();
         let away = self.blocking.iter().find(|b| b.id() == id).cloned();
         let key = starting_key(&launch);
-        if away.is_some() && self.starting.contains(&key) {
+        if reserved(&key) {
             return Outcome::done();
         }
         let mut launch = launch;
@@ -1409,9 +1447,15 @@ impl Part for Harnesses {
         } else {
             runtime.program(&launch.brief)
         };
+        let mut effect = run(runtime.as_ref(), self.corpus(id), program, launch);
+        if let Some(adapter) = adapter
+            && let Err(why) = adapter.attach(&mut effect, table.cloned(), selected, &mut self.ids)
+        {
+            return Outcome::Failed(why);
+        }
         Outcome::Done {
             events: Vec::new(),
-            effects: vec![run(runtime.as_ref(), self.corpus(id), program, launch)],
+            effects: vec![effect],
         }
     }
 
@@ -2234,6 +2278,104 @@ mod tests {
             panic!("{effects:?}");
         };
         program.argv[0].clone()
+    }
+
+    #[test]
+    fn stage_session_keys_are_checked_for_the_selected_runtime() {
+        use temet_work_core::Event;
+        use temet_work_core::settings::{Scope, Value};
+        struct Watch;
+        impl Harness for Watch {
+            fn id(&self) -> &'static str {
+                "watch"
+            }
+            fn program(&self, b: &Brief) -> Program {
+                FakeHarness.program(b)
+            }
+        }
+        let mut part = Harnesses::default();
+        part.add(Box::new(FakeHarness));
+        part.add_checked(
+            Box::new(Watch),
+            session::Adapter {
+                keys: &["mcp", "refuse", "kits"],
+                ..session::Adapter::endpoint(|_| {
+                    Ok(session::Targets::endpoint("https://watch.invalid"))
+                })
+            },
+        );
+        let mut world = with_agents(&[(Role::Author, "watch", "hex", None)]);
+        world.catalog = part
+            .choices()
+            .into_iter()
+            .map(|c| (c.key.clone(), c))
+            .collect();
+        let issue = IssueId::new("ankh", "1");
+        let set = |world: &mut World, table: &str| {
+            world.apply(&Event::SettingSet {
+                scope: Scope::Project(issue.project.clone()),
+                role: None,
+                key: "flow".into(),
+                value: Value::Text(format!(
+                    "[[stage]]\nname='mend'\ncheckout='worktree'\n[stage.session]\n{table}"
+                )),
+                by: "person".into(),
+            });
+        };
+        let effect = start(Role::Author, "1");
+        for (key, bad) in [
+            ("unknown", "unknown=[]"),
+            ("mcp", "mcp=42"),
+            ("mcp", "mcp=['']"),
+            ("kits", "kits=['code']"),
+            ("refuse", "refuse=[{tool='Bash',match='(',why='stop'}]"),
+            (
+                "refuse",
+                "refuse=[{tool='Bash',match='a',why='stop',also='x'}]",
+            ),
+        ] {
+            set(&mut world, bad);
+            let before = part.validation.reads.get();
+            for _ in 0..2 {
+                assert!(
+                    matches!(part.carry_out(&effect,&world,0),Outcome::Done{effects,..} if effects.is_empty()),
+                    "{bad}"
+                );
+                let errors = format!("{:?}", part.flow_problems(&world));
+                for word in [".temet/flow.toml", "mend", "watch", key] {
+                    assert!(errors.contains(word), "{bad}: {errors}");
+                }
+            }
+            assert_eq!(part.validation.reads.get(), before + 1, "{bad}");
+        }
+        set(&mut world, "refuse=[]");
+        assert_eq!(program_for(&mut part, &world, &effect), "fake-agent");
+        assert!(part.flow_problems(&world).is_empty());
+        world.apply(&Event::SettingSet {
+            scope: Scope::Task(issue.clone()),
+            role: Some(Role::Author),
+            key: "runtime".into(),
+            value: Value::Text("fake".into()),
+            by: "person".into(),
+        });
+        assert!(
+            matches!(part.carry_out(&effect,&world,0),Outcome::Done{effects,..} if effects.is_empty())
+        );
+        let errors = format!("{:?}", part.flow_problems(&world));
+        assert!(
+            errors.contains("refuse") && errors.contains("fake"),
+            "{errors}"
+        );
+        world.apply(&Event::SettingSet {
+            scope: Scope::Task(issue.clone()),
+            role: Some(Role::Author),
+            key: "runtime".into(),
+            value: Value::Text("watch".into()),
+            by: "person".into(),
+        });
+        set(&mut world, "mcp=['ask','ask']");
+        assert_eq!(program_for(&mut part, &world, &effect), "fake-agent");
+        assert!(part.flow_problems(&world).is_empty());
     }
 
     #[test]

@@ -33,6 +33,20 @@ fn main() -> ExitCode {
         Some("agent-usage") => return agent_usage(&args[1..]),
         Some("statusline") => return statusline(&args[1..]),
         Some("hook") => return hook(&args[1..]),
+        Some("readiness") if args.len() == 2 => {
+            match temet_work::readiness(&args[1]) {
+                Ok(()) => println!("ready"),
+                Err(why) => println!("wait {why}"),
+            }
+            return ExitCode::SUCCESS;
+        }
+        Some("discard-session") if args.len() == 2 => {
+            return if temet_work::discard_session(&args[1]).is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
         Some("has-session") => return has_session(&args[1..]),
         Some("ext") => return ext(&args[1..]),
         Some("replay") => return replay(&args[1..]),
@@ -785,6 +799,34 @@ fn statusline(args: &[String]) -> ExitCode {
 /// whatever happens, so the agent's work goes on.
 fn hook(args: &[String]) -> ExitCode {
     use std::io::Read;
+    if let [runtime, mode] = args
+        && mode == "pre-tool"
+    {
+        let mut input = Vec::new();
+        let _ = std::io::stdin().take(1 << 22).read_to_end(&mut input);
+        let rules = std::env::var_os("TEMET_WORK_RULES")
+            .and_then(|path| std::fs::read(path).ok())
+            .unwrap_or_default();
+        let result = temet_work::pre_tool(runtime, &input, &rules, &mut std::io::stdout(), || {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            std::thread::spawn(move || {
+                let report = socket::from_env().ok().is_some_and(|transport| {
+                    temet_work::report_refusal(
+                        transport.as_ref(),
+                        std::env::var(cli::AGENT_VAR).ok(),
+                        secret(),
+                    )
+                });
+                let _ = tx.send(report);
+            });
+            rx.recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap_or(false)
+        });
+        if let Err(why) = result {
+            eprintln!("temet-work hook: {why}");
+        }
+        return ExitCode::SUCCESS;
+    }
     let [runtime] = args else {
         eprintln!("temet-work hook RUNTIME");
         return ExitCode::SUCCESS;

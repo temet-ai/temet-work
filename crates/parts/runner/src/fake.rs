@@ -184,7 +184,7 @@ impl FakeRunner {
                 limits: Vec::new(),
                 exec_error: None,
                 next_outputs: Default::default(),
-                prints: BTreeMap::new(),
+                prints: BTreeMap::from([("readiness".into(), "ready".into())]),
                 stop_errors: std::collections::VecDeque::new(),
                 start_errors: std::collections::VecDeque::new(),
                 send_error: None,

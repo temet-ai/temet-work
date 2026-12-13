@@ -386,6 +386,7 @@ pub enum Command {
     /// goes on. The reply is their text and numbers, empty when none waits; none becomes
     /// heard until [`Command::Heard`] confirms it.
     Hear,
+    Refusal,
     /// An agent confirms it printed the messages `messages` of its issue, which
     /// [`Command::Hear`] handed out; each still waiting becomes heard.
     Heard {
@@ -1299,6 +1300,7 @@ impl Command {
             | Self::StopMilestone { .. }
             | Self::CancelMilestoneAt { .. }
             | Self::Hear
+            | Self::Refusal
             | Self::Heard { .. }
             | Self::Resume
             | Self::RenewSteps { .. }
@@ -2507,6 +2509,19 @@ impl World {
                 self.emit(project, detail)?
             }
             Command::ReadRepo { .. } => return Ok(None),
+            Command::Refusal => {
+                let a = by
+                    .and_then(|id| self.agents.get(id))
+                    .filter(|a| {
+                        a.state != crate::model::AgentState::Ended
+                            && a.secret_digest.is_some()
+                            && a.issue.is_some()
+                    })
+                    .ok_or("a refusal needs a signed-in live agent on an issue")?;
+                Event::AgentRefusal {
+                    agent: a.id.clone(),
+                }
+            }
             Command::Hear | Command::Heard { .. } => {
                 return match by {
                     Some(_) => Ok(None),

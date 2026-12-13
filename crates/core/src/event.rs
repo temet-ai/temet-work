@@ -516,6 +516,9 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         lost: bool,
     },
+    AgentRefusal {
+        agent: AgentId,
+    },
     /// An agent's last reading, logged just before its end, and kept as the
     /// agent's [`crate::model::Agent::used`].
     AgentUsed {
@@ -1685,6 +1688,7 @@ kinds!(
     VariantSet,
     VariantRemoved,
     AgentChanged,
+    AgentRefusal,
     AgentUsed,
     AgentNotStarted,
     StoppedAfterReminders,

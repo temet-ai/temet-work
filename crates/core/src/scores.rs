@@ -143,6 +143,7 @@ pub struct IssueScore {
 /// One step's scores.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepScore {
+    pub refusals: u32,
     /// Its issue.
     pub issue: IssueId,
     /// Its issue's project.
@@ -819,6 +820,7 @@ impl Scorer {
             let s = r.s;
             let found = s.feedback.as_ref().filter(|f| f.read == SessionRead::Found);
             let mut score = StepScore {
+                refusals: 0,
                 issue: s.issue.clone(),
                 project: s.issue.project.clone(),
                 step: StepKey::Step(s.step),
@@ -1019,6 +1021,7 @@ impl Scorer {
             let mut score = StepScore {
                 issue: id.clone(),
                 project: id.project.clone(),
+                refusals: agent.map_or(0, |a| a.refusals),
                 step: StepKey::Agent(s.agent.clone()),
                 stage: s.role.name().to_string(),
                 kind: match s.role {

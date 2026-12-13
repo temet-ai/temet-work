@@ -424,6 +424,7 @@ fn index(c: &Command) -> usize {
         Command::Order { .. } => 97,
         Command::Preview { .. } => 98,
         Command::NotesAsRead { .. } => 99,
+        Command::Refusal => 100,
     }
 }
 
@@ -927,6 +928,7 @@ fn commands() -> Vec<Command> {
             issue: issue(),
             step: 1,
         },
+        Command::Refusal,
     ]
 }
 

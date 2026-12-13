@@ -285,6 +285,7 @@ impl Command {
             | Self::Arbitrate { .. }
             | Self::Tell { .. }
             | Self::Hear
+            | Self::Refusal
             | Self::Heard { .. }
             | Self::Choose { .. }
             | Self::Note { .. }

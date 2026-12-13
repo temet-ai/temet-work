@@ -107,6 +107,8 @@ pub struct Stage {
     pub color: Option<String>,
     /// What each of its sessions is told.
     pub brief: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<serde_json::Value>,
     /// Its reviewers' role files, by name.
     pub reviewers: Vec<String>,
     pub reviewer_choices: BTreeMap<String, ReviewerChoice>,
@@ -296,6 +298,7 @@ const STAGE_KEYS: &[&str] = &[
     "on",
     "timeout_minutes",
     "brief",
+    "session",
     "arbiter",
     "checkout",
     "model",
@@ -520,6 +523,7 @@ fn decode_stage(name: &str, s: &toml::Table, previous: Option<&str>) -> Result<S
             .then(|| command("check"))
             .transpose()?,
         brief: text("brief")?,
+        session: s.get("session").map(|v| serde_json::json!(v)),
         reviewers,
         reviewer_choices,
         program: text("program")?,
@@ -1269,7 +1273,7 @@ impl World {
         places
     }
 
-    fn flow_text(&self, project: &ProjectId) -> Option<&str> {
+    pub fn flow_text(&self, project: &ProjectId) -> Option<&str> {
         use crate::settings::{Scope, Value};
         let key = (
             Scope::Project(project.clone()),
@@ -1314,6 +1318,21 @@ impl World {
             }
         }
         (limits, invalid)
+    }
+
+    pub fn session_stage(&self, launch: &crate::launch::Launch) -> Option<Stage> {
+        let id = launch.brief.issue.as_ref()?;
+        let role = launch.brief.role;
+        let selected = self.instruction_stage(id, role, launch.stage.as_deref());
+        let name = selected
+            .map(|s| s.current.as_str())
+            .or(launch.stage.as_deref());
+        let flow = self.latest_flow(id, &id.project);
+        name.and_then(|n| flow.stage_by_name(n))
+            .or_else(|| selected.map(|s| &s.stage))
+            .filter(|s| !matches!(role, Role::Reviewer | Role::Arbiter) || s.kind == Kind::Review)
+            .or_else(|| flow.stage_of(Step::of(role)))
+            .cloned()
     }
 
     pub(crate) fn project_flow(&self, project: &ProjectId) -> Flow {

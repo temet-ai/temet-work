@@ -105,6 +105,11 @@ impl World {
                 }
             }
         }
+        for wait in &self.readiness_waits {
+            if wait.key.stream() == crate::Stream::Issue(issue.id.clone()) {
+                add(WaitKind::Readiness, wait.reason.clone());
+            }
+        }
         waits
     }
 

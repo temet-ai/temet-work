@@ -13,6 +13,7 @@ default = ["harness"]
 harness = ["dep:harness"]
 
 [dependencies]
+toml.workspace = true
 harness = { workspace = true, optional = true }
 jiff.workspace = true
 serde_json.workspace = true

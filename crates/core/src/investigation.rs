@@ -332,6 +332,7 @@ impl World {
             .unwrap_or_default();
         Some(Launch {
             initial: None,
+            check: None,
             agent: investigation.agent.clone(),
             group: group.clone(),
             machine,
