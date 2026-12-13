@@ -97,6 +97,7 @@ struct Fake {
     /// Whether the terminals it starts report idle at turn 0, their launch
     /// turn unseen.
     miss_launches: bool,
+    composers: BTreeMap<String, String>,
 }
 
 /// Every [`Start`] a fake runner was given, shared so a test can read them after
@@ -191,6 +192,7 @@ impl FakeRunner {
                 screen_error: None,
                 typed: Typed::default(),
                 miss_launches: false,
+                composers: BTreeMap::new(),
             })),
         }
     }
@@ -277,6 +279,12 @@ impl FakeRunner {
     /// `after_send`, once the terminal has been sent to.
     pub fn fail_screens(&mut self, error: RunnerError, after_send: bool) {
         self.fake().screen_error = Some((error, after_send));
+    }
+
+    /// The empty input screen drawn by fresh starts of this program.
+    pub fn composer(self, program: &str, screen: &str) -> Self {
+        self.fake().composers.insert(program.into(), screen.into());
+        self
     }
 
     /// Draws `terminal`'s input box showing `text`, as [`input_box`] reads
@@ -506,12 +514,22 @@ impl Fake {
         } else {
             Status::Between
         };
+        let mut screen = vec![format!("$ {}", start.program.argv.join(" "))];
+        if start.labels.contains_key("first")
+            && let Some(composer) = start
+                .program
+                .argv
+                .first()
+                .and_then(|p| self.composers.get(p))
+        {
+            screen.push(composer.clone());
+        }
         self.terms.insert(
             id.clone(),
             Term {
                 labels: start.labels.clone(),
                 status,
-                screen: vec![format!("$ {}", start.program.argv.join(" "))],
+                screen,
                 error: None,
                 turns: Turns::End,
                 failing: None,

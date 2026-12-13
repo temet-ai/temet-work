@@ -29,6 +29,31 @@ impl Gemini {
             .find(|(p, _)| *p == permission)
             .map_or("default", |(_, mode)| mode)
     }
+
+    fn fresh(brief: &Brief) -> Program {
+        let mut argv = vec![
+            "gemini".to_string(),
+            "--approval-mode".into(),
+            Self::approval_mode(&brief.permission).into(),
+            "--skip-trust".into(),
+        ];
+        if let Some(model) = &brief.model {
+            argv.push("--model".into());
+            argv.push(model.clone());
+        }
+        if let Some(id) = &brief.session_id {
+            argv.push("--session-id".into());
+            argv.push(id.clone());
+        }
+        let mut env = ::harness::passed_on_env();
+        env.extend(
+            ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+                .into_iter()
+                .filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?)))
+                .filter(|(_, v)| !v.is_empty()),
+        );
+        Program { argv, env }
+    }
 }
 
 impl Harness for Gemini {
@@ -44,31 +69,19 @@ impl Harness for Gemini {
         }
     }
 
+    fn input_check(&self) -> Option<::harness::InputCheck> {
+        Some(::harness::InputCheck(input_box))
+    }
+
+    fn interactive(&self, brief: &Brief) -> Option<Program> {
+        Some(Self::fresh(brief))
+    }
+
     fn program(&self, brief: &Brief) -> Program {
-        let mut argv = vec![
-            "gemini".to_string(),
-            "--approval-mode".into(),
-            Self::approval_mode(&brief.permission).into(),
-            "--skip-trust".into(),
-        ];
-        if let Some(model) = &brief.model {
-            argv.push("--model".into());
-            argv.push(model.clone());
-        }
-        if let Some(id) = &brief.session_id {
-            argv.push("--session-id".into());
-            argv.push(id.clone());
-        }
-        argv.push("--prompt-interactive".into());
-        argv.push(brief.task.clone());
-        let mut env = ::harness::passed_on_env();
-        env.extend(
-            ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
-                .into_iter()
-                .filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?)))
-                .filter(|(_, v)| !v.is_empty()),
-        );
-        Program { argv, env }
+        let mut program = Self::fresh(brief);
+        program.argv.push("--prompt-interactive".into());
+        program.argv.push(brief.task.clone());
+        program
     }
 
     fn takes_session_id(&self) -> bool {
@@ -76,8 +89,74 @@ impl Harness for Gemini {
     }
 }
 
+fn input_box(screen: &str) -> ::harness::InputBox {
+    use ::harness::input::{InputBox, after_mark, bottom, box_text, is_rule, lines, shows_any};
+    let all = lines(screen);
+    let bottom = bottom(&all);
+    if shows_any(bottom, &["(esc to cancel,"]) {
+        return InputBox::Working;
+    }
+    if shows_any(
+        bottom,
+        &[
+            "do you trust",
+            "allow once",
+            "enter to select",
+            "esc to cancel",
+            "permission required",
+            "enter to confirm",
+        ],
+    ) {
+        return InputBox::Dialog("a dialog is open".into());
+    }
+    let Some(at) = bottom.iter().rposition(|line| {
+        line.starts_with(['│', '┃', '║'])
+            && ['>', '*']
+                .iter()
+                .any(|mark| after_mark(line, *mark).is_some())
+    }) else {
+        return InputBox::Unrecognised;
+    };
+    let Some(end) = bottom[at + 1..].iter().position(|l| is_rule(l)) else {
+        return InputBox::Unrecognised;
+    };
+    let first = ['>', '*']
+        .into_iter()
+        .find_map(|mark| after_mark(bottom[at], mark))
+        .unwrap_or_default();
+    let text = box_text(first, &bottom[at + 1..at + 1 + end]);
+    if text == "Type your message or @path/to/file" || text.is_empty() {
+        InputBox::Empty
+    } else {
+        InputBox::Draft {
+            pasted: text.contains("[Pasted"),
+            text,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn first_input_requires_the_composer() {
+        use ::harness::InputBox;
+        let ready = "╭────────────────────────────────────────────╮\n│ *   Type your message or @path/to/file     │\n╰────────────────────────────────────────────╯";
+        assert_eq!(super::input_box(ready), InputBox::Empty);
+        assert_eq!(
+            super::input_box(&format!("{ready}\n(esc to cancel,")),
+            InputBox::Working
+        );
+        assert!(matches!(
+            super::input_box(&ready.replace("Type your message or @path/to/file", "Vimes")),
+            InputBox::Draft { .. }
+        ));
+        assert!(matches!(
+            super::input_box(&format!("{ready}\nEnter to confirm")),
+            InputBox::Dialog(_)
+        ));
+        assert_eq!(super::input_box("watch$"), InputBox::Unrecognised);
+    }
+
     use super::*;
     use ::harness::{IssueId, Role};
 

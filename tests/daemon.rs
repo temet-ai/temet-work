@@ -89,7 +89,10 @@ fn world() -> World {
 /// A fake runner whose every `exec` prints `done`, as the runner part's
 /// programs print once a worktree is made ready: an author starts in it.
 fn fake_runner() -> FakeRunner {
-    FakeRunner::default().prints("-c", "done\n")
+    FakeRunner::default()
+        .prints("-c", "done\n")
+        .composer("claude", "──────\n❯\n──────")
+        .composer("codex", "› Ask Codex to do anything")
 }
 
 /// [`CONFIG`] with the group's agent on Claude Code, running opus.
@@ -920,6 +923,7 @@ fn a_reviewer_whose_agent_runs_codex_starts_the_codex_program() {
         },
     );
     host.advance(1).expect("CI read: the reviewer starts");
+    host.advance(1).expect("submit the reviewer's first prompt");
     assert_eq!(host.problems().len(), 1, "{:?}", host.problems());
     assert!(
         host.problems()["change for ankh#1"].contains("gives no address to clone"),
@@ -1155,6 +1159,7 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
         },
     ));
     host.advance(0).expect("sync");
+    host.advance(0).expect("submit the refiner's first prompt");
     let issue = IssueId::new("ankh", "1");
     let plan = |settings: &[(&str, &str)]| Command::Plan {
         issue: issue.clone(),
@@ -1201,6 +1206,7 @@ fn a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_
     );
 
     done(run(&mut host, Some("refiner-1"), plan(&[])));
+    host.advance(1).expect("submit the author's first prompt");
     let author = done(run(
         &mut host,
         None,
@@ -1745,6 +1751,8 @@ checkout = 'worktree'
                 },
             );
             assert_eq!(host.world().issues[&id].stage, Stage::InReview { round });
+            host.advance(1)
+                .expect("submit the reviewers' first prompts");
             assert!(host.problems().is_empty(), "{:?}", host.problems());
             let count = || starts.lock().unwrap().len();
             let before = count();

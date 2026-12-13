@@ -1078,6 +1078,8 @@
     "id",
     "is_default",
     "input_check",
+    "interactive",
+    "agent_directory",
     "corpus",
     "resumes",
     "agent_args",
@@ -1091,5 +1093,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.9"
+  "version": "1.10"
 }

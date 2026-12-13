@@ -20,7 +20,10 @@ pub enum Classified {
 pub const BOTTOM: usize = 24;
 
 /// Markers of a prompt, with its kind.
-const PROMPTS: [(&str, &str); 10] = [
+const PROMPTS: [(&str, &str); 14] = [
+    ("enter to select", "question"),
+    ("enter to confirm", "permission"),
+    ("permission required", "permission"),
     ("trust this folder?", "trust"),
     ("do you trust the files in this folder", "trust"),
     ("yes, i trust this folder", "trust"),
@@ -31,6 +34,7 @@ const PROMPTS: [(&str, &str); 10] = [
     ("would you like to run the following command", "permission"),
     ("press enter to confirm or esc to cancel", "permission"),
     ("enter continue · esc skip", "question"),
+    ("allow once", "permission"),
 ];
 
 /// Markers of a turn: Claude Code and Codex show "esc to interrupt" while
@@ -43,7 +47,15 @@ fn idle_line(line: &str) -> bool {
     let t = line.trim();
     t == "❯"
         || t.starts_with("❯ ")
+        || t == "›"
         || t.starts_with("› ")
+        || matches!(
+            t,
+            "┃ ask anything, / for commands, @ for context…"
+                | "┃ ask anything, / for commands, @ for context..."
+                | "| ask anything, / for commands, @ for context…"
+                | "| ask anything, / for commands, @ for context..."
+        )
         || t.contains("? for shortcuts")
         || t.contains("type your message")
 }
@@ -114,7 +126,34 @@ mod tests {
     }
 
     #[test]
-    fn a_screen_with_no_marker_is_unknown_never_a_turn() {
+    fn startup_recognises_empty_runtime_composers() {
+        let mini = recorded("mini-idle.txt");
+        for screen in [
+            "┃ Ask anything, / for commands, @ for context…",
+            "┃ Ask anything, / for commands, @ for context...",
+            "| Ask anything, / for commands, @ for context…",
+            "| Ask anything, / for commands, @ for context...",
+            "│ > Type your message or @path/to/file │",
+            "›",
+            "❯",
+        ] {
+            assert_eq!(classify(screen), Classified::Idle, "{screen}");
+        }
+        for overlay in [
+            "Do you trust the files in this folder?",
+            "Permission required",
+            "Allow once",
+            "Enter to select",
+        ] {
+            assert!(
+                matches!(
+                    classify(&format!("{mini}\n{overlay}")),
+                    Classified::Prompt(_)
+                ),
+                "{overlay}"
+            );
+        }
+        assert_eq!(classify("┃ Vimes"), Classified::Unknown);
         for screen in [
             "",
             "vimes@watch:~/src/watch$ ",
