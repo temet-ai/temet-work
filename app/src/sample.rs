@@ -251,6 +251,26 @@ const STAGES_VIEW: &str = include_str!("../assets/stages-view.json");
 pub fn stages_view() -> View {
     let mut view: View = serde_json::from_str(STAGES_VIEW).expect("the stages sample parses");
     for issue in &mut view.issues {
+        let inherited = issue.id == "watch#12";
+        let mut workflow = stages_workflow();
+        let mut aliases = std::collections::BTreeMap::new();
+        if inherited {
+            workflow.issue = IssueId::new("watch", "12");
+            workflow.planned = false;
+            workflow.runs = false;
+            workflow.until = Some("patrol".into());
+            workflow.at_ms = 47;
+            workflow.stages = Some(temet_work_core::model::WorkflowStages::from_values(vec![
+                serde_json::json!({"name":"plan","brief":"Check the rota"}),
+                serde_json::json!({"name":"patrol","key":"round","agent":"carrot","program":"claude","model":"sonnet","after":"plan","brief":"Check the lamps"}),
+            ]));
+            aliases.insert("working".into(), "round".into());
+        }
+        issue.editor = Some(temet_work_core::workflow::EditableWorkflow {
+            workflow,
+            inherited,
+            aliases,
+        });
         issue.offers = vec![
             temet_work_core::role_choice::Offer {
                 runtime: "claude".into(),
@@ -306,6 +326,16 @@ fn at(hour: u64, minute: u64) -> u64 {
 pub fn stages_answer(command: &Command) -> Result<Reply, String> {
     let watch = |key: &str| IssueId::new("watch", key);
     match command {
+        Command::Follow { what } => {
+            use temet_work_core::follow::{Following, Snapshot};
+            let mut following = Following::default();
+            following.follow(what);
+            let snapshot = Snapshot::of(&stages_view(), 1).heard_by(&following);
+            Ok(Reply::Changed {
+                version: 1,
+                changes: snapshot.puts(),
+            })
+        }
         Command::Workflow { issue: Some(i), .. } => Ok(Reply::Workflow {
             workflows: (*i == watch("14"))
                 .then(stages_workflow)

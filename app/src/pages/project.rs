@@ -223,6 +223,7 @@ pub struct IssueFact {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct IssueDetail {
     pub version: u64,
+    pub editor: Option<temet_work_core::workflow::EditableWorkflow>,
     pub updated_ms: Option<u64>,
     pub notes: Vec<temet_work_core::view::NoteLine>,
     pub messages: Vec<temet_work_core::view::MessageLine>,

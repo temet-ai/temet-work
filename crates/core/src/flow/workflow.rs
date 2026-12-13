@@ -21,6 +21,8 @@ enum Merge {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct StageForm {
+    #[serde(default)]
+    uneditable: bool,
     after: After,
     agent: Option<String>,
     explicit_kind: bool,
@@ -34,6 +36,10 @@ pub(super) struct StageForm {
 }
 
 impl Stage {
+    pub(crate) fn editable(&self) -> bool {
+        !self.form.uneditable
+    }
+
     pub(crate) fn agent(&self) -> Option<&str> {
         self.form.agent.as_deref()
     }
@@ -276,6 +282,13 @@ pub(crate) fn decode_workflow_input(raw: &[Value], editing: bool) -> Result<Vec<
 }
 
 impl StageForm {
+    pub(super) fn project(name: &str, fields: &toml::Table) -> Self {
+        Self::read(name, fields).unwrap_or_else(|_| Self {
+            uneditable: true,
+            ..Self::default()
+        })
+    }
+
     fn read(name: &str, s: &toml::Table) -> Result<Self, String> {
         fn field<T: serde::de::DeserializeOwned>(
             s: &toml::Table,
@@ -322,6 +335,7 @@ impl StageForm {
             }
         }
         Ok(Self {
+            uneditable: false,
             after: match s.get("after") {
                 None => After::Implicit,
                 Some(toml::Value::String(_)) => After::One,

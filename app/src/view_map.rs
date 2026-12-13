@@ -911,6 +911,7 @@ fn detail(view: &View, issue: &Issue, counts: &Counts) -> IssueDetail {
         .collect();
     IssueDetail {
         version: issue.version,
+        editor: issue.editor.clone(),
         updated_ms: issue.updated_ms,
         notes: issue.notes.clone(),
         messages: issue.messages.clone(),

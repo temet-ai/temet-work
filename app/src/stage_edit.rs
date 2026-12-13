@@ -4,12 +4,14 @@ use crate::stages::Read;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use temet_work_core::model::Role;
-use temet_work_core::role_choice::{Offer, RoleChoice};
+use temet_work_core::role_choice::Offer;
+use temet_work_core::workflow::EditableWorkflow;
 
 /// The fields of an opened stage and the choices offered for them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorFacts {
     pub stage: String,
+    pub identity: String,
     pub fields: BTreeMap<String, String>,
     pub sources: BTreeMap<String, String>,
     pub offers: Vec<Offer>,
@@ -45,7 +47,7 @@ pub fn text(value: &Value) -> String {
         Value::String(t) => t.clone(),
         Value::Array(items) => items
             .iter()
-            .filter_map(Value::as_str)
+            .filter_map(|entry| entry.as_str().or_else(|| entry.get("agent")?.as_str()))
             .collect::<Vec<_>>()
             .join(", "),
         Value::Null => String::new(),
@@ -64,7 +66,18 @@ pub fn patch(stage: &mut Value, field: &str, text: &str) -> Result<(), String> {
             text.split(',')
                 .map(str::trim)
                 .filter(|v| !v.is_empty())
-                .map(|v| Value::String(v.into()))
+                .map(|v| {
+                    stage
+                        .get("reviewers")
+                        .and_then(Value::as_array)
+                        .and_then(|entries| {
+                            entries
+                                .iter()
+                                .find(|entry| entry.get("agent").and_then(Value::as_str) == Some(v))
+                        })
+                        .cloned()
+                        .unwrap_or_else(|| Value::String(v.into()))
+                })
                 .collect(),
         ),
         _ => Value::String(text.into()),
@@ -80,100 +93,103 @@ pub fn patch(stage: &mut Value, field: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Resolves a card's row to one editable stage, keeping the list's stable key.
+fn definition<'a>(
+    stages: &'a [Value],
+    row: &str,
+    editor: &EditableWorkflow,
+    alias: bool,
+) -> Option<&'a Value> {
+    let id = alias
+        .then(|| editor.aliases.get(row))
+        .flatten()
+        .map_or(row, String::as_str);
+    stages.iter().find(|s| key(s) == Some(id)).or_else(|| {
+        stages
+            .iter()
+            .find(|s| s.get("name").and_then(Value::as_str) == Some(row))
+    })
+}
+
 /// The editor's current values, before pending edits are applied.
 pub fn facts(
     read: &Read,
-    stage: &str,
-    choices: &[RoleChoice],
+    row: &str,
+    editor: &EditableWorkflow,
+    loop_row: bool,
+    runtime: Option<String>,
     offers: &[Offer],
 ) -> Option<EditorFacts> {
+    let stages = editor.workflow.stages.as_ref()?.to_values();
+    let stage = definition(&stages, row, editor, loop_row)?;
+    let identity = key(stage)?.to_owned();
+    let object = stage.as_object()?;
+    if object.contains_key("merge")
+        || object.contains_key("run")
+        || object.contains_key("command")
+        || matches!(
+            object.get("kind").and_then(Value::as_str),
+            Some("merge" | "run")
+        )
+        || (identity == "merge" && !object.contains_key("name"))
+    {
+        return None;
+    }
     let mut fields = BTreeMap::new();
-    let mut sources = BTreeMap::new();
-    let mut targets = Vec::new();
-    let mut previous = None;
+    for field in [
+        "program",
+        "agent",
+        "reviewers",
+        "model",
+        "effort",
+        "on_revise",
+        "rounds",
+        "brief",
+    ] {
+        if let Some(v) = object.get(field) {
+            fields.insert(field.into(), text(v));
+        }
+    }
+    fields
+        .entry("program".into())
+        .or_insert_with(|| runtime.unwrap_or_default());
+    for field in ["model", "effort", "brief"] {
+        fields.entry(field.into()).or_default();
+    }
+    if !fields.contains_key("reviewers") {
+        fields.entry("agent".into()).or_default();
+    }
+    let targets = stages
+        .iter()
+        .filter_map(|s| s.get("name").and_then(Value::as_str).or_else(|| key(s)))
+        .map(String::from)
+        .collect();
     let mut offered = offers.to_vec();
-    let workflow = match read {
-        Read::Workflow { workflow, steps } => {
-            let stages = workflow.stages.as_ref()?.to_values();
-            let object = stages.iter().find(|s| key(s) == Some(stage))?.as_object()?;
-            if object.contains_key("merge") || object.contains_key("command") || stage == "merge" {
-                return None;
-            }
-            for field in [
-                "program",
-                "agent",
-                "reviewers",
-                "model",
-                "effort",
-                "waits_for",
-                "on_revise",
-                "rounds",
-                "brief",
-            ] {
-                if let Some(v) = object.get(field) {
-                    fields.insert(field.into(), text(v));
-                }
-            }
-            for field in ["program", "model", "effort", "brief"] {
-                fields.entry(field.into()).or_default();
-            }
-            if !fields.contains_key("reviewers") {
-                fields.entry("agent".into()).or_default();
-            }
-            targets = stages.iter().filter_map(key).map(String::from).collect();
-            if let Some(runtimes) = object.get("runtimes").and_then(Value::as_array) {
-                offered = runtimes
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|r| {
-                        offers
-                            .iter()
-                            .find(|o| o.runtime == r)
-                            .cloned()
-                            .unwrap_or(Offer {
-                                runtime: r.into(),
-                                models: vec![],
-                                efforts: vec![],
-                            })
-                    })
-                    .collect();
-            }
-            let rounds = crate::stages::stage_rounds(steps);
-            if let Some((index, last)) = steps
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.stage == stage)
-                .max_by_key(|(_, s)| (s.started_ms, s.step))
-                && let Some(brief) = &last.brief
-            {
-                previous = Some((rounds[index] as usize, brief.clone()));
-            }
-            true
+    if let Some(runtimes) = object.get("runtimes").and_then(Value::as_array) {
+        offered.retain(|offer| runtimes.iter().any(|v| v.as_str() == Some(&offer.runtime)));
+    }
+    let mut previous = None;
+    if let Read::Workflow { steps, .. } = read {
+        let rounds = crate::stages::stage_rounds(steps);
+        if let Some((index, last)) = steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.stage == identity || s.stage == row)
+            .max_by_key(|(_, s)| (s.started_ms, s.step))
+            && let Some(brief) = &last.brief
+        {
+            previous = Some((rounds[index] as usize, brief.clone()));
         }
-        Read::Loop(_) => {
-            let chosen = choices.iter().find(|c| Some(c.role) == role(stage))?;
-            for (key, value) in [
-                ("runtime", &chosen.runtime),
-                ("model", &chosen.model),
-                ("effort", &chosen.effort),
-                ("brief", &chosen.brief),
-            ] {
-                fields.insert(key.into(), value.clone().unwrap_or_default());
-                if let Some(set) = chosen.set.get(key) {
-                    sources.insert(key.into(), set.source.clone());
-                }
-            }
-            false
-        }
-    };
+    }
     Some(EditorFacts {
-        stage: stage.into(),
+        stage: row.into(),
+        identity,
         fields,
-        sources,
+        sources: BTreeMap::new(),
         offers: offered,
         targets,
         previous,
         previous_text: None,
-        workflow,
+        workflow: true,
     })
 }

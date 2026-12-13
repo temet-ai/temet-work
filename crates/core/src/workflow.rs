@@ -7,6 +7,59 @@ use crate::model::{IssueWorkflow, WORKFLOW_BYTES, WORKFLOW_UNTIL_CHARS, Workflow
 use crate::world::World;
 use std::collections::BTreeMap;
 
+/// The list to edit next, with its saved controls and the identities of loop rows.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EditableWorkflow {
+    pub workflow: IssueWorkflow,
+    pub inherited: bool,
+    pub aliases: BTreeMap<String, String>,
+}
+
+impl World {
+    pub(crate) fn editable_workflow(
+        &self,
+        issue: &IssueId,
+        project: &crate::flow::Flow,
+    ) -> Option<EditableWorkflow> {
+        let kept = self.workflows.get(issue);
+        let saved = kept.and_then(|w| w.stages.as_ref());
+        let inherited = saved.is_none();
+        if inherited && (project.stages.is_empty() || project.stages.iter().any(|s| !s.editable()))
+        {
+            return None;
+        }
+        let aliases = if inherited {
+            crate::view::StageWord::ALL
+                .into_iter()
+                .filter_map(|word| {
+                    let stage = project.stage_at(word)?;
+                    let key = stage.key.as_ref().unwrap_or(&stage.name);
+                    Some((word.name().into(), key.clone()))
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        let stages = saved
+            .cloned()
+            .unwrap_or_else(|| WorkflowStages::Checked(project.stages.clone()));
+        Some(EditableWorkflow {
+            workflow: IssueWorkflow {
+                issue: issue.clone(),
+                stages: Some(stages),
+                agents: Default::default(),
+                agents_commit: None,
+                planned: !inherited && kept.is_some_and(|w| w.planned),
+                runs: kept.is_some_and(|w| w.runs),
+                until: kept.and_then(|w| w.until.clone()),
+                at_ms: kept.map_or(0, |w| w.at_ms),
+            },
+            inherited,
+            aliases,
+        })
+    }
+}
+
 /// Why a `workflow` read naming `issue` or `project` is refused: it names
 /// both or neither.
 pub fn read_refusal(issue: Option<&IssueId>, project: Option<&ProjectId>) -> Result<(), String> {

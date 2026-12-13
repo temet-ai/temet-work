@@ -6,11 +6,14 @@ use crate::stage_edit::{self, EditorFacts};
 use crate::stages::Read;
 use gpui::{Context, SharedString, Task};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use temet_work_core::{
     Command, Reply,
-    settings::Target,
-    version::{Guard, Version},
+    follow::{Change, Followed, Item},
+    model::{IssueWorkflow, WorkflowStages},
+    version::Version,
+    workflow::EditableWorkflow,
 };
 
 /// One field waiting to be written.
@@ -19,8 +22,7 @@ pub(super) struct Edit {
     stage: String,
     field: String,
     value: String,
-    expect: Option<Version>,
-    workflow: Option<temet_work_core::model::IssueWorkflow>,
+    base: Rc<EditableWorkflow>,
     due: Instant,
 }
 
@@ -32,15 +34,71 @@ pub(super) struct Edits {
     pub(super) sending: Option<(Command, Vec<Edit>)>,
     timer: Option<Task<()>>,
     pub(super) refreshing: bool,
+    saved: Option<Rc<EditableWorkflow>>,
     texts: BTreeMap<String, Option<String>>,
+}
+
+impl Edits {
+    pub(super) fn baseline<'a>(
+        &'a self,
+        followed: Option<&'a EditableWorkflow>,
+    ) -> Option<&'a EditableWorkflow> {
+        match (&self.saved, followed) {
+            (Some(kept), Some(detail)) if detail.workflow.at_ms < kept.workflow.at_ms => Some(kept),
+            (_, Some(detail)) => Some(detail),
+            (saved, None) => saved.as_deref(),
+        }
+    }
+
+    pub(super) fn accepted(
+        &mut self,
+        before: &IssueWorkflow,
+        saved: EditableWorkflow,
+        followed: Option<&EditableWorkflow>,
+    ) {
+        let next = match self.baseline(followed) {
+            Some(current) if current.workflow.at_ms > saved.workflow.at_ms => return,
+            Some(current) if current.workflow.at_ms == saved.workflow.at_ms => current.clone(),
+            _ => saved,
+        };
+        let next = Rc::new(next);
+        for edit in self
+            .pending
+            .values_mut()
+            .filter(|e| &e.base.workflow == before)
+        {
+            edit.base = Rc::clone(&next);
+        }
+        self.saved = Some(next);
+    }
 }
 
 impl Project {
     pub(super) fn editor_facts(&self, key: &SharedString, stage: &str) -> Option<EditorFacts> {
         let state = self.cards.get(key)?;
         let detail = self.view.details.get(key)?;
-        let mut facts =
-            stage_edit::facts(state.read.as_ref()?, stage, &detail.choices, &detail.offers)?;
+        let read = state.read.as_ref()?;
+        let editor = state.edits.baseline(detail.editor.as_ref())?;
+        let history = detail
+            .card
+            .stages
+            .iter()
+            .find(|row| row.stage == stage)
+            .and_then(|row| row.history)
+            .map_or(stage, |word| word.name());
+        let runtime = detail
+            .choices
+            .iter()
+            .find(|choice| Some(choice.role) == stage_edit::role(history))
+            .and_then(|choice| choice.runtime.clone());
+        let mut facts = stage_edit::facts(
+            read,
+            stage,
+            editor,
+            matches!(read, Read::Loop(_)) && detail.card.stages.is_empty(),
+            runtime,
+            &detail.offers,
+        )?;
         let sent = state.edits.sending.iter().flat_map(|(_, edits)| edits);
         for edit in state
             .edits
@@ -48,7 +106,7 @@ impl Project {
             .values()
             .chain(sent)
             .chain(state.edits.pending.values())
-            .filter(|e| e.stage == stage)
+            .filter(|e| e.stage == facts.identity)
         {
             facts.fields.insert(edit.field.clone(), edit.value.clone());
         }
@@ -135,7 +193,7 @@ impl Project {
         let Some(facts) = self.editor_facts(&key, stage) else {
             return;
         };
-        let identity = (stage.to_owned(), field.to_owned());
+        let identity = (facts.identity.clone(), field.to_owned());
         if facts.fields.get(field).map(String::as_str) == Some(value)
             && !self
                 .cards
@@ -144,36 +202,27 @@ impl Project {
         {
             return;
         }
-        let expected = self
-            .view
-            .details
-            .get(&key)
-            .and_then(|d| {
-                d.choices
-                    .iter()
-                    .find(|c| Some(c.role) == stage_edit::role(stage))
-            })
-            .and_then(|c| c.set.get(field))
-            .and_then(|s| s.version.clone());
+        let detail = &self.view.details[&key];
         let state = self.cards.get_mut(&key).expect("editor has a card");
+        let Some(editor) = state.edits.baseline(detail.editor.as_ref()) else {
+            return;
+        };
+        if Some(&editor.workflow.issue) != detail.id.as_ref() || !facts.fields.contains_key(field) {
+            return;
+        }
+        let base = state
+            .edits
+            .pending
+            .get(&identity)
+            .map_or_else(|| Rc::new(editor.clone()), |edit| Rc::clone(&edit.base));
         state.edits.drafts.remove(&identity);
-        let queued = state.edits.pending.get(&identity);
-        let expect = queued.map_or(expected, |edit| edit.expect.clone());
-        let workflow = queued.map_or_else(
-            || match &state.read {
-                Some(Read::Workflow { workflow, .. }) => Some(workflow.as_ref().clone()),
-                _ => None,
-            },
-            |edit| edit.workflow.clone(),
-        );
         state.edits.pending.insert(
             identity,
             Edit {
-                stage: stage.into(),
+                stage: facts.identity,
                 field: field.into(),
                 value: value.into(),
-                expect,
-                workflow,
+                base,
                 due: motion::now(cx)
                     + if typed {
                         Duration::from_millis(700)
@@ -208,84 +257,41 @@ impl Project {
             }));
             return;
         }
-        let Some(issue) = self.view.details.get(&key).and_then(|d| d.id.clone()) else {
-            return;
-        };
         let mut due = state.edits.pending.values().filter(|edit| edit.due <= now);
         let Some(first) = due.next() else {
             return;
         };
-        let workflow = first.workflow.as_ref();
+        let workflow = &first.base.workflow;
         let mut edits = vec![first.clone()];
-        if let Some(workflow) = workflow {
-            edits.extend(
-                due.filter(|edit| {
-                    edit.workflow
-                        .as_ref()
-                        .is_some_and(|base| base.at_ms == workflow.at_ms)
-                })
-                .cloned(),
-            );
+        edits.extend(due.filter(|edit| edit.base.workflow == *workflow).cloned());
+        let Some(saved) = workflow.stages.as_ref() else {
+            return;
+        };
+        let mut stages = saved.to_values();
+        for edit in &edits {
+            let result = stages
+                .iter_mut()
+                .find(|s| stage_edit::key(s) == Some(&edit.stage))
+                .ok_or_else(|| "the stage is no longer in this workflow".to_string())
+                .and_then(|s| stage_edit::patch(s, &edit.field, &edit.value));
+            if let Err(why) = result {
+                let id = (edit.stage.clone(), edit.field.clone());
+                state.edits.pending.remove(&id);
+                state.edits.drafts.insert(id, edit.clone());
+                self.sent(Err(why));
+                self.changed(cx);
+                return;
+            }
         }
-        let command = match workflow {
-            Some(workflow) => {
-                let mut stages = workflow
-                    .stages
-                    .as_ref()
-                    .map(|s| s.to_values())
-                    .unwrap_or_default();
-                for edit in &edits {
-                    let result = stages
-                        .iter_mut()
-                        .find(|s| stage_edit::key(s) == Some(&edit.stage))
-                        .ok_or_else(|| "the stage is no longer in this workflow".to_string())
-                        .and_then(|s| stage_edit::patch(s, &edit.field, &edit.value));
-                    if let Err(why) = result {
-                        state
-                            .edits
-                            .pending
-                            .remove(&(edit.stage.clone(), edit.field.clone()));
-                        self.sent(Err(why));
-                        self.changed(cx);
-                        return;
-                    }
-                }
-                Command::SetWorkflow {
-                    force: false,
-                    issue,
-                    stages: Some(stages),
-                    planned: workflow.planned,
-                    runs: workflow.runs,
-                    until: workflow.until.clone(),
-                    at_ms: clock::epoch_ms(cx).max(workflow.at_ms + 1),
-                    expect: Some(workflow.at_ms),
-                }
-            }
-            None if matches!(state.read, Some(Read::Loop(_))) => {
-                let edit = &edits[0];
-                let role = stage_edit::role(&edit.stage);
-                let guard = Guard {
-                    expect: edit.expect.clone(),
-                    force: false,
-                };
-                if edit.value.is_empty() {
-                    Command::Unset {
-                        guard,
-                        target: Target::parse(&issue.to_string()),
-                        role,
-                        key: edit.field.clone(),
-                    }
-                } else {
-                    Command::Set {
-                        target: Target::parse(&issue.to_string()),
-                        role,
-                        key: edit.field.clone(),
-                        value: edit.value.clone(),
-                        guard,
-                    }
-                }
-            }
-            None => return,
+        let command = Command::SetWorkflow {
+            force: false,
+            issue: workflow.issue.clone(),
+            stages: Some(stages),
+            planned: false,
+            runs: workflow.runs,
+            until: workflow.until.clone(),
+            at_ms: clock::epoch_ms(cx).max(workflow.at_ms.saturating_add(1)),
+            expect: Some(workflow.at_ms),
         };
         for edit in &edits {
             state
@@ -324,72 +330,109 @@ impl Project {
             return;
         };
         self.dirty = true;
+        let Command::SetWorkflow {
+            issue,
+            stages: Some(stages),
+            at_ms,
+            ..
+        } = command
+        else {
+            return;
+        };
         let accepted = match answer {
             Ok(text) => match serde_json::from_str::<Reply>(&text) {
-                Ok(Reply::Applied { version, .. }) => Some(version),
-                _ => None,
+                Ok(Reply::Applied {
+                    version: Version::Revision(version),
+                    ..
+                }) => version,
+                _ => at_ms,
             },
             Err(why) => {
                 state.edits.drafts.extend(
                     edits
                         .into_iter()
-                        .map(|edit| ((edit.stage.clone(), edit.field.clone()), edit)),
+                        .map(|e| ((e.stage.clone(), e.field.clone()), e)),
                 );
                 state.edits.drafts.append(&mut state.edits.pending);
-                state.edits.refreshing = true;
                 self.sent(Err(why));
-                self.read_card(key.clone(), cx);
+                self.refresh_editor(key, issue, cx);
                 return;
             }
         };
-        if let (
-            Command::SetWorkflow {
-                stages,
-                at_ms,
-                expect,
-                ..
-            },
-            Some(Read::Workflow { workflow, .. }),
-        ) = (&command, &mut state.read)
+        let followed = self.view.details.get(key).and_then(|d| d.editor.as_ref());
+        let before = &edits[0].base;
+        let mut saved = before.as_ref().clone();
+        saved.workflow.stages = Some(WorkflowStages::from_values(stages));
+        saved.workflow.at_ms = accepted;
+        saved.workflow.planned = false;
+        saved.inherited = false;
+        if let Some(Read::Workflow { workflow, .. }) = &mut state.read
+            && workflow.at_ms < accepted
         {
-            workflow.stages = stages
-                .clone()
-                .map(temet_work_core::model::WorkflowStages::from_values);
-            workflow.at_ms = match &accepted {
-                Some(Version::Revision(revision)) => *revision,
-                _ => *at_ms,
-            };
-            for queued in state.edits.pending.values_mut() {
-                if queued.workflow.as_ref().map(|base| base.at_ms) == *expect {
-                    queued.workflow = Some(workflow.as_ref().clone());
-                }
-            }
+            **workflow = saved.workflow.clone();
+        }
+        state.edits.accepted(&before.workflow, saved, followed);
+    }
+
+    fn refresh_editor(
+        &mut self,
+        key: &SharedString,
+        issue: temet_work_core::ids::IssueId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(reader) = self.reader.clone() else {
             return;
-        }
-        if let Some(detail) = self.view.details.get_mut(key) {
-            for edit in edits {
-                if let Some(chosen) = detail
-                    .choices
-                    .iter_mut()
-                    .find(|c| Some(c.role) == stage_edit::role(&edit.stage))
-                {
-                    let value = (!edit.value.is_empty()).then(|| edit.value.clone());
-                    match edit.field.as_str() {
-                        "runtime" => chosen.runtime = value,
-                        "model" => chosen.model = value,
-                        "effort" => chosen.effort = value,
-                        "brief" => chosen.brief = value,
-                        _ => {}
-                    }
-                    if let Some(set) = chosen.set.get_mut(&edit.field) {
-                        set.version.clone_from(&accepted);
-                        set.source = "task, set by person".into();
+        };
+        let key = key.clone();
+        let state = self.cards.get_mut(&key).expect("editor card");
+        state.edits.refreshing = true;
+        let task = reader(
+            Command::Follow {
+                what: Followed::Issue(issue.clone()),
+            },
+            cx,
+        );
+        cx.spawn(async move |page, cx| {
+            let answer = task.await.and_then(|reply| {
+                if let Reply::Changed { changes, .. } = reply {
+                    for change in changes {
+                        if let Change::Put(Item::Detail(detail)) = change
+                            && detail.id == issue.to_string()
+                            && let Some(editor) = detail.editor
+                            && editor.workflow.issue == issue
+                        {
+                            return Ok(editor);
+                        }
                     }
                 }
-                if let Some(queued) = state.edits.pending.get_mut(&(edit.stage, edit.field)) {
-                    queued.expect.clone_from(&accepted);
+                Err("No current workflow in the issue detail".into())
+            });
+            page.update(cx, |p, cx| {
+                let Some(state) = p.cards.get_mut(&key) else {
+                    return;
+                };
+                state.edits.refreshing = false;
+                match answer {
+                    Ok(fresh) => {
+                        if let Some(detail) = p.view.details.get_mut(&key)
+                            && state
+                                .edits
+                                .baseline(detail.editor.as_ref())
+                                .is_none_or(|base| base.workflow.at_ms <= fresh.workflow.at_ms)
+                        {
+                            state.edits.saved = Some(Rc::new(fresh.clone()));
+                            detail.editor = Some(fresh);
+                        }
+                        state.problem = None;
+                    }
+                    Err(why) => state.problem = Some(why),
                 }
-            }
-        }
+                p.dirty = true;
+                p.flush_edits(key, cx);
+                p.changed(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 }

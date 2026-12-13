@@ -811,7 +811,7 @@ pub fn switch_command(workflow: &IssueWorkflow, stopped: bool, now_ms: u64) -> C
         } else {
             workflow.until.clone()
         },
-        at_ms: now_ms.max(workflow.at_ms + 1),
+        at_ms: now_ms.max(workflow.at_ms.saturating_add(1)),
         expect: Some(workflow.at_ms),
     }
 }
