@@ -217,26 +217,35 @@ fn removed() -> Outcome {
     }
 }
 
-/// Carries out every effect at once on threads of their own, and settles each.
-fn at_once(part: &mut Runners, w: &World, effects: &[Effect]) -> Vec<Outcome> {
-    let works: Vec<_> = effects
+/// Prepares the issues concurrently in successive slots of the same checkout.
+fn prepare_together(part: &mut Runners, w: &World, keys: &[&str]) {
+    let works: Vec<_> = keys
         .iter()
-        .map(|e| match part.carry_out(e, w, 0) {
-            Outcome::Later { work, .. } => work,
-            other => panic!("{other:?}"),
+        .zip(1..)
+        .map(|(key, k)| {
+            let issue = IssueId::new("watch", *key);
+            let folder = FolderId::new(format!("watch-{k}"));
+            let expected = prepared_as(folder.clone(), issue.clone(), None);
+            match part.carry_out(&Effect::Prepare { issue, folder }, w, 0) {
+                Outcome::Later { work, .. } => (work, expected),
+                other => panic!("issue-{key}: {other:?}"),
+            }
         })
         .collect();
     let notes: Vec<_> = works
         .into_iter()
-        .map(|work| std::thread::spawn(move || work.wait()))
+        .map(|(work, expected)| (std::thread::spawn(move || work.wait()), expected))
         .collect::<Vec<_>>()
         .into_iter()
-        .map(|t| t.join().expect("no panic"))
+        .map(|(t, expected)| (t.join().expect("no panic"), expected))
         .collect();
-    notes
-        .into_iter()
-        .map(|note| without_commit(part.settled(note, w, 1)))
-        .collect()
+    for ((note, expected), key) in notes.into_iter().zip(keys) {
+        assert_eq!(
+            without_commit(part.settled(note, w, 1)),
+            expected,
+            "concurrent preparation of issue-{key}"
+        );
+    }
 }
 
 #[test]
@@ -568,46 +577,6 @@ fn an_issue_gets_its_own_worktree_on_its_branch_where_the_project_says_set_up_ke
     let later = prepare(&mut part, &w, PREPARE_AGAIN_MS);
     assert_eq!(failed(later), why);
     assert_eq!(local.runs(), 4);
-
-    let mut part = local::part(Local::new(&r.root));
-    let mut w = worktree_world(&r, 3, LOCAL, None);
-    w.apply(&Event::FolderAdded {
-        folder: FolderId::new("watch-2"),
-        project: ProjectId::new("watch"),
-        machine: MachineId::new(LOCAL),
-        path: worktree(&r, 4).display().to_string(),
-        kind: FolderKind::Worktree {
-            checkout: r.watch.display().to_string(),
-        },
-    });
-    let (one, two) = (IssueId::new("watch", "14"), IssueId::new("watch", "15"));
-    let outcomes = at_once(
-        &mut part,
-        &w,
-        &[
-            Effect::Prepare {
-                issue: one.clone(),
-                folder: folder(),
-            },
-            Effect::Prepare {
-                issue: two.clone(),
-                folder: FolderId::new("watch-2"),
-            },
-        ],
-    );
-    assert_eq!(
-        outcomes,
-        [
-            prepared_as(folder(), one, None),
-            prepared_as(FolderId::new("watch-2"), two, None)
-        ],
-        "two worktrees of one checkout prepared at once"
-    );
-    for key in ["issue-14", "issue-15"] {
-        let at = issue_worktree(&r, key);
-        assert_eq!(git(&at, &["symbolic-ref", "--short", "HEAD"]), key);
-        assert_eq!(git(&at, &["rev-parse", "HEAD"]), r.origin_main());
-    }
 }
 
 fn switch_back(r: &Repos) -> Effect {
@@ -746,45 +715,37 @@ fn worktree_of_checkout(r: &Repos, wt: &Path) -> bool {
     common.0 && Path::new(&common.1).canonicalize().ok() == r.watch.join(".git").canonicalize().ok()
 }
 
-#[test]
-fn a_plain_folder_or_another_repository_where_an_issues_worktree_goes_is_made_again() {
-    let r = repos("again");
-    let cloned_again = issue_worktree(&r, "issue-14");
-    let held = r.root.join("held-issue-14");
-    git(
-        &r.watch,
-        &[
-            "worktree",
-            "add",
-            "--quiet",
-            "--detach",
-            cloned_again.to_str().expect("utf-8"),
-        ],
-    );
-    std::fs::rename(&cloned_again, &held).expect("mv");
-    clone_again_in_place(&r);
-    std::fs::create_dir_all(cloned_again.parent().expect("parent")).expect("mkdir");
-    std::fs::rename(&held, &cloned_again).expect("mv");
-    assert!(!worktree_of_checkout(&r, &cloned_again), "stale before");
-    for (left, key) in [
-        ("plain-folder", "12"),
-        ("another-repository", "13"),
-        ("cloned-again", "14"),
-    ] {
-        let wt = issue_worktree(&r, &format!("issue-{key}"));
-        if left == "another-repository" {
-            git(&r.root, &["init", "--quiet", wt.to_str().expect("utf-8")]);
-        }
-        put(&wt, "notes.txt", "the dragon\n");
-        let mut part = local::part(Local::new(&r.root));
-        let w = worktree_world(&r, 1, LOCAL, None);
+fn repair_issue_worktrees(r: &Repos) {
+    let main = r.push_to_origin("The Night Watch at the new watch house\n");
+    let mut w = worktree_world(r, 3, LOCAL, None);
+    w.apply(&Event::FolderAdded {
+        folder: FolderId::new("watch-2"),
+        project: ProjectId::new("watch"),
+        machine: MachineId::new(LOCAL),
+        path: worktree(r, 4).display().to_string(),
+        kind: FolderKind::Worktree {
+            checkout: r.watch.display().to_string(),
+        },
+    });
+    let other = issue_worktree(r, "issue-15");
+    git(&r.root, &["init", "--quiet", other.to_str().unwrap()]);
+    let cases = [
+        ("cloned-again", "issue-14"),
+        ("another-repository", "issue-15"),
+    ];
+    for (_, branch) in cases {
+        put(&issue_worktree(r, branch), "notes.txt", "the dragon\n");
+    }
+    let mut part = local::part(Local::new(&r.root));
+    prepare_together(&mut part, &w, &["14", "15"]);
+    for (left, branch) in cases {
+        let wt = issue_worktree(r, branch);
+        assert!(worktree_of_checkout(r, &wt), "{left}");
         assert_eq!(
-            prepare_for(&mut part, &w, key, PREPARE_AGAIN_MS),
-            prepared_for(key),
+            git(&wt, &["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]),
+            format!("{main}\n{branch}"),
             "{left}"
         );
-        assert!(worktree_of_checkout(&r, &wt), "{left}");
-        assert_eq!(git(&wt, &["rev-parse", "HEAD"]), r.origin_main(), "{left}");
         assert!(!wt.join("notes.txt").exists(), "{left}");
         assert!(
             r.watch.join("README").exists() && r.origin.exists(),
@@ -794,8 +755,7 @@ fn a_plain_folder_or_another_repository_where_an_issues_worktree_goes_is_made_ag
 }
 
 #[test]
-fn a_worktree_is_removed_as_a_folder_when_its_checkout_is_gone_or_cloned_again_and_only_under_the_worktrees_folder()
- {
+fn a_reclone_repairs_issue_worktrees_and_removal_stays_under_the_worktrees_folder() {
     let r = repos("remove");
     let remove_here = |path: &Path, now_ms: u64| {
         let mut part = local::part(Local::new(&r.root));
@@ -803,10 +763,26 @@ fn a_worktree_is_removed_as_a_folder_when_its_checkout_is_gone_or_cloned_again_a
         carry_out_here(&mut part, &remove(LOCAL, &r.watch, path), &w, now_ms)
     };
 
+    let stale = issue_worktree(&r, "issue-14");
+    let held = r.root.join("held-issue-14");
+    git(
+        &r.watch,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            stale.to_str().unwrap(),
+        ],
+    );
+    std::fs::rename(&stale, &held).expect("mv");
     let plain = worktree(&r, 1);
     put(&plain, "notes.txt", "the dragon\n");
     let cloned_again = add_worktree(&r, 2);
     clone_again_in_place(&r);
+    std::fs::create_dir_all(stale.parent().unwrap()).expect("mkdir");
+    std::fs::rename(&held, &stale).expect("mv");
+    assert!(!worktree_of_checkout(&r, &stale), "stale before");
     for (left, wt) in [("plain-folder", &plain), ("cloned-again", &cloned_again)] {
         assert_eq!(remove_here(wt, 1), removed(), "{left}");
         assert!(!wt.exists(), "{left}");
@@ -821,15 +797,17 @@ fn a_worktree_is_removed_as_a_folder_when_its_checkout_is_gone_or_cloned_again_a
         );
     }
 
-    for (gone, n) in [("deleted", 3), ("not-a-repository", 5)] {
-        if !r.watch.exists() {
-            r.clone_watch();
-        }
+    repair_issue_worktrees(&r);
+
+    for n in [3, 5] {
         let wt = add_worktree(&r, n);
-        let beside = worktree(&r, n + 1);
         put(&wt, "notes.txt", "the dragon\n");
-        put(&beside, "keep", "Nobby's\n");
-        std::fs::remove_dir_all(&r.watch).expect("rm");
+        put(&worktree(&r, n + 1), "keep", "Nobby's\n");
+    }
+    std::fs::remove_dir_all(&r.watch).expect("rm");
+    for (gone, n) in [("deleted", 3), ("not-a-repository", 5)] {
+        let wt = worktree(&r, n);
+        let beside = worktree(&r, n + 1);
         if gone == "not-a-repository" {
             put(&r.watch, "README", "moved to Pseudopolis Yard\n");
         }
@@ -1462,28 +1440,25 @@ fn hooked(checkout: &Path) -> bool {
 #[test]
 fn a_missing_checkout_is_cloned_once_set_up_and_used_and_an_existing_one_as_it_is() {
     let r = repos("clone");
-    clone_waits_for_the_project_file_and_retries_failed_setup(&r);
+    retry_clone_and_setup(&r);
 
     let checkout = clone_place(&r, "three");
-    let w = clone_world(&r, 1, 3, &checkout, Some(HOOKS), true);
-    let mut part = local::part(Local::new(&r.root));
-    let effects: Vec<_> = (1..=3)
-        .map(|k| Effect::Prepare {
-            issue: IssueId::new("watch", format!("1{k}")),
-            folder: FolderId::new(format!("watch-{k}")),
-        })
-        .collect();
-    let outcomes = at_once(&mut part, &w, &effects);
-    for (k, outcome) in (1..=3).zip(outcomes) {
-        assert_eq!(
-            outcome,
-            prepared_as(
-                FolderId::new(format!("watch-{k}")),
-                IssueId::new("watch", format!("1{k}")),
-                None
-            )
-        );
-    }
+    let mut w = clone_world(&r, 1, 3, &checkout, None, false);
+    let local = Local::new(&r.root);
+    let mut part = local::part(local.clone());
+    assert_eq!(
+        failed(prepare(&mut part, &w, 0)),
+        format!(
+            "watch#12 waits for watch's .temet-work/config.toml to be read before it may clone {}",
+            checkout.display()
+        )
+    );
+    assert_eq!(local.runs(), 0, "nothing runs");
+    assert!(!checkout.exists() && !cloning(&r, "three").exists());
+    read_project_file(&mut w);
+    set_setup(&mut w, HOOKS);
+    let keys = ["12", "13", "14"];
+    prepare_together(&mut part, &w, &keys);
     assert_eq!(
         git(&checkout, &["config", "--get", "remote.origin.url"]),
         r.origin.display().to_string()
@@ -1493,8 +1468,8 @@ fn a_missing_checkout_is_cloned_once_set_up_and_used_and_an_existing_one_as_it_i
     assert!(!cloning(&r, "three").exists(), "no working folder is left");
     let main = r.origin_main();
     let list = git(&checkout, &["worktree", "list", "--porcelain"]);
-    for k in 1..=3 {
-        let wt = checkout.join(format!(".claude/worktrees/issue-1{k}"));
+    for key in keys {
+        let wt = checkout.join(format!(".claude/worktrees/issue-{key}"));
         assert!(wt.join(".git").is_file(), "{}", wt.display());
         assert!(
             list.contains(&format!("worktree {}\nHEAD {main}\n", wt.display())),
@@ -1521,30 +1496,8 @@ fn a_missing_checkout_is_cloned_once_set_up_and_used_and_an_existing_one_as_it_i
     assert!(hooked(&checkout) && !marked(&checkout));
     assert!(!cloning(&r, "main").exists());
 
-    let checkout = clone_place(&r, "leftover");
-    std::fs::create_dir_all(cloning(&r, "leftover").join(".git")).expect("mkdir");
-    put(&cloning(&r, "leftover"), "stray", "half a clone\n");
-    prepared_here(
-        &r,
-        &clone_world(&r, 4, 1, &checkout, None, true),
-        "a leftover working folder",
-    );
-    assert!(!cloning(&r, "leftover").exists());
-    assert!(!checkout.join("stray").exists());
-    assert_eq!(
-        git(&checkout, &["config", "--get", "remote.origin.url"]),
-        r.origin.display().to_string()
-    );
-    let wt = checkout.join(".claude/worktrees/issue-12");
-    let w = clone_world(&r, 4, 1, &checkout, None, true);
-    let mut part = local::part(Local::new(&r.root));
-    assert_eq!(
-        carry_out_here(&mut part, &remove(LOCAL, &checkout, &wt), &w, 1),
-        removed()
-    );
-    assert!(!wt.exists());
-    assert!(checkout.join("README").exists(), "the clone stays");
-
+    let wt = issue_worktree(&r, "issue-12");
+    put(&wt, "notes.txt", "the dragon\n");
     put(&r.watch, "notes.txt", "Vimes' own\n");
     prepared_here(
         &r,
@@ -1561,49 +1514,13 @@ fn a_missing_checkout_is_cloned_once_set_up_and_used_and_an_existing_one_as_it_i
         "no setup in the checkout"
     );
     assert!(r.watch.join(".claude/worktrees/setup-ran").exists());
-    assert_eq!(
-        git(&issue_worktree(&r, "issue-12"), &["rev-parse", "HEAD"]),
-        main
-    );
+    assert!(worktree_of_checkout(&r, &wt), "plain folder replaced");
+    assert_eq!(git(&wt, &["rev-parse", "HEAD"]), main);
+    assert!(!wt.join("notes.txt").exists());
+    assert!(r.watch.join("README").exists() && r.origin.exists());
 }
 
-fn clone_waits_for_the_project_file_and_retries_failed_setup(r: &Repos) {
-    let checkout = clone_place(r, "waits");
-    let local = Local::new(&r.root);
-    let mut part = local::part(local.clone());
-    let mut w = clone_world(r, 1, 1, &checkout, None, false);
-    assert_eq!(
-        failed(prepare(&mut part, &w, 0)),
-        format!(
-            "watch#12 waits for watch's .temet-work/config.toml to be read before it may clone {}",
-            checkout.display()
-        )
-    );
-    assert_eq!(local.runs(), 0, "nothing runs");
-    assert!(!checkout.exists() && !cloning(r, "waits").exists());
-    read_project_file(&mut w);
-    set_setup(&mut w, HOOKS);
-    assert_eq!(prepare(&mut part, &w, 1), prepared());
-    assert!(hooked(&checkout) && !marked(&checkout));
-
-    let checkout = clone_place(r, "marked");
-    git(
-        &r.root,
-        &[
-            "clone",
-            "--quiet",
-            "origin.git",
-            checkout.to_str().expect("path"),
-        ],
-    );
-    put(&checkout, ".git/temet-work-setup", "");
-    prepared_here(
-        r,
-        &clone_world(r, 2, 1, &checkout, Some(HOOKS), true),
-        "a checkout left with its marker runs setup before anything else",
-    );
-    assert!(hooked(&checkout) && !marked(&checkout));
-
+fn retry_clone_and_setup(r: &Repos) {
     let checkout = clone_place(r, "fails");
     let local = Local::new(&r.root);
     let mut part = local::part(local.clone());
@@ -1624,18 +1541,41 @@ fn clone_waits_for_the_project_file_and_retries_failed_setup(r: &Repos) {
     assert_eq!(local.runs(), 1);
     assert_eq!(failed(prepare(&mut part, &w, PREPARE_AGAIN_MS - 1)), why);
     assert_eq!(local.runs(), 1);
+    let leftover = cloning(r, "fails");
+    std::fs::create_dir_all(leftover.join(".git")).expect("mkdir");
+    put(&leftover, "stray", "half a clone\n");
     w.clone_addresses
         .insert(ProjectId::new("watch"), r.origin.display().to_string());
     assert_eq!(prepare(&mut part, &w, PREPARE_AGAIN_MS), prepared());
     assert!(checkout.join("README").exists());
+    assert!(!leftover.exists());
+    assert!(!checkout.join("stray").exists());
+    assert_eq!(
+        git(&checkout, &["config", "--get", "remote.origin.url"]),
+        r.origin.display().to_string()
+    );
+    let wt = checkout.join(".claude/worktrees/issue-12");
+    assert!(wt.join(".git").is_file());
+    assert_eq!(
+        carry_out_here(
+            &mut part,
+            &remove(LOCAL, &checkout, &wt),
+            &w,
+            PREPARE_AGAIN_MS + 1
+        ),
+        removed()
+    );
+    assert!(!wt.exists());
+    assert!(checkout.join("README").exists(), "the clone stays");
 
     let checkout = clone_place(r, "setup");
     let local = Local::new(&r.root);
     let mut part = local::part(local.clone());
     let broken = "echo broken hooks >&2; exit 3";
     let w = clone_world(r, 4, 1, &checkout, Some(broken), true);
+    let why = failed(prepare(&mut part, &w, 0));
     assert_eq!(
-        failed(prepare(&mut part, &w, 0)),
+        why,
         format!(
             "setup `{broken}` in {} exited 3; its last lines: broken hooks",
             checkout.display()
@@ -1647,8 +1587,19 @@ fn clone_waits_for_the_project_file_and_retries_failed_setup(r: &Repos) {
         "no worktree is made"
     );
     assert!(marked(&checkout), "the mark holds the setup owed");
-    let w = clone_world(r, 4, 1, &checkout, Some(HOOKS), true);
-    assert_eq!(prepare(&mut part, &w, PREPARE_AGAIN_MS), prepared());
+    let local = Local::new(&r.root);
+    let mut restarted = local::part(local.clone());
+    assert_eq!(failed(prepare(&mut restarted, &w, 0)), why);
+    assert_eq!(local.runs(), 1, "restart retries setup before the worktree");
+    assert!(marked(&checkout) && !checkout.join(".claude/worktrees").exists());
+    let setup = format!("test ! -d .git || {HOOKS}");
+    let w = clone_world(r, 4, 1, &checkout, Some(&setup), true);
+    assert_eq!(
+        failed(prepare(&mut restarted, &w, PREPARE_AGAIN_MS - 1)),
+        why
+    );
+    assert_eq!(local.runs(), 1);
+    assert_eq!(prepare(&mut restarted, &w, PREPARE_AGAIN_MS), prepared());
     assert!(hooked(&checkout) && !marked(&checkout));
     assert!(checkout.join(".claude/worktrees/issue-12").exists());
 }
@@ -2522,19 +2473,26 @@ mod unpushed {
                 .env
                 .push(("GIT_TRACE2_EVENT".into(), trace.display().to_string()));
             let out = local.exec(None, &program).expect("read worktrees");
-            let events = std::fs::read_to_string(trace).unwrap();
-            let calls = |name: &str| {
-                events
-                    .lines()
-                    .filter(|line| {
-                        let event: serde_json::Value = serde_json::from_str(line).unwrap();
-                        event["event"] == "cmd_name" && event["name"] == name
-                    })
-                    .count()
-            };
-            assert_eq!(calls("status"), 2, "one per checkout");
-            assert_eq!(calls("rev-list"), 1, "only the clone has an origin");
-            assert_eq!(calls("fetch"), 0);
+            #[derive(serde::Deserialize)]
+            struct Trace<'a> {
+                event: &'a str,
+                name: Option<&'a str>,
+            }
+            let (mut status, mut rev_list, mut fetch) = (0, 0, 0);
+            for line in std::fs::read_to_string(trace).unwrap().lines() {
+                let entry: Trace<'_> = serde_json::from_str(line).unwrap();
+                if entry.event == "cmd_name" {
+                    match entry.name {
+                        Some("status") => status += 1,
+                        Some("rev-list") => rev_list += 1,
+                        Some("fetch") => fetch += 1,
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(status, 2, "one per checkout");
+            assert_eq!(rev_list, 1, "only the clone has an origin");
+            assert_eq!(fetch, 0);
             let lines = out.split_whitespace().collect::<Vec<_>>().join(" ");
             assert_eq!(
                 lines,
