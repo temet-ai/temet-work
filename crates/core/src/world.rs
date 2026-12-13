@@ -2084,7 +2084,7 @@ impl World {
                         });
                     } else {
                         let flow = workflows.definition(self, issue);
-                        self.finish_comparison(issue, &mut out, &flow);
+                        self.finish_comparison(issue, &mut out, flow);
                         self.plan_changed(issue, &mut out);
                     }
                 }
@@ -2096,7 +2096,7 @@ impl World {
                         && i.stage == Stage::Ready
                 }) {
                     let flow = workflows.definition(self, issue);
-                    self.finish_comparison(issue, &mut out, &flow);
+                    self.finish_comparison(issue, &mut out, flow);
                     self.plan_changed(issue, &mut out);
                 }
             }
