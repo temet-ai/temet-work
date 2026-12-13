@@ -648,7 +648,14 @@ fn staged_plan_settles_roles_before_committing_the_plan() {
         *expect = Some(0);
         plan.settings
             .insert("starts".into(), temet_work_core::settings::Value::Number(5));
-        let world = restarted(&seed);
+        let mut world = restarted(&seed);
+        world.apply(&Event::SettingSet {
+            scope: temet_work_core::settings::Scope::Global,
+            role: None,
+            key: "summaries_per_hour".into(),
+            value: temet_work_core::settings::Value::Number(0),
+            by: "person".into(),
+        });
         let store = store::Fake::holding(world.objects());
         let (reads, reading) = mpsc::channel();
         let (started, launches) = mpsc::channel();
