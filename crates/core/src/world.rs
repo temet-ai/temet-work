@@ -1644,6 +1644,16 @@ impl World {
                 {
                     let id = &workflow.issue;
                     let previous = self.controlled(id).then(|| self.issue_flow(id));
+                    if self.workflows.get(id).and_then(|w| w.stages.as_ref())
+                        != workflow.stages.as_ref()
+                        && let Some(i) = self.issues.get_mut(id)
+                        && i.selection
+                            .start
+                            .as_ref()
+                            .is_some_and(|r| r.command.is_some())
+                    {
+                        i.selection.start = None;
+                    }
                     if let Event::WorkflowRenamed { renames, .. } = event
                         && let Some(i) = self.issues.get_mut(&workflow.issue)
                     {
@@ -3480,23 +3490,43 @@ impl World {
             }
             Event::StageStartRequested { issue, request } => {
                 if let Some(i) = self.issues.get_mut(issue) {
+                    if request
+                        .command
+                        .as_ref()
+                        .is_some_and(|c| c.request != i.selection.requests + 1)
+                    {
+                        return out;
+                    }
                     i.selection.requests += 1;
                     if request.recipient.is_some() {
                         i.tells_from = self.applied;
                     }
                     i.selection.start = Some(request.clone());
-                    if request.discussion.is_some() {
+                    if request.discussion.is_some()
+                        && let Some(role) = request.role
+                    {
                         out.push(Effect::Discuss {
                             issue: issue.clone(),
-                            role: request.role,
+                            role,
                             stage: request.stage.clone(),
                             request: i.selection.requests,
                         });
                         return out;
                     }
                     workflows.reopened(issue);
-                    if i.selection.deferred.is_some() {
+                    if i.selection.deferred.is_some() || !i.after_merge.is_empty() {
                         self.resume_workflow(issue, &mut out, &mut workflows);
+                    } else if request.command.is_some()
+                        && i.pending_command().is_none()
+                        && i.stage != Stage::New
+                    {
+                        let def = workflows.definition(self, issue);
+                        if let Some(stage) = def.stage_by_name(&request.stage)
+                            && let Some(state) =
+                                self.issues.get_mut(issue).and_then(|i| i.flow.as_mut())
+                        {
+                            def.queue_command(state, stage);
+                        }
                     }
                     if request.review() {
                         let def = workflows.definition(self, issue);
@@ -3579,6 +3609,7 @@ impl World {
         }
         match event {
             Event::ProjectFileRead { project, .. } | Event::ProjectAdded { project, .. } => {
+                self.expire_changed_commands(project, &mut out, &mut workflows);
                 self.schedule_inputs(project, at)
             }
             Event::SettingSet {
@@ -3590,7 +3621,10 @@ impl World {
                 scope: Scope::Project(project),
                 key,
                 ..
-            } if key == crate::flow::FLOW_SETTING => self.schedule_inputs(project, at),
+            } if key == crate::flow::FLOW_SETTING => {
+                self.expire_changed_commands(project, &mut out, &mut workflows);
+                self.schedule_inputs(project, at)
+            }
             _ => {}
         }
         if matches!(
@@ -5042,19 +5076,20 @@ impl World {
             .as_ref()
             .filter(|r| r.discussion.is_some() && request == i.selection.requests)
             .ok_or("discussion request expired")?;
-        let group = self.discussion_group(i, r.role)?;
+        let role = r.role.ok_or("missing discussion role")?;
+        let group = self.discussion_group(i, role)?;
         if !self
             .issue_flow(issue)
             .stage_by_name(&r.stage)
             .is_some_and(|s| {
-                s.kind == crate::flow::Kind::Session && s.is_worktree() == (r.role == Role::Author)
+                s.kind == crate::flow::Kind::Session && s.is_worktree() == (role == Role::Author)
             })
         {
             return Err("the named session stage has changed".into());
         }
         self.build_launch(
             &group.id,
-            r.role,
+            role,
             issue,
             None,
             Some(&r.stage),

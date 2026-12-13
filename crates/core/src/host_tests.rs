@@ -3703,6 +3703,34 @@ fn workflow_release_after_submission() {
         host.recover(5).unwrap();
         let actions = || Recorder::offered(&seen, workflow_action);
         assert!(actions().is_empty(), "{stage} {:?}", actions());
+        if stage == "run" {
+            let mut waiting = host.world.clone();
+            crate::after_merge::tests::checkout(&mut waiting, &id.project);
+            let w = &waiting;
+            let request = w
+                .events(None, &crate::world::tests::named(w, &id, "inspect"))
+                .unwrap()
+                .remove(0);
+            let (mut owner, calls) = recorded(
+                w.clone(),
+                Some(claims_of("ankh", false, std::slice::from_ref(&id))),
+            );
+            let (mut observer, other) = recorded(w.clone(), Some(claims_of("quirm", true, &[])));
+            for now in 1..=3 {
+                owner.recover(now).unwrap();
+                owner.flush(now).unwrap();
+            }
+            assert!(logged(&owner).is_empty());
+            assert!(Recorder::offered(&calls, workflow_action).is_empty());
+            owner.handle(6, request.clone()).unwrap();
+            observer.follow(6, &request).unwrap();
+            observer.recover(7).unwrap();
+            assert!(Recorder::offered(&other, workflow_action).is_empty());
+            assert!(matches!(
+                Recorder::offered(&calls, workflow_action).as_slice(),
+                [Effect::RunStage { .. }]
+            ));
+        }
         let release = policy(true, 6);
         host.handle(6, release.clone()).unwrap();
         host.follow(7, &release).unwrap();
@@ -3827,6 +3855,12 @@ fn acknowledged_fix(mut world: World, ready: &Event, pause: Event, release: Even
 }
 
 fn workflow_project_owner_follows_release_once() {
+    for manual in [true, false] {
+        project_release(manual);
+    }
+}
+
+fn project_release(manual: bool) {
     use crate::after_merge::tests::{merge, outcome, start_named};
     let (mut w, project) = start_named();
     let id = IssueId::new("watch", "12");
@@ -3845,6 +3879,7 @@ fn workflow_project_owner_follows_release_once() {
         workflow: workflow.clone(),
     });
     assert!(merge(&mut w, &project, "12").is_empty());
+    crate::after_merge::tests::checkout(&mut w, &project);
     let mut claims = claims_of("quirm", false, &[]);
     claims.projects.insert(project.clone());
     claims
@@ -3856,7 +3891,14 @@ fn workflow_project_owner_follows_release_once() {
     owner.recover(1).unwrap();
     workflow.runs = true;
     workflow.at_ms = 2;
-    let release = Event::WorkflowSet { workflow };
+    let release = if manual {
+        let w = &issue.world;
+        w.events(None, &crate::world::tests::named(w, &id, "deploy"))
+            .unwrap()
+            .remove(0)
+    } else {
+        Event::WorkflowSet { workflow }
+    };
     issue.handle(2, release.clone()).unwrap();
     owner.follow(2, &release).unwrap();
     owner.follow(3, &release).unwrap();

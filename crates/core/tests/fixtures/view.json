@@ -330,7 +330,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage or review can be started here",
+          "start_refusal": "only a session, review or run stage can be started here",
           "column": 4,
           "after": [
             "review"
@@ -543,7 +543,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage or review can be started here",
+          "start_refusal": "only a session, review or run stage can be started here",
           "column": 4,
           "after": [
             "review"
@@ -766,7 +766,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage or review can be started here",
+          "start_refusal": "only a session, review or run stage can be started here",
           "column": 4,
           "after": [
             "review"
@@ -1016,7 +1016,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage or review can be started here",
+          "start_refusal": "only a session, review or run stage can be started here",
           "column": 4,
           "after": [
             "review"
@@ -1255,7 +1255,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage or review can be started here",
+          "start_refusal": "only a session, review or run stage can be started here",
           "column": 4,
           "after": [
             "review"
@@ -1507,7 +1507,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage or review can be started here",
+          "start_refusal": "only a session, review or run stage can be started here",
           "column": 4,
           "after": [
             "review"
@@ -1790,7 +1790,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session stage or review can be started here",
+          "start_refusal": "only a session, review or run stage can be started here",
           "column": 4,
           "after": [
             "review"

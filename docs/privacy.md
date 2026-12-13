@@ -495,7 +495,7 @@ the current revision. Watchers receive the usual transient progress by client id
 Issue details, including followed details, give each stage a `can_start` flag
 and an optional `start_refusal`. Older rows default to false with no reason.
 
-The issue stream records `StageStartRequested` with the issue id, stage, role,
+For a session the issue stream records `StageStartRequested` with the issue id, stage, role,
 round, execution generation, fix generation and the recipient agent id for a
 delivery. The issue selection keeps the pending request through preparation,
 bound to the resulting execution. It clears on launch, delivery or supersession.
@@ -517,6 +517,15 @@ checkout paths, credentials or check output. The daemon uses the usual pull
 and CI reads while a submitted review waits. Following the issue adds no code
 host request. Clients see the refusal reason, which can name a repository,
 pull number or stage. The normal session, step and brief records apply.
+
+For a run stage, `StageStartRequested` records the issue, stage, round, execution
+and fix generations, request number, repository, command, optional check, machine,
+timeout and input (default branch, pull head or merge commit). The issue keeps
+the target until admission or cancellation. The pre-merge step or project queue
+then identifies the execution for recovery. Each covered issue gets a result
+note with the actual commit, outcome and bounded output tail. Pre-merge notes
+include the exit code and whether the command or check finished last. Failed
+post-merge script results include the exit code when available.
 
 A client following a closed issue receives its revision and stage rows,
 including start eligibility and any refusal reason. The issue stays off the

@@ -2203,7 +2203,7 @@ impl Host {
                         {
                             let i = &self.world.issues[issue];
                             let r = i.review_request().unwrap();
-                            if *role != r.role || !self.world.request_permits(i, &effect) {
+                            if Some(*role) != r.role || !self.world.request_permits(i, &effect) {
                                 continue;
                             }
                             let key = |seat: &str| {
