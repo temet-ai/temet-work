@@ -1808,13 +1808,11 @@ pub(crate) fn stage_rows(
                 (StageRowState::Waiting, StageLook::Waiting)
             } else if active {
                 stage_state(world, i, agent)
-            } else if i.flow.as_ref().is_some_and(|f| {
-                f.completed.contains(&stage.name)
-                    && f.skipped
-                        .get(&stage.name)
-                        .and_then(|v| v.last())
-                        .is_some_and(|r| Some(r) == f.stage_rounds.get(&stage.name))
-            }) {
+            } else if i
+                .flow
+                .as_ref()
+                .is_some_and(|f| f.skipped_current(&stage.name))
+            {
                 (StageRowState::Skipped, StageLook::Done)
             } else if done {
                 (StageRowState::Done, StageLook::Done)

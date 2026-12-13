@@ -750,6 +750,11 @@ fn world_moves_tests_the_view_lists_exactly_the_moves_the_command_takes() {
         twelve().project,
         "flow:ready",
     ));
+    let mut renamed_review = in_review();
+    renamed_review.apply(super::tests::flow_with_loop_words(
+        twelve().project,
+        "flow:ready",
+    ));
     let mut custom = watch_project(&[]);
     custom.apply_all([
         Event::IssueFlowsEnabled,
@@ -764,42 +769,105 @@ fn world_moves_tests_the_view_lists_exactly_the_moves_the_command_takes() {
             1,
         ),
     ]);
-    for (l, wanted) in [
+    let author = vec!["plan", "plan-review", "review", "merge"];
+    let review = vec!["plan", "plan-review", "implement", "merge"];
+    let candidates = [
+        "plan",
+        "plan-review",
+        "implement",
+        "review",
+        "merge",
+        "design",
+        "build",
+        "inspect",
+        "land",
+        "flow:ready",
+        "flow:flow:ready",
+        "flow:in_review",
+        "check",
+        "in_review",
+        "merging",
+        "working",
+        "flow:plan",
+        "unknown",
+        "new",
+        "ready",
+    ];
+    for (l, wanted, aliases) in [
         (
             refining(),
             vec!["plan-review", "implement", "review", "merge"],
+            true,
         ),
-        (ready(), vec!["plan", "plan-review", "review", "merge"]),
-        (
-            working(&["w1"]),
-            vec!["plan", "plan-review", "review", "merge"],
-        ),
-        (
-            in_review(),
-            vec!["plan", "plan-review", "implement", "merge"],
-        ),
+        (ready(), author.clone(), false),
+        (working(&["w1"]), author.clone(), true),
+        (fixing(), author, true),
+        (in_review(), review.clone(), true),
+        (arbitration(), review, true),
         (
             merging(),
             vec!["plan", "plan-review", "implement", "review"],
+            true,
         ),
-        (done(), vec![]),
-        (renamed, vec!["flow:ready", "check", "flow:in_review"]),
-        (custom, vec!["build", "inspect", "land"]),
+        (done(), vec![], false),
+        (renamed, vec!["flow:ready", "check", "flow:in_review"], true),
+        (
+            renamed_review,
+            vec!["flow:ready", "flow:flow:ready", "flow:in_review"],
+            true,
+        ),
+        (custom, vec!["build", "inspect", "land"], false),
     ] {
         let w = &l.w;
         let i = &w.issues[&twelve()];
-        let listed = w.moves_of(i);
-        assert_eq!(listed, wanted);
+        assert_eq!(w.moves_of(i), wanted, "{:?}", i.stage);
         let view = View::new(w, &Default::default());
-        if let Some(shown) = view.issues.iter().find(|v| v.id == "watch#12") {
-            assert_eq!(shown.moves, listed);
+        let shown = view.issues.iter().find(|v| v.id == "watch#12");
+        if i.stage != Stage::Done {
+            let shown = shown.expect("open watch#12");
+            assert_eq!(shown.moves, wanted, "{:?}", i.stage);
+            let lanes: Vec<_> = wanted
+                .iter()
+                .filter_map(|&name| {
+                    let lane = match name {
+                        "plan" | "flow:ready" => StageWord::New,
+                        "implement" | "build" | "flow:flow:ready" => StageWord::Ready,
+                        "merge" | "land" | "flow:in_review" => StageWord::Merging,
+                        "review" | "plan-review"
+                            if wanted.contains(&"plan-review") && wanted.contains(&"review") =>
+                        {
+                            return None;
+                        }
+                        "review" | "plan-review" | "check" | "inspect" => StageWord::InReview,
+                        _ => panic!("{name}"),
+                    };
+                    Some((lane, name))
+                })
+                .collect();
+            assert_eq!(shown.board_moves().collect::<Vec<_>>(), lanes, "{wanted:?}");
         }
-        for name in listed {
-            assert!(w.may_move(i, &name).is_ok());
-            let events = w.events(None, &named(&name)).unwrap();
-            assert!(
-                matches!(&events[..],[Event::StageMoved{change,..}] if change.target == name.strip_prefix("flow:").unwrap_or(&name))
+        for name in candidates {
+            let accepted = match name {
+                "new" => aliases || i.stage == Stage::Ready,
+                "ready" => aliases || i.stage == Stage::New,
+                _ => wanted.contains(&name),
+            };
+            let result = w.events(None, &named(name));
+            assert_eq!(
+                w.may_move(i, name).is_ok(),
+                accepted,
+                "{name} for {wanted:?}"
             );
+            assert_eq!(
+                result.is_ok(),
+                accepted,
+                "{name} for {wanted:?}: {result:?}"
+            );
+            if accepted && !matches!(name, "new" | "ready") {
+                assert!(
+                    matches!(&result.unwrap()[..],[Event::StageMoved{change,..}] if change.target == name.strip_prefix("flow:").unwrap_or(name))
+                );
+            }
         }
     }
     assert!(
@@ -897,6 +965,29 @@ fn world_moves_tests_skips_and_rounds_survive_replay_and_reload() {
         2
     );
     assert_loaded(&l);
+
+    let mut completed = in_review();
+    let previous = completed
+        .w
+        .steps_on(&twelve())
+        .find(|s| s.stage == "implement" && !s.is_open())
+        .unwrap()
+        .clone();
+    completed.person(&named("plan"));
+    completed.person(&named("review"));
+    assert_loaded(&completed);
+    let replayed = completed.replayed();
+    let loaded = World::from_loaded(replayed.objects(), replayed.catalog.clone());
+    for w in [&replayed, &loaded] {
+        assert_eq!(w.steps[&(twelve(), previous.step)], previous);
+        let view = View::new(w, &Default::default());
+        let shown = view.issues.iter().find(|i| i.id == "watch#12").unwrap();
+        assert_eq!(shown.skipped["implement"], [2]);
+        assert_eq!(shown.skipped["plan"], [2]);
+        assert!(shown.stages.iter().any(|s| s.stage == "implement"
+            && s.round == 2
+            && s.state == crate::view::StageRowState::Skipped));
+    }
 }
 
 fn approved(stage: &str, generation: u32, seat: &str) -> Event {

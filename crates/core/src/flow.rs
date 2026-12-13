@@ -1061,7 +1061,12 @@ impl Flow {
         if matches!(issue.stage, LoopStage::New | LoopStage::Done) {
             return None;
         }
-        if let Some(job) = issue.pending_command() {
+        if let Some(job) = issue.pending_command()
+            && !issue.flow.as_ref().is_some_and(|f| {
+                f.last_move.as_ref().is_some_and(|m| m.1 == f.stage)
+                    && f.review_for(&f.stage).is_some()
+            })
+        {
             let round = issue
                 .flow
                 .as_ref()?

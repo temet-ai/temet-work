@@ -2410,6 +2410,7 @@ impl Merge {
 struct Inspected(Merge, Result<Inspection, String>);
 struct WrittenMerge(temet_work_core::model::MergeAttempt, MergeTried);
 enum Inspection {
+    Outstanding,
     Finished(Tried),
     Open(OpenMerge),
 }
@@ -2521,6 +2522,9 @@ async fn inspect_merge(
         .await
         .map_err(|e| e.to_string())?;
     reading.read(&pull);
+    if pull.state == PullState::Open && merge.issued.is_some() {
+        return Ok(Inspection::Outstanding);
+    }
     if pull.state == PullState::Open
         && !pull.head.is_empty()
         && judged.is_some_and(|j| j != pull.head)
@@ -5128,7 +5132,7 @@ impl Part for CodeHosts {
                     Ok(Inspection::Open(open)) if issued.is_none() => {
                         return merge.issue_write(world.applied, open);
                     }
-                    Ok(Inspection::Open(..)) => {
+                    Ok(Inspection::Outstanding | Inspection::Open(_)) => {
                         Err("merge still outstanding on an open pull request".into())
                     }
                     Ok(Inspection::Finished(tried)) => Ok(tried),

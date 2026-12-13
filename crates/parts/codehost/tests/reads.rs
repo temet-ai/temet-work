@@ -1979,17 +1979,46 @@ fn a_merge_asked_at_a_head_the_pull_request_has_moved_from_merges_nothing() {
         .expect("merges at its head");
 }
 
+fn configure_merge_check(w: &mut World, base: &str) {
+    w.apply(&Event::ProjectFileRead {
+        project: watch_project(),
+        commit: base.into(),
+        text: None,
+        briefs: [(
+            temet_work_core::flow::FILE.into(),
+            r#"
+[[stage]]
+name = "plan"
+[[stage]]
+name = "implement"
+checkout = "worktree"
+[[stage]]
+name = "review"
+reviewers = ["vimes"]
+[[stage]]
+name = "merge"
+merge = true
+check = "make check"
+"#
+            .into(),
+        )]
+        .into(),
+    });
+}
+
 #[test]
 fn a_hold_or_a_move_back_while_the_merge_reads_the_change_merges_nothing_until_it_may() {
     let dir = scratch("merge-held");
     let origin = configured(&dir);
+    let head = git(&origin.bare, &["rev-parse", "refs/pull/59/head"]);
+    let base = git(&origin.bare, &["rev-parse", "HEAD"]);
     let mut host = FakeCodeHost::default();
     host.clones.insert(
         "ankh-morpork/watch".into(),
         origin.bare.to_string_lossy().into_owned(),
     );
     host.pulls
-        .push(("ankh-morpork/watch".into(), open_at("59", "")));
+        .push(("ankh-morpork/watch".into(), open_at("59", &head)));
     let merged = Arc::clone(&host.merged_numbers);
     let mut part = CodeHosts::default().copies(dir.join("copies"));
     part.add(Box::new(host));
@@ -1997,6 +2026,7 @@ fn a_hold_or_a_move_back_while_the_merge_reads_the_change_merges_nothing_until_i
     let i = w.issues.get_mut(&watch_12()).expect("issue");
     i.stage = Stage::Merging;
     i.pulls.insert(watch_project(), "59".into());
+    i.heads.insert(watch_project(), head.clone());
     let change = Command::Move {
         issue: watch_12(),
         stage: "plan".into(),
@@ -2020,10 +2050,25 @@ fn a_hold_or_a_move_back_while_the_merge_reads_the_change_merges_nothing_until_i
     }
     for copies in [true, false] {
         let mut live = w.clone();
-        if !copies {
+        if copies {
+            configure_merge_check(&mut live, &base);
+            assert_eq!(
+                live.apply(&Event::MergeCheckRan {
+                    execution: 0,
+                    attempt: 0,
+                    issue: watch_12(),
+                    repo: watch_project(),
+                    head: head.clone(),
+                    main: base.clone(),
+                    passed: true,
+                    tail: String::new(),
+                }),
+                std::slice::from_ref(&effect)
+            );
+        } else {
             let mut fake = FakeCodeHost::default();
             fake.pulls
-                .push(("ankh-morpork/watch".into(), open_at("59", "")));
+                .push(("ankh-morpork/watch".into(), open_at("59", &head)));
             fake.merged_numbers = merged.clone();
             part = CodeHosts::default();
             part.add(Box::new(fake));
@@ -2054,20 +2099,53 @@ fn a_hold_or_a_move_back_while_the_merge_reads_the_change_merges_nothing_until_i
             };
             assert!(matches!(&events[..],[Event::MergeIssued{attempt,..}] if attempt.number=="59"));
             live.apply(&events[0]);
-            assert!(live.check(None, &change).is_err());
+            assert!(
+                live.check(None, &change)
+                    .unwrap_err()
+                    .contains("merge in flight")
+            );
             let mut loaded = World::from_loaded(live.objects(), live.catalog.clone());
-            assert!(loaded.check(None, &change).is_err());
+            assert!(
+                loaded
+                    .check(None, &change)
+                    .unwrap_err()
+                    .contains("merge in flight")
+            );
             assert_eq!(merged.lock().unwrap().len(), before);
             let mut other = CodeHosts::default();
             let mut fake = FakeCodeHost::default();
             fake.pulls
-                .push(("ankh-morpork/watch".into(), open_at("59", "")));
+                .push(("ankh-morpork/watch".into(), open_at("59", &head)));
             fake.merged_numbers = merged.clone();
+            if copies {
+                let newer = origin.commit(
+                    Some(&base),
+                    &[("README.md", "The City Watch\n")],
+                    "The two watches join",
+                    "refs/heads/main",
+                );
+                assert_ne!(newer, base);
+                fake.clones.insert(
+                    "ankh-morpork/watch".into(),
+                    origin.bare.to_string_lossy().into_owned(),
+                );
+                other = other.copies(dir.join("handoff"));
+            }
             other.add(Box::new(fake));
             assert!(matches!(
                 carry_out_here(&mut other, &effect, &loaded, 2),
-                Outcome::Failed(_)
+                Outcome::Failed(reason) if reason.contains("merge still outstanding")
             ));
+            assert!(
+                loaded
+                    .check(None, &change)
+                    .unwrap_err()
+                    .contains("merge in flight")
+            );
+            assert_eq!(
+                loaded.issues[&watch_12()].selection.issued,
+                live.issues[&watch_12()].selection.issued
+            );
             assert_eq!(merged.lock().unwrap().len(), before);
             let result = work.wait();
             assert_eq!(merged.lock().unwrap().len(), before + 1);
@@ -2091,7 +2169,7 @@ fn a_hold_or_a_move_back_while_the_merge_reads_the_change_merges_nothing_until_i
                         &loaded.issues[&watch_12()],
                         &watch_project(),
                         "59",
-                        "",
+                        &head,
                         copies.then(|| vec!["src/rota.rs".into()])
                     ))),
                     commit: None,
@@ -2798,16 +2876,7 @@ fn main_moved_after_the_merge_check_so_the_host_gets_no_merge_request() {
     i.stage = Stage::Merging;
     i.pulls.insert(repo.clone(), "59".into());
     i.heads.insert(repo.clone(), head.clone());
-    w.apply(&Event::ProjectFileRead {
-        project: repo.clone(),
-        commit: old.clone(),
-        text: None,
-        briefs: [(
-            temet_work_core::flow::FILE.into(),
-            "[[stage]]\nname='merge'\nmerge=true\ncheck='make check'".into(),
-        )]
-        .into(),
-    });
+    configure_merge_check(&mut w, &old);
     let passed = |main| Event::MergeCheckRan {
         execution: 0,
         attempt: 0,

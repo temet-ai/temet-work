@@ -5937,11 +5937,22 @@ impl World {
             i.focus_review();
             return;
         }
-        if def
-            .merge_stage()
-            .is_some_and(|s| !s.after.iter().all(|p| flow.completed.contains(p)))
-        {
-            return;
+        if let Some(merge) = def.merge_stage() {
+            if !merge.after.iter().all(|p| flow.completed.contains(p)) {
+                return;
+            }
+            if !flow.skipped.is_empty()
+                && def.ancestors(&merge.name).into_iter().any(|name| {
+                    flow.skipped_current(name)
+                        && def
+                            .stage_by_name(name)
+                            .is_some_and(|s| s.kind == crate::flow::Kind::Review)
+                })
+            {
+                i.review_ok = false;
+                i.stage = Stage::Merging;
+                return;
+            }
         }
         i.settle_blocks(Outcome::BorneOut);
         i.review_ok = true;

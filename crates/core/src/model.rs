@@ -469,6 +469,15 @@ pub struct SeatVerdict {
 }
 
 impl FlowState {
+    pub(crate) fn skipped_current(&self, stage: &str) -> bool {
+        self.completed.contains(stage)
+            && self
+                .skipped
+                .get(stage)
+                .and_then(|r| r.last())
+                .is_some_and(|r| self.stage_rounds.get(stage) == Some(r))
+    }
+
     pub fn reviews(&self) -> impl Iterator<Item = &ReviewState> {
         self.review.iter().chain(&self.siblings)
     }

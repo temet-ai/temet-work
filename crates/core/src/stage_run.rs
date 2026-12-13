@@ -1065,6 +1065,46 @@ mod tests {
         );
         ready(&mut w, &id, "cafe");
         w.apply(&checks(&id));
+        for target in ["merge", "integration"] {
+            let mut jumped = w.clone();
+            let event = jumped
+                .check(
+                    None,
+                    &crate::Command::Move {
+                        guard: crate::version::Guard::FORCE,
+                        issue: id.clone(),
+                        stage: target.into(),
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            let mut effects = jumped.apply(&event);
+            if target == "integration" {
+                let step = started(&effects);
+                effects.extend(jumped.apply(&done(&id, step, "cafe", 0)));
+            }
+            let loaded = World::from_loaded(jumped.objects(), jumped.catalog.clone());
+            for world in [&jumped, &loaded] {
+                let item = &world.issues[&id];
+                assert_eq!(item.checks_ok, Some(true), "{target}");
+                assert!(!item.review_ok, "{target}");
+                assert_eq!(
+                    item.move_wait(),
+                    Some("waiting for review approval"),
+                    "{target}"
+                );
+                assert!(world.merge_action(item).is_none(), "{target}");
+                effects.extend(world.missing().start);
+            }
+            assert_eq!(
+                effects
+                    .iter()
+                    .filter(|e| matches!(e, Effect::Merge { .. } | Effect::RunMergeCheck { .. }))
+                    .count(),
+                0,
+                "{target}: {effects:?}"
+            );
+        }
         let review = w.issues[&id].active_review().unwrap();
         let out = w.apply_at(
             20,

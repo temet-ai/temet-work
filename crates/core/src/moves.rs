@@ -201,12 +201,15 @@ impl World {
             .filter(|s| !completed.contains(*s))
             .map(|n| {
                 let current = visited(n);
-                let invalidated = state
-                    .is_some_and(|f| f.skipped.get(n).and_then(|v| v.last()) == Some(&current));
-                (
-                    n.to_owned(),
-                    current.saturating_add(u8::from(invalidated)).max(1),
-                )
+                let active = place.as_ref().is_some_and(|p| p.stage == n)
+                    || i.active_reviews().any(|r| r.stage == n)
+                    || i.pending_command().is_some_and(|job| job.stage == n);
+                let round = if active {
+                    current.max(1)
+                } else {
+                    current.saturating_add(1)
+                };
+                (n.to_owned(), round)
             })
             .collect();
         let round = visited(target_name).saturating_add(1);

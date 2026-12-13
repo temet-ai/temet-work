@@ -5818,6 +5818,76 @@ mod moves {
             other => panic!("not text: {other:?}"),
         };
         plan_one_check(&mut host, &starts);
+        {
+            use temet_work_core::Event;
+            let mut parallel = host.world().clone();
+            parallel.apply(&Event::ProjectFileRead {
+                project: issue.project.clone(),
+                commit: "cafe".into(),
+                text: None,
+                briefs: [(
+                    temet_work_core::flow::FILE.into(),
+                    r#"
+[[stage]]
+name = "plan"
+[[stage]]
+name = "implement"
+checkout = "worktree"
+[[stage]]
+name = "inspect"
+after = ["implement"]
+reviewers = ["vimes"]
+[[stage]]
+name = "integration"
+after = ["implement"]
+run = "make test"
+[[stage]]
+name = "merge"
+after = ["inspect", "integration"]
+merge = "squash"
+"#
+                    .into(),
+                )]
+                .into(),
+            });
+            parallel.apply(&Event::PullRequestReady {
+                issue: issue.clone(),
+                pull: Some("57".into()),
+                pulls: Default::default(),
+                replies: vec![],
+                tests: None,
+            });
+            let review = parallel.issues[&issue].active_review().unwrap();
+            parallel.apply(&Event::SeatReviewRecorded {
+                issue: issue.clone(),
+                stage: "inspect".into(),
+                generation: review.generation,
+                round: review.round,
+                seat: "vimes".into(),
+                agent: None,
+                verdict: temet_work_core::event::Verdict::Approve,
+                failed: vec![],
+                open: vec![],
+                dispute: false,
+                report: None,
+            });
+            let command = parallel.issues[&issue].pending_command().unwrap().clone();
+            assert_eq!(command.stage, "integration");
+            let mut alongside = Host::new(parallel, vec![]);
+            let reply = ask(
+                &mut alongside,
+                None,
+                Command::Move {
+                    issue: issue.clone(),
+                    stage: "inspect".into(),
+                    guard: temet_work_core::version::Guard::FORCE,
+                },
+            );
+            assert_eq!(reply, "ankh#1 is at inspect, round 2");
+            let item = &alongside.world().issues[&issue];
+            assert_eq!(item.pending_command(), Some(&command));
+            assert_eq!(item.pulls[&issue.project], "57");
+        }
         let ready = Command::Ready {
             issue: issue.clone(),
             pull: Some("57".into()),

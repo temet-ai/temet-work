@@ -5267,20 +5267,24 @@ fn host_tests_moves_stop_once_release_once_and_wait_for_placement() {
         ))
         .is_empty()
     );
-    let stop = Unstoppable::default();
-    let stops = stop.stops.clone();
-    let recorder = Recorder::default();
-    let seen = recorder.seen.clone();
-    let mut h = Host::new(
-        world.clone(),
-        vec![
-            Box::new(stop),
-            Box::new(Brains),
-            Box::new(Terms::default()),
-            Box::new(recorder),
-        ],
-    );
-    h.handle(10, event.clone()).unwrap();
+    let moved_host = || {
+        let stop = Unstoppable::default();
+        let stops = stop.stops.clone();
+        let recorder = Recorder::default();
+        let seen = recorder.seen.clone();
+        let mut h = Host::new(
+            world.clone(),
+            vec![
+                Box::new(stop),
+                Box::new(Brains),
+                Box::new(Terms::default()),
+                Box::new(recorder),
+            ],
+        );
+        h.handle(10, event.clone()).unwrap();
+        (h, stops, seen)
+    };
+    let (mut h, stops, seen) = moved_host();
     let milestone = |action| Event::MilestoneRunSet {
         project: id.project.clone(),
         milestone: MilestoneId::new("m1"),
@@ -5316,22 +5320,43 @@ fn host_tests_moves_stop_once_release_once_and_wait_for_placement() {
             })
             .count()
     };
-    for e in [
-        Event::Held,
-        blocked,
-        milestone(Action::Stop),
-        Event::AgentStoppedByPerson {
-            agent: author.clone(),
-        },
-        Event::AgentChanged {
-            agent: author.clone(),
-            state: AgentState::Ended,
-            lost: false,
-        },
-        Event::Resumed,
-        milestone(Action::Run),
-        Event::IssueStartedByPerson { issue: id.clone() },
+    let ended = Event::AgentChanged {
+        agent: author.clone(),
+        state: AgentState::Ended,
+        lost: false,
+    };
+    for (gate, stop, release) in [
+        (
+            "issue",
+            Event::AgentStoppedByPerson {
+                agent: author.clone(),
+            },
+            Event::IssueStartedByPerson { issue: id.clone() },
+        ),
+        ("milestone", milestone(Action::Stop), milestone(Action::Run)),
     ] {
+        let (mut gated, calls, offered) = moved_host();
+        gated.handle(11, stop).unwrap();
+        gated.handle(12, ended.clone()).unwrap();
+        gated.recover(13).unwrap();
+        gated.recover(60_020).unwrap();
+        assert_eq!(starts(&gated), 0, "{gate}");
+        gated.handle(60_021, release).unwrap();
+        gated.recover(60_022).unwrap();
+        gated.recover(120_040).unwrap();
+        assert_eq!(starts(&gated), 1, "{gate}");
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            std::slice::from_ref(&author),
+            "{gate}"
+        );
+        assert_eq!(
+            Recorder::offered(&offered, |e| matches!(e, Effect::ReleaseFolder { .. })).len(),
+            1,
+            "{gate}"
+        );
+    }
+    for e in [Event::Held, ended, blocked, Event::Resumed] {
         h.handle(60_020, e).unwrap();
         h.recover(60_021).unwrap();
         assert_eq!(starts(&h), 0);
