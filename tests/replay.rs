@@ -1281,6 +1281,22 @@ mod spawned {
             .expect("a pid")
     }
 
+    fn run_named_cases(cases: &[(&str, &dyn Fn())]) {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let failed: Vec<&str> = cases
+            .iter()
+            .filter(|(name, case)| {
+                let began = std::time::Instant::now();
+                let result = catch_unwind(AssertUnwindSafe(case));
+                eprintln!("check: {name} took {} ms", began.elapsed().as_millis());
+                result.is_err()
+            })
+            .map(|(name, _)| *name)
+            .collect();
+        assert!(failed.is_empty(), "failed cases: {failed:?}");
+    }
+
     /// The replay's own daemon on the test server, its sweep of a dead replay's leavings,
     /// and the signals that stop a replay, which come last as they catch this process's.
     #[test]
@@ -1463,7 +1479,7 @@ mod spawned {
             .signal()
             .is_some();
 
-        super::each::run_with(&[
+        run_named_cases(&[
             ("a_stopped_replay_cleans_up_even_when_a_step_fails", &|| {
                 assert_eq!(report.variant.stopped, 1, "{}", report.text());
                 assert_eq!(score(&report, Measure::HiddenTests).n, 0);
