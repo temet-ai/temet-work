@@ -1,12 +1,3 @@
----
-session_id:
-  - d8b56904-12b7-4f79-b22a-277694261d14
-  - e4a814a9-1735-455e-9162-778decf89d5b
-  - d1ccda48-cbb5-44cc-9ea0-c03999c970e9
-  - 5f41cf37-1dfb-4f78-9ef2-71a08ce4fa61
-  - 4e6fd45b-32fd-4c90-b785-91ce253f784e
----
-
 # herdr-core: what a daemon can rely on
 
 herdr-core 0.1.22 on omit, 26 November 2026. Everything below comes from one run of
@@ -461,7 +452,7 @@ first attempt). A finished terminal could still be read.
 
 ## When the Herdr window closes
 
-**Read, not run.** Dawid's window was not closed and the core was not stopped.
+**Read, not run.** The owner's window stayed open and the core kept running.
 
 - `~/.config/herdr-app/AGENTS.md`, "Two programs": herdr-core "runs every terminal and agent. They
   keep running when the window closes or updates."

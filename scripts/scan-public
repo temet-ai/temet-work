@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Check a committed tree and, with --history, its reachable patches and messages."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+from privacy import HERE, Line, additions, lines, patterns, scan
+
+
+def tree(commit):
+    entries = subprocess.check_output(["git", "ls-tree", "-rz", "--full-tree", commit])
+    with subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as cat:
+        for entry in entries.split(b"\0"):
+            if not entry:
+                continue
+            meta, raw = entry.split(b"\t", 1)
+            _, kind, oid = meta.split()
+            path = os.fsdecode(raw)
+            yield Line(commit, path, 0, path)
+            if kind != b"blob":
+                continue
+            cat.stdin.write(oid + b"\n")
+            cat.stdin.flush()
+            header = cat.stdout.readline().split()
+            if header[:2] != [oid, b"blob"]:
+                raise ValueError("could not read a tracked blob")
+            data = cat.stdout.read(int(header[2]))
+            if cat.stdout.read(1) != b"\n":
+                raise ValueError("incomplete blob")
+            yield from lines(path, data, commit)
+    if cat.returncode:
+        raise ValueError("git cat-file failed")
+
+
+def history(commit):
+    cmd = ["git", "log", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+           "--root", "--diff-merges=first-parent", "--src-prefix=a/",
+           "--dst-prefix=b/", "-p", "-U0", "--format=commit %H%n%w(0,4,4)%B", commit]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, encoding="utf-8", errors="replace") as log:
+        yield from additions(log.stdout, paths=True)
+    if log.returncode:
+        raise ValueError("git log failed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--history", action="store_true")
+    parser.add_argument("rev", nargs="?", default="HEAD", metavar="REV")
+    args = parser.parse_args()
+    try:
+        commit = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options",
+                                          args.rev + "^{commit}"], text=True).strip()
+        checks = patterns(host=False)
+        allow = HERE / "scan-allow"
+        findings = scan(tree(commit), checks, allow, public=True)
+        if args.history:
+            findings |= scan(history(commit), checks, allow, public=True)
+    except (OSError, ValueError, SyntaxError, subprocess.CalledProcessError) as err:
+        parser.error(str(err))
+    if not findings:
+        print("clean:", commit, "and its history" if args.history else "tracked files")
+    return int(findings)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

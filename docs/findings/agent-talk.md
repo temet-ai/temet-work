@@ -1,9 +1,3 @@
----
-session_id:
-  - cc29fbec-3b84-4b78-9ebc-6fe866b89227
-  - e4a814a9-1735-455e-9162-778decf89d5b
----
-
 # Agents settling a review dispute over mike mail and hc send
 
 What happened on 26 November 2026 when an author, a reviewer and an arbiter, all Claude Code on

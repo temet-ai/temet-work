@@ -1,8 +1,3 @@
----
-session_id:
-  - 7bb2fb4e-ea63-41fd-bb34-aad02f0a2882
----
-
 # How the research fleet ran
 
 The four findings beside this file came from one mike fleet, `temet-work-research`, run on

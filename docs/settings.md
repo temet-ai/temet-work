@@ -1,13 +1,3 @@
----
-session_id:
-  - 7bb2fb4e-ea63-41fd-bb34-aad02f0a2882
-  - 30de12a8-8bb8-4310-a59b-8d5267ce0b97
-  - 7d9306de-2941-41bd-8a60-efad6ed38f2a
-  - 48c80237-558e-4a4a-a82d-bd96b37f1f46
-  - 198d20e8-7c5c-4a63-b1e6-5f43be8c6607
-  - 1ddbabed-a03f-4560-9f72-5277d14034c6
----
-
 # Settings: defaults at every level
 
 This is how temet-work decides how a piece of work is done: how many review rounds there

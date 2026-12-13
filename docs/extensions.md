@@ -1,9 +1,3 @@
----
-session_id:
-  - 7bb2fb4e-ea63-41fd-bb34-aad02f0a2882
-  - 49cdfd81-49a0-4638-82b9-72ae886d074b
----
-
 # Extending temet-work from outside the repository
 
 This document records how someone outside this repository adds a tracker, a runner, an

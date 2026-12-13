@@ -8,7 +8,7 @@ skills:
 
 You make several Claude Code sessions work together and measure what reaches whom, and
 when. Read `docs/research.md` ("What already exists": mike fleets, `software-factory`)
-for why temet-work wants agents to settle disputes without Dawid.
+for why temet-work wants agents to settle disputes without asking a person.
 
 ## Starting the sessions
 

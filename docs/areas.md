@@ -1,8 +1,3 @@
----
-session_id:
-  - 7bb2fb4e-ea63-41fd-bb34-aad02f0a2882
----
-
 # Areas: repositories that work together
 
 This document says what an area is in temet-work, why it exists, and what is built.

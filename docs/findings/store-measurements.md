@@ -1,8 +1,3 @@
----
-session_id:
-  - a7f1f04d-40ba-4cbb-a57d-a171cbe9affa
----
-
 # Measurements of the PostgreSQL store
 
 These are the numbers the second step of temet-work#312 asked for before any daemon moves to

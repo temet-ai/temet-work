@@ -1,14 +1,3 @@
----
-session_id:
-  - 7bb2fb4e-ea63-41fd-bb34-aad02f0a2882
-  - 3f18e0c3-9e38-42e7-8d05-5740c115b38d
-  - 48c80237-558e-4a4a-a82d-bd96b37f1f46
-  - 198d20e8-7c5c-4a63-b1e6-5f43be8c6607
-  - 3ee4a4e0-4c22-4ed9-ad8f-7d0dd362241c
-  - eb217f0e-246e-4b24-827a-85da18bcc2dc
-  - 49cdfd81-49a0-4638-82b9-72ae886d074b
----
-
 # Configuring temet-work
 
 This document is for setting up a project for temet-work: the two files it reads, what each

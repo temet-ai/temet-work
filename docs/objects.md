@@ -1,11 +1,3 @@
----
-session_id:
-  - 7bb2fb4e-ea63-41fd-bb34-aad02f0a2882
-  - c14f6d16-7688-4e50-99d4-32021f0e29db
-  - a8be342d-b7b2-4e65-bf6b-bcd753f14a12
-  - e8a3f968-4a28-4974-9d3e-a7c97cb4efd3
----
-
 # What temet-work holds
 
 Every screen, command and message in temet-work is about one of these objects. The app,

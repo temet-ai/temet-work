@@ -1,11 +1,3 @@
----
-session_id:
-  - 7d0707d6-9b74-4137-9184-72c6591eeaed
-  - fec79389-b50c-4e28-8f21-c56c628a5232
-  - e8a3f968-4a28-4974-9d3e-a7c97cb4efd3
-  - 7a5cad51-00b3-4125-94a6-d33075889ace
----
-
 # temet-work's window: its parts and rules
 
 The window is designed here, in `app/src/`, and nowhere else: the code is the design. This
@@ -33,9 +25,8 @@ token that applies each rule; use it instead of drawing the thing again.
 A caret on a menu item with a submenu, or on a select button, marks a submenu or a list that
 opens below; it stays.
 
-SideNav is drawn as Herdr's Raster sidebar (Dawid, 29 Nov: "it should follow the appearance of
-what we have in herdr app"). Raster's area cards, rows and tiles are rounded, so SideNav's are too,
-with the `--tm-nav-*-radius` tokens, rather than cut.
+SideNav follows Herdr's Raster sidebar. Its area cards, rows and tiles use the
+`--tm-nav-*-radius` tokens for rounded corners.
 
 ### Colour
 
