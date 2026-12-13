@@ -366,10 +366,14 @@ fn fetch_retries_held_ref_lock_before_counting_failure() {
     let lock = "ref_lock git fetch origin in /watch exited 1\nref lock: /watch/.git/refs/remotes/origin/main.lock";
     let busy = "failed git fetch origin in /watch exited 1\ncannot lock ref 'refs/remotes/origin/main': Unable to create 'main.lock': File exists";
     let denied = "failed git fetch origin in /watch exited 1\npermission denied";
+    let disk_full = "failed git fetch origin in /watch exited 1\n\
+        cannot lock ref 'refs/remotes/origin/main': Unable to create \
+        '/watch/.git/refs/remotes/origin/main.lock': No space left on device";
     for (case, first, later, attempts, success) in [
         ("released", busy, "done", 2, true),
         ("persistent", lock, lock, 4, false),
         ("denied", denied, "done", 1, false),
+        ("disk full", disk_full, "done", 1, false),
     ] {
         let fake = FakeRunner::default().prints("-c", later);
         fake.print_next(first);

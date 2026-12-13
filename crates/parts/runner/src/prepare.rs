@@ -600,13 +600,7 @@ pub fn said(stdout: &str) -> Option<Said> {
 fn is_ref_lock(what: &str, last: &[String]) -> bool {
     what.starts_with("git fetch ")
         && !what.contains("stale ref lock")
-        && last.iter().any(|line| {
-            line.contains(".lock': File exists")
-                || (line.contains("cannot lock ref")
-                    && !line.contains("is at ")
-                    && !line.contains("exists; cannot create")
-                    && !line.contains("Permission denied"))
-        })
+        && last.iter().any(|line| line.contains(".lock': File exists"))
 }
 
 /// Why a main folder at `path` waits: its uncommitted files, and the branch it
