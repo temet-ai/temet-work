@@ -309,6 +309,7 @@ impl Shared {
                 | Command::Changes { .. }
                 | Command::Timeline { .. }
                 | Command::Runs { .. }
+                | Command::Merged { .. }
                 | Command::Scores { .. }
                 | Command::Experiments
                 | Command::Decisions { .. }

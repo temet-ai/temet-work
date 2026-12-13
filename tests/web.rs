@@ -109,6 +109,7 @@ fn world() -> World {
 
 fn synced(key: &str, title: &str) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("watch", key),
         title: title.into(),
         milestone: None,
@@ -421,6 +422,7 @@ fn index(c: &Command) -> usize {
         Command::Preview { .. } => 98,
         Command::NotesAsRead { .. } => 99,
         Command::Refusal => 100,
+        Command::Merged { .. } => 101,
     }
 }
 
@@ -925,6 +927,11 @@ fn commands() -> Vec<Command> {
             step: 1,
         },
         Command::Refusal,
+        Command::Merged {
+            project: ProjectId::new("watch"),
+            label: None,
+            file: None,
+        },
     ]
 }
 
@@ -1286,6 +1293,7 @@ fn an_issue_done_15_days_ago_leaves_an_idle_page() {
         ..quick("page-idle")
     });
     r.news(Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("watch", "3"),
         title: "Ring the bells".into(),
         milestone: None,

@@ -70,6 +70,7 @@ fn the_documented_example_gives_each_runtime_only_its_own_model() {
             .expect("the group takes issues from a project or an area");
         let issue = IssueId::new(on, (n + 1).to_string());
         world.apply(&Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: "Mend the clock".into(),
             milestone: g.milestones.first().map(MilestoneId::new),

@@ -163,6 +163,10 @@ pub struct BranchHold {
 /// An issue as the loop sees it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Issue {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<crate::history::Paths>,
     /// Its project and tracker key.
     pub id: IssueId,
     /// Its title.

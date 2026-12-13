@@ -69,6 +69,7 @@ fn worktree() -> FolderKind {
 /// rota#`key`, in milestone Next.
 fn sync(key: &str) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: rota(key),
         title: format!("Light lamp {key}"),
         milestone: Some(MilestoneId::new("Next")),
@@ -276,6 +277,7 @@ impl Run {
         });
         assert_eq!(self.w.issues[&rota(key)].stage, Stage::Merging);
         let merged = self.apply(Event::Merged {
+            snapshot: None,
             commit: None,
             issue: rota(key),
             repo: None,
@@ -408,6 +410,7 @@ fn an_issue_whose_next_stage_no_group_does_says_why_it_waits() {
     assert_eq!(run.started, [(GroupId::new("planning"), Role::Refiner)]);
     assert!(run.w.missing().start.is_empty());
     run.apply(Event::IssueSynced {
+        labels: None,
         issue: rota("13"),
         title: "Oil the hinges".into(),
         milestone: None,
@@ -512,6 +515,7 @@ fn a_held_path_is_never_given_to_a_second_issue() {
         open: None,
     });
     effects.extend(run.apply(Event::Merged {
+        snapshot: None,
         commit: None,
         issue: rota("12"),
         repo: None,
@@ -692,6 +696,7 @@ fn from_merge_to_done_the_only_effects_are_the_close_the_release_and_a_main_fold
 /// The tracker's report that rota#`key` is closed.
 fn closed(key: &str) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: rota(key),
         title: format!("Light lamp {key}"),
         milestone: Some(MilestoneId::new("Next")),

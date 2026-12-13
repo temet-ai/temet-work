@@ -1788,6 +1788,7 @@ mod tests {
         use temet_work_core::model::Role;
         let mut world = World::default();
         world.apply(&Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("ankh", "1"),
             title: "Mend the clock".into(),
             milestone: None,
@@ -2251,6 +2252,7 @@ mod tests {
         let mut world = World::default();
         for key in ["1", "2"] {
             world.apply(&Event::IssueSynced {
+                labels: None,
                 issue: IssueId::new("ankh", key),
                 title: format!("issue {key}"),
                 milestone: None,
@@ -3395,6 +3397,7 @@ mod account_tests {
             w.catalog.insert(c.key.clone(), c);
         }
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("ankh", "1"),
             title: "issue 1".into(),
             milestone: None,

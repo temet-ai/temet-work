@@ -313,6 +313,7 @@ impl Command {
             | Self::Changes { .. }
             | Self::Emit { .. }
             | Self::Runs { .. }
+            | Self::Merged { .. }
             | Self::Scores { .. }
             | Self::BuildCases { .. }
             | Self::Cases { .. }

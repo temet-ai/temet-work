@@ -1557,6 +1557,8 @@ pub struct ProjectFileState {
     /// Only that event moves it, so a report that failed is listed again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_from: Option<String>,
 }
 
 impl crate::world::World {
@@ -1790,6 +1792,7 @@ mod tests {
         });
         for (key, milestone) in [("12", Some("Next")), ("13", None)] {
             w.apply(&Event::IssueSynced {
+                labels: None,
                 issue: IssueId::new("rota", key),
                 title: format!("Light lamp {key}"),
                 milestone: milestone.map(MilestoneId::new),

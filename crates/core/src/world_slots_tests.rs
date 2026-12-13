@@ -55,6 +55,7 @@ fn slots(on: &str, n: Option<usize>) -> Event {
 
 fn sync(key: &str, order: u64) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: issue(key),
         title: format!("The clock tower, part {key}"),
         milestone: Some(MilestoneId::new("m1")),
@@ -67,6 +68,7 @@ fn sync(key: &str, order: u64) -> Event {
 
 fn closed(key: &str, order: u64) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: issue(key),
         title: format!("The clock tower, part {key}"),
         milestone: Some(MilestoneId::new("m1")),

@@ -244,6 +244,7 @@ impl Command {
             Self::Emit { .. } => "emit",
             Self::Timeline { .. } => "timeline",
             Self::Runs { .. } => "runs",
+            Self::Merged { .. } => "merged",
             Self::Scores { .. } => "scores",
             Self::Decisions { .. } => "decisions",
             Self::BuildCases { .. } => "cases build",
@@ -321,6 +322,7 @@ impl Command {
                 | Self::Changes { .. }
                 | Self::Timeline { .. }
                 | Self::Runs { .. }
+                | Self::Merged { .. }
                 | Self::Scores { .. }
                 | Self::Experiments
                 | Self::Decisions { .. }

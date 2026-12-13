@@ -39,6 +39,7 @@ fn ankh_1_after_a_round(name: &str, hold: bool) -> String {
         &[
             Event::LogStarted { id: "lamp".into() },
             Event::IssueSynced {
+                labels: None,
                 issue: IssueId::new("ankh", "1"),
                 title: "Mend the clock".into(),
                 milestone: None,

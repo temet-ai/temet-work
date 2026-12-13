@@ -50,6 +50,7 @@ fn world(kind: FolderKind, path: &Path, machine: &str, setup: Option<&str>) -> W
         kind,
     });
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: issue(),
         title: "Find the stolen dragon".into(),
         milestone: None,
@@ -1785,6 +1786,7 @@ run = "make verify"
         project: project.clone(),
     };
     let out = w.apply(&Event::Merged {
+        snapshot: None,
         issue: issue(),
         repo: Some(project.clone()),
         commit: Some("feed".into()),
@@ -1856,6 +1858,7 @@ check = "{check}"
     let merge = |w: &mut World, key: &str| {
         let issue = IssueId::new("watch", key);
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: "Check the bell".into(),
             milestone: None,
@@ -1869,6 +1872,7 @@ check = "{check}"
         i.pulls.insert(p.clone(), key.to_owned());
         assert_eq!(
             w.apply(&Event::Merged {
+                snapshot: None,
                 issue,
                 repo: Some(p.clone()),
                 commit: Some(commit.to_string())
@@ -2261,6 +2265,7 @@ reviewers=["vimes"]
             pulls: Default::default(),
             replies: vec![],
             tests: Some(ReadyTests {
+                paths: Default::default(),
                 head: commit.clone(),
                 base: commit.clone(),
                 size: vec![],

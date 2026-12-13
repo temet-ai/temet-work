@@ -89,6 +89,7 @@ impl Run {
                 by: "file".into(),
             },
             Event::IssueSynced {
+                labels: None,
                 issue: watch44(),
                 title: "Mend the clock".into(),
                 milestone: None,
@@ -243,6 +244,7 @@ impl Run {
     fn merge(&mut self) {
         assert_eq!(self.w.issues[&watch44()].stage, Stage::Merging);
         self.apply(Event::Merged {
+            snapshot: None,
             commit: None,
             issue: watch44(),
             repo: None,

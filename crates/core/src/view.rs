@@ -1949,6 +1949,7 @@ mod tests {
 
     fn synced(project: &str, key: &str, title: &str, depends_on: Vec<IssueId>) -> Event {
         Event::IssueSynced {
+            labels: None,
             issue: IssueId::new(project, key),
             title: title.into(),
             milestone: Some(MilestoneId::new("The Clacks")),
@@ -2630,6 +2631,7 @@ mod tests {
         );
         w.issues.get_mut(&id).unwrap().stage = Stage::Merging;
         w.apply(&Event::Merged {
+            snapshot: None,
             issue: id.clone(),
             repo: None,
             commit: None,

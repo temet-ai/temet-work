@@ -46,6 +46,7 @@ fn setup() -> Vec<Event> {
             agents: Default::default(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: ankh("1"),
             title: "The lamp on Treacle Mine Road".into(),
             milestone: None,
@@ -393,6 +394,7 @@ fn a_parked_end_logs_its_parked_reading_and_an_end_with_none_or_a_second_end_log
     let mut events = setup();
     events.push(started("author-1", Role::Author, "vimes", "sonnet"));
     events.push(Event::IssueSynced {
+        labels: None,
         issue: ankh("1"),
         title: "The lamp on Treacle Mine Road".into(),
         milestone: None,
@@ -421,6 +423,7 @@ fn a_parked_end_logs_its_parked_reading_and_an_end_with_none_or_a_second_end_log
     h.handle(
         1,
         Event::IssueSynced {
+            labels: None,
             issue: ankh("1"),
             title: "The lamp on Treacle Mine Road".into(),
             milestone: None,

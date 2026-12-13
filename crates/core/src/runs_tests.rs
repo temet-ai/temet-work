@@ -101,6 +101,7 @@ fn setup() -> [Event; 4] {
             kind: Default::default(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: watch_12(),
             title: "A night shift rota".into(),
             milestone: None,
@@ -152,6 +153,7 @@ pub(crate) fn rows() -> Vec<(u64, Event)> {
         (
             8_000,
             Event::Merged {
+                snapshot: None,
                 commit: None,
                 issue: watch_12(),
                 repo: None,

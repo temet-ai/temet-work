@@ -202,6 +202,7 @@ mod tests {
             repo: None,
         });
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: "Ring the bell".into(),
             milestone: None,

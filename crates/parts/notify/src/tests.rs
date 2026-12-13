@@ -53,6 +53,7 @@ fn world() -> World {
     project(&mut w, "watch", Some("env:WATCH_HOOK"));
     project(&mut w, "clocks", None);
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: twelve(),
         title: "Mend the clock".into(),
         milestone: None,
@@ -164,6 +165,7 @@ fn a_project_with_no_notify_sends_nothing() {
     let mut part = part(&poster, [0; 3]);
     let mut w = world();
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("clocks", "3"),
         title: "Wind it".into(),
         milestone: None,

@@ -1272,6 +1272,7 @@ fn missing_closes_gives_nothing_for_an_offering_not_withdrawn_or_whose_issue_is_
     assert!(w.missing_closes().is_empty(), "no filed issue yet");
     let issue = IssueId::new("ankh", "77");
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: issue.clone(),
         title: "Rota checks".into(),
         milestone: None,
@@ -1305,6 +1306,7 @@ fn missing_closes_gives_nothing_for_an_offering_not_withdrawn_or_whose_issue_is_
         }]
     );
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: issue.clone(),
         title: "Rota checks".into(),
         milestone: None,

@@ -1956,6 +1956,7 @@ mod settings {
                 repo: None,
             },
             Event::IssueSynced {
+                labels: None,
                 issue: id.clone(),
                 title: "Sign in".into(),
                 milestone: None,
@@ -2139,6 +2140,7 @@ radar#44, author
             use crate::model::Plan;
             let issue = |key: &str| IssueId::new("radar", key);
             let synced = |key: &str, depends_on: Vec<IssueId>| Event::IssueSynced {
+                labels: None,
                 issue: issue(key),
                 title: format!("Issue {key}"),
                 milestone: None,
@@ -2579,6 +2581,7 @@ Problems
                 agents: Default::default(),
             });
             let sync = |key: u64, milestone: &str| Event::IssueSynced {
+                labels: None,
                 issue: IssueId::new("ankh", key.to_string()),
                 title: format!("Issue {key}"),
                 milestone: Some(MilestoneId::new(milestone)),
@@ -2667,6 +2670,7 @@ Problems
             let uncovered = IssueId::new("klatch", "3");
             let sync = |issue: &IssueId, milestone: Option<&str>, depends_on: Vec<IssueId>| {
                 Event::IssueSynced {
+                    labels: None,
                     issue: issue.clone(),
                     title: format!("Issue {}", issue.key),
                     milestone: milestone.map(MilestoneId::new),
@@ -2769,6 +2773,7 @@ mod closed_issues {
     /// Syncs `ankh#key` as the tracker lists it, `closed` or open.
     fn sync(w: &mut World, key: u64, title: &str, order: u64, closed: bool) {
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("ankh", key.to_string()),
             title: title.into(),
             milestone: None,
@@ -2801,6 +2806,7 @@ mod closed_issues {
             let swept = IssueId::new("ankh", "4");
             w.issues.get_mut(&swept).expect("held").stage = Stage::Merging;
             w.apply(&Event::Merged {
+                snapshot: None,
                 commit: None,
                 issue: swept,
                 repo: None,
@@ -2915,6 +2921,7 @@ mod review_rounds {
                 agents: Default::default(),
             },
             Event::IssueSynced {
+                labels: None,
                 issue: watch12(),
                 title: "Shut the gate at dusk".into(),
                 milestone: None,
@@ -3297,6 +3304,7 @@ mod decisions {
         .expect("an older line reads");
         for e in [
             Event::IssueSynced {
+                labels: None,
                 issue: issue(),
                 title: "Send word to Pseudopolis".into(),
                 milestone: None,
@@ -3409,6 +3417,7 @@ mod person_stops {
     fn stopped(at: u64) -> World {
         let mut w = World::default();
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("ankh", "1"),
             title: "Mend the clock".into(),
             milestone: None,
@@ -3531,6 +3540,7 @@ pub(crate) mod stages {
 
     fn sync(key: &str, milestone: Option<&str>) -> Event {
         Event::IssueSynced {
+            labels: None,
             issue: rota(key),
             title: format!("Light lamp {key}"),
             milestone: milestone.map(MilestoneId::new),
@@ -3805,6 +3815,7 @@ mod issue_threads {
             assert!(text.contains(facts), "{text}");
             let mut w = World::default();
             w.apply(&crate::Event::IssueSynced {
+                labels: None,
                 issue: issue.clone(),
                 title: "Night shift".into(),
                 milestone: None,

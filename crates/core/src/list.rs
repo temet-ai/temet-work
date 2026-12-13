@@ -833,6 +833,7 @@ mod tests {
         });
         for id in [issue.clone(), IssueId::new("guild", "13")] {
             world.apply(&Event::IssueSynced {
+                labels: None,
                 issue: id,
                 title: "private-world".into(),
                 milestone: None,

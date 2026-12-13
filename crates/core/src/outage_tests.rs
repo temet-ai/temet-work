@@ -381,6 +381,7 @@ fn events() -> Vec<Event> {
     }];
     for n in ["1", "2"] {
         events.push(Event::IssueSynced {
+            labels: None,
             issue: issue(n),
             title: format!("Check watch rota {n}"),
             milestone: None,

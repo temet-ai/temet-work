@@ -52,6 +52,7 @@ fn folder(id: &str, project: &str) -> Event {
 
 fn sync(key: &str, milestone: Option<&str>) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("ankh", key),
         title: format!("issue {key}"),
         milestone: milestone.map(MilestoneId::new),
@@ -271,6 +272,7 @@ fn out_of_scope_by_project_or_area_leaves_the_queue() {
     for (source, key) in [("ankh", "1"), ("guild", "2")] {
         let issue = IssueId::new(source, key);
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: format!("issue {key}"),
             milestone: Some(MilestoneId::new("First")),
@@ -339,6 +341,7 @@ fn ankh_issue(key: &str) -> IssueId {
 
 fn sync_on(issue: &IssueId, milestone: Option<&str>, depends_on: &[&IssueId]) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: issue.clone(),
         title: format!("issue {}", issue.key),
         milestone: milestone.map(MilestoneId::new),
@@ -533,6 +536,7 @@ fn a_dependency_no_groups_milestones_take_is_refined_first_then_waited_on() {
     );
 
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: one.clone(),
         title: "issue 1".into(),
         milestone: Some(MilestoneId::new("First")),
@@ -600,6 +604,7 @@ fn done_dependencies_keep_a_ready_issue_in_the_queue() {
     let unseen = ankh_issue("999");
     w.apply(&sync_on(&later, Some("Later"), &[]));
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: done.clone(),
         title: "issue 50".into(),
         milestone: Some(MilestoneId::new("Later")),
@@ -674,6 +679,7 @@ fn closing_the_dependency_or_dropping_the_line_counts_the_issue_again() {
 
     let mut closed = w.clone();
     closed.apply(&Event::IssueSynced {
+        labels: None,
         issue: later.clone(),
         title: "issue 100".into(),
         milestone: Some(MilestoneId::new("Later")),
@@ -1003,6 +1009,7 @@ fn every_ready_issue_starts_once_a_folder_is_free_or_says_why() {
     w.apply(&sync_on(&ankh_issue("100"), Some("Later"), &[]));
     w.apply(&sync_on(&IssueId::new("klatch", "3"), None, &[]));
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: ankh_issue("50"),
         title: "issue 50".into(),
         milestone: Some(MilestoneId::new("First")),
@@ -1590,6 +1597,7 @@ fn the_investigator_may_link_an_issue_its_running_investigation_filed_and_no_oth
     let filed = IssueId::new("ankh", "2");
     for e in [
         Event::IssueSynced {
+            labels: None,
             issue: filed.clone(),
             title: "Wind the clock".into(),
             milestone: None,
@@ -1827,6 +1835,7 @@ fn file_is_refused_for_an_open_issue_with_the_same_title() {
 /// Syncs `project#key` as the tracker lists it, `closed` or open.
 fn titled(w: &mut World, project: &str, key: &str, title: &str, order: u64, closed: bool) {
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: IssueId::new(project, key),
         title: title.into(),
         milestone: None,
@@ -1848,6 +1857,7 @@ fn close_by_loop(w: &mut World, project: &str, key: &str) {
     let issue = IssueId::new(project, key);
     w.issues.get_mut(&issue).expect("held").stage = Stage::Merging;
     w.apply(&Event::Merged {
+        snapshot: None,
         commit: None,
         issue: issue.clone(),
         repo: None,
@@ -1993,6 +2003,7 @@ fn an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close() {
         titled(w, "ankh", "7", "Mend the bridge", 7, closed);
     };
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: issue.clone(),
         title: "Mend the bridge".into(),
         milestone: Some(MilestoneId::new("First")),
@@ -2030,6 +2041,7 @@ fn an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close() {
             on_main: Vec::new(),
         },
         Event::Merged {
+            snapshot: None,
             commit: None,
             issue: issue.clone(),
             repo: None,
@@ -2201,6 +2213,7 @@ fn a_filed_issue_counts_toward_the_queue_and_reaches_the_group() {
     let g = w.groups[&watch()].clone();
     assert_eq!(w.queue(&g), 1);
     let effects = w.apply(&Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("ankh", "2"),
         title: "Wind the clock".into(),
         milestone: Some(MilestoneId::new("Second")),

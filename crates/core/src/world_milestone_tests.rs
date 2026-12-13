@@ -26,6 +26,7 @@ fn wi(key: &str) -> IssueId {
 
 fn wsync(key: &str, milestone: &str, order: u64) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: wi(key),
         title: format!("issue {key}"),
         milestone: Some(MilestoneId::new(milestone)),

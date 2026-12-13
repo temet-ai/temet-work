@@ -322,6 +322,7 @@ fn each_batch_reports_what_changed_and_a_world_started_from_its_objects_is_the_r
 #[test]
 fn a_merge_and_a_move_back_to_new_report_the_objects_they_settle_or_remove() {
     a_merge_reports_the_issue_and_the_rounds_it_settled_but_not_its_plan();
+    confirmed_pulls_survive_reload();
     a_move_back_to_new_reports_its_plan_and_rounds_removed();
 }
 
@@ -370,6 +371,7 @@ fn a_merge_reports_the_issue_and_the_rounds_it_settled_but_not_its_plan() {
     let mut l = merging();
     let mut snapshot = Snapshot::of(&l.w);
     l.apply(Event::Merged {
+        snapshot: None,
         commit: None,
         issue: twelve(),
         repo: Some(pid("watch")),
@@ -392,6 +394,129 @@ fn a_merge_reports_the_issue_and_the_rounds_it_settled_but_not_its_plan() {
     assert!(l.w.issues[&twelve()].plan.is_some() && !l.w.issues[&twelve()].reviews.is_empty());
 }
 
+fn confirmed_pulls_survive_reload() {
+    let mut w = merging().w;
+    let repo = pid("watch");
+    let id = watch("9");
+    let mut issue = w.issues[&twelve()].clone();
+    issue.id = id.clone();
+    issue.title = "Light the lamps".into();
+    issue.labels = Some(vec!["lamps".into()]);
+    issue.paths = vec![crate::history::Paths {
+        repo: repo.clone(),
+        pull: "57".into(),
+        head: "beef".into(),
+        files: vec!["watch.rs".into()],
+    }];
+    w.issues.insert(id.clone(), issue.clone());
+    for (at, text) in [(1, "first"), (2, "all lit")] {
+        w.apply_at(
+            at,
+            &Event::NoteWritten {
+                note: crate::model::Note {
+                    id: format!("report-{at}"),
+                    issue: id.clone(),
+                    kind: crate::model::NoteKind::Result,
+                    by: None,
+                    stage: Some("review".into()),
+                    round: Some(1),
+                    step: None,
+                    session: None,
+                    heads: Default::default(),
+                    replaces: None,
+                    at,
+                    at_ms: at,
+                    text: text.into(),
+                },
+            },
+        );
+    }
+    let record = w.snapshot_merge(&issue, &repo, "57", "beef", None);
+    assert_eq!(
+        record.review.as_ref().unwrap().result.as_deref(),
+        Some("all lit")
+    );
+    assert_eq!(record.files, Some(vec!["watch.rs".into()]));
+    for (pull, head) in [("57", ""), ("57", "feed"), ("58", "beef")] {
+        assert!(
+            w.snapshot_merge(&issue, &repo, pull, head, None)
+                .files
+                .is_none()
+        );
+    }
+    let mut landed = record.clone();
+    landed.files = Some(vec!["landing.rs".into()]);
+    landed.title = "Later title".into();
+    landed.commit = Some("cafe".into());
+    landed.at_ms = 12;
+    let report = Event::Landed {
+        project: repo.clone(),
+        upto: "cafe".into(),
+        baseline: Some("cafe".into()),
+        commits: vec![],
+        history: vec![landed],
+    };
+    let merged = Event::Merged {
+        issue: id.clone(),
+        repo: Some(repo.clone()),
+        commit: None,
+        snapshot: Some(Box::new(record.clone())),
+    };
+    for order in [[&merged, &report], [&report, &merged]] {
+        let mut copy = w.clone();
+        let mut snap = Snapshot::of(&copy);
+        for (index, event) in order.into_iter().chain(order).enumerate() {
+            copy.apply_at(10, event);
+
+            assert_eq!(
+                snap.diff(&copy)
+                    .keys()
+                    .iter()
+                    .filter(|k| matches!(k, ObjectKey::Merge(_)))
+                    .count(),
+                usize::from(index < 2)
+            );
+        }
+        assert_eq!(copy.history.len(), 2);
+        let loaded = World::from_loaded(copy.objects().without_done_plans(), BTreeMap::new());
+        assert!(loaded.held_out.contains_key(&id));
+        let mut expected = record.clone();
+        expected.at_ms = 12;
+        expected.commit = Some("cafe".into());
+        assert_eq!(
+            loaded.merged(&repo, &Default::default(), None, None),
+            [expected]
+        );
+        assert!(
+            loaded
+                .merged(&repo, &[id.clone()].into(), None, None)
+                .is_empty()
+        );
+    }
+    let mut missing = w.clone();
+    let mut confirmation = merged.clone();
+    if let Event::Merged {
+        snapshot: Some(s), ..
+    } = &mut confirmation
+    {
+        s.files = None;
+    }
+    missing.apply_at(10, &confirmation);
+    missing.apply_at(12, &report);
+    let combined = missing.merged(&repo, &Default::default(), None, Some("landing.rs"));
+    assert_eq!(combined.len(), 1);
+    assert_eq!(combined[0].title, "Light the lamps");
+    let mut legacy = w;
+    legacy.apply(&Event::Merged {
+        issue: id,
+        repo: Some(repo),
+        commit: None,
+        snapshot: None,
+    });
+    assert!(legacy.history.is_empty());
+    assert!(closed_by_a_person().w.history.is_empty());
+}
+
 fn a_move_back_to_new_reports_its_plan_and_rounds_removed() {
     let mut l = fixing();
     let mut snapshot = Snapshot::of(&l.w);
@@ -406,6 +531,7 @@ fn a_move_back_to_new_reports_its_plan_and_rounds_removed() {
 fn closed_by_a_person() -> Logged {
     let mut l = fixing();
     l.apply(Event::IssueSynced {
+        labels: None,
         issue: twelve(),
         title: "issue watch#12".into(),
         milestone: None,
@@ -448,6 +574,7 @@ fn a_world_loaded_with_done_issues_held_out_acts_as_the_whole_one() {
         }
         let (mut a, mut b) = (w, replayed);
         let next = Event::IssueSynced {
+            labels: None,
             issue: watch("14"),
             title: "Mend the clacks tower".into(),
             milestone: None,
@@ -551,6 +678,7 @@ fn a_world_started_from_its_objects_is_the_replayed_one() {
         assert_eq!(View::new(&loaded, &none), View::new(&replayed, &none));
         let (mut a, mut b) = (loaded, replayed);
         let next = Event::IssueSynced {
+            labels: None,
             issue: watch("14"),
             title: "Mend the clacks tower".into(),
             milestone: None,

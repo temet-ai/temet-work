@@ -94,6 +94,7 @@ impl Run {
 
     fn sync(&mut self, issue: &IssueId, closed: bool) {
         self.apply(Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: format!("Mend the gate, part {}", issue.key),
             milestone: None,
@@ -248,6 +249,7 @@ impl Run {
             "{issue} merging"
         );
         self.apply(Event::Merged {
+            snapshot: None,
             commit: None,
             issue: issue.clone(),
             repo: None,

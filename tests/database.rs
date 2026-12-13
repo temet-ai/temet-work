@@ -53,6 +53,7 @@ fn synced(total: usize) -> Vec<Event> {
                 break;
             }
             events.push(Event::IssueSynced {
+                labels: None,
                 issue: ankh(n),
                 title: format!("Mend clock tower {n}, look {round}"),
                 milestone: None,

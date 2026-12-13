@@ -18,6 +18,7 @@ fn world() -> World {
     let mut events = Vec::new();
     for (project, key) in [("ankh", "6"), ("ankh", "7"), ("quirm", "1")] {
         events.push(Event::IssueSynced {
+            labels: None,
             issue: issue(project, key),
             title: format!("The lamp on Treacle Mine Road {key}"),
             milestone: None,

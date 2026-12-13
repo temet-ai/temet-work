@@ -444,6 +444,7 @@ fn working(vars: &BTreeMap<String, String>, delays: [u64; 3]) -> Host {
         }
     }
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: twelve(),
         title: TITLE.into(),
         milestone: None,

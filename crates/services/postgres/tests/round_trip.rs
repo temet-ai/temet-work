@@ -101,6 +101,7 @@ fn channel(channel: Channel) -> Event {
 /// The issue `project#key`, synced from its tracker.
 fn synced(project: &str, key: &str) -> Event {
     Event::IssueSynced {
+        labels: None,
         issue: IssueId::new(project, key),
         title: "The bell in the Watch House".into(),
         milestone: None,

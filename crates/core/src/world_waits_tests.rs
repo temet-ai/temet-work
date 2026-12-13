@@ -20,6 +20,7 @@ fn watch() -> World {
         repo: None,
     });
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: library(),
         title: "Catalogue the library".into(),
         milestone: Some(hog()),

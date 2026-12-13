@@ -25,6 +25,7 @@ fn world(checked: bool) -> World {
         kind: Default::default(),
     });
     w.apply(&Event::IssueSynced {
+        labels: None,
         issue: issue(),
         title: "Mend the clock".into(),
         milestone: None,

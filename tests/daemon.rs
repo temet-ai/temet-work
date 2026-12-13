@@ -818,6 +818,7 @@ fn a_start_over_an_older_log_names_a_persons_project_model_as_replaced_and_runs_
                 agents: Default::default(),
             },
             Event::IssueSynced {
+                labels: None,
                 issue: issue.clone(),
                 title: "Mend the clock".into(),
                 milestone: None,
@@ -1891,6 +1892,7 @@ fn the_issue_command_shows_the_text_the_last_sync_read_above_the_plan() {
 
 fn the_issue_command_before_the_first_sync_says_the_text_was_not_read() {
     let (world, _) = world().replay_onto(&[temet_work_core::Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("ankh", "1"),
         title: "Mend the clock".into(),
         milestone: None,
@@ -2721,6 +2723,7 @@ fn a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view() {
         repo: None,
     });
     world.apply(&Event::IssueSynced {
+        labels: None,
         issue: IssueId::new("district-00", "1"),
         title: "Count the lamps of district-00 lane 1".into(),
         milestone: None,
@@ -3946,6 +3949,7 @@ agent = "clerk"
         }
         for key in ["1", "2"] {
             w.apply(&Event::IssueSynced {
+                labels: None,
                 issue: IssueId::new("ankh", key),
                 title: "Mend the clock".into(),
                 milestone: None,
@@ -4990,6 +4994,7 @@ mod reads {
             repo: None,
         });
         w.apply(&Event::IssueSynced {
+            labels: None,
             issue: IssueId::new(project, key),
             title: "Mend the clock".into(),
             milestone: None,
@@ -5007,6 +5012,30 @@ mod reads {
         i.checks_ok = Some(true);
         i.group = Some(temet_work_core::ids::GroupId::new("watch"));
         i.pulls.insert(ProjectId::new(project), "57".into());
+        let key_for_current = key;
+        let repo_id = ProjectId::new(project);
+        for (key, label, file, at) in [("9", "lamps", "clock.rs", 9), ("8", "night", "rota.rs", 8)]
+        {
+            let mut prior = w.issues[&IssueId::new(project, key_for_current)].clone();
+            prior.id = IssueId::new(project, key);
+            prior.title = format!("Watch {key}");
+            prior.labels = Some(vec![label.into()]);
+            prior.plan = Some(Default::default());
+            prior.stage = Stage::Merging;
+            prior.pulls.insert(repo_id.clone(), key.into());
+            let record = w.snapshot_merge(&prior, &repo_id, key, "feed", Some(vec![file.into()]));
+            let issue = prior.id.clone();
+            w.issues.insert(issue.clone(), prior);
+            w.apply_at(
+                at,
+                &Event::Merged {
+                    issue,
+                    repo: Some(repo_id.clone()),
+                    commit: None,
+                    snapshot: Some(Box::new(record)),
+                },
+            );
+        }
         let mut fake = FakeCodeHost {
             pulls: vec![(
                 repo.into(),
@@ -5158,6 +5187,75 @@ mod reads {
         );
         let path = root.join("daemon.sock");
         let requests = socket::listen(&path, &super::person_file(&path)).expect("listen");
+        let before = copies.ran.lock().unwrap().len();
+        for (project, flags, expected) in [
+            ("ankh-morpork/watch", vec![], vec!["9", "8"]),
+            ("ankh-morpork/watch", vec!["--label", "night"], vec!["8"]),
+            ("ankh-morpork/watch", vec!["--file", "clock.rs"], vec!["9"]),
+            (
+                "ankh-morpork/watch",
+                vec!["--label", "lamps", "--file", "clock.rs"],
+                vec!["9"],
+            ),
+            (
+                "ankh-morpork/watch",
+                vec!["--label", "night", "--file", "clock.rs"],
+                vec![],
+            ),
+            ("guild", vec![], vec![]),
+        ] {
+            let socket = path.clone();
+            let client = std::thread::spawn(move || {
+                std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
+                    .args(["merged", project])
+                    .args(flags)
+                    .env("TEMET_WORK_SOCKET", socket)
+                    .env(temet_work_core::launch::PERSON_VAR, super::PERSON)
+                    .env_remove("TEMET_WORK_AGENT")
+                    .env_remove(SECRET_VAR)
+                    .env_remove("TEMET_WORK_DAEMON")
+                    .output()
+                    .unwrap()
+            });
+            serve(&mut host, &requests, 1);
+            let output = client.join().unwrap();
+            let error = String::from_utf8_lossy(&output.stderr);
+            if project == "guild" {
+                assert!(
+                    !output.status.success() && error.contains("unknown project"),
+                    "{error}"
+                );
+                continue;
+            }
+            assert!(output.status.success(), "{error}");
+            let rows: Vec<temet_work_core::history::Record> =
+                serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                rows.iter()
+                    .map(|r| r.issue.key.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            for row in rows {
+                assert_eq!(row.pull, row.issue.key);
+                assert!(
+                    row.plan.is_some()
+                        && row.files.is_some()
+                        && row.labels.is_some()
+                        && row.review.is_none()
+                );
+            }
+        }
+        assert_eq!(copies.ran.lock().unwrap().len(), before);
+        assert!(
+            host.logged().is_empty()
+                && host
+                    .take_batch()
+                    .changes
+                    .put
+                    .keys()
+                    .all(|k| !matches!(k, temet_work_core::ObjectKey::Merge(_)))
+        );
         let preview = || {
             let path = path.clone();
             std::thread::spawn(move || {
@@ -5193,6 +5291,10 @@ mod reads {
             })
             .collect();
         assert_eq!(data["bytes"], prompt.len());
+        assert!(
+            prompt.contains("ankh-morpork/watch#9 — Watch 9 (ankh-morpork/watch:clock.rs)"),
+            "{prompt}"
+        );
         assert!(
             prompt.contains("Mend the clock") && prompt.contains("added clock.rs:1-1 strike"),
             "{prompt}"
@@ -5726,6 +5828,7 @@ mod moves {
         let key = temet_work_core::records::text_key("Plan A");
         let note_id = |n| format!("0193a0c4-5b6e-7f00-8000-{n:012}");
         let synced = |key: &str, order| Event::IssueSynced {
+            labels: None,
             issue: IssueId::new("ankh", key),
             title: format!("Mend clock {key}"),
             milestone: None,

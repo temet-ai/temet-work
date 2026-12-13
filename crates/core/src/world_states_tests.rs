@@ -77,6 +77,7 @@ fn refining(rounds: u64) -> World {
             agents: Default::default(),
         },
         Event::IssueSynced {
+            labels: None,
             issue: watch4(),
             title: "Ring the bells".into(),
             milestone: None,
@@ -328,6 +329,7 @@ fn an_overturn_that_waives_the_review_mid_round_puts_the_running_checks_back_to_
     assert_eq!(w.issues[&watch4()].stage, Stage::Merging);
     assert_eq!(checks(&w), [Some(Waiting), Some(Waiting)]);
     w.apply(&Event::Merged {
+        snapshot: None,
         commit: None,
         issue: watch4(),
         repo: None,

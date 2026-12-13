@@ -1105,6 +1105,7 @@ fn seed_log(path: &Path, issues: &[(String, String, String)]) -> Result<(), Stri
     }];
     for (n, (key, title, _)) in issues.iter().enumerate() {
         events.push(Event::IssueSynced {
+            labels: None,
             issue: IssueId::new(super::PROJECT, key),
             title: title.clone(),
             milestone: None,

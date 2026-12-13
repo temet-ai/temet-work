@@ -30,6 +30,7 @@ fn an_existing_pull_page_carries_its_linked_issue() {
     world.apply_at(
         1_100,
         &Event::IssueSynced {
+            labels: None,
             issue: issue.clone(),
             title: "Fix the bell".into(),
             milestone: None,

@@ -2006,6 +2006,23 @@ An author who keeps working after a block, a ruling to fix or a failed check sta
 new step for the fix. A reviewer who continues starts the next step when that round's
 checks pass. Investigators and analysts work outside an issue and have no issue step.
 
+## Merged pulls
+
+```
+temet-work merged PROJECT [--label L] [--file F]
+```
+
+The JSON array lists one record per issue, repository and pull, newest first.
+Use the issue’s project or area id. Both filters are exact and case-sensitive.
+`--file` takes the path from the repository root. With both flags a record
+must match both. A known project with no matches returns `[]`. An unknown
+project returns an error.
+
+Each record includes the title, labels, files, plan and last review, the pull
+number and repository, the commit when known and the time in Unix milliseconds.
+Missing data appears as `null`. A landing supplies the commit time in place of
+the daemon’s confirmation time. History starts with new merges after upgrade.
+
 ## Scores
 
 ```
