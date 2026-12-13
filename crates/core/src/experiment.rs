@@ -698,7 +698,8 @@ impl World {
                 i.id.project == start.project
                     && i.stage == Stage::Done
                     && self.agents.values().any(|a| {
-                        a.issue.as_ref() == Some(&i.id)
+                        a.discussion.is_none()
+                            && a.issue.as_ref() == Some(&i.id)
                             && a.used.is_some_and(|u| u.added_cents.is_some())
                     })
             })
@@ -818,7 +819,7 @@ impl World {
     pub(crate) fn added_on(&self, issue: &IssueId) -> u64 {
         self.agents
             .values()
-            .filter(|a| a.issue.as_ref() == Some(issue))
+            .filter(|a| a.discussion.is_none() && a.issue.as_ref() == Some(issue))
             .filter_map(|a| a.used.and_then(|u| u.added_cents))
             .sum()
     }

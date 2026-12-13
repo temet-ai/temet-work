@@ -320,6 +320,8 @@ pub struct Readiness {
 /// makes one from its decision to start an agent ([`crate::World::launch`]).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Launch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discussion: Option<u64>,
     #[serde(skip)]
     pub cut: Option<Box<(crate::transcript::Source, String)>>,
     #[serde(skip)]

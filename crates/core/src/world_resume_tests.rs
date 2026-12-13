@@ -26,7 +26,11 @@ fn agent(id: &str) -> AgentId {
 /// A world where ankh-morpork/watch#12 has a plan and a work folder, `w1` on the machine
 /// `pseudopolis`, so its author starts there.
 fn planned() -> World {
-    let (w, _) = World::replay(&[
+    World::replay(&rota_events()).0
+}
+
+fn rota_events() -> [Event; 4] {
+    [
         Event::GroupCreated {
             group: GroupId::new("watch"),
             name: "Night watch".into(),
@@ -61,8 +65,134 @@ fn planned() -> World {
             issue: rota12(),
             plan: Plan::default(),
         },
-    ]);
-    w
+    ]
+}
+
+#[test]
+fn closed_discussions_preserve_the_original_workflow() {
+    let id = rota12();
+    for (name, role) in [("plan", Role::Refiner), ("repair", Role::Author)] {
+        let [group, folder, mut sync, _] = rota_events();
+        if let Event::IssueSynced { closed, .. } = &mut sync {
+            *closed = true;
+        }
+        let mut log = vec![
+            group,
+            folder,
+            Event::IssueFlowsEnabled,
+            Event::Held,
+            sync,
+            crate::flow::tests::saved(
+                &id,
+                serde_json::json!([
+                    {"name":"plan","model":"hex","effort":"high"},
+                    {"name":"repair","checkout":"worktree","model":"hex","effort":"high"},
+                    {"name":"review","reviewers":["vimes"]},{"name":"merge","merge":true}
+                ]),
+                1,
+            ),
+        ];
+
+        log.extend([
+            Event::SettingSet {
+                scope: Scope::Task(id.clone()),
+                role: Some(role),
+                key: "machine".into(),
+                value: Value::Text("pseudopolis".into()),
+                by: "person".into(),
+            },
+            Event::Resumed,
+        ]);
+        let configure = |w: &mut World| {
+            w.readers = Some("/srv/readers".into());
+            w.daemon_host = Some("watch.invalid".into());
+        };
+        let mut w = World::replay(&log).0;
+        configure(&mut w);
+        let before = w.issues[&id].clone();
+        let runs = w.runs_of(&id);
+        let mut loaded = World::from_loaded(w.objects().without_done_plans(), Default::default());
+        configure(&mut loaded);
+        assert!(
+            loaded
+                .events(None, &crate::world::tests::named(&loaded, &id, name))
+                .is_ok()
+        );
+        assert_eq!(before.stage, Stage::Done, "{name}");
+        assert!(before.folder.is_none() && w.agents.is_empty());
+        let command = crate::world::tests::named(&w, &id, name);
+        let request = w.events(None, &command).unwrap().remove(0);
+        let wire = serde_json::to_string(&request).unwrap();
+        assert!(wire.contains("discussion") && !wire.contains("/srv"));
+        let effects = w.apply(&request);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Discuss { request: 1, .. }]
+        ));
+        log.push(request);
+        let l = w.launch_discussion(&id, 1).unwrap();
+        assert_eq!(l.stage.as_deref(), Some(name));
+        assert_eq!(l.brief.model.as_deref(), Some("hex"));
+        assert_eq!(l.brief.effort.as_deref(), Some("high"));
+        assert!(l.resume.is_none() && l.folder.is_none() && l.variant.is_none());
+        assert_eq!(l.machine, MachineId::new("pseudopolis"));
+        assert_eq!(l.brief.folder, w.readers_folder(&id.project, &l.machine));
+        assert!(w.launch_refused(&l).is_none());
+        let mut start = author(&l.agent.0, Some("hex"), Some(SESSION));
+        if let Event::AgentStarted {
+            role: r, folder, ..
+        } = &mut start
+        {
+            *r = role;
+            *folder = None;
+        }
+        log.extend([
+            start,
+            Event::AgentByPerson {
+                agent: l.agent.clone(),
+            },
+            Event::LaunchPending {
+                agent: l.agent.clone(),
+            },
+            Event::LaunchSettled {
+                agent: l.agent.clone(),
+            },
+        ]);
+        let mut replay = World::replay(&log).0;
+        configure(&mut replay);
+        let mut loaded =
+            World::from_loaded(replay.objects().without_done_plans(), Default::default());
+        configure(&mut loaded);
+        for w in [&mut replay, &mut loaded] {
+            let a = &w.agents[&l.agent];
+            assert!(a.by_person && a.discussion == Some(1) && a.held.is_empty());
+            assert_eq!(w.agent_folder(a), l.brief.folder);
+            assert!(w.readers_folder_in_use(&id.project, &l.machine, None));
+            assert!(!w.waiting_on(a) && !w.reminds(a) && !w.over_for_good(a));
+            assert!(w.running(&id, role).is_none());
+            assert!(w.missing().start.is_empty(), "{:?}", w.missing());
+            assert_eq!(w.issues[&id].started_by, before.started_by);
+            assert_eq!(w.issues[&id].flow, before.flow);
+            assert_eq!(w.issues[&id].merged, before.merged);
+            assert_eq!(w.issues[&id].stage, Stage::Done);
+            assert_eq!(w.runs_of(&id), runs);
+            assert_eq!(w.issues[&id].measured, before.measured);
+            let command = crate::Command::Stop {
+                agent: l.agent.clone(),
+            };
+            let stop = w.apply(&w.events(None, &command).unwrap()[0]);
+            assert!(stop.contains(&Effect::StopAgent {
+                agent: l.agent.clone()
+            }));
+            assert!(w.stopped_by(&id).is_none());
+            w.apply(&ended(&l.agent.0));
+            assert!(w.missing().start.is_empty());
+            assert!(
+                w.events(None, &crate::world::tests::named(w, &id, name))
+                    .is_ok()
+            );
+        }
+    }
 }
 
 /// The start of `id`, an author of ankh-morpork/watch#12 in `w1`, with `model` and the

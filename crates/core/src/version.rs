@@ -576,7 +576,7 @@ impl World {
         };
         if let Command::PlanStages { issue, expect, .. } = command {
             self.may_step(by, "plan", Role::Refiner, issue)?;
-            if !self.decides(&crate::Stream::Issue(issue.clone())) {
+            if !self.holds_claim(&crate::Stream::Issue(issue.clone())) {
                 return Err(format!("this daemon does not hold the claim for {issue}").into());
             }
             if expect.is_none() {

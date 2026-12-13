@@ -278,7 +278,9 @@ impl World {
     pub(crate) fn failed_changes(&self) -> Vec<crate::Event> {
         self.issues
             .values()
-            .filter(|i| !i.messages.is_empty() && self.decides(&crate::Stream::Issue(i.id.clone())))
+            .filter(|i| {
+                !i.messages.is_empty() && self.holds_claim(&crate::Stream::Issue(i.id.clone()))
+            })
             .flat_map(|i| &i.messages)
             .filter_map(|m| self.change_failure(m))
             .collect()
@@ -327,7 +329,8 @@ impl World {
         let Some(i) = self.issues.get(issue) else {
             return Vec::new();
         };
-        let reaches = i.stage != Stage::Done
+        let reaches = agent.discussion.is_none()
+            && i.stage != Stage::Done
             && !self.paused(i)
             && !self.person_stops.contains_key(&agent.id)
             && !agent.awaits_brief()
@@ -545,6 +548,7 @@ impl World {
             .filter(|a| {
                 a.issue.as_ref() == Some(issue)
                     && a.role == role
+                    && a.discussion.is_none()
                     && (!a.not_started || a.resumed_from.is_some())
             })
             .max_by_key(|a| a.started);
@@ -765,7 +769,7 @@ impl World {
         for i in self.issues.values() {
             if !i.messages.is_empty()
                 && (i.peers.is_empty() || !i.peers.pending.is_empty())
-                && self.decides(&crate::Stream::Issue(i.id.clone()))
+                && self.holds_claim(&crate::Stream::Issue(i.id.clone()))
             {
                 self.deliver_issue(i, out);
             }

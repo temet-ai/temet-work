@@ -62,8 +62,8 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work milestone run\|pause\|resume\|stop PROJECT MILESTONE [--until STAGE] [--at TIME]` | a person only: runs, pauses, resumes or stops one milestone of a project or area (see "Running a milestone"). `--until` goes with `run` and names the last flow stage to run. `--at` sets the action for a time instead of doing it now | no issue: while the milestone's run allows it; a refusal says why |
 | `temet-work milestone PROJECT MILESTONE --cancel run\|pause\|resume\|stop` | a person only: takes back the time set for that action | no issue: while a time is set for it |
 | `temet-work move ISSUE STAGE` | a person only. `STAGE` is the project's planning or author stage (`plan` or `implement` by default). The words `new` and `ready` still work (see "Moving an issue") | to new: refining, ready, working, in review, fixing or with the arbiter; to ready: working, in review, fixing or with the arbiter; either only while none of its pull requests has merged. Every other move is refused with its reason |
-| `temet-work stop AGENT` | a person only: the agent's terminal is stopped, and no agent starts on its issue until a person runs `temet-work start ISSUE` (see "Stopping one agent") | no issue: while the agent runs, if this daemon started it and no person has stopped it |
-| `temet-work start ISSUE --stage STAGE` | A person requests one due session or sends its outstanding fix. | An open issue with an eligible session stage |
+| `temet-work stop AGENT` | a person only: the terminal stops. For a workflow agent, no agent starts on its issue until a person runs `temet-work start ISSUE` (see "Stopping one agent") | no issue: while the agent runs, if this daemon started it and no person has stopped it |
+| `temet-work start ISSUE --stage STAGE` | A person requests a due session, sends its outstanding fix or starts a fresh discussion on a closed issue. | An eligible session stage |
 | `temet-work start ISSUE` | a person only: agents start on the issue again; the agent a person stopped stays stopped | any, while a person has stopped an agent of it and not started it since |
 | `temet-work assign ISSUE AGENT` | a person only: moves AGENT, a running refiner, reviewer or arbiter of the issue's group now on another issue of the same project, onto ISSUE; the agent of that role ISSUE had is unassigned and stopped, and the issue AGENT left gets a fresh one (see "Assigning an agent") | refining for a refiner, in review with no approval in for a reviewer, with the arbiter with no ruling in for an arbiter; not while paused |
 | `temet-work unassign ISSUE AGENT` | a person only: takes AGENT, of any role but the investigator, off ISSUE and stops its session at once; ISSUE gets a fresh agent of that role once it has ended, if its stage still needs one (see "Assigning an agent") | any, paused too |
@@ -1678,7 +1678,7 @@ Use the name shown in the issue's stage list for a custom workflow.
 
 Each stage row in the issue detail has `can_start`. When false, `start_refusal`
 explains what prevents a start. The daemon checks again when the request arrives.
-A person can request only a due session. Dependencies, capacity, disk limits,
+On an open issue a person can request only a due session. Dependencies, capacity, disk limits,
 milestone controls, a hold and a person's stop still apply. Use the daemon that
 holds the issue claim. A live author can receive a pending fix once. A replacement
 fix needs a new request while the workflow waits.
@@ -1690,6 +1690,31 @@ before trying again. `--force` skips only the version comparison. Watchers see
 pending and then done or refused by client id. Success confirms the request was
 saved. Check Problems for failures during preparation or launch.
 
+### Discussing a closed issue
+
+Run `temet-work start ankh#12 --stage plan` to ask about a closed issue, even
+one that never had an agent. Choose any session name in the stage list, including
+a worktree stage such as `implement`. Review, command and merge stages cannot
+start discussions.
+
+The daemon starts a fresh session with the stage's settings in the project's
+readers folder on the selected machine. A shared checkout there may differ from
+the code at closure. The brief asks the agent to wait for your questions and
+leave files unchanged. The usual runtime permissions still apply. The daemon
+refuses changes from this agent, including if someone later reopens the issue.
+
+The issue stays closed with its outcome and workflow history intact. A discussion
+needs a configured group, a reachable readers folder, disk space and a free
+session slot. A hold, a person's stop or another pending or live session on the
+issue blocks it. The issue owner can start it, or the project owner when the
+issue is unclaimed.
+
+Use `temet-work stop AGENT` to end the discussion without stopping work on
+the issue. The daemon sends no reminders or automatic follow-up turns. After
+a restart it can find a surviving terminal by its labels. Check Problems for
+an interrupted or failed launch. Once the attempt has settled and the terminal
+has ended, use the same command to start a new discussion.
+
 ## Stopping one agent
 
 `temet-work stop AGENT` stops one agent, as `status` names it (`author-3`). The daemon
@@ -1699,7 +1724,11 @@ service cannot be reached, is tried again a minute after the last try, and Probl
 unknown ends the agent. The reply says the terminal is being stopped and what the stop holds
 back, and names the first try's failure when there was one.
 
-From then on:
+For a discussion, Stop affects only its terminal. The command may still print
+the workflow warning about having to start the issue again. You can disregard
+that warning for a discussion.
+
+For a workflow agent the following rules apply.
 
 - Nothing waits on the agent: it is not reminded, not stopped for sitting idle, and gets no
   fix, review round or `continue`. A message queued for it is dropped. Its end does not

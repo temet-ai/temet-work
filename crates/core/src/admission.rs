@@ -36,7 +36,8 @@ pub enum Key {
 
 impl Launch {
     pub fn same_target(&self, other: &Self) -> bool {
-        self.machine == other.machine
+        self.discussion == other.discussion
+            && self.machine == other.machine
             && self.account == other.account
             && self.execution == other.execution
             && self.variant == other.variant
@@ -159,6 +160,16 @@ fn rate(mut times: Vec<u64>, now: u64, window: u64, max: usize) -> Option<u64> {
 }
 
 impl World {
+    pub(crate) fn reserved_discussion(
+        &self,
+        issue: Option<&IssueId>,
+        agent: &AgentId,
+    ) -> Option<(u64, String)> {
+        let i = self.issues.get(issue?)?;
+        let r = i.selection.start.as_ref()?;
+        (r.discussion.as_ref() == Some(agent)).then(|| (i.selection.requests, r.stage.clone()))
+    }
+
     pub(crate) fn record_launch(&mut self, at_ms: Option<u64>, event: &Event) {
         match event {
             Event::AgentStarted {
@@ -173,7 +184,15 @@ impl World {
                 if self.agents.contains_key(agent) {
                     return;
                 }
-                let key = Key::new(group, issue.as_ref(), *role);
+                let key = match (issue, self.reserved_discussion(issue.as_ref(), agent)) {
+                    (Some(issue), Some((_, stage))) => Key::Seat {
+                        issue: issue.clone(),
+                        role: *role,
+                        stage,
+                        seat: None,
+                    },
+                    _ => Key::new(group, issue.as_ref(), *role),
+                };
                 let attempts = self.launches.entry(key).or_default();
                 if attempts.iter().any(|a| a.agent == *agent) {
                     return;
@@ -264,6 +283,23 @@ impl World {
             let Some(i) = self.issues.get(issue) else {
                 return Some(format!("{issue} no longer exists"));
             };
+            if let Some(n) = launch.discussion {
+                let mut current = match self.launch_discussion(issue, n) {
+                    Ok(l) => l,
+                    Err(why) => return Some(why),
+                };
+                current
+                    .brief
+                    .session_id
+                    .clone_from(&launch.brief.session_id);
+                return (!self.session_allowed(launch)
+                    || current.agent != launch.agent
+                    || current.group != launch.group
+                    || current.stage != launch.stage
+                    || !current.same_target(launch)
+                    || current.brief != launch.brief)
+                    .then(|| format!("discussion placement or settings changed on {issue}"));
+            }
             let owns = if by_person {
                 launch.resume.as_ref().is_some_and(|r| {
                     self.acts_on(&crate::Effect::ResumeAgent {
@@ -272,7 +308,7 @@ impl World {
                     })
                 })
             } else {
-                self.decides(&crate::Stream::Issue(issue.clone()))
+                self.holds_claim(&crate::Stream::Issue(issue.clone()))
             };
             if !owns {
                 return Some(format!("this daemon no longer owns the launch on {issue}"));
@@ -428,7 +464,9 @@ impl World {
             return None;
         }
         let role = launch.brief.role;
-        let current = if let Some(resume) = launch.resume.as_ref().filter(|r| r.by_person) {
+        let current = if launch.discussion.is_some() {
+            Some(launch.clone())
+        } else if let Some(resume) = launch.resume.as_ref().filter(|r| r.by_person) {
             self.launch_resume(&resume.from).ok()
         } else if let Some(id) = &launch.brief.issue {
             if self

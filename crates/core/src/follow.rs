@@ -219,7 +219,7 @@ pub struct IssueLine {
 }
 
 /// What a followed issue adds to its line.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct IssueDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<crate::summary::Summary>,
@@ -352,8 +352,10 @@ pub struct Snapshot {
 pub type Mirror = Snapshot;
 
 impl Snapshot {
-    /// Adds the guarded stage editor data only to the detail frames of the subscription.
+    /// Adds open stage editors and closed stage rows to subscription details.
     pub fn for_followers(view: &View, world: &crate::World, version: u64) -> Self {
+        let _graphs = crate::milestone_run::GraphPass::begin();
+        let mut pass = crate::workflow::Pass::default();
         let mut snapshot = Self::of(view, version);
         let mut projects = BTreeMap::new();
         for item in snapshot.items.values_mut() {
@@ -366,6 +368,36 @@ impl Snapshot {
                     .or_insert_with(|| world.project_flow(&id.project));
                 detail.editor = world.editable_workflow(&id, flow);
             }
+        }
+        let mut agents = BTreeMap::new();
+        for agent in world.agents.values() {
+            if let Some(id) = &agent.issue {
+                agents.entry(id).or_insert_with(Vec::new).push(agent);
+            }
+        }
+        for issue in world
+            .issues
+            .values()
+            .filter(|i| i.stage == crate::model::Stage::Done)
+        {
+            let project = projects
+                .entry(issue.id.project.clone())
+                .or_insert_with(|| world.project_flow(&issue.id.project));
+            let flow = world.flow_for_view(issue, project, &mut pass);
+            let item = Item::Detail(Box::new(IssueDetail {
+                id: issue.id.to_string(),
+                version: world.updated.revision(&issue.id),
+                stages: crate::view::stage_rows(
+                    world,
+                    issue,
+                    flow,
+                    flow.place(issue).as_ref(),
+                    agents.get(&issue.id).map_or(&[], Vec::as_slice),
+                    &[],
+                ),
+                ..Default::default()
+            }));
+            snapshot.items.insert(item.key(), item);
         }
         snapshot
     }

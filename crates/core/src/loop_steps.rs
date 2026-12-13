@@ -514,6 +514,7 @@ impl World {
             .collect();
         for a in self.agents.values() {
             if let Some(issue) = &a.issue
+                && a.discussion.is_none()
                 && runs::stage_of(a.role, false, 1).is_some()
                 && a.moved_from.is_none()
                 && self.keeps_steps(issue)

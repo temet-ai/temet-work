@@ -146,6 +146,7 @@ impl Checks {
 }
 
 pub(super) struct Attempt {
+    pub discussion: bool,
     pub cutting: bool,
     pub request: Option<prompt::Request>,
     pub held: Held,
@@ -186,6 +187,9 @@ impl Attempt {
             match r.run(&self.held, machine, machine.unwrap_or("this machine")) {
                 Ok(cleaned) => old = cleaned,
                 Err(_) if r.in_use => {}
+                Err(_) if self.discussion => {
+                    return ResultOfCheck::Failed("readers checkout preparation failed".into());
+                }
                 Err(why) => return ResultOfCheck::Unprepared(r.key.clone(), why),
             }
         }
@@ -193,7 +197,7 @@ impl Attempt {
             &self.held,
             &self.agent,
             &self.start,
-            self.before.as_ref(),
+            Preparation::new(self.discussion, self.before.as_ref()),
             self.resume.as_ref(),
             self.fresh,
             self.cutting,
@@ -201,6 +205,7 @@ impl Attempt {
         let start = match chosen {
             Ok(s) => s,
             Err(e) if resumed.is_some() => return ResultOfCheck::CannotResume(e.why),
+            Err(e) if self.discussion => return ResultOfCheck::Failed(e.why),
             Err(_) => return ResultOfCheck::Failed("folder preparation failed".into()),
         };
         let probe = if resumed == Some(Ok(())) {
@@ -364,7 +369,7 @@ impl Runners {
             });
         }
         match result {
-            ResultOfCheck::Failed(why) if launch.cut.is_some() => {
+            ResultOfCheck::Failed(why) if launch.cut.is_some() || launch.discussion.is_some() => {
                 self.resuming.remove(&agent);
                 match cleanup {
                     Some(c) => Outcome::later(self.clean(launch.agent.clone(), c, Some(why))),

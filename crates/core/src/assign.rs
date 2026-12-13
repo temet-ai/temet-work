@@ -37,6 +37,9 @@ impl World {
         let Some(a) = self.agents.get(agent) else {
             return Err(format!("{agent} is not an agent this daemon started"));
         };
+        if a.discussion.is_some() {
+            return Err("a discussion cannot be assigned".into());
+        }
         if a.state == AgentState::Ended {
             return Err(format!(
                 "{agent} has ended; only a running agent is assigned"
@@ -160,6 +163,9 @@ impl World {
         let Some(a) = self.agents.get(agent) else {
             return Err(format!("{agent} is not an agent this daemon started"));
         };
+        if a.discussion.is_some() {
+            return Err("stop the discussion to end it".into());
+        }
         if a.state == AgentState::Ended {
             return Err(format!("{agent} has ended; there is nothing to unassign"));
         }

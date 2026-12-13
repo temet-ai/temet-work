@@ -100,6 +100,7 @@ macro_rules! fields {
                 ..
             }
             | Event::DecisionOverturned { reason: text, .. }
+            | Event::DiscussionFailed { why: text, .. }
             | Event::AgentNotStarted { why: text, .. }
             | Event::SessionNotResumed { why: text, .. }
             | Event::MessageNotHeard { why: text, .. } => $visit(text),

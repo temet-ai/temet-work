@@ -224,6 +224,7 @@ impl World {
                         Key::of(a).as_ref() == Some(key)
                             && matches!(a.state, AgentState::Errored { .. })
                             && self.person_stopped(&a.id).is_none()
+                            && a.discussion.is_none()
                             && (a.by_person || self.waiting_on(a))
                     })
                     .map(|a| Probe::Agent {

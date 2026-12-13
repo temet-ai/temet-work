@@ -20,6 +20,7 @@ impl Part for Brains {
     }
     fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
         let launch = match effect {
+            Effect::Discuss { issue, request, .. } => world.launch_discussion(issue, *request).ok(),
             Effect::StartAgent {
                 group,
                 role,
@@ -36,15 +37,26 @@ impl Part for Brains {
             argv: vec!["agent".into(), launch.brief.task.clone()],
             env: vec![],
         };
+        let run = Effect::Run {
+            launch: Box::new(launch),
+            runtime: "brains".into(),
+            program,
+            before: None,
+            resume: None,
+        };
+        if matches!(effect, Effect::Discuss { .. }) {
+            return Outcome::later(Work::blocking(move || run));
+        }
         Outcome::Done {
             events: vec![],
-            effects: vec![Effect::Run {
-                launch: Box::new(launch),
-                runtime: "brains".into(),
-                program,
-                before: None,
-                resume: None,
-            }],
+            effects: vec![run],
+        }
+    }
+
+    fn settled(&mut self, note: Note, _: &World, _: u64) -> Outcome {
+        Outcome::Done {
+            events: vec![],
+            effects: vec![*note.downcast::<Effect>().unwrap()],
         }
     }
 }
@@ -4123,6 +4135,7 @@ fn summary_budget_is_shared_and_oldest_first() {
 }
 
 fn requested_work_is_offered_once() {
+    closed_request_is_committer_only();
     use crate::world::tests::{named, prepared_watch, started, stopped_after_plan, waiting_fix};
     let id = IssueId::new("ankh", "12");
     let (w, _) = World::replay(&stopped_after_plan());
@@ -4280,4 +4293,190 @@ fn requested_work_is_offered_once() {
         Recorder::offered(&seen, workflow_action),
         [offered.clone(), offered].concat()
     );
+}
+
+fn closed_request_is_committer_only() {
+    use crate::world::tests::named;
+    let id = IssueId::new("ankh", "12");
+    for case in [
+        "start",
+        "restart",
+        "lost",
+        "held",
+        "reopen",
+        "slot",
+        "takeover",
+        "missing runtime",
+        "missing runner",
+    ] {
+        let slow = Slow::default();
+        let mut h = deferred(&slow);
+        let mut closed = synced("12");
+        if let Event::IssueSynced { closed, .. } = &mut closed {
+            *closed = true;
+        }
+        h.handle(1, closed).unwrap();
+        h.world.readers = Some("/srv/readers".into());
+        let mut claims = claims_of("watch", false, &[]);
+        claims.projects.insert(id.project.clone());
+        h.set_claims(Some(claims));
+        assert!(h.world.decides(&crate::Stream::Issue(id.clone())));
+        assert!(!h.world.acts_on(&Effect::StartAgent {
+            issue: id.clone(),
+            group: GroupId::new("watch"),
+            role: Role::Refiner,
+            folder: None
+        }));
+        if matches!(case, "slot" | "takeover") {
+            h.world
+                .slots
+                .entry(MachineId::new("local"))
+                .or_default()
+                .sessions = Some(1);
+        }
+        let (mut follower, seen) = recorded(h.world.clone(), Some(claims_of("clacks", false, &[])));
+        let raced = named(&follower.world, &id, "implement");
+        let submissions = [
+            h.world.events(None, &named(&h.world, &id, "plan")),
+            follower.world.events(None, &raced),
+        ];
+        assert_eq!(submissions.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(submissions[1].as_ref().unwrap_err().contains("claim"));
+        let request = submissions.into_iter().next().unwrap().unwrap().remove(0);
+        if case.starts_with("missing") {
+            let parts: Vec<Box<dyn Part>> = if case == "missing runtime" {
+                vec![]
+            } else {
+                vec![Box::new(Brains)]
+            };
+            let mut missing = Host::new(h.world.clone(), parts);
+            missing.handle(2, request).unwrap();
+            assert!(
+                missing.problems().contains_key("discuss ankh#12 at plan"),
+                "{case}"
+            );
+            assert!(missing.world.issues[&id].selection.start.is_none());
+            assert!(missing.world.agents.is_empty());
+            continue;
+        }
+        h.handle(2, request.clone()).unwrap();
+        assert_eq!(
+            logged(&h)
+                .iter()
+                .chain(logged(&follower).iter())
+                .filter(|e| matches!(e, Event::StageStartRequested { .. }))
+                .count(),
+            1
+        );
+        if case == "takeover" {
+            assert_eq!(h.discussion_slots.len(), 1);
+            let parked = h.flush(2).unwrap();
+            assert!(parked.jobs.is_empty());
+            slow.journal.commit(&parked.batch);
+            let slot = h.discussion_slots.keys().next().unwrap().clone();
+            assert!(h.world.room_for(&slot));
+            assert!(h.world.requests.contains_key(&slot));
+            h.world
+                .groups
+                .get_mut(&GroupId::new("watch"))
+                .unwrap()
+                .queue_low = Some(0);
+            let mut claims = claims_of("watch", true, &[]);
+            claims.projects.insert(id.project.clone());
+            h.set_claims(Some(claims));
+            h.recover(2).unwrap();
+            assert_eq!(
+                logged(&h)
+                    .iter()
+                    .filter(|e| matches!(e,Event::SlotGranted {slot:s,ticket:Some(_)} if *s==slot))
+                    .count(),
+                1
+            );
+            assert!(h.discussion_slots.is_empty());
+        }
+        if case == "slot" {
+            let (slot, ticket) = h.world.requests.iter().next().unwrap();
+            let grant = Event::SlotGranted {
+                slot: slot.clone(),
+                ticket: Some(*ticket),
+            };
+            h.follow(2, &grant).unwrap();
+            h.follow(2, &grant).unwrap();
+        }
+        follower.follow(2, &request).unwrap();
+        follower.recover(3).unwrap();
+        assert!(
+            Recorder::offered(&seen, |e| matches!(
+                e,
+                Effect::Discuss { .. } | Effect::Run { .. }
+            ))
+            .is_empty()
+        );
+        assert!(h.world.events(None, &raced).is_err());
+        let mut batch = h.flush(3).unwrap();
+        slow.journal.commit(&batch.batch);
+        assert_eq!(batch.jobs.len(), 1, "{case}");
+        let job = batch.jobs.pop().unwrap();
+        match case {
+            "restart" => {
+                let w =
+                    World::from_loaded(h.world.objects().without_done_plans(), Default::default());
+                let mut again = Host::new(w, vec![Box::new(Brains)]).defer();
+                assert!(again.flush(4).unwrap().jobs.is_empty());
+                assert!(
+                    again
+                        .problems()
+                        .values()
+                        .any(|why| why.contains("interrupted"))
+                );
+                assert!(again.world.issues[&id].selection.start.is_none());
+                continue;
+            }
+            "lost" => h.set_claims(Some(claims_of("watch", false, &[]))),
+            "held" => h.follow(4, &Event::Held).unwrap(),
+            "reopen" => h.handle(4, synced("12")).unwrap(),
+            _ => {}
+        }
+        h.settle(5, job.run()).unwrap();
+        let batch = h.flush(6).unwrap();
+        slow.journal.commit(&batch.batch);
+        assert!(slow.ran.lock().unwrap().is_empty());
+        for job in batch.jobs {
+            h.settle(7, job.run()).unwrap();
+        }
+        assert_eq!(
+            slow.ran.lock().unwrap().len(),
+            usize::from(matches!(case, "start" | "slot" | "takeover")),
+            "{case}"
+        );
+        if matches!(case, "start" | "slot" | "takeover") {
+            assert!(h.world.agents.values().any(|a| a.discussion == Some(1)));
+            assert!(h.flush(8).unwrap().jobs.is_empty());
+            assert!(h.world.issues[&id].selection.start.is_none());
+            assert!(h.world.requests.is_empty() && h.world.active_slots.is_empty());
+            if matches!(case, "slot" | "takeover") {
+                let machine = MachineId::new("local");
+                assert!(!h.world.slot_free(&machine));
+                let agent = h.world.agents.keys().next().unwrap().clone();
+                h.handle(
+                    9,
+                    Event::AgentChanged {
+                        agent,
+                        state: AgentState::Ended,
+                        lost: false,
+                    },
+                )
+                .unwrap();
+                h.recover(10).unwrap();
+                assert!(h.world.slot_free(&machine));
+                assert!(h.flush(11).unwrap().jobs.is_empty());
+                if case == "takeover" {
+                    assert!(h.world.grants.is_empty());
+                }
+            }
+        } else if case == "held" {
+            assert!(h.problems().values().any(|why| why.contains("held")));
+            assert!(h.world.issues[&id].selection.start.is_none());
+        }
+    }
 }

@@ -96,6 +96,7 @@ pub struct StageRuns {
 
 /// The event kinds [`runs`] reads: what a store returns for it.
 pub const KINDS: &[&str] = &[
+    "StageStartRequested",
     "AgentStarted",
     "AgentChanged",
     "SessionResumed",
@@ -175,6 +176,7 @@ pub struct Fold {
     author: Option<AgentId>,
     reviewer: Option<AgentId>,
     heads: BTreeMap<ProjectId, String>,
+    discussions: BTreeSet<AgentId>,
     starts: BTreeMap<AgentId, Start>,
     errors: BTreeMap<AgentId, String>,
     stopped: BTreeSet<AgentId>,
@@ -270,6 +272,10 @@ impl Fold {
     /// Reads one event, which happened at `at` milliseconds since 1970.
     pub fn apply(&mut self, at: u64, event: &Event) {
         match event {
+            Event::StageStartRequested { request, .. } => {
+                self.discussions.extend(request.discussion.iter().cloned());
+            }
+            Event::AgentStarted { agent, .. } if self.discussions.remove(agent) => {}
             Event::AgentStarted {
                 agent,
                 role,

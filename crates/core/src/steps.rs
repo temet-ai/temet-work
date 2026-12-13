@@ -242,7 +242,7 @@ impl World {
     /// ([`World::decides`]), and who does when it knows. None when it does.
     pub fn not_deciding(&self, issue: &IssueId) -> Option<String> {
         let on = Stream::Issue(issue.clone());
-        if self.decides(&on) {
+        if self.holds_claim(&on) {
             return None;
         }
         self.not_holding(issue)
@@ -253,7 +253,7 @@ impl World {
     /// with its work there not paused.
     pub(crate) fn keeps_steps(&self, issue: &IssueId) -> bool {
         let on = Stream::Issue(issue.clone());
-        if self.decides(&on) {
+        if self.holds_claim(&on) {
             return true;
         }
         let done = self

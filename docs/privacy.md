@@ -472,6 +472,32 @@ bound to the resulting execution. It clears on launch, delivery or supersession.
 Request and fix counters remain in the issue. The request event contains no
 credential, checkout path or copy of the fix text.
 
+A client following a closed issue receives its revision and stage rows,
+including start eligibility and any refusal reason. The issue stays off the
+open board.
+
+For a closed issue the same request reserves a discussion agent id. The issue
+keeps its request counter and the pending stage until launch or failure. The
+agent row links the stage and request number. The usual session slot records
+apply. A failed attempt before terminal reservation records `DiscussionFailed`
+with the issue, stage, request number and reason. Terminal failures use
+`AgentNotStarted`. Problems shows the reason.
+
+The selected runtime receives a fresh discussion brief with the issue id,
+title, source, closure, stage and readers context. It includes up to four
+available pull references and four loaded plan checks, plus commands to read
+the issue, thread and notes. It fetches no history to compose the brief.
+The selected runner prepares the usual readers folder and runs the trust
+program when supplied. It receives the working directory, program, environment,
+terminal labels and ordinary agent credential on the chosen machine.
+
+The usual launch records keep the agent, role, group, machine, runtime, model,
+effort, account and session id when supplied, the credential digest, brief
+text key and available base and issue text key. The text store keeps the
+corresponding texts. Person ownership, pending launch, settlement, usage
+and exit use the ordinary session records. The issue stays closed and the
+discussion adds no workflow run or tracker write.
+
 When a workflow blocks a transition, the issue record keeps the pending stage,
 previous phase and any revision round or waiver. A deferred submission retains
 the submitted paths, change sizes, changed tests, base and head commits and

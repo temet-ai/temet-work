@@ -64,7 +64,9 @@ impl World {
             return Some(run.slot(project, machine));
         }
         let (owner, role) = match e {
-            StartAgent { issue, role, .. } => (Stream::Issue(issue.clone()), Some(*role)),
+            Discuss { issue, role, .. } | StartAgent { issue, role, .. } => {
+                (Stream::Issue(issue.clone()), Some(*role))
+            }
             StartReview { issue, .. } => (Stream::Issue(issue.clone()), Some(Role::Reviewer)),
             Investigate { .. } | Analyse { .. } => (
                 Stream::Global,

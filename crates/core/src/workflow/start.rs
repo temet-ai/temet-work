@@ -21,7 +21,7 @@ impl World {
         if stage.kind != Kind::Session {
             return Err("only a session stage can be started here".into());
         }
-        if i.stage == Stage::Done || !i.merged.is_empty() {
+        if i.stage != Stage::Done && !i.merged.is_empty() {
             return Err("the issue is closed or merged".into());
         }
         if self.held {
@@ -38,6 +38,30 @@ impl World {
         } else {
             Role::Refiner
         };
+        if i.stage == Stage::Done {
+            self.discussion_group(i, role)?;
+            let effect = Effect::Discuss {
+                issue: i.id.clone(),
+                stage: stage.name.clone(),
+                role,
+                request: i.selection.requests + 1,
+            };
+            self.check_room(&effect)?;
+            let agent = crate::ids::AgentId::new(format!(
+                "discussion-{}-{}",
+                self.agent_id(role, self.applied + 1),
+                i.selection.requests + 1
+            ));
+            return Ok(StageStart {
+                discussion: Some(agent),
+                stage: stage.name.clone(),
+                role,
+                recipient: None,
+                round: i.round,
+                execution: 0,
+                fix: i.selection.fixes,
+            });
+        }
         let deferred = i.selection.deferred.as_deref();
         let due = match deferred {
             Some(Deferred::Advance { .. }) => i
@@ -116,6 +140,7 @@ impl World {
             None
         };
         Ok(StageStart {
+            discussion: None,
             stage: stage.name.clone(),
             role,
             recipient,
@@ -123,6 +148,59 @@ impl World {
             execution: i.flow.as_ref().map_or(0, |f| f.generation),
             fix: i.selection.fixes,
         })
+    }
+
+    pub(crate) fn discussion_group(&self, i: &Issue, role: Role) -> Result<&Group, String> {
+        if i.stage != Stage::Done {
+            return Err("the issue is no longer closed".into());
+        }
+        let on = Stream::Issue(i.id.clone());
+        if !self.decides(&on) {
+            return Err(START_CLAIM.into());
+        }
+        if self.held || self.stopped_by(&i.id).is_some() {
+            return Err("the daemon is held or a person stopped this issue".into());
+        }
+        if self.checking.iter().any(|(id, key)| {
+            i.selection
+                .start
+                .as_ref()
+                .and_then(|r| r.discussion.as_ref())
+                != Some(id)
+                && key.as_ref().is_some_and(|(k, _)| k.stream() == on)
+        }) || self
+            .launches
+            .iter()
+            .any(|(k, v)| k.stream() == on && v.iter().any(|a| a.phase == Phase::Pending))
+        {
+            return Err("a session launch is pending".into());
+        }
+        if self
+            .agents
+            .values()
+            .any(|a| a.issue.as_ref() == Some(&i.id) && a.state != crate::model::AgentState::Ended)
+        {
+            return Err("a session is already live".into());
+        }
+        let group = self
+            .stage_group(i, Step::of(role))
+            .and_then(|g| self.groups.get(&g))
+            .ok_or("no group covers this session")?;
+        let (machine, folder) = self.reader_place(i, role);
+        if folder.is_none()
+            || !self.machine_listed(&machine)
+            || !self.accepts(&machine, &self.folders_of(i))
+        {
+            return Err("no readers folder on an eligible machine".into());
+        }
+        if machine.0 != crate::world::LOCAL && self.daemon_host.as_deref().is_none_or(str::is_empty)
+        {
+            return Err("remote sessions need daemon_host".into());
+        }
+        if self.disk_short(&machine).is_some() {
+            return Err("the machine is low on disk space".into());
+        }
+        Ok(group)
     }
 
     fn start_group(&self, i: &Issue, role: Role) -> Result<&Group, String> {
@@ -241,6 +319,9 @@ impl World {
         let Some(request) = &i.selection.start else {
             return;
         };
+        if request.discussion.is_some() {
+            return;
+        }
         let Some(group) = &i.group else { return };
         if matches!(i.stage, Stage::New | Stage::Ready) {
             return;
@@ -311,6 +392,13 @@ impl World {
         let Some(i) = self.issues.get(&id) else {
             return;
         };
+        if i.selection
+            .start
+            .as_ref()
+            .is_some_and(|r| r.discussion.is_some())
+        {
+            return;
+        }
         let replaced = effects
             .iter()
             .any(|e| matches!(e,Effect::RequestFix{issue,..} if issue == &id))

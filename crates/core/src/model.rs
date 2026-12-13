@@ -1258,6 +1258,8 @@ pub struct Agent {
     /// Whether a person resumed it and controls when it stops.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_person: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discussion: Option<u64>,
     /// Whether it has been seen working since the last message reached it
     /// ([`crate::Event::MessageHeard`]), or since its start: its turn on that
     /// message has begun, so the next idle is that turn's end.
