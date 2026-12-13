@@ -1329,7 +1329,7 @@ mod spawned {
             token: None,
         };
         let without = without.cases(&project, false).map(|cases| cases.len());
-        let xdg = PathBuf::from(env["XDG_CONFIG_HOME"]);
+        let xdg = scratch.join("config");
         let token_file = temet_work_core::launch::person_token_path(Some(xdg.as_os_str()), None);
         let token = temet_work::token::read_as(&token_file, temet_work::token::Kind::Person)
             .expect("the replay's person token");
