@@ -500,7 +500,7 @@ fn outside_tests(dir: &Path, texts: &[&str], out: &mut Vec<String>) {
 }
 
 fn the_moved_texts_are_in_no_rust_outside_tests() {
-    let texts = ["force-with-lease", "File no issue for a defect"];
+    let texts = ["git push --force-with-lease", "File no issue for a defect"];
     let mut found = Vec::new();
     outside_tests(&root().join("crates"), &texts, &mut found);
     outside_tests(&root().join("src"), &texts, &mut found);

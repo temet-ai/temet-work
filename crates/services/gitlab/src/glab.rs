@@ -6,12 +6,61 @@
 pub trait Transport: Send {
     /// Runs `glab args…`; the error is what `glab` printed to stderr.
     fn glab(&mut self, args: &[&str]) -> Result<String, String>;
+
+    #[cfg(feature = "codehost")]
+    fn read_within(&mut self, route: &str, _limit: std::time::Duration) -> Result<String, String> {
+        self.glab(&["api", route])
+    }
 }
 
 /// The real `glab`.
 pub struct Cli;
 
 impl Transport for Cli {
+    #[cfg(feature = "codehost")]
+    fn read_within(&mut self, route: &str, limit: std::time::Duration) -> Result<String, String> {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) {
+            return Err("glab disabled".into());
+        }
+        let mut child = Command::new("glab")
+            .args(["api", route])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        fn read(
+            pipe: impl Read + Send + 'static,
+        ) -> std::thread::JoinHandle<std::io::Result<String>> {
+            std::thread::spawn(move || {
+                let mut out = String::new();
+                pipe.take(8 * 1024 * 1024).read_to_string(&mut out)?;
+                Ok(out)
+            })
+        }
+        let out = read(child.stdout.take().expect("piped"));
+        let err = read(child.stderr.take().expect("piped"));
+        if !::codehost::copy::exited_within(&child, limit) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("glab timed out".into());
+        }
+        let status = child.wait().map_err(|e| e.to_string())?;
+        let take = |pipe: std::thread::JoinHandle<std::io::Result<String>>| {
+            pipe.join()
+                .ok()
+                .and_then(Result::ok)
+                .ok_or_else(|| "cannot read glab output".to_string())
+        };
+        if status.success() {
+            take(out)
+        } else {
+            Err(take(err)?)
+        }
+    }
+
     fn glab(&mut self, args: &[&str]) -> Result<String, String> {
         if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) {
             return Err("TEMET_WORK_SANDBOX is set: glab is not run".into());

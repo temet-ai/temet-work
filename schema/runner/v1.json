@@ -775,7 +775,9 @@
     "is_default",
     "feed",
     "wake_with",
-    "exec_within"
+    "exec_within",
+    "tracks_terminals",
+    "tidy_terminals"
   ],
   "reply": {
     "$ref": "#/$defs/Reply"
@@ -784,5 +786,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work runner contract",
-  "version": "1.1"
+  "version": "1.2"
 }

@@ -12,6 +12,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | Command | Who runs it | Accepted when the issue is |
 |---|---|---|
 | `temet-work status [--json]` | anyone; `--json` prints the state as data (below). The text form prints each rule's text, and each decision's question, options, reason and overturn reason, with every control character dropped but the line feed and the tab, and each later line indented 4 spaces under its row | any |
+| `temet-work tidy [PROJECT] [--dry-run]` | A person can [clean up finished work](#cleaning-up-finished-work) on every machine with a matching checkout. | any |
 | `temet-work read-tracker PROJECT` | A person can request a tracker sync even during a daemon hold or retry delay. If a read is in progress, it covers the request. The tracker rate limit still applies. | Any stage, for a configured project with its own tracker |
 | `temet-work issue ISSUE` | anyone: the issue in full, with its text from its tracker's last sync (or one line saying why it was not read, or that it is empty), its plan, pull requests, fixes, review rounds and agents, each agent's line ending with its runtime, model and effort, the commit its work started from and the size of its manifest, and a `Steps:` section: each step with its machine and how it ended, then its runtime, model and effort, session id, base commit, brief and issue-text keys, the manifest's size in tokens (an estimate, the bytes of each file divided by four and rounded up) and each manifest file with its path, SHA-256 and size. Under `Used:`, one line for each role, runtime and model among its ended agents: how many agents, the tokens they added and, where a runtime reported one, the cost (`status --json` gives the same as each issue's `used`; a resumed agent counts only what it added over the lost agent whose session it carried on, and the section is left out when no ended agent had a reading). The review rounds are every finished round in the order they finished: its number and whether it approved or blocked, and for a block each point with the author's reply to it, or "none on record", and whether the next round kept it open or resolved it, naming that round; a point no later round judged, or whose state an older log does not hold, says so. Each later line of a check, point to fix, point or reply is indented under it, and no control character is printed. An arbiter's brief holds the last of these rounds always, and as many of the earlier ones as fit in the room the rest of the brief leaves, with a line counting those it leaves out; a last round too long for the room is cut there, with a line saying so (see "What a brief holds"). `temet-work issue` still holds every check, point to fix, round, point and reply whole. The text is the one the last sync that worked listed, so an edit in the tracker shows after the next sync (`sync_every`, 60 s unless set otherwise). An issue that is merging keeps the text of the last sync that listed it | any |
 | `temet-work ask ISSUE ROLE -` | an issue agent asks its refiner, author or reviewer a numbered question | any open issue the sender works on |
@@ -1714,6 +1715,45 @@ the issue. The daemon sends no reminders or automatic follow-up turns. After
 a restart it can find a surviving terminal by its labels. Check Problems for
 an interrupted or failed launch. Once the attempt has settled and the terminal
 has ended, use the same command to start a new discussion.
+
+## Cleaning up finished work
+
+Run `temet-work tidy watch --dry-run` to see what would go on each machine
+with a checkout of `watch`. Leave out `watch` to cover all projects. The
+preview reads the machines and the code hosts. It sends no signals, closes
+no tabs, changes no branches and leaves no cleanup record.
+
+Run `temet-work tidy watch` to check again and apply the selection. Multiple
+author slots in a checkout count once. The daemon must hold the project
+claim for a named project and the global claim to apply a cleanup or
+preview all projects.
+
+* A branch needs evidence that the daemon created it and merged its pull
+  request in this round. A tracker close or a merge by someone else is
+  insufficient. The worktree must be gone before the local branch goes.
+  A checkout using the branch, an open pull request, a changed origin or
+  a tip that differs from the merged pull's head protects the local ref.
+  This keeps an unpushed commit even if the worktree has gone.
+* GitHub and GitLab check the source repository, merge, open requests and
+  current branch. A remote that deletes branches on merge handles its own
+  cleanup. Otherwise a conditional push removes the verified head once
+  across machines. A new commit invalidates the push. Missing evidence
+  leaves the branch alone.
+* On machines running herdr, tidy removes finished terminals only when
+  every member of the tab belongs to the selected finished agents.
+  Active, mixed and recovering tabs stay open. A leftover process must
+  match an agent whose terminal the daemon closed and which is absent
+  from a complete inventory. Tidy sends SIGTERM, waits five seconds
+  once for the machine, then sends SIGKILL only to the same surviving
+  processes after checking the inventory again.
+
+The reply names each machine, what went, what stayed and any failures.
+A shared remote appears once. For example, `lancre: nothing to clean`
+means the machine had no targets. An unreachable checkout gets a
+`failed` line with what to check. Other machines still run. The daemon
+records one result per machine on an apply. If the daemon stopped during
+a write, check the affected items by hand. Tidy skips targets whose
+earlier outcome is uncertain.
 
 ## Stopping one agent
 

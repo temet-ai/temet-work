@@ -1536,7 +1536,13 @@ impl Host {
             };
             events.insert(at, change);
         }
-        stack.extend(events.into_iter().rev().map(Step::Event));
+        stack.extend(
+            events
+                .into_iter()
+                .filter(|event| !crate::tidy::preview(event))
+                .rev()
+                .map(Step::Event),
+        );
     }
 
     fn settle_places(&mut self, now: u64, effects: &[Effect]) -> Result<(), String> {
@@ -2332,6 +2338,11 @@ impl Host {
                     all.extend(events.iter().cloned());
                     self.answered.push((ticket, Ok(all)));
                 }
+                if let Some(d) = &origin.effect
+                    && let Some(why) = crate::tidy::failures(&events)
+                {
+                    self.problems.insert(d.clone(), why);
+                }
                 stack.extend(effects.into_iter().rev().map(Step::Effect));
                 Self::push_events(stack, events, change);
             }
@@ -3118,6 +3129,32 @@ impl Host {
     }
 
     fn offer(&mut self, effect: &Effect, now_ms: u64) -> (&'static str, Outcome) {
+        if let Effect::Tidy { project, dry_run } = effect {
+            let request = match self.world.tidy_request(project, *dry_run) {
+                Ok(request) => request,
+                Err(why) => return ("host", Outcome::Failed(why)),
+            };
+            if request.machines.is_empty() {
+                return ("host", Outcome::done());
+            }
+            let mut checks = self
+                .parts
+                .iter()
+                .find_map(|p| p.tidy_sources(&self.world, &request));
+            for part in &mut self.parts {
+                let outcome = part.tidy(&request, &mut checks);
+                if !matches!(outcome, Outcome::NotMine) {
+                    if self.world.claims.is_some()
+                        && !dry_run
+                        && matches!(outcome, Outcome::Later { .. })
+                    {
+                        self.workflow_owners.insert(crate::tidy::stream(project));
+                    }
+                    return (part.id(), outcome);
+                }
+            }
+            return ("host", Outcome::NotMine);
+        }
         if let Effect::KeepTexts { project, texts } = effect {
             for (key, text) in &texts.0 {
                 self.put_text(project, key.clone(), text.clone(), now_ms);

@@ -66,6 +66,7 @@ pub(crate) fn issue_id(text: &str) -> Result<IssueId, String> {
 /// Where `key` is kept.
 pub(crate) fn place(key: &ObjectKey) -> Place {
     match key {
+        ObjectKey::Tidy(k) => fact("tidy", serde_json::to_string(k).unwrap_or_default()),
         ObjectKey::SummaryBudget => fact("summary_budget", ""),
         ObjectKey::SummaryBody(i) => fact("summary_body", i),
         ObjectKey::SummaryInput(i) => fact("summary_input", i),
@@ -216,6 +217,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         at.kind = kind;
     }
     let body = match object {
+        Object::Tidy(v) => to(v)?,
         Object::SummaryBudget(v) => to(v)?,
         Object::SummaryBody(v) => to(v)?,
         Object::SummaryInput(v) => to(v)?,
@@ -304,6 +306,10 @@ pub(crate) fn get(
     let v: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
     let bad = || format!("a row of {table} ({kind} {key}) is of no kind this build keeps");
     Ok(match (table, kind) {
+        ("facts", "tidy") => (
+            ObjectKey::Tidy(serde_json::from_str(key).map_err(|e| format!("{e}"))?),
+            Object::Tidy(from(v)?),
+        ),
         ("facts", "summary_budget") => (ObjectKey::SummaryBudget, Object::SummaryBudget(from(v)?)),
         ("facts", "summary_body") => (
             ObjectKey::SummaryBody(issue_id(key)?),
@@ -672,6 +678,7 @@ mod tests {
             tells_from: 40,
             questions: Vec::new(),
             flow: None,
+            tidy: Default::default(),
             selection: Default::default(),
         };
         issue.plan = None;
@@ -759,6 +766,10 @@ mod tests {
                     }),
                     failure: Some(::store::core::summary::Failure::Lost),
                 }),
+            ),
+            (
+                ObjectKey::Tidy(::store::core::Stream::Global),
+                Object::Tidy(Default::default()),
             ),
             (
                 ObjectKey::SummaryBudget,

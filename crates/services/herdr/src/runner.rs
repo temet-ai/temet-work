@@ -1084,7 +1084,20 @@ fn after_kill(e: RunnerError) -> RunnerError {
     }
 }
 
+mod tidy;
 impl Runner for Herdr {
+    fn tracks_terminals(&self) -> bool {
+        true
+    }
+    fn tidy_terminals(
+        &self,
+        on: Option<&str>,
+        terminals: &[::runner::tidy::Terminal],
+        dry_run: bool,
+    ) -> Result<::runner::tidy::Terminals, RunnerError> {
+        self.clean(on, terminals, dry_run)
+    }
+
     fn id(&self) -> &'static str {
         "herdr"
     }

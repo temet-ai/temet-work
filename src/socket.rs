@@ -1864,6 +1864,36 @@ pub fn answer_or_defer(
             why,
         }))
     };
+    if let temet_work_core::Command::Tidy { project, dry_run } = &request.command {
+        let request = match admitted(host, request, peer) {
+            Ok(request) => request,
+            Err(why) => return refused(why),
+        };
+        if let Err(why) = host.world().events(request.by.as_ref(), &request.command) {
+            return refused(why);
+        }
+        let effect = temet_work_core::Effect::Tidy {
+            project: project.clone(),
+            dry_run: *dry_run,
+        };
+        let performed = host.perform(now_ms, &effect)?;
+        return after(
+            host,
+            now_ms,
+            performed,
+            Box::new(|_, _, result| {
+                Ok(Answered::now(match result {
+                    Ok(events) => Reply::Done {
+                        text: temet_work_core::tidy::render(&events),
+                    },
+                    Err(why) => Reply::Refused {
+                        conflict: None,
+                        why,
+                    },
+                }))
+            }),
+        );
+    }
     if matches!(
         request.command,
         temet_work_core::Command::ReadRepo { .. } | temet_work_core::Command::AddProject { .. }

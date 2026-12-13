@@ -84,6 +84,7 @@ pub mod summary;
 mod tell;
 pub mod tests_changed;
 pub mod text;
+pub mod tidy;
 pub mod transcript;
 pub mod trend;
 pub mod trial;
@@ -176,6 +177,16 @@ pub trait Part: Send {
         _now: u64,
     ) -> Result<(), String> {
         Ok(())
+    }
+
+    /// Verify and conditionally remove remote sources outside the loop.
+    fn tidy_sources(&self, _world: &World, _request: &tidy::Request) -> Option<tidy::Checks> {
+        None
+    }
+
+    /// Own the ticket across both the remote checks and machine work.
+    fn tidy(&mut self, _request: &tidy::Request, _checks: &mut Option<tidy::Checks>) -> Outcome {
+        Outcome::NotMine
     }
 
     /// Reads the change for a stage on the blocking pool.

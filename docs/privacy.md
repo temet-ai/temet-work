@@ -131,6 +131,33 @@ PostgreSQL keeps merge snapshots in the `merge` rows of `temet_work.facts`.
 Pending slot requests and grants carry the owning stream, machine, job name,
 whether the job is a command, and the ticket number.
 
+## Cleaning up finished work
+
+The issue record keeps branch creation and merge evidence across restarts.
+It includes project, repository, code host, issue, revision, machine, checkout
+and worktree paths, a digest of the origin address and first local branch reflog entry, branch name, pull number
+and source head. A terminal record holds the group, issue, agent, start time,
+machine, runner, terminal address, launch digest and whether the agent ended
+and the daemon confirmed closure. The launch label contains the SHA-256 of
+the agent secret. Tidy never stores the secret or the raw origin address.
+
+An apply records the request number, scope and reserved targets before work
+starts. It records completion and one result per machine, with item names,
+process IDs, removals, skips, errors and identifiers to avoid repeating work.
+The daemon keeps an interrupted reservation so a restart cannot repeat an
+uncertain write. A preview returns its list only to the caller.
+
+The runner sends the checkout and worktree paths, branch names, origin
+digests and expected heads to the checkout machine. The code host receives
+repository, pull and branch queries. A conditional Git push names the
+remote ref and expected source head. Git uses the daemon's own credentials.
+On each herdr machine a Python helper receives terminal addresses, expected
+labels, closure flags, socket information and the preview flag. It reads the
+terminal list and compares local process identities, start times and
+environment markers there. Only item indexes, process IDs and outcomes
+come back. No process arguments, environments, raw listings or agent
+secrets go into the reply, event log or stored cleanup state.
+
 ## Where it sends data
 
 Local agent programs receive an empty `TEMET_WORK_DAEMON` and the absolute pathname

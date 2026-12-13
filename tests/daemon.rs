@@ -7289,3 +7289,264 @@ fn a_saved_list_is_changed_once_on_its_owner_and_requires_a_store() {
     assert!(matches!(reply,Reply::Refused{why,..} if why.contains("no store")));
     relay.join().unwrap();
 }
+
+#[test]
+fn tidy_waits_for_every_selected_machine_and_records_only_applied_results() {
+    use temet_work::socket::{Answered, Reply, answer, answer_or_defer};
+    use temet_work_core::{
+        Effect, Event,
+        host::Performed,
+        ids::{FolderId, MachineId, ProjectId},
+        model::FolderKind,
+        tidy::{self, Branch, Proof, Source, proof},
+    };
+    let parse = |args: &str| {
+        temet_work::cli::request(
+            &args
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+            None,
+            |_| unreachable!(),
+        )
+    };
+    for bad in [
+        "tidy --all",
+        "tidy ankh lancre",
+        "tidy --dry-run --dry-run",
+        "tidy -x",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+    let mut w = world();
+    let project = ProjectId::new("ankh");
+    let id = IssueId::new("ankh", "12");
+    let src = Source {
+        project: project.clone(),
+        host: "fake".into(),
+        repo: "ankh-morpork/watch".into(),
+        number: "57".into(),
+        branch: "issue-12".into(),
+        head: "a".repeat(40),
+    };
+    for (name, repo) in [("ankh", src.repo.as_str()), ("guild", "ankh-morpork/guild")] {
+        w.apply(&Event::ProjectAdded {
+            project: ProjectId::new(name),
+            tracker: "fake".into(),
+            name: repo.into(),
+            repo: None,
+            code_host: None,
+        });
+    }
+    w.apply(&Event::IssueSynced {
+        issue: id.clone(),
+        title: "Light the lamps".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 1,
+        from_outside: false,
+        closed: false,
+        labels: None,
+    });
+    for (machine, name) in [("ankh", "ankh"), ("lancre", "ankh"), ("sto-lat", "guild")] {
+        for n in 1..=2 {
+            w.apply(&Event::FolderAdded {
+                folder: FolderId::new(format!("{machine}-{n}")),
+                project: ProjectId::new(name),
+                machine: MachineId::new(machine),
+                path: format!("/srv/{name}/{n}"),
+                kind: FolderKind::Worktree {
+                    checkout: format!("/checkout/{name}"),
+                },
+            });
+        }
+        if name == "ankh" {
+            w.apply(&proof(
+                &id,
+                Proof::Created {
+                    project: project.clone(),
+                    branch: Box::new(Branch {
+                        issue: id.clone(),
+                        project: project.clone(),
+                        host: src.host.clone(),
+                        repo: src.repo.clone(),
+                        machine: MachineId::new(machine),
+                        run: 1,
+                        checkout: "/checkout/ankh".into(),
+                        path: "/checkout/ankh/issue-12".into(),
+                        origin: "c".repeat(40),
+                        name: src.branch.clone(),
+                        source: None,
+                        local_done: false,
+                        remote_done: false,
+                    }),
+                },
+            ));
+        }
+    }
+    let i = w.issues.get_mut(&id).unwrap();
+    i.stage = Stage::Merging;
+    i.pulls.insert(project.clone(), src.number.clone());
+    w.apply(&proof(&id, Proof::Merged(src.clone())));
+    w.apply(&Event::Merged {
+        issue: id.clone(),
+        repo: Some(project.clone()),
+        snapshot: None,
+        commit: Some("b".repeat(40)),
+    });
+    let fake = fake_runner()
+        .prints("-c", "ready\nremoved\n")
+        .offline("ankh");
+    let mut service = FakeCodeHost::default();
+    service.pulls.push((
+        src.repo.clone(),
+        Pull {
+            title: None,
+            base: None,
+            number: src.number.clone(),
+            state: PullState::Merged,
+            checks: None,
+            conflicting: false,
+            draft: false,
+            from_fork: false,
+            branch: src.branch.clone(),
+            head: src.head.clone(),
+            runs: None,
+        },
+    ));
+    service
+        .tidy
+        .refs
+        .insert(src.branch.clone(), src.head.clone());
+    let audit = service.tidy.clone();
+    let mut hosts = codehost::CodeHosts::default();
+    hosts.add(Box::new(service));
+    let mut runners = runner::Runners::default();
+    runners.add(Box::new(fake.clone()));
+    let mut host = Host::new(w, vec![Box::new(runners), Box::new(hosts)]);
+    host.advance(0).unwrap();
+    let all = parse("tidy --dry-run").unwrap();
+    let one = parse("tidy ankh --dry-run").unwrap();
+    assert!(matches!(&one.command,Command::Tidy{project:Some(p),dry_run:true} if p==&project));
+    assert!(matches!(
+        answer(&mut host, 1, &one, &Peer::Unproven { why: None }).unwrap(),
+        Reply::Refused { .. }
+    ));
+    assert!(matches!(
+        answer(&mut host, 1, &parse("tidy bogus").unwrap(), &Peer::Person).unwrap(),
+        Reply::Refused { .. }
+    ));
+    assert!(
+        host.world()
+            .events(Some(&AgentId::new("vimes")), &one.command)
+            .is_err()
+    );
+    assert_eq!(*audit.batches.lock().unwrap(), 0);
+    let calls = || {
+        fake.calls()
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| {
+                matches!(call, runner::fake::Call::Exec { program, .. }
+                if program.argv.get(3).is_some_and(|arg|arg=="tidy"))
+            })
+            .count()
+    };
+    assert_eq!(calls(), 0);
+    let Reply::Done { text } = answer(&mut host, 2, &all, &Peer::Person).unwrap() else {
+        panic!("preview")
+    };
+    assert!(
+        text.contains("sto-lat: nothing to clean") && text.contains("ankh: /checkout/ankh: failed"),
+        "{text}"
+    );
+    assert_eq!(calls(), 3);
+    let Performed::Now(Ok(events)) = host
+        .perform(
+            3,
+            &Effect::Tidy {
+                project: None,
+                dry_run: true,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("effect")
+    };
+    assert_eq!(text, tidy::render(&events));
+    let Reply::Done { text } = answer(&mut host, 4, &one, &Peer::Person).unwrap() else {
+        panic!("scoped")
+    };
+    assert!(
+        !text.contains("sto-lat")
+            && text.contains("lancre: remote")
+            && text.contains("would remove"),
+        "{text}"
+    );
+    assert_eq!(calls(), 8);
+    assert!(audit.removed.lock().unwrap().is_empty());
+    assert!(
+        !kept(&host)
+            .iter()
+            .any(|e| matches!(e, Event::Tidied { .. } | Event::TidyStarted { .. }))
+    );
+    let mut host = host.defer();
+    let apply = parse("tidy ankh").unwrap();
+    let Answered::Waiting { ticket, then } =
+        answer_or_defer(&mut host, 5, &apply, &Peer::Person).unwrap()
+    else {
+        panic!("ticket")
+    };
+    assert!(matches!(
+        host.perform(
+            5,
+            &Effect::Tidy {
+                project: None,
+                dry_run: false
+            }
+        )
+        .unwrap(),
+        Performed::Now(Err(_))
+    ));
+    let next = |host: &mut Host| {
+        let mut jobs = host
+            .flush(5)
+            .unwrap()
+            .jobs
+            .into_iter()
+            .filter(|job| job.part() == "runner");
+        let job = jobs.next().expect("one tidy job");
+        assert!(jobs.next().is_none());
+        host.settle(5, job.run()).unwrap()
+    };
+    assert!(next(&mut host).is_empty());
+    let [(answered, result)]: [_; 1] = next(&mut host).try_into().unwrap();
+    assert_eq!(answered, ticket);
+    let Reply::Done { text } = then(&mut host, 6, result).unwrap().wait() else {
+        panic!("reply")
+    };
+    assert!(
+        text.contains("lancre: local branch") && text.contains("ankh: /checkout/ankh: failed"),
+        "{text}"
+    );
+    assert_eq!(text.matches("remote ").count(), 1);
+    assert_eq!(calls(), 10);
+    assert_eq!(*audit.batches.lock().unwrap(), 4);
+    assert_eq!(*audit.removed.lock().unwrap(), ["issue-12"]);
+    assert_eq!(
+        kept(&host)
+            .iter()
+            .filter(|e| matches!(e, Event::Tidied { .. }))
+            .count(),
+        2
+    );
+    assert!(host.problems().contains_key("tidy ankh"));
+    let restored = restarted(&host);
+    assert!(restored.reservation().is_none());
+    assert!(restored.tidy_request(&None, false).unwrap().sources()[&src]);
+    host.reload(restored);
+    host.advance(7).unwrap();
+    assert_eq!(calls(), 10);
+    assert_eq!(audit.removed.lock().unwrap().len(), 1);
+}

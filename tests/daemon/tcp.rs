@@ -758,11 +758,12 @@ fn variant(command: &Command) -> usize {
         Command::ApplyWorkflow { .. } => 107,
         Command::StartStage { .. } => 108,
         Command::RunNote { .. } => 109,
+        Command::Tidy { .. } => 110,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 110;
+const VARIANTS: usize = 111;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -1322,6 +1323,10 @@ fn one_of_each() -> Vec<Command> {
         Command::RunNote {
             run: "bell".into(),
             text: "Lanterns are ready".into(),
+        },
+        Command::Tidy {
+            project: None,
+            dry_run: true,
         },
     ];
     assert_eq!(

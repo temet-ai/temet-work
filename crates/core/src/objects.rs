@@ -21,6 +21,7 @@ use crate::write::WriteRecord;
 /// for each single value.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ObjectKey {
+    Tidy(crate::Stream),
     SummaryHistory(IssueId),
     SummaryInput(IssueId),
     SummaryBody(IssueId),
@@ -150,6 +151,7 @@ pub enum ObjectKey {
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Object {
+    Tidy(crate::tidy::Ledger),
     SummaryHistory(crate::summary::History),
     SummaryInput(crate::summary::Input),
     SummaryBody(crate::summary::Body),
@@ -574,6 +576,7 @@ impl World {
             order_lists: _,
             person_stops: _,
             stopped_issues: _,
+            tidy: _,
             slots: _,
             legacy_slot_holders: _,
             requests: _,
@@ -723,6 +726,9 @@ impl World {
                 ObjectKey::StoppedIssue(k.clone()),
                 Object::StoppedIssue(v.clone()),
             )
+        });
+        each(&self.tidy, &mut o, |k, v| {
+            (ObjectKey::Tidy(k.clone()), Object::Tidy(v.clone()))
         });
         each(&self.slots, &mut o, |k, v| {
             (
@@ -914,6 +920,9 @@ impl World {
         let mut tracks = BTreeMap::new();
         for (key, object) in loaded.objects {
             match (key, object) {
+                (ObjectKey::Tidy(k), Object::Tidy(v)) => {
+                    w.tidy.insert(k, v);
+                }
                 (ObjectKey::SummaryBudget, Object::SummaryBudget(v)) => w.summaries.budget = v,
                 (ObjectKey::SummaryBody(k), Object::SummaryBody(v)) => {
                     w.summaries.bodies.insert(k, v);
@@ -1373,6 +1382,13 @@ impl Snapshot {
             &now.stopped_issues,
             |k| ObjectKey::StoppedIssue(k.clone()),
             |v| Object::StoppedIssue(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.tidy,
+            &now.tidy,
+            |k| ObjectKey::Tidy(k.clone()),
+            |v| Object::Tidy(v.clone()),
         );
         walk(
             &mut c,

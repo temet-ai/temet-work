@@ -24,6 +24,7 @@ mod handover;
 pub mod read;
 pub mod share;
 pub mod tests_diff;
+pub mod tidy;
 pub mod wire;
 
 use copy::{Copies, Point};
@@ -253,6 +254,15 @@ pub type Call<'a, T> = Pin<Box<dyn Future<Output = Result<T, CodeHostError>> + S
 /// the repository (`owner/repo`). Its calls take `&self`, so the part may
 /// make several at once.
 pub trait CodeHost: Send + Sync {
+    /// Verify the source heads in one repository before any conditional deletion.
+    fn delete_branch<'a>(
+        &'a self,
+        _repo: &'a str,
+        _targets: &'a [tidy::Delete],
+    ) -> Call<'a, Vec<tidy::Checked>> {
+        Box::pin(std::future::ready(Err(not_offered())))
+    }
+
     fn changes(&self) -> feed::Offers {
         feed::Offers::default()
     }
@@ -421,6 +431,14 @@ pub trait CodeHost: Send + Sync {
 /// waits on it. The part holds it in a [`Blocked`], which makes one call at a
 /// time, on a thread of the daemon's pool.
 pub trait BlockingCodeHost: Send {
+    fn delete_branch(
+        &mut self,
+        _repo: &str,
+        _targets: &[tidy::Delete],
+    ) -> Result<Vec<tidy::Checked>, CodeHostError> {
+        Err(not_offered())
+    }
+
     fn changes(&self) -> feed::Offers {
         feed::Offers::default()
     }
@@ -544,6 +562,13 @@ pub trait BlockingCodeHost: Send {
 }
 
 impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
+    fn delete_branch(
+        &mut self,
+        repo: &str,
+        targets: &[tidy::Delete],
+    ) -> Result<Vec<tidy::Checked>, CodeHostError> {
+        (**self).delete_branch(repo, targets)
+    }
     fn id(&self) -> &'static str {
         (**self).id()
     }
@@ -639,6 +664,13 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
 }
 
 impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for &mut T {
+    fn delete_branch(
+        &mut self,
+        repo: &str,
+        targets: &[tidy::Delete],
+    ) -> Result<Vec<tidy::Checked>, CodeHostError> {
+        (**self).delete_branch(repo, targets)
+    }
     fn id(&self) -> &'static str {
         (**self).id()
     }
@@ -763,6 +795,13 @@ impl<T: BlockingCodeHost> Blocked<T> {
 }
 
 impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
+    fn delete_branch<'a>(
+        &'a self,
+        repo: &'a str,
+        targets: &'a [tidy::Delete],
+    ) -> Call<'a, Vec<tidy::Checked>> {
+        Box::pin(async move { self.now(|h| h.delete_branch(repo, targets)) })
+    }
     fn changes(&self) -> feed::Offers {
         self.offers
     }
@@ -892,6 +931,7 @@ pub type LinkedAnswers =
 
 /// A code host in memory, for tests.
 pub struct FakeCodeHost {
+    pub tidy: tidy::Fake,
     pub linked: LinkedAnswers,
     pub linked_asked: Arc<Mutex<Vec<(String, String)>>>,
     pub compared: Comparisons,
@@ -1040,6 +1080,7 @@ impl FakeCodeHost {
             run_ids: BTreeMap::new(),
             reads: Arc::default(),
             compared: Arc::default(),
+            tidy: Default::default(),
             range: None,
             ci_asked: Arc::default(),
             ci_gate: None,
@@ -1065,6 +1106,13 @@ impl FakeCodeHost {
 }
 
 impl BlockingCodeHost for FakeCodeHost {
+    fn delete_branch(
+        &mut self,
+        repo: &str,
+        targets: &[tidy::Delete],
+    ) -> Result<Vec<tidy::Checked>, CodeHostError> {
+        Ok(self.tidy.delete(repo, targets, &self.pulls))
+    }
     fn changes(&self) -> feed::Offers {
         feed::Offers {
             reads: feed::CODE,
@@ -2281,7 +2329,12 @@ struct HeldRuns {
 /// What a try to merge one pull request found.
 enum Tried {
     /// It merged, now or before, at this commit when read.
-    Merged(Option<String>, String, Option<Vec<String>>),
+    Merged(
+        Option<String>,
+        String,
+        Option<Vec<String>>,
+        Option<Box<tidy::Source>>,
+    ),
     /// Its head is this commit, not the one review judged: nothing merged,
     /// and the loop hears of the new head ([`Event::PullHead`]).
     Moved(String),
@@ -2361,8 +2414,10 @@ async fn try_merge(
             ));
         }
     }
-    let tried = match pull.state {
-        PullState::Merged => Tried::Merged(None, pull.head, None),
+    let observed = temet_work_core::tidy::full_oid(&pull.head).then_some(pull.head.as_str());
+    let expected = read_at.as_deref().or(judged).or(observed);
+    let mut tried = match pull.state {
+        PullState::Merged => Tried::Merged(None, pull.head, None, None),
         PullState::Closed => Tried::Closed,
         PullState::Open if pull.conflicting => Tried::Refused(format!(
             "pull request {number} conflicts with the branch it merges into"
@@ -2371,11 +2426,25 @@ async fn try_merge(
             "pull request {number} is a draft: mark it ready for review with \
              `gh pr ready {number} -R {name}`"
         )),
-        PullState::Open => match host
-            .merge(name, number, &merge.how, read_at.as_deref().or(judged))
-            .await
-        {
-            Ok(()) => Tried::Merged(None, read_at.unwrap_or(pull.head), paths),
+        PullState::Open => match host.merge(name, number, &merge.how, expected).await {
+            Ok(()) => {
+                let source = (observed.is_some()
+                    && observed == expected
+                    && !pull.from_fork
+                    && !pull.branch.is_empty()
+                    && pull.number == *number)
+                    .then(|| {
+                        Box::new(tidy::Source {
+                            project: merge.repo.clone(),
+                            host: merge.route.1.into(),
+                            repo: name.clone(),
+                            number: number.clone(),
+                            branch: pull.branch,
+                            head: pull.head.clone(),
+                        })
+                    });
+                Tried::Merged(None, read_at.unwrap_or(pull.head), paths, source)
+            }
             Err(e)
                 if ["not mergeable", "merge conflict", "conflicts"]
                     .iter()
@@ -2386,7 +2455,7 @@ async fn try_merge(
             Err(e) => return Err(e.to_string()),
         },
     };
-    if let Tried::Merged(_, head, files) = &tried
+    if let Tried::Merged(commit, ..) = &mut tried
         && merge.read_commit
     {
         let merged = host
@@ -2396,11 +2465,7 @@ async fn try_merge(
         if merged.merge.trim().is_empty() {
             return Err("merged pull request has no merge commit".into());
         }
-        return Ok(Tried::Merged(
-            Some(merged.merge),
-            head.clone(),
-            files.clone(),
-        ));
+        *commit = Some(merged.merge);
     }
     Ok(tried)
 }
@@ -3486,17 +3551,28 @@ impl CodeHosts {
             tried,
         } = tried;
         match tried {
-            Ok(Tried::Merged(commit, head, files)) => {
+            Ok(Tried::Merged(commit, head, files, source)) => {
                 self.merge_failed.remove(&issue);
+                let evidence = source
+                    .filter(|s| world.owns_branch(&issue, &repo, &s.branch))
+                    .map(|s| {
+                        temet_work_core::tidy::proof(
+                            &issue,
+                            temet_work_core::tidy::Proof::Merged(*s),
+                        )
+                    });
                 Outcome::Done {
-                    events: vec![Event::Merged {
-                        snapshot: world.issues.get(&issue).map(|i| {
-                            Box::new(world.snapshot_merge(i, &repo, &number, &head, files))
-                        }),
-                        commit,
-                        issue,
-                        repo: Some(repo),
-                    }],
+                    events: evidence
+                        .into_iter()
+                        .chain([Event::Merged {
+                            snapshot: world.issues.get(&issue).map(|i| {
+                                Box::new(world.snapshot_merge(i, &repo, &number, &head, files))
+                            }),
+                            commit,
+                            issue,
+                            repo: Some(repo),
+                        }])
+                        .collect(),
                     effects: Vec::new(),
                 }
             }
@@ -4261,6 +4337,13 @@ fn branches_read((issue, project): (IssueId, ProjectId), branches: IssueBranches
 }
 
 impl Part for CodeHosts {
+    fn tidy_sources(
+        &self,
+        world: &World,
+        request: &temet_work_core::tidy::Request,
+    ) -> Option<temet_work_core::tidy::Checks> {
+        Some(self.check_sources(world, request))
+    }
     fn id(&self) -> &'static str {
         "codehost"
     }
@@ -6946,6 +7029,75 @@ mod tests {
                     repo: Some(pid(repo)),
                 }],
                 effects: vec![],
+            }
+        }
+
+        #[test]
+        fn tidy_merge_proof_only_follows_a_pinned_write() {
+            use temet_work_core::tidy::{Branch, Proof, proof};
+            for case in [
+                "write",
+                "already merged",
+                "fork",
+                "refused",
+                "unverified",
+                "no creation",
+            ] {
+                let mut w = world(Stage::Merging);
+                let mut fake = host(Checks::Passed, Checks::Passed);
+                let pull = &mut fake.pulls[0].1;
+                pull.head = if case == "unverified" {
+                    String::new()
+                } else {
+                    "a".repeat(40)
+                };
+                pull.branch = "rota".into();
+                pull.from_fork = case == "fork";
+                pull.conflicting = case == "refused";
+                if case == "already merged" {
+                    pull.state = PullState::Merged;
+                }
+                let writes = fake.merged_repos.clone();
+                if case != "no creation" {
+                    w.apply(&proof(
+                        &gld(),
+                        Proof::Created {
+                            project: pid("ui"),
+                            branch: Box::new(Branch {
+                                issue: gld(),
+                                project: pid("ui"),
+                                repo: "group/ui".into(),
+                                host: "fake".into(),
+                                run: 1,
+                                machine: temet_work_core::ids::MachineId::new("lancre"),
+                                checkout: "/watch".into(),
+                                origin: "d".repeat(40),
+                                path: "/watch/rota".into(),
+                                name: "rota".into(),
+                                source: None,
+                                local_done: false,
+                                remote_done: false,
+                            }),
+                        },
+                    ));
+                }
+                let result = carry_out_here(&mut part(fake), &merge(), &w, 0);
+                let Outcome::Done { events, .. } = result else {
+                    panic!("{case}: {result:?}")
+                };
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|e| matches!(e, Event::TidyProof { .. }))
+                        .count(),
+                    usize::from(case == "write"),
+                    "{case}"
+                );
+                assert_eq!(
+                    writes.lock().unwrap().len(),
+                    usize::from(!matches!(case, "refused" | "already merged")),
+                    "{case}"
+                );
             }
         }
 

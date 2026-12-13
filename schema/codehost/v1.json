@@ -798,6 +798,7 @@
     "channel",
     "changes",
     "compare_push",
+    "delete_branch",
     "main_observed",
     "pull_observed",
     "blocks",
@@ -816,5 +817,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work codehost contract",
-  "version": "1.7"
+  "version": "1.8"
 }

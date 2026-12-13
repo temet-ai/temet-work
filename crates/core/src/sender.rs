@@ -314,6 +314,7 @@ impl Command {
             Self::OverturnOffering { .. } => "offering overturn",
             Self::Refine { .. } => "refine",
             Self::ReadTracker { .. } => "read-tracker",
+            Self::Tidy { .. } => "tidy",
             Self::Hold => "hold",
             Self::Resume => "resume",
             Self::RunMilestone { .. } => "milestone run",
@@ -519,6 +520,10 @@ mod tests {
     fn persons() -> Vec<Command> {
         let issue = IssueId::new("ankh", "1");
         vec![
+            Command::Tidy {
+                project: None,
+                dry_run: true,
+            },
             Command::ReadTracker {
                 project: issue.project.clone(),
             },

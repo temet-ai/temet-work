@@ -100,7 +100,10 @@ impl World {
                 part_of: Some(parent),
                 ..
             } => issue(parent),
+            E::Tidied { report } => crate::tidy::stream(&report.project),
+            E::TidyStarted { .. } | E::TidyFinished { .. } => Stream::Global,
             E::PromptRecorded { issue: i, .. }
+            | E::TidyProof { issue: i, .. }
             | E::FolderPrepared { issue: i, .. }
             | E::PlanWritten { issue: i, .. }
             | E::StageEntered { issue: i, .. }

@@ -3,7 +3,7 @@
 //! temet-work turns on.
 
 #[cfg(feature = "codehost")]
-pub use code::{NO_COMMIT, REPO, Recorded};
+pub use code::{NO_COMMIT, REPO, Recorded, Tidy};
 #[cfg(feature = "tracker")]
 pub use issues::{BASE, Issues, LIST, MILESTONES, PROJECT};
 
@@ -21,6 +21,48 @@ mod code {
     /// [`REPO`]: merge request 7, merged with a passing pipeline, with the merge
     /// requests of its merge commit, and 8, open with a failed job.
     pub struct Recorded;
+
+    pub struct Tidy(
+        pub &'static str,
+        pub std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    );
+
+    impl Transport for Tidy {
+        fn glab(&mut self, args: &[&str]) -> Result<String, String> {
+            use serde_json::json;
+            let ["api", path] = args else {
+                panic!("unexpected write")
+            };
+            self.1.lock().unwrap().push(path.to_string());
+            let head = "a".repeat(40);
+            let reply = match path.strip_prefix("projects/ankh-morpork%2Fwatch").unwrap() {
+                "" => {
+                    json!({"path_with_namespace":"ankh-morpork/watch","http_url_to_repo":"https://example.com/ankh-morpork/watch.git",
+                    "id":23,"default_branch":if self.0=="default"{"rota"}else{"main"},"remove_source_branch_after_merge":self.0=="auto"})
+                }
+                "/merge_requests/12" => {
+                    json!({"iid":12,"source_project_id":if self.0=="fork"{45}else{23},
+                    "target_project_id":23,"state":"merged","source_branch":"rota","sha":head,"merge_commit_sha":"c".repeat(40),
+                    "should_remove_source_branch":self.0=="request","force_remove_source_branch":self.0=="force"})
+                }
+                "/merge_requests?state=opened&source_branch=rota&per_page=1" => {
+                    if self.0 == "open" {
+                        json!([{}])
+                    } else {
+                        json!([])
+                    }
+                }
+                "/repository/branches/rota" if self.0 == "absent" => {
+                    return Err("glab: 404 Branch Not Found (HTTP 404)".into());
+                }
+                "/repository/branches/rota" => {
+                    json!({"name":"rota","default":false,"commit":{"id":head}})
+                }
+                _ => panic!("unexpected read {path}"),
+            };
+            Ok(reply.to_string())
+        }
+    }
 
     impl Transport for Recorded {
         fn glab(&mut self, args: &[&str]) -> Result<String, String> {

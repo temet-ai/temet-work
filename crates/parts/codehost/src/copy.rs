@@ -234,6 +234,55 @@ impl Copies {
     }
 }
 
+pub(crate) fn delete_head(url: &str, branch: &str, head: &str) -> Result<(), String> {
+    if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) && !local(url) {
+        return Err("network writes disabled in the sandbox".into());
+    }
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("tidy-{}-{id}.git", std::process::id()));
+    std::fs::DirBuilder::new()
+        .create(&dir)
+        .map_err(|e| e.to_string())?;
+    let git = Copies::new(&dir);
+    let result = (|| {
+        let init = git.git(
+            Some(&dir),
+            &["init", "--quiet", "--bare", "--template=", "."],
+            READ_WITHIN,
+        )?;
+        if !init.ok {
+            return Err("cannot prepare conditional deletion".into());
+        }
+        let reference = format!("refs/heads/{branch}");
+        let lease = format!("--force-with-lease={reference}:{head}");
+        let delete = format!(":{reference}");
+        let ran = git.git(
+            Some(&dir),
+            &[
+                "push",
+                "--porcelain",
+                "--no-verify",
+                &lease,
+                "--",
+                url,
+                &delete,
+            ],
+            READ_WITHIN,
+        )?;
+        let changed = String::from_utf8_lossy(&ran.out)
+            .lines()
+            .any(|line| line.starts_with(&format!("-\t{delete}\t")));
+        if ran.ok && changed {
+            Ok(())
+        } else {
+            Err("conditional deletion refused".into())
+        }
+    })();
+    let _ = std::fs::remove_dir_all(dir);
+    result
+}
+
 impl Copy<'_> {
     /// Where the copy is.
     pub fn dir(&self) -> &Path {
@@ -405,7 +454,7 @@ impl Copy<'_> {
 
 /// Whether `child` exited within `limit`, waited for on a thread with `waitid`
 /// and `WNOWAIT`, which leaves it for the caller to reap.
-fn exited_within(child: &std::process::Child, limit: std::time::Duration) -> bool {
+pub fn exited_within(child: &std::process::Child, limit: std::time::Duration) -> bool {
     use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
     let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) else {
         return false;
