@@ -44,8 +44,64 @@ fn reasons(w: &World) -> Vec<Wait> {
         .waits
 }
 
+fn a_healthy_eligible_folder_avoids_a_shortage_elsewhere() {
+    let mut w = watch();
+    let short = MachineId::new("morpork");
+    let spare = MachineId::new("sto-lat");
+    let mut second = w.folders[&FolderId::new("w1")].clone();
+    second.id = FolderId::new("w2");
+    second.machine = spare.clone();
+    w.folders.insert(second.id.clone(), second);
+    w.disk_limits.insert(short.clone(), 2);
+    w.disk_free.insert(
+        short.clone(),
+        DiskReading {
+            free_bytes: crate::disk::GB,
+            read_ms: 1,
+        },
+    );
+    let shortages = |w: &World| {
+        reasons(w)
+            .into_iter()
+            .filter(|r| matches!(r.kind, WaitKind::Disk | WaitKind::Slot))
+            .map(|r| r.words)
+            .collect::<Vec<_>>()
+    };
+    assert!(shortages(&w).is_empty());
+    w.slots
+        .insert(short.clone(), crate::machine::Limits::sessions(Some(1)));
+    w.active_slots.insert(crate::capacity::Slot {
+        machine: short.clone(),
+        owner: crate::Stream::Issue(wi("9")),
+        command: false,
+        job: "watch#9 author".into(),
+    });
+    assert!(shortages(&w).is_empty());
+    w.slots.insert(
+        spare.clone(),
+        crate::machine::Limits {
+            accept: Some(vec![]),
+            ..Default::default()
+        },
+    );
+    let reasons = shortages(&w);
+    assert!(
+        reasons.iter().any(|r| r.contains("disk on morpork")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("session slot on morpork")),
+        "{reasons:?}"
+    );
+    w.slots.remove(&spare);
+    assert!(shortages(&w).is_empty());
+}
+
 #[test]
 fn every_wait_kind_appears_and_clears_when_its_cause_goes() {
+    a_healthy_eligible_folder_avoids_a_shortage_elsewhere();
     type Case = (&'static str, WaitKind, &'static str, fn(&mut World, bool));
     use WaitKind::*;
     let cases: &[Case] = &[
@@ -162,14 +218,20 @@ fn every_wait_kind_appears_and_clears_when_its_cause_goes() {
         (
             "slot",
             Slot,
-            "no free build slot on morpork (held by ankh-morpork/watch#9)",
+            "no free session slot on morpork (held by ankh-morpork/watch#9 author)",
             |w, on| {
                 let machine = MachineId::new("morpork");
-                w.slots.insert(machine.clone(), 1);
+                w.slots
+                    .insert(machine.clone(), crate::machine::Limits::sessions(Some(1)));
                 if on {
-                    w.slot_holders.insert(wi("9"), machine);
+                    w.active_slots.insert(crate::capacity::Slot {
+                        machine,
+                        owner: crate::Stream::Issue(wi("9")),
+                        job: format!("{} author", wi("9")),
+                        command: false,
+                    });
                 } else {
-                    w.slot_holders.clear();
+                    w.active_slots.clear();
                 }
             },
         ),

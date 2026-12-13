@@ -271,6 +271,7 @@ impl World {
             | ObjectKey::Setting(_)
             | ObjectKey::SettingRevision(_)
             | ObjectKey::MirrorRevision(_)
+            | ObjectKey::SlotGrant(_)
             | ObjectKey::MachineSlots(_)
             | ObjectKey::Quota(_)
             | ObjectKey::Health(_)
@@ -280,6 +281,7 @@ impl World {
             | ObjectKey::Experiment(_)
             | ObjectKey::Write(_) => Stream::Global,
             ObjectKey::Merge(key) => key.stream(),
+            ObjectKey::SlotRequest(slot) => slot.owner.clone(),
             ObjectKey::Launches(key) => key.stream(),
             ObjectKey::Record(p, _, _) | ObjectKey::RecordTop(p) | ObjectKey::Text(p, _) => {
                 crate::records::stream_of(p)

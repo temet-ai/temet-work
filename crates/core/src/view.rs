@@ -129,7 +129,14 @@ pub struct ReadFailure {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineLine {
     pub name: MachineId,
+    #[serde(rename = "sessions", alias = "slots")]
     pub slots: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command_holders: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept: Option<Vec<String>>,
     pub holders: Vec<String>,
     pub disk_limit_gb: Option<u64>,
     pub disk_free_bytes: Option<u64>,
@@ -141,22 +148,32 @@ pub fn reached(read_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(read_ms) <= 180_000
 }
 
-fn machines(world: &World) -> Vec<MachineLine> {
+pub(crate) fn machines(world: &World) -> Vec<MachineLine> {
     let mut names = std::collections::BTreeSet::from_iter(world.disk_machines());
     names.extend(world.slots.keys().cloned());
+    names.extend(world.held_slots().map(|s| s.machine.clone()));
+    names.extend(
+        world
+            .agents
+            .values()
+            .filter(|a| a.state != model::AgentState::Ended)
+            .map(|a| a.machine.clone()),
+    );
     names.extend(world.disk_limits.keys().cloned());
     names
         .into_iter()
         .map(|name| {
             let disk = world.disk_free.get(&name);
             MachineLine {
-                slots: world.slots.get(&name).copied(),
-                holders: world
-                    .slot_holders
-                    .iter()
-                    .filter(|(_, m)| **m == name)
-                    .map(|(id, _)| id.to_string())
-                    .collect(),
+                slots: world.slots.get(&name).and_then(|m| m.sessions),
+                commands: world.slots.get(&name).and_then(|m| m.commands),
+                accept: world
+                    .slots
+                    .get(&name)
+                    .and_then(|m| m.accept.as_ref())
+                    .map(|ps| ps.iter().map(ToString::to_string).collect()),
+                holders: world.holders(&name, false),
+                command_holders: world.holders(&name, true),
                 disk_limit_gb: world.disk_limits.get(&name).copied(),
                 disk_free_bytes: disk.map(|d| d.free_bytes),
                 answered_ms: disk.map(|d| d.read_ms),
@@ -2415,7 +2432,15 @@ mod tests {
         let ankh = MachineId::new("ankh");
         let morpork = MachineId::new("morpork");
         for (machine, slots, read_ms) in [(&ankh, 4, 595_000), (&morpork, 2, 300_000)] {
-            w.slots.insert(machine.clone(), slots);
+            w.slots.insert(
+                machine.clone(),
+                crate::machine::Limits {
+                    sessions: Some(slots),
+                    commands: Some(1),
+                    accept: Some(vec![ProjectId::new("watch")]),
+                    ..Default::default()
+                },
+            );
             w.disk_limits.insert(machine.clone(), 8);
             w.disk_free.insert(
                 machine.clone(),
@@ -2426,13 +2451,27 @@ mod tests {
             );
         }
         for key in ["12", "14"] {
-            w.slot_holders
-                .insert(IssueId::new("ankh-morpork/watch", key), ankh.clone());
+            let id = IssueId::new("ankh-morpork/watch", key);
+            w.active_slots.insert(crate::capacity::Slot {
+                machine: ankh.clone(),
+                owner: crate::Stream::Issue(id.clone()),
+                command: false,
+                job: id.to_string(),
+            });
         }
+        w.active_slots.insert(crate::capacity::Slot {
+            machine: ankh.clone(),
+            owner: crate::Stream::Project(ProjectId::new("watch")),
+            command: true,
+            job: "after merge of watch".into(),
+        });
         let view = View::new(&w, &BTreeMap::new());
         let line = |name: MachineId| view.machines.iter().find(|m| m.name == name).unwrap();
         let a = line(ankh);
         assert_eq!(a.slots, Some(4));
+        assert_eq!(a.commands, Some(1));
+        assert_eq!(a.command_holders, ["after merge of watch"]);
+        assert_eq!(a.accept, Some(vec!["watch".to_string()]));
         assert_eq!(
             a.holders,
             ["ankh-morpork/watch#12", "ankh-morpork/watch#14"]
@@ -2453,8 +2492,7 @@ mod tests {
     #[test]
     fn the_view_as_json_is_the_snapshot_and_counts_outcomes_per_role_and_agent() {
         {
-            let mut w = world();
-            w.slot_holders = [(IssueId::new("watch", "3"), MachineId::new("pseudopolis"))].into();
+            let w = world();
             let view = View::new(&w, &problems());
             assert_eq!(view.accounts[0].waiting, 1);
             assert_eq!(view.accounts[0].next_continue_ms, Some(minute(38)));

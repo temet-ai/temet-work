@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use temet_work_core::accounts;
 use temet_work_core::files::{self, Authors, File};
 use temet_work_core::ids::{FolderId, GroupId, MachineId, MilestoneId, ProjectId};
+use temet_work_core::machine::Limits;
 use temet_work_core::model::{AgentSpec, FolderKind, INVESTIGATE_EVERY, Role, Step};
 use temet_work_core::settings::{self, FILE, Key, Scope, Value};
 use temet_work_core::variants::{Do, Piece, Place, Variant};
@@ -96,18 +97,11 @@ pub struct AccountConf {
     pub folder: String,
 }
 
-/// One `[[machine]]`: this machine (`local`) or another with a checkout, the
-/// gigabytes that must stay free on the disk of its work folders, and its
-/// build slots.
+/// A machine and the work it accepts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MachineConf {
-    /// `local`, or the `machine` of a `[[project.checkout]]`.
     pub id: String,
-    /// Gigabytes of 10^9 bytes that must stay free; none for no limit.
-    pub disk_free_min: Option<u64>,
-    /// The most issues whose author or reviewer builds there at once; none for
-    /// no limit.
-    pub slots: Option<usize>,
+    pub limits: Limits,
 }
 
 impl Config {
@@ -115,7 +109,7 @@ impl Config {
     pub fn disk_limits(&self) -> BTreeMap<MachineId, u64> {
         self.machines
             .iter()
-            .filter_map(|m| Some((MachineId::new(&m.id), m.disk_free_min?)))
+            .filter_map(|m| Some((MachineId::new(&m.id), m.limits.disk_free_min?)))
             .collect()
     }
 
@@ -133,7 +127,20 @@ impl Config {
         for m in entries(table, "machine")? {
             let id = id_of(m, "machine")?;
             let at = format!("[[machine]] {id}");
-            only(m, "machine", &["id", "disk_free_min", "slots"], &at)?;
+            only(
+                m,
+                "machine",
+                &[
+                    "id",
+                    "disk_free_min",
+                    "slots",
+                    "sessions",
+                    "commands",
+                    "accept",
+                    "checkout",
+                ],
+                &at,
+            )?;
             if !known.contains(&id.as_str()) {
                 return Err(format!(
                     "{at}: no checkout is on a machine of that name; a [[machine]] is {}",
@@ -152,22 +159,49 @@ impl Config {
                     "{at} disk_free_min is at least 1 gigabyte; leave it out for no limit"
                 ));
             }
-            let slots = m
-                .get("slots")
-                .map(|v| count(v, &format!("{at} slots")))
-                .transpose()?;
-            if slots == Some(0) {
-                return Err(format!(
-                    "{at} slots is at least 1; leave it out for no limit"
-                ));
+            if m.contains_key("sessions") && m.contains_key("slots") {
+                return Err(format!("{at} has both slots and sessions, use sessions"));
             }
-            let slots = slots
-                .map(|n| usize::try_from(n).map_err(|_| format!("{at} slots is too large")))
+            let limit = |key: &str| {
+                m.get(key)
+                    .map(|v| {
+                        let n = count(v, &format!("{at} {key}"))?;
+                        if n == 0 {
+                            return Err(format!(
+                                "{at} {key} is at least 1; leave it out for no limit"
+                            ));
+                        }
+                        usize::try_from(n).map_err(|_| format!("{at} {key} is too large"))
+                    })
+                    .transpose()
+            };
+            let accept = m
+                .get("accept")
+                .map(|v| {
+                    let mut ids = BTreeSet::new();
+                    for name in words(v, &format!("{at} accept"))? {
+                        if !projects.iter().any(|p| p.id == name) {
+                            return Err(format!("{at} accept: unknown project {name}"));
+                        }
+                        if !ids.insert(ProjectId::new(&name)) {
+                            return Err(format!("{at} accept lists {name} twice"));
+                        }
+                    }
+                    Ok(ids.into_iter().collect())
+                })
                 .transpose()?;
             out.push(MachineConf {
                 id,
-                disk_free_min,
-                slots,
+                limits: Limits {
+                    sessions: limit(if m.contains_key("slots") {
+                        "slots"
+                    } else {
+                        "sessions"
+                    })?,
+                    commands: limit("commands")?,
+                    accept,
+                    disk_free_min,
+                },
             });
         }
         Ok(out)
@@ -388,34 +422,19 @@ impl Config {
             .collect()
     }
 
-    /// The events that bring the world's build slots in line with the file: one for
-    /// each machine whose slots the file changes, and one with none for each machine
-    /// the file no longer gives any.
     fn slot_events(&self, world: &World) -> Vec<Event> {
-        let given: BTreeMap<MachineId, usize> = self
-            .machines
-            .iter()
-            .filter_map(|m| Some((MachineId::new(&m.id), m.slots?)))
-            .collect();
-        let mut out: Vec<Event> = given
-            .iter()
-            .filter(|(m, n)| world.slots.get(*m) != Some(*n))
-            .map(|(m, n)| Event::MachineSet {
-                machine: m.clone(),
-                slots: Some(*n),
-            })
-            .collect();
-        out.extend(
-            world
-                .slots
-                .keys()
-                .filter(|m| !given.contains_key(*m))
-                .map(|m| Event::MachineSet {
-                    machine: m.clone(),
-                    slots: None,
-                }),
-        );
-        out
+        let mut given = BTreeMap::new();
+        for m in &self.machines {
+            given.insert(MachineId::new(&m.id), m.limits.clone());
+        }
+        for id in world.slots.keys() {
+            given.entry(id.clone()).or_default();
+        }
+        given
+            .into_iter()
+            .filter(|(id, limits)| world.slots.get(id).unwrap_or(&Limits::default()) != limits)
+            .map(|(machine, limits)| Event::MachineSet { machine, limits })
+            .collect()
     }
 }
 
@@ -1083,7 +1102,45 @@ impl Config {
                 other => return Err(files::unknown(File::Machine, "", other)),
             }
         }
-        for p in entries(&table, "project")? {
+        let mut projects: Vec<_> = entries(&table, "project")?.into_iter().cloned().collect();
+        for machine in entries(&table, "machine")? {
+            let id = id_of(machine, "machine")?;
+            for checkout in entries(machine, "checkout")? {
+                let at = format!("[[machine]] {id} checkout");
+                only(
+                    checkout,
+                    "machine.checkout",
+                    &["project", "path", "folders_in", "authors"],
+                    &at,
+                )?;
+                let name = needed(checkout, "machine.checkout", "project", &at)?;
+                let project = projects
+                    .iter_mut()
+                    .find(|p| p.get("id").and_then(toml::Value::as_str) == Some(&name))
+                    .ok_or_else(|| format!("{at}: unknown project {name}"))?;
+                let mut fields = checkout.clone();
+                fields.remove("project");
+                checkout_path(&fields, &name, &at)?;
+                if id == LOCAL {
+                    if ["path", "folders_in", "authors"]
+                        .iter()
+                        .any(|k| project.contains_key(*k))
+                    {
+                        return Err(format!("project {name} lists two checkouts on {id}"));
+                    }
+                    project.extend(fields);
+                } else {
+                    fields.insert("machine".into(), toml::Value::String(id.clone()));
+                    project
+                        .entry("checkout")
+                        .or_insert_with(|| toml::Value::Array(Vec::new()))
+                        .as_array_mut()
+                        .ok_or("project checkout must be an array")?
+                        .push(toml::Value::Table(fields));
+                }
+            }
+        }
+        for p in &projects {
             config.projects.push(Self::project(p)?);
         }
         for a in entries(&table, "area")? {

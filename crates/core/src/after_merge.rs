@@ -566,7 +566,7 @@ impl World {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::Event;
 
@@ -601,7 +601,7 @@ mod tests {
         issue
     }
 
-    fn merge(w: &mut World, project: &ProjectId, n: &str) -> Vec<Effect> {
+    pub(crate) fn merge(w: &mut World, project: &ProjectId, n: &str) -> Vec<Effect> {
         let issue = sync(w, project, n);
         let i = w.issues.get_mut(&issue).expect("issue");
         i.stage = Stage::Merging;
@@ -614,7 +614,7 @@ mod tests {
         })
     }
 
-    fn start_named() -> (World, ProjectId) {
+    pub(crate) fn start_named() -> (World, ProjectId) {
         let mut w = World::default();
         let p = project(&mut w, "watch", true);
         w.apply(&Event::IssueFlowsEnabled);
@@ -642,7 +642,7 @@ mod tests {
         })
     }
 
-    fn outcome(w: &World, p: &ProjectId, passed: bool) -> Event {
+    pub(crate) fn outcome(w: &World, p: &ProjectId, passed: bool) -> Event {
         let q = &w.projects[p].after_merge;
         Event::AfterMergeRan {
             key: q.execution_key(p),
@@ -1009,6 +1009,32 @@ mod tests {
         };
         recover(w.clone(), false, 0);
         recover(w.clone(), true, 6);
+        let mut limited = w.clone();
+        let build = Effect::RunAfterMerge { project: p.clone() };
+        let deploy = Effect::RunAfterMerge {
+            project: other.clone(),
+        };
+        let place = limited.slot_for(&build).unwrap();
+        limited.slots.insert(
+            place.machine.clone(),
+            crate::machine::Limits {
+                commands: Some(1),
+                ..Default::default()
+            },
+        );
+        let mut target = limited.clone();
+        target.projects.get_mut(&p).unwrap().after_merge.running = None;
+        target.slots.get_mut(&place.machine).unwrap().accept = Some(vec![p.clone()]);
+        assert_eq!(
+            target.capacity_waits(&target.issues[&issue]),
+            [format!("{} does not accept {other}", place.machine)]
+        );
+        target.slots.get_mut(&place.machine).unwrap().accept = Some(vec![other.clone()]);
+        assert!(target.capacity_waits(&target.issues[&issue]).is_empty());
+        limited.active_slots.insert(place.clone());
+        assert!(!limited.missing().start.contains(&deploy));
+        limited.active_slots.remove(&place);
+        assert!(limited.missing().start.contains(&deploy));
         for (n, repo) in [&p, &other].into_iter().enumerate() {
             let build = outcome(&w, repo, true);
             assert_eq!(

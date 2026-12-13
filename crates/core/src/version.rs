@@ -96,6 +96,9 @@ impl From<&str> for Refusal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Target {
+    Machine {
+        id: String,
+    },
     /// A local setting for the role, before inheritance.
     Setting {
         target: settings::Target,
@@ -103,7 +106,9 @@ pub enum Target {
         key: String,
     },
     /// An issue.
-    Issue { issue: IssueId },
+    Issue {
+        issue: IssueId,
+    },
     /// The run of a milestone.
     Milestone {
         project: ProjectId,
@@ -115,7 +120,9 @@ pub enum Target {
         milestone: Option<u64>,
     },
     /// The workflow held for an issue.
-    Workflow { issue: IssueId },
+    Workflow {
+        issue: IssueId,
+    },
 }
 
 /// An editable object in a repository.
@@ -210,6 +217,9 @@ impl Command {
     /// The target whose version should be read before sending this command.
     pub fn version_target(&self) -> Option<Target> {
         match self {
+            Self::Machine {
+                change: crate::machine::MachineChange::MachineSet { id, .. },
+            } => Some(Target::Machine { id: id.clone() }),
             Self::Set {
                 target, role, key, ..
             }
@@ -347,7 +357,10 @@ impl Command {
     /// The guard sent by the client, if this command carries one.
     pub fn guard(&self) -> Option<Guard> {
         let guard = match self {
-            Self::Set { guard, .. }
+            Self::Machine {
+                change: crate::machine::MachineChange::MachineSet { guard, .. },
+            }
+            | Self::Set { guard, .. }
             | Self::Unset { guard, .. }
             | Self::Move { guard, .. }
             | Self::RunMilestone { guard, .. }
@@ -372,7 +385,10 @@ impl Command {
     /// Sets the precondition sent with this command.
     pub fn set_guard(&mut self, replacement: Guard) -> Result<(), String> {
         let guard = match self {
-            Self::Set { guard, .. }
+            Self::Machine {
+                change: crate::machine::MachineChange::MachineSet { guard, .. },
+            }
+            | Self::Set { guard, .. }
             | Self::Unset { guard, .. }
             | Self::Move { guard, .. }
             | Self::RunMilestone { guard, .. }
@@ -461,6 +477,24 @@ impl World {
     /// The exact record's current version.
     pub fn version(&self, by: Option<&AgentId>, target: &Target) -> Result<Version, String> {
         Ok(match target {
+            Target::Machine { id } => {
+                if by.is_some() {
+                    return Err("only a person can edit a machine".into());
+                }
+                let machine = crate::ids::MachineId::new(id);
+                let checkouts: Vec<_> = self
+                    .folders
+                    .values()
+                    .filter(|f| f.machine == machine && !f.leaving)
+                    .map(|f| (&f.id, &f.project, &f.kind, &f.path, f.clones))
+                    .collect();
+                token(&(
+                    id,
+                    self.slots.get(&machine),
+                    self.disk_limits.get(&machine),
+                    checkouts,
+                ))
+            }
             Target::Setting { target, role, key } => {
                 let scope = self.scope_of(target)?;
                 if role.is_some() {

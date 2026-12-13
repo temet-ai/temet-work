@@ -52,20 +52,8 @@ impl World {
                 format!("bug test due for review round {round}"),
             );
         }
-        if !self.slots.is_empty()
-            && let Some(machine) = self.waiting_for_build_slot(issue)
-        {
-            let holders: Vec<_> = self
-                .slot_holders
-                .iter()
-                .filter(|(_, on)| **on == machine)
-                .map(|(id, _)| id.to_string())
-                .collect();
-            let mut why = format!("no free build slot on {machine}");
-            if !holders.is_empty() {
-                why.push_str(&format!(" (held by {})", holders.join(", ")));
-            }
-            add(WaitKind::Slot, why);
+        for reason in self.capacity_waits(issue) {
+            add(WaitKind::Slot, reason);
         }
         if self
             .disk_limits
@@ -113,27 +101,103 @@ impl World {
         waits
     }
 
-    fn waiting_for_build_slot(&self, issue: &Issue) -> Option<MachineId> {
-        if issue.stage != Stage::Ready {
-            return self.slot_short(issue).filter(|m| !self.slot_free(m));
+    pub(crate) fn capacity_waits(&self, issue: &Issue) -> Vec<String> {
+        let mut waits = Vec::new();
+        if issue.stage == Stage::Ready
+            && self.waits_for_author(issue)
+            && self.author_folders(issue).is_none()
+        {
+            for repo in self.repos_of(issue) {
+                if let Some(cap) = self.worktree_full(&repo) {
+                    waits.push(format!("{repo} worktree_cap of {cap} reached"));
+                }
+            }
         }
-        let repos = self.repos_of(issue);
-        let pinned = self.machine_for(&issue.id, Role::Author);
-        let allowed = |m: &MachineId| pinned.as_ref().is_none_or(|p| p == m);
-        let folders = self.free_folders(&repos, |f| allowed(&f.machine))?;
-        let on = &self.folders.get(folders.first()?)?.machine;
-        if self.slot_free(on)
-            || (pinned.is_none()
-                && self
-                    .free_folders(&repos, |f| self.slot_free(&f.machine))
-                    .is_some())
+        if self.slots.is_empty() {
+            return waits;
+        }
+        let command = issue
+            .command_effect()
+            .or_else(|| issue.prepare_effect())
+            .or_else(|| {
+                self.bug_test_due(issue)
+                    .map(|round| crate::Effect::RunBugTest {
+                        issue: issue.id.clone(),
+                        round,
+                    })
+            })
+            .or_else(|| {
+                self.projects.values().find_map(|p| {
+                    if p.merge_check
+                        .as_ref()
+                        .is_some_and(|c| c.issue == issue.id && c.main.is_none())
+                    {
+                        Some(crate::Effect::RunMergeCheck {
+                            issue: issue.id.clone(),
+                            repo: p.id.clone(),
+                        })
+                    } else if p
+                        .after_merge
+                        .running
+                        .as_ref()
+                        .is_some_and(|r| r.issues.contains(&issue.id))
+                    {
+                        Some(crate::Effect::RunAfterMerge {
+                            project: p.id.clone(),
+                        })
+                    } else {
+                        None
+                    }
+                })
+            });
+        let slot = command.as_ref().and_then(|e| self.slot_for(e));
+        let machine = slot
+            .as_ref()
+            .map(|s| s.machine.clone())
+            .or_else(|| self.next_start_machine(issue));
+        if let Some(m) = machine {
+            let project = command
+                .as_ref()
+                .zip(slot.as_ref())
+                .and_then(|(e, s)| self.slot_project(e, s))
+                .unwrap_or_else(|| self.folders_of(issue));
+            if !self.accepts(&m, &project) {
+                waits.push(format!("{m} does not accept {project}"));
+            } else if slot.as_ref().map_or_else(
+                || {
+                    if issue.stage == Stage::Ready {
+                        !self.author_room(&m)
+                    } else {
+                        !self.slot_free(&m)
+                    }
+                },
+                |s| !self.active_slots.contains(s) && !self.room_for(s),
+            ) {
+                let pool = if slot.is_some() { "command" } else { "session" };
+                let mut holders = self.holders(&m, slot.is_some());
+                if slot.is_none() && issue.stage == Stage::Ready {
+                    holders.extend(
+                        self.pending_authors(&m)
+                            .map(|id| format!("{id} pending author")),
+                    );
+                }
+                waits.push(format!(
+                    "no free {pool} slot on {m} (held by {})",
+                    holders.join(", ")
+                ));
+            }
+        }
+        waits
+    }
+
+    pub(crate) fn next_start_machine(&self, issue: &Issue) -> Option<MachineId> {
+        if self.paused(issue)
+            || self.stopped_issues.contains_key(&issue.id)
+            || issue.preparing().is_some()
+            || (issue.pending_command().is_some() && issue.active_review().is_none())
         {
             return None;
         }
-        Some(on.clone())
-    }
-
-    fn next_start_machine(&self, issue: &Issue) -> Option<MachineId> {
         let folder = || {
             self.folders
                 .get(issue.folder.as_ref()?)
@@ -147,23 +211,40 @@ impl World {
             {
                 Role::Arbiter
             }
-            Stage::New | Stage::Refining => Role::Refiner,
-            Stage::Ready => {
-                if let Some(chosen) = self.author_folders(issue) {
-                    return Some(self.folders.get(chosen.first()?)?.machine.clone());
-                }
-                let repos = self.repos_of(issue);
-                let pinned = self.machine_for(&issue.id, Role::Author);
-                let allowed = |m: &MachineId| pinned.as_ref().is_none_or(|p| p == m);
-                if self
-                    .free_folders(&repos, |f| {
-                        allowed(&f.machine) && self.disk_short(&f.machine).is_none()
+            Stage::New => {
+                if issue.from_outside
+                    || issue.group.is_some()
+                    || !self.groups.values().any(|g| {
+                        g.does(Step::Refine)
+                            && self.takes(g, issue)
+                            && self.next_refiners(g).contains(&issue.id)
                     })
-                    .is_some()
                 {
                     return None;
                 }
-                let chosen = self.free_folders(&repos, |f| allowed(&f.machine))?;
+                Role::Refiner
+            }
+            Stage::Ready => {
+                if !self.waits_for_author(issue)
+                    || !issue.pieces.is_empty()
+                    || self.stage_group(issue, Step::Author).is_none()
+                {
+                    return None;
+                }
+                let repos = self.repos_of(issue);
+                let pinned = self.machine_for(&issue.id, Role::Author);
+                let allowed = |f: &crate::model::Folder| {
+                    pinned.as_ref().is_none_or(|p| p == &f.machine) && self.worktree_allowed(f)
+                };
+                let accepted =
+                    |f: &crate::model::Folder| allowed(f) && self.accepts(&f.machine, &f.project);
+                let healthy =
+                    |f: &crate::model::Folder| accepted(f) && self.disk_short(&f.machine).is_none();
+                let chosen = self
+                    .free_folders(&repos, |f| healthy(f) && self.author_room(&f.machine))
+                    .or_else(|| self.free_folders(&repos, healthy))
+                    .or_else(|| self.free_folders(&repos, accepted))
+                    .or_else(|| self.free_folders(&repos, allowed))?;
                 return Some(self.folders.get(chosen.first()?)?.machine.clone());
             }
             _ if matches!(issue.stage, Stage::Working | Stage::Fixing { .. })
@@ -174,10 +255,10 @@ impl World {
                     .is_none()
                     .then(|| folder().unwrap_or_else(|| MachineId::new(LOCAL)));
             }
-            Stage::InReview { .. } if self.bug_test_due(issue).is_some() => return None,
-            Stage::InReview { .. } if !issue.review_ok && !issue.review_waived => Role::Reviewer,
-            Stage::Arbitration { .. } if !issue.review_ok => Role::Arbiter,
-            _ => return None,
+            Stage::InReview { .. } if issue.review_waived || self.bug_test_due(issue).is_some() => {
+                return None;
+            }
+            _ => Self::stage_needs(issue)?,
         };
         self.running(&issue.id, role)
             .is_none()

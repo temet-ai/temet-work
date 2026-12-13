@@ -388,13 +388,12 @@ appears as `review, round 2, with the arbiter`. These are the default names. A p
 with its own `.temet/flow.toml` uses the names in that file. An issue awaiting planning
 says `new`.
 
-The text form of `temet-work status` lists each machine under Machines with the free space on
-the disk of its work folders and its limit, and, for a machine the machine file gives build
-slots, how many are in use: `local  41.2 GB free, no limit; 2 of 3 build slots in use`. Under
-Waiting, an issue whose author or reviewer waits for a build slot has a line naming the machine
-and the step: `rota#44 waiting for a build slot on mac (review round 2)`, `(fix)` or `(author)`
-(`docs/configuration.md`, "Build slots"). The JSON view reports these limits on the issues
-they hold up.
+Under Machines, `temet-work status` lists free disk space, the disk floor, session
+and command limits, holders and accepted projects. Waiting names the machine and
+holders when an issue needs a place. Use `temet-work machine set NAME KEY VALUE`
+to edit a machine with the version the command reads. For example,
+`temet-work machine set pseudopolis sessions 4` admits four agents at once.
+See [Session and command slots](configuration.md#session-and-command-slots).
 
 Each issue in the view has a `waits` list. Each entry has a `kind` and the `words` to show.
 An empty list means the daemon has no reason to report. A client can read older replies
@@ -3010,12 +3009,9 @@ becomes one case, under its tracker key. Then one case at a time:
    head. The command is the project's `case_test` setting (`docs/settings.md`), which gets
    `TEMET_WORK_CASE_TESTS`, the test paths one per line, at both commits. It runs at old commits,
    so it names a program that is at every one, such as an absolute path outside the
-   repository; a command the shell cannot find or run counts as not run. The run holds one
-   of the machine's build slots. It takes one only when one is spare and no issue waits for
-   one there. A slot a case holds does not count against an issue, so loop work never waits
-   behind a case: an issue that wants a slot while a case runs gets it at once, and the
-   machine runs one build over its limit until the case's run ends. A held daemon runs no
-   case; its reads go on.
+   repository; a command the shell cannot find or run counts as not run. The run uses one command slot on the
+   machine and waits for room like any other command. A held daemon runs no case.
+   Its reads go on.
 
 A case is kept for implement only when its tests fail at the base and pass at the head. Every
 case is a plan case, and one whose issue recorded review points or review notes is also a

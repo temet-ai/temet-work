@@ -8,6 +8,7 @@ pub mod admission;
 pub mod after_merge;
 mod assign;
 pub mod brief;
+pub mod capacity;
 pub mod cases;
 pub mod claims;
 pub mod closed;

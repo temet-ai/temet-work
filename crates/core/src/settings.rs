@@ -380,7 +380,7 @@ const PERMISSIONS: &[&str] = &[
 pub const BRIEF_TEXT_BYTES: usize = 4096;
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 40] = [
+pub const SPECS: [Spec; 41] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -523,6 +523,14 @@ pub const SPECS: [Spec; 40] = [
         agents: Agents::May,
         per_role: true,
         levels: EVERY_LEVEL,
+    },
+    Spec {
+        key: "worktree_cap",
+        kind: Kind::Count(1),
+        about: "issues holding this project's worktrees across all machines",
+        agents: Agents::MayNot("it limits the worktrees in use across machines"),
+        per_role: false,
+        levels: ONLY_PROJECT,
     },
     Spec {
         key: "sync_every",
@@ -1966,6 +1974,10 @@ mod level {
                     assert!(!why.contains(refused), "it repeats the value: {why}");
                 }
             }
+            assert!(parse_value("worktree_cap", "0").is_err());
+            assert_eq!(parse_value("worktree_cap", "2"), Ok(Value::Number(2)));
+            assert_eq!(spec("worktree_cap").unwrap().levels, &[Level::Project]);
+            assert_eq!(builtin("worktree_cap"), None);
             let spec = spec("notify").expect("a setting");
             assert_eq!(spec.levels, &[Level::Project]);
             assert!(matches!(spec.agents, Agents::MayNot(_)));
@@ -2009,6 +2021,7 @@ mod level {
                     "trial_issues",
                     "variant",
                     "webhook_channel",
+                    "worktree_cap",
                 ]
             );
         }
@@ -2091,6 +2104,7 @@ mod level {
                 "merge",
                 "merged_by",
                 "sync_every",
+                "worktree_cap",
                 "ci_every",
                 "effort_cap",
                 "context_budget",

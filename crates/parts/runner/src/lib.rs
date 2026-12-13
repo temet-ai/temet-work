@@ -748,14 +748,25 @@ struct SignInCheck {
     program: Program,
     /// What the last check that came back found: `Err` with the line to list
     /// under Problems. `None` before the first comes back.
-    found: Option<Result<(), String>>,
+    found: Option<Result<Option<Vec<String>>, String>>,
     retry: Option<Failure>,
+}
+
+fn default_probe(account: &Account) -> Program {
+    Program {
+        argv: vec![
+            "temet-work".into(),
+            "signed-in".into(),
+            account.runtime.clone(),
+        ],
+        env: vec![],
+    }
 }
 
 /// What an account's sign-in check found, from what its program printed: one
 /// [`temet_work_core::launch::SignIn`] as JSON. Only that answer saying no is
 /// "not signed in"; anything else is a check that could not be made.
-fn sign_in_found(result: Result<String, RunnerError>) -> Result<(), String> {
+fn sign_in_found(result: Result<String, RunnerError>) -> Result<Option<Vec<String>>, String> {
     let out = result.map_err(|e| format!("cannot check the sign-in: {e}"))?;
     let line = out
         .lines()
@@ -763,7 +774,7 @@ fn sign_in_found(result: Result<String, RunnerError>) -> Result<(), String> {
         .find(|l| !l.trim().is_empty())
         .unwrap_or("");
     match serde_json::from_str::<temet_work_core::launch::SignIn>(line.trim()) {
-        Ok(s) if s.signed_in => Ok(()),
+        Ok(s) if s.signed_in => Ok(s.plugins),
         Ok(s) => Err(s.why.map_or_else(
             || "not signed in".to_string(),
             |why| format!("not signed in: {why}"),
@@ -966,6 +977,9 @@ pub struct Runners {
     /// was last asked, with the program asked, and what the last check found. Not
     /// logged.
     sign_ins: BTreeMap<Account, SignInCheck>,
+    plugin_accounts: BTreeSet<Account>,
+    plugin_waits:
+        BTreeMap<temet_work_core::admission::Key, temet_work_core::admission::ReadinessWait>,
     /// The accounts whose sign-in a check's work is checking.
     sign_in_reads: BTreeSet<Account>,
     /// The work folders whose preparation is running. A folder is prepared
@@ -2149,14 +2163,85 @@ impl Runners {
         work
     }
 
+    fn plugins_missing(&mut self, w: &World, launch: &Launch, runtime: &str) -> bool {
+        use temet_work_core::admission::{Key, ReadinessWait};
+        let key = Key::for_launch(launch);
+        self.plugin_waits.remove(&key);
+        let required = w
+            .session_stage(launch)
+            .map(|s| s.plugins())
+            .unwrap_or_default();
+        if required.is_empty() {
+            return false;
+        }
+        let account = Account {
+            runtime: runtime.into(),
+            machine: launch.machine.clone(),
+            name: launch.account.as_ref().map(|a| a.name.clone()),
+        };
+        if account.name.is_none() {
+            self.plugin_accounts.insert(account.clone());
+        }
+        let check = self
+            .sign_ins
+            .get(&account)
+            .filter(|c| match &launch.account {
+                Some(a) => {
+                    w.sign_in_programs.get(&account) == Some(&c.program)
+                        && c.program.env.iter().any(|(_, v)| v == &a.folder)
+                }
+                None => c.program == default_probe(&account),
+            });
+        let installed = check.and_then(|c| c.found.as_ref()?.as_ref().ok()?.as_ref());
+        let missing: Vec<_> = required
+            .into_iter()
+            .filter(|p| !installed.is_some_and(|names| names.contains(p)))
+            .collect();
+        if missing.is_empty() {
+            return false;
+        }
+        self.plugin_waits.insert(
+            key.clone(),
+            ReadinessWait {
+                reason: format!("{key} waits for {} on {account}", missing.join(", ")),
+                key,
+                execution: launch.execution,
+                until_ms: 0,
+                resume: launch
+                    .resume
+                    .as_ref()
+                    .filter(|r| r.by_person)
+                    .map(|r| r.from.clone()),
+            },
+        );
+        true
+    }
+
     /// Starts each check of a declared account's sign-in that is due
     /// ([`World::sign_in_programs`]): when its program is new or changed, and again
     /// [`CHECK_SIGN_IN_EVERY_MS`] after the last. One check per account runs at a time.
     fn check_sign_ins(&mut self, world: &World, now_ms: u64, next: &mut Next) -> Vec<Work> {
-        self.sign_ins
-            .retain(|a, _| world.sign_in_programs.contains_key(a));
+        self.plugin_waits.retain(|key, _| {
+            world.decides(&key.stream())
+                && match key.stream() {
+                    temet_work_core::Stream::Issue(id) => world
+                        .issues
+                        .get(&id)
+                        .is_some_and(|i| i.stage != temet_work_core::model::Stage::Done),
+                    _ => true,
+                }
+        });
+        self.sign_ins.retain(|a, c| {
+            world.sign_in_programs.get(a) == Some(&c.program) || self.plugin_accounts.contains(a)
+        });
         let mut work = Vec::new();
-        for (account, program) in &world.sign_in_programs {
+        let mut programs = world.sign_in_programs.clone();
+        for account in &self.plugin_accounts {
+            programs
+                .entry(account.clone())
+                .or_insert_with(|| default_probe(account));
+        }
+        for (account, program) in &programs {
             if self.sign_in_reads.contains(account) {
                 continue;
             }
@@ -2397,6 +2482,9 @@ impl Runners {
         }
         if let Some(wait) = world.launch_wait(launch, runtime, self.due_ms) {
             return Outcome::Failed(wait.reason);
+        }
+        if self.plugins_missing(world, launch, runtime) {
+            return Outcome::done();
         }
         let brief = &launch.brief;
         let scope = world.agent_scope(&launch.group, brief.issue.as_ref());
@@ -3478,13 +3566,7 @@ impl Runners {
                 f.path.clone(),
             ),
         };
-        let command = world
-            .flow_of(&f.project)
-            .0
-            .facts
-            .setup
-            .or_else(|| world.text_at(&Scope::Project(f.project.clone()), None, "setup"))
-            .filter(|s| !s.trim().is_empty());
+        let command = world.setup_command(&f.project);
         let clone = if f.clones {
             let checkout = checkout.unwrap_or(&f.path);
             let base = match f.kind {
@@ -4512,7 +4594,11 @@ impl Part for Runners {
     }
 
     fn readiness_waits(&self) -> Vec<temet_work_core::admission::ReadinessWait> {
-        self.checks.waits()
+        self.checks
+            .waits()
+            .into_iter()
+            .chain(self.plugin_waits.values().cloned())
+            .collect()
     }
 
     fn problem(&self) -> Option<String> {
@@ -4523,6 +4609,7 @@ impl Part for Runners {
             .chain(self.stop_problems())
             .chain(self.retry_problems())
             .chain(self.checks.problems())
+            .chain(self.plugin_waits.values().map(|w|w.reason.clone()))
             .chain(self.starting_problems())
             .chain(self.unreadable.iter().cloned())
             .chain(self.not_switched.values().cloned())
@@ -5314,10 +5401,13 @@ impl Part for Runners {
             }
             Called::SignIn { account, result } => {
                 self.sign_in_reads.remove(&account);
-                if let Some(check) = self.sign_ins.get_mut(&account) {
+                if let Some(check) = self.sign_ins.get_mut(&account)
+                    && (account.name.is_none()
+                        || world.sign_in_programs.get(&account) == Some(&check.program))
+                {
                     let found = sign_in_found(result);
                     check.retry = match &found {
-                        Ok(()) => None,
+                        Ok(_) => None,
                         Err(why) => Some(Failure {
                             failures: check
                                 .retry
@@ -5475,6 +5565,9 @@ impl Part for Runners {
 
     fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
         self.due_ms = now_ms;
+        if world.waits_for_slot(effect) {
+            return Outcome::done();
+        }
         match effect {
             Effect::ReadOpened {
                 issue,
@@ -9190,6 +9283,81 @@ mod tests {
         due_here(&mut part, &w, AT_1640 + CHECK_SIGN_IN_EVERY_MS + 2);
         assert_eq!(part.problem(), None);
 
+        let fake = FakeRunner::default();
+        let mut part = Runners::default();
+        part.add(Box::new(fake.clone()));
+        let mut w = world();
+        w.apply(&Event::ProjectAdded {
+            project: ProjectId::new("ankh"),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        });
+        w.apply(&Event::ProjectFileRead {
+            project: ProjectId::new("ankh"),
+            commit: "c0ffee".into(),
+            text: None,
+            briefs: [(
+                temet_work_core::flow::FILE.into(),
+                "[[stage]]\nname='build'\ncheckout='worktree'\nplugins=['guild@watch']".into(),
+            )]
+            .into(),
+        });
+        let stage = w.flow_of(&ProjectId::new("ankh")).0;
+        assert_eq!(stage.stages[0].plugins(), ["guild@watch"]);
+        assert!(run_events(&mut part, &mut w, &["cat"]).is_empty());
+        assert_eq!(part.plugin_waits.len(), 1);
+        assert_eq!(sign_in_checks(&fake.calls()), 0);
+        for (i, reply) in [
+            r#"{"signed_in":true}"#,
+            r#"{"signed_in":true,"plugins":[]}"#,
+            r#"{"signed_in":true,"plugins":["guild@watch"]}"#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let _ = fake.clone().prints("signed-in", reply);
+            let now = AT_1640 + (i as u64) * CHECK_SIGN_IN_EVERY_MS;
+            due_here(&mut part, &w, now);
+            due_here(&mut part, &w, now + 1);
+            assert_eq!(sign_in_checks(&fake.calls()), i + 1, "{reply}");
+            let started = run_events(&mut part, &mut w, &["cat"])
+                .iter()
+                .filter(|e| matches!(e, Event::AgentStarted { .. }))
+                .count();
+            assert_eq!(started, usize::from(i == 2), "{reply}");
+            assert_eq!(fake.starts().lock().unwrap().len(), started);
+        }
+        assert!(part.plugin_waits.is_empty());
+        let mut launch = w
+            .launch(
+                &GroupId::new("watch"),
+                Role::Author,
+                &IssueId::new("ankh", "1"),
+                Some(&FolderId::new("f1")),
+            )
+            .unwrap();
+        let folder = "/home/vimes/.fake-work";
+        launch.account = Some(temet_work_core::model::AgentAccount {
+            name: "work".into(),
+            folder: folder.into(),
+        });
+        w.sign_in_programs
+            .insert(work_account(), sign_in_program(folder));
+        assert!(part.plugins_missing(&w, &launch, "fake"));
+        due_here(&mut part, &w, AT_1640 + 2 * CHECK_SIGN_IN_EVERY_MS + 2);
+        assert_eq!(sign_in_checks(&fake.calls()), 4);
+        assert!(!part.plugins_missing(&w, &launch, "fake"));
+        assert!(part.plugins_missing(&w, &launch, "hex"));
+        launch.machine = MachineId::new("sto-lat");
+        assert!(part.plugins_missing(&w, &launch, "fake"));
+        launch.machine = MachineId::new(LOCAL);
+        w.sign_in_programs
+            .insert(work_account(), sign_in_program("/home/vimes/.fake-new"));
+        assert!(part.plugins_missing(&w, &launch, "fake"));
+        assert_eq!(fake.starts().lock().unwrap().len(), 1);
+
         let unreached = sign_in_found(Err(RunnerError::Unreached("no route to lancre".into())));
         let why = unreached.expect_err("a line");
         assert!(why.starts_with("cannot check the sign-in: "), "{why}");
@@ -9199,7 +9367,7 @@ mod tests {
             garbled.starts_with("cannot check the sign-in: "),
             "{garbled}"
         );
-        assert_eq!(sign_in_found(Ok("{\"signed_in\":true}\n".into())), Ok(()));
+        assert_eq!(sign_in_found(Ok("{\"signed_in\":true}\n".into())), Ok(None));
         assert_eq!(
             sign_in_found(Ok("{\"signed_in\":false}".into())),
             Err("not signed in".into())

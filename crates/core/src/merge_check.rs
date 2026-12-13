@@ -118,14 +118,14 @@ impl World {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::flow::tests::saved;
     use crate::model::{NoteKind, Step};
     use crate::{Event, Verdict};
     use serde_json::json;
 
-    fn watch() -> World {
+    pub(crate) fn watch() -> World {
         let mut w = World::default();
         let project = ProjectId::new("watch");
         w.apply(&Event::ProjectAdded {
@@ -176,7 +176,7 @@ mod tests {
         })
     }
 
-    fn ready(w: &mut World, issue: &IssueId) -> Vec<Effect> {
+    pub(crate) fn ready(w: &mut World, issue: &IssueId) -> Vec<Effect> {
         w.apply(&Event::IssueSynced {
             labels: None,
             issue: issue.clone(),
@@ -207,7 +207,7 @@ mod tests {
         })
     }
 
-    fn run(issue: &IssueId) -> Effect {
+    pub(crate) fn run(issue: &IssueId) -> Effect {
         Effect::RunMergeCheck {
             issue: issue.clone(),
             repo: issue.project.clone(),

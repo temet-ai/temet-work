@@ -211,7 +211,12 @@ impl Harness for Claude {
             .output()
             .map_err(|e| format!("cannot run claude auth status: {e}"))?;
         let folder = std::env::var(ACCOUNT_VAR).ok().filter(|v| !v.is_empty());
-        judge_auth_status(&String::from_utf8_lossy(&out.stdout), folder.as_deref())
+        let result = judge_auth_status(&String::from_utf8_lossy(&out.stdout), folder.as_deref())?;
+        if !result.signed_in {
+            return Ok(result);
+        }
+        let home = usage::home().ok_or("missing account folder")?;
+        Ok(result.with_plugins(session::installed(&home)?))
     }
 }
 

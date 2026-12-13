@@ -348,13 +348,11 @@ pub struct World {
     /// for what `status` shows ([`crate::model::Clock`]). It is not built from
     /// events.
     pub clock: crate::model::Clock,
-    /// Each machine's build slots, from the machine file's `[[machine]]`
-    /// ([`Event::MachineSet`]): the most issues whose author or reviewer builds
-    /// there at once. A machine not listed has no limit.
-    pub slots: BTreeMap<MachineId, usize>,
-    /// The machine each issue holds a build slot on, while its author or its
-    /// reviewer builds (`World::settle_slots`).
-    pub slot_holders: BTreeMap<IssueId, MachineId>,
+    pub slots: BTreeMap<MachineId, crate::machine::Limits>,
+    pub requests: BTreeMap<crate::capacity::Slot, u64>,
+    pub grants: BTreeMap<crate::capacity::Slot, u64>,
+    pub active_slots: BTreeSet<crate::capacity::Slot>,
+    pub legacy_slot_holders: BTreeMap<IssueId, MachineId>,
     /// The done issues whose plan and review rounds the store keeps but this
     /// world was not loaded with ([`crate::objects::HeldOut`]). A reopen drops an
     /// issue from it. Empty for a world replayed from events.
@@ -3188,14 +3186,38 @@ impl World {
             Event::IssueStartedByPerson { issue } => {
                 self.stopped_issues.remove(issue);
             }
-            Event::MachineSet { machine, slots } => match slots {
-                Some(n) => {
-                    self.slots.insert(machine.clone(), *n);
+            Event::SlotRequested { slot, ticket } => {
+                self.requests.insert(slot.clone(), *ticket);
+                return out;
+            }
+            Event::SlotReleased { slot, ticket } => {
+                if self.requests.get(slot) == Some(ticket) {
+                    self.requests.remove(slot);
                 }
-                None => {
+                if slot.command {
+                    return out;
+                }
+            }
+            Event::SlotGranted { slot, ticket } => {
+                if let Some(n) = ticket {
+                    self.grants.insert(slot.clone(), *n);
+                } else {
+                    self.grants.remove(slot);
+                }
+                return out;
+            }
+            Event::MachineSet { machine, limits } => {
+                if *limits == crate::machine::Limits::default() {
                     self.slots.remove(machine);
+                } else {
+                    self.slots.insert(machine.clone(), limits.clone());
                 }
-            },
+                if let Some(n) = limits.disk_free_min {
+                    self.disk_limits.insert(machine.clone(), n);
+                } else {
+                    self.disk_limits.remove(machine);
+                }
+            }
             Event::Retried { .. } | Event::Deployed { .. } | Event::Verified { .. } => {}
             Event::AnalysisStarted { .. }
             | Event::Analysed { .. }
@@ -3255,7 +3277,6 @@ impl World {
         self.settle_merge_checks(&mut out);
         self.record_probe_start(event);
         self.bind_quota_probe(event);
-        self.settle_slots();
         out.retain(|e| {
             !self.waits_for_scope(e)
                 && !self.waits_for_person(e)
@@ -3277,7 +3298,6 @@ impl World {
                 .filter_map(|f| self.folders.get(f))
                 .map(Self::switch_back),
         );
-        self.settle_slots();
         let placed = self.place_agents();
         out.extend(
             placed
@@ -3292,16 +3312,14 @@ impl World {
                 p.listed_ms = None;
             }
         }
-        self.settle_case_slots();
         self.loop_steps(at, event, stage);
         self.run_commands(at, &mut out);
         out.retain(|e| {
             self.acts_on(e)
+                && !self.waits_for_slot(e)
                 && !self.command_blocks(e)
                 && (!matches!(e, Effect::RunStage { .. })
-                    || (!self.waits_for_disk(e)
-                        && !self.waits_for_slot(e)
-                        && !self.waits_for_outage(e)))
+                    || (!self.waits_for_disk(e) && !self.waits_for_outage(e)))
         });
         out
     }
@@ -3837,7 +3855,7 @@ impl World {
         if !self.agent_is_active_for_stage(agent, i) {
             return false;
         }
-        if !self.needs(i, agent.role) || self.slot_short(i).is_some() {
+        if !self.needs(i, agent.role) {
             return false;
         }
         if agent.role == Role::Arbiter && i.stage != Stage::Done && i.open_question().is_some() {
@@ -4349,6 +4367,11 @@ impl World {
                 && !self.waits_for_preparation(e)
                 && !self.waits_for_bug_test(e)
         });
+        for stop in self.idle_for_capacity() {
+            if !out.start.contains(&stop) {
+                out.start.push(stop);
+            }
+        }
         out.start = self.retarget(std::mem::take(&mut out.start));
         out
     }
@@ -6097,47 +6120,50 @@ impl World {
         out
     }
 
+    pub(crate) fn next_refiners(&self, group: &Group) -> Vec<IssueId> {
+        let refining = self
+            .issues
+            .values()
+            .filter(|i| i.group.as_ref() == Some(&group.id) && i.stage == Stage::Refining)
+            .count();
+        if refining >= group.refining_at_once {
+            return Vec::new();
+        }
+        let mut new: Vec<&Issue> = self
+            .issues
+            .values()
+            .filter(|i| i.stage == Stage::New && i.group.is_none() && !i.from_outside)
+            .filter(|i| self.takes(group, i))
+            .filter(|i| !self.stopped_issues.contains_key(&i.id))
+            .filter(|i| !self.milestone_blocks(i))
+            .collect();
+        let order = self.order(group);
+        new.sort_by_key(|i| (order.get(&i.id).copied().unwrap_or(usize::MAX), &i.id));
+        new.iter()
+            .take(group.refining_at_once.saturating_sub(refining))
+            .map(|i| i.id.clone())
+            .collect()
+    }
+
     /// Takes the new issues `group` covers for refining, as many as its
     /// `refining_at_once` leaves room for, and starts their refiners: in the
     /// group's order, each after the issues it depends on.
     fn take_for_refining(&mut self, group: &Group) -> Vec<Effect> {
         let mut out = Vec::new();
-        {
-            let refining = self
-                .issues
-                .values()
-                .filter(|i| i.group.as_ref() == Some(&group.id) && i.stage == Stage::Refining)
-                .count();
-            let mut new: Vec<&Issue> = self
-                .issues
-                .values()
-                .filter(|i| i.stage == Stage::New && i.group.is_none() && !i.from_outside)
-                .filter(|i| self.takes(group, i))
-                .filter(|i| !self.stopped_issues.contains_key(&i.id))
-                .filter(|i| !self.milestone_blocks(i))
-                .collect();
-            let order = self.order(group);
-            new.sort_by_key(|i| (order.get(&i.id).copied().unwrap_or(usize::MAX), &i.id));
-            let take: Vec<IssueId> = new
-                .iter()
-                .take(group.refining_at_once.saturating_sub(refining))
-                .map(|i| i.id.clone())
-                .collect();
-            for id in take {
-                if let Some(i) = self.issues.get_mut(&id) {
-                    i.group = Some(group.id.clone());
-                    i.stage = Stage::Refining;
-                    if self.initial_command(&id) {
-                        continue;
-                    }
-                    self.start_session(&id, Step::Refine);
-                    out.push(Effect::StartAgent {
-                        group: group.id.clone(),
-                        role: Role::Refiner,
-                        issue: id,
-                        folder: None,
-                    });
+        for id in self.next_refiners(group) {
+            if let Some(i) = self.issues.get_mut(&id) {
+                i.group = Some(group.id.clone());
+                i.stage = Stage::Refining;
+                if self.initial_command(&id) {
+                    continue;
                 }
+                self.start_session(&id, Step::Refine);
+                out.push(Effect::StartAgent {
+                    group: group.id.clone(),
+                    role: Role::Refiner,
+                    issue: id,
+                    folder: None,
+                });
             }
         }
         out
@@ -6174,9 +6200,6 @@ impl World {
                     if let Some(f) = self.folders.get_mut(f) {
                         f.holder = Some(id.clone());
                     }
-                }
-                if let Some(f) = picked.first().and_then(|f| self.folders.get(f)) {
-                    self.slot_holders.insert(id.clone(), f.machine.clone());
                 }
                 if let Some(i) = self.issues.get_mut(&id) {
                     let first = picked.remove(0);

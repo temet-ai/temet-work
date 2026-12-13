@@ -62,9 +62,11 @@ pub enum ObjectKey {
     Round(IssueId, usize),
     /// An issue a person stopped an agent of ([`World::stopped_issues`]).
     StoppedIssue(IssueId),
-    /// A machine's build slots ([`World::slots`]).
+    /// A machine's limits ([`World::slots`]).
     MachineSlots(MachineId),
-    /// The machine an issue holds a build slot on ([`World::slot_holders`]).
+    SlotRequest(crate::capacity::Slot),
+    SlotGrant(crate::capacity::Slot),
+    /// A stored issue-level reservation.
     SlotHolder(IssueId),
     /// An account's failed turns and recovery attempt.
     Health(crate::model::Account),
@@ -189,8 +191,10 @@ pub enum Object {
     Round(Review),
     /// [`ObjectKey::StoppedIssue`]: the first agent stopped on it.
     StoppedIssue(AgentId),
-    /// [`ObjectKey::MachineSlots`]: how many.
-    MachineSlots(usize),
+    /// [`ObjectKey::MachineSlots`]: admission settings.
+    MachineSlots(crate::machine::Limits),
+    SlotRequest(u64),
+    SlotGrant(u64),
     /// [`ObjectKey::SlotHolder`]: the machine.
     SlotHolder(MachineId),
     /// [`ObjectKey::Health`].
@@ -557,7 +561,10 @@ impl World {
             person_stops: _,
             stopped_issues: _,
             slots: _,
-            slot_holders: _,
+            legacy_slot_holders: _,
+            requests: _,
+            grants: _,
+            active_slots: _,
             health: _,
             launches: _,
             quotas: _,
@@ -681,9 +688,18 @@ impl World {
             )
         });
         each(&self.slots, &mut o, |k, v| {
-            (ObjectKey::MachineSlots(k.clone()), Object::MachineSlots(*v))
+            (
+                ObjectKey::MachineSlots(k.clone()),
+                Object::MachineSlots(v.clone()),
+            )
         });
-        each(&self.slot_holders, &mut o, |k, v| {
+        each(&self.requests, &mut o, |k, v| {
+            (ObjectKey::SlotRequest(k.clone()), Object::SlotRequest(*v))
+        });
+        each(&self.grants, &mut o, |k, v| {
+            (ObjectKey::SlotGrant(k.clone()), Object::SlotGrant(*v))
+        });
+        each(&self.legacy_slot_holders, &mut o, |k, v| {
             (
                 ObjectKey::SlotHolder(k.clone()),
                 Object::SlotHolder(v.clone()),
@@ -915,10 +931,19 @@ impl World {
                     w.stopped_issues.insert(k, v);
                 }
                 (ObjectKey::MachineSlots(k), Object::MachineSlots(v)) => {
+                    if let Some(n) = v.disk_free_min {
+                        w.disk_limits.insert(k.clone(), n);
+                    }
                     w.slots.insert(k, v);
                 }
+                (ObjectKey::SlotRequest(k), Object::SlotRequest(v)) => {
+                    w.requests.insert(k, v);
+                }
+                (ObjectKey::SlotGrant(k), Object::SlotGrant(v)) => {
+                    w.grants.insert(k, v);
+                }
                 (ObjectKey::SlotHolder(k), Object::SlotHolder(v)) => {
-                    w.slot_holders.insert(k, v);
+                    w.legacy_slot_holders.insert(k, v);
                 }
                 (ObjectKey::Launches(k), Object::Launches(v)) => {
                     w.launches.insert(k, v);
@@ -1257,12 +1282,26 @@ impl Snapshot {
             &mut old.slots,
             &now.slots,
             |k| ObjectKey::MachineSlots(k.clone()),
-            |v| Object::MachineSlots(*v),
+            |v| Object::MachineSlots(v.clone()),
         );
         walk(
             &mut c,
-            &mut old.slot_holders,
-            &now.slot_holders,
+            &mut old.requests,
+            &now.requests,
+            |k| ObjectKey::SlotRequest(k.clone()),
+            |v| Object::SlotRequest(*v),
+        );
+        walk(
+            &mut c,
+            &mut old.grants,
+            &now.grants,
+            |k| ObjectKey::SlotGrant(k.clone()),
+            |v| Object::SlotGrant(*v),
+        );
+        walk(
+            &mut c,
+            &mut old.legacy_slot_holders,
+            &now.legacy_slot_holders,
             |k| ObjectKey::SlotHolder(k.clone()),
             |v| Object::SlotHolder(v.clone()),
         );

@@ -269,6 +269,44 @@ impl Part for Places {
 fn the_parts_start_agents_in_their_folders_and_the_first_part_wins() {
     each_round_the_parts_addresses_are_put_in_the_world_and_the_first_part_wins();
     a_synced_issue_starts_a_refiner_through_the_parts_and_logs_it();
+    let slow = Slow::default();
+    let ran = slow.ran.clone();
+    let mut h = host(vec![Box::new(Brains), Box::new(slow)]).defer();
+    let machine = MachineId::new("local");
+    h.handle(
+        0,
+        Event::MachineSet {
+            machine: machine.clone(),
+            limits: crate::machine::Limits::sessions(Some(1)),
+        },
+    )
+    .unwrap();
+    h.handle(1, synced("1")).unwrap();
+    h.handle(2, synced("2")).unwrap();
+    let mut first = h.flush(3).unwrap();
+    assert_eq!(first.jobs.len(), 1);
+    assert_eq!(h.world().slots_in_use(&machine), 1);
+    assert!(ran.lock().unwrap().is_empty());
+    assert!(h.flush(4).unwrap().jobs.is_empty());
+    h.settle(5, first.jobs.pop().unwrap().run()).unwrap();
+    assert_eq!(ran.lock().unwrap().len(), 1);
+    h.handle(
+        6,
+        Event::AgentChanged {
+            agent: AgentId::new("refiner-1"),
+            state: AgentState::Ended,
+            lost: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(h.world().slots_in_use(&machine), 0);
+    let next = h.flush(7).unwrap();
+    assert_eq!(next.jobs.len(), 1);
+    assert!(h.flush(8).unwrap().jobs.is_empty());
+    for job in next.jobs {
+        h.settle(9, job.run()).unwrap();
+    }
+    assert_eq!(ran.lock().unwrap().len(), 2);
     an_author_runs_in_its_folder_and_a_refiner_in_the_readers_folder_of_the_project();
 }
 
@@ -1123,6 +1161,202 @@ fn a_command_that_waits_on_work_is_answered_when_it_comes_back_is_lost_or_fails(
     a_command_that_waits_on_work_is_answered_when_the_work_comes_back();
     a_command_whose_work_is_lost_with_a_reload_is_answered_with_why();
     a_command_whose_work_fails_is_answered_with_why_and_lists_no_problem();
+    a_refused_start_does_not_reach_the_part_and_a_failed_start_releases_the_session();
+    chained_commands_keep_the_second_request_until_its_job_settles();
+}
+
+fn a_refused_start_does_not_reach_the_part_and_a_failed_start_releases_the_session() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Starts(Arc<AtomicUsize>);
+    impl Part for Starts {
+        fn id(&self) -> &'static str {
+            "starts"
+        }
+        fn carry_out(&mut self, e: &Effect, w: &World, now: u64) -> Outcome {
+            let Effect::Run { launch, .. } = e else {
+                return Outcome::NotMine;
+            };
+            let n = self.0.fetch_add(1, Ordering::SeqCst);
+            let start = Terms::default().carry_out(e, w, now);
+            match n {
+                0 => Outcome::later(Work::blocking(|| None::<AgentId>)),
+                1 => {
+                    let Outcome::Done { events, .. } = start else {
+                        unreachable!()
+                    };
+                    let agent = launch.agent.clone();
+                    Outcome::Later {
+                        events,
+                        work: Work::blocking(move || Some(agent)),
+                    }
+                }
+                _ => start,
+            }
+        }
+        fn settled(&mut self, note: Note, _: &World, _: u64) -> Outcome {
+            match *note.downcast::<Option<AgentId>>().unwrap() {
+                None => Outcome::Failed("no program".into()),
+                Some(agent) => Outcome::Done {
+                    events: vec![Event::AgentNotStarted {
+                        agent,
+                        why: "terminal refused".into(),
+                    }],
+                    effects: vec![],
+                },
+            }
+        }
+    }
+    let machine = MachineId::new("local");
+    let mut events = setup(2);
+    events.extend([
+        synced("1"),
+        synced("2"),
+        Event::MachineSet {
+            machine: machine.clone(),
+            limits: crate::machine::Limits::sessions(Some(1)),
+        },
+    ]);
+    let (w, _) = World::replay(&events);
+    let run = |id: &str| {
+        let effect = Effect::StartAgent {
+            group: GroupId::new("watch"),
+            role: Role::Refiner,
+            issue: IssueId::new("ankh", id),
+            folder: None,
+        };
+        let Outcome::Done { mut effects, .. } = Brains.carry_out(&effect, &w, 0) else {
+            panic!("run")
+        };
+        effects.remove(0)
+    };
+    let first = run("1");
+    let next = run("2");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut h = Host::new(w, vec![Box::new(Starts(calls.clone()))]).defer();
+    h.world.slots.get_mut(&machine).unwrap().accept = Some(Vec::new());
+    assert!(matches!(
+        h.perform(0, &first).unwrap(),
+        Performed::Now(Err(_))
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    h.world.slots.get_mut(&machine).unwrap().accept = None;
+    for (n, e) in [(1, &first), (2, &next)] {
+        let Performed::Later(ticket) = h.perform(1, e).unwrap() else {
+            panic!("admitted {n}")
+        };
+        assert_eq!(h.world.slots_in_use(&machine), 1);
+        assert!(matches!(
+            h.perform(2, &first).unwrap(),
+            Performed::Now(Err(_))
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), n);
+        let job = h.queued.pop().unwrap();
+        let answers = h.settle(3, job.run()).unwrap();
+        assert_eq!(answers[0].0, ticket);
+        if n == 1 {
+            assert_eq!(answers[0].1, Err("no program".into()));
+        } else {
+            assert!(
+                answers[0]
+                    .1
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .any(|e| matches!(e, Event::AgentNotStarted { .. }))
+            );
+        }
+        assert!(h.world.requests.is_empty());
+        assert_eq!(h.world.slots_in_use(&machine), 0);
+    }
+    assert!(matches!(
+        h.perform(4, &first).unwrap(),
+        Performed::Now(Ok(_))
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(h.world.slots_in_use(&machine), 1);
+}
+
+fn chained_commands_keep_the_second_request_until_its_job_settles() {
+    use crate::after_merge::tests::{merge, outcome, start_named};
+    #[derive(Clone, Default)]
+    struct Commands(Arc<Mutex<Vec<String>>>);
+    impl Part for Commands {
+        fn id(&self) -> &'static str {
+            "commands"
+        }
+        fn carry_out(&mut self, e: &Effect, w: &World, _: u64) -> Outcome {
+            let Effect::RunAfterMerge { project } = e else {
+                return Outcome::NotMine;
+            };
+            let q = &w.projects[project].after_merge;
+            self.0.lock().unwrap().push(
+                q.running.as_ref().unwrap().commands[q.slot()]
+                    .command
+                    .clone(),
+            );
+            let done = outcome(w, project, true);
+            let slot = w.slot_for(e).unwrap();
+            Outcome::later(Work::blocking(move || (done, slot)))
+        }
+        fn settled(&mut self, note: Note, w: &World, _: u64) -> Outcome {
+            let (done, slot) = *note.downcast::<(Event, crate::capacity::Slot)>().unwrap();
+            assert!(w.granted(&slot), "request must precede settlement");
+            Outcome::Done {
+                events: vec![done],
+                effects: vec![],
+            }
+        }
+    }
+    for deferred in [false, true] {
+        let (mut w, p) = start_named();
+        let [effect]: [Effect; 1] = merge(&mut w, &p, "1").try_into().unwrap();
+        let slot = w.slot_for(&effect).unwrap();
+        let machine = slot.machine.clone();
+        w.apply(&Event::MachineSet {
+            machine: machine.clone(),
+            limits: crate::machine::Limits {
+                commands: Some(1),
+                ..Default::default()
+            },
+        });
+        let calls = Commands::default();
+        let mut h = Host::new(w, vec![Box::new(calls.clone())]);
+        if deferred {
+            h = h.defer();
+        }
+        h.recover(1).unwrap();
+        if deferred {
+            let first = h.queued.pop().unwrap();
+            assert!(h.world.granted(&slot));
+            h.settle(2, first.run()).unwrap();
+            assert!(h.world.granted(&slot));
+            let loaded = World::from_loaded(h.world.objects(), BTreeMap::new());
+            assert_eq!(loaded.holders(&machine, true), [effect.describe()]);
+            assert!(loaded.granted(&slot));
+            h.recover(3).unwrap();
+            assert_eq!(h.queued.len(), 1);
+            let second = h.queued.pop().unwrap();
+            h.settle(4, second.run()).unwrap();
+        }
+        assert_eq!(*calls.0.lock().unwrap(), ["make build", "make deploy"]);
+        assert!(h.world.requests.is_empty());
+        assert!(h.world.holders(&machine, true).is_empty());
+        let order: Vec<_> = h
+            .logged()
+            .iter()
+            .filter_map(|(_, e)| match e {
+                Event::SlotRequested { .. } => Some("take"),
+                Event::SlotReleased { .. } => Some("release"),
+                Event::AfterMergeRan { .. } => Some("done"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            order,
+            ["take", "release", "done", "take", "release", "done"],
+            "deferred {deferred}"
+        );
+    }
 }
 
 fn a_command_that_waits_on_work_is_answered_when_the_work_comes_back() {
@@ -1210,6 +1444,7 @@ fn work_that_fails_lists_its_effect_as_a_problem_until_it_is_done() {
         &mut stack,
         part,
         Origin {
+            slot: None,
             checking: None,
             effect: Some(close("13").describe()),
             ticket: None,
