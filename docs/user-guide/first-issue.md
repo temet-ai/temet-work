@@ -2,6 +2,25 @@
 
 An issue is named by its project's id and its number in the tracker, such as `watch#12`.
 
+## Try the sandbox in your own account
+
+On [temet-ai/temet-work-sandbox](https://github.com/temet-ai/temet-work-sandbox), choose **Use this template** and **Create a new repository**. Select your account as the owner and name the copy `watch`. Clone your copy, replacing `YOUR-ACCOUNT` with your GitHub username.
+
+```sh
+git clone https://github.com/YOUR-ACCOUNT/watch.git
+git -C watch remote get-url origin
+```
+
+Check that the URL points to `watch` under your account. From the directory that contains `watch`, add the checkout.
+
+```sh
+temet-work add "$PWD/watch"
+```
+
+If `add` opens a pull request for `.temet-work/config.toml` in your copy, review and merge it yourself. That file holds project settings. The sandbox has no `.temet/flow.toml` of its own, so it uses the stages built into temet-work from `stages/default/flow.toml`.
+
+The example issues are files in `watch/issues/`. After you choose which issues the group takes, pick one file and use its title and body in your copy's tracker.
+
 ## Choose the repository and the issues
 
 A group takes every open issue of its projects, in milestone order, unless its `milestones` list says otherwise. Start with a repository whose open issues you want worked, or list the milestones the group should take, first to last:
