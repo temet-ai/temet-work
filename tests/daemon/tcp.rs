@@ -755,7 +755,6 @@ fn variant(command: &Command) -> usize {
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 113;
 const VARIANTS: usize = 114;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
