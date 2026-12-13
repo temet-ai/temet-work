@@ -1416,6 +1416,9 @@ impl Host {
             .collect();
         self.run(now_ms, retries)?;
         let missing = self.world.missing();
+        for event in missing.undeliverable {
+            self.handle(now_ms, event)?;
+        }
         let issues = &self.world.issues;
         self.world.gathered.retain(|(id, _), _| {
             let keep = issues.get(id).is_some_and(|i| {
