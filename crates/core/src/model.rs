@@ -294,6 +294,9 @@ pub struct Issue {
     /// first ([`crate::Event::MessageSent`]). A message moves no stage.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<Message>,
+    /// Peer question numbers and the messages they refer to.
+    #[serde(default, skip_serializing_if = "PeerQuestions::is_empty")]
+    pub peers: PeerQuestions,
     /// What the change of its latest review round does to its tests: those it
     /// removes or skips, and the plan's bug test run at the merge base and the
     /// head. None before a ready or a pushed head gives one, and in older logs.
@@ -1311,6 +1314,34 @@ pub struct Message {
     /// ([`crate::Event::MessageNotHeard`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_heard: Option<String>,
+    /// The peer question this message opens or answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<PeerMessage>,
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub enum PeerMessage {
+    Question(u32),
+    Answer(u32),
+}
+
+/// Message positions on one issue, indexed by peer question number from one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PeerQuestions {
+    pub(crate) entries: Vec<Exchange>,
+    pub(crate) waiting: std::collections::BTreeMap<Role, usize>,
+    pub(crate) open: std::collections::BTreeMap<Role, std::collections::BTreeSet<usize>>,
+    pub(crate) pending: std::collections::BTreeSet<usize>,
+    pub(crate) plain: Vec<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Exchange {
+    pub question: usize,
+    pub answer: Option<usize>,
+    pub closed: Option<String>,
 }
 
 /// The account an agent was started under: the account's name and its config

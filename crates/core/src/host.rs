@@ -1358,6 +1358,9 @@ impl Host {
         }
         self.investigations(now_ms, true)?;
         let missing = self.world.missing();
+        for event in missing.undeliverable {
+            self.handle(now_ms, event)?;
+        }
         self.problems.retain(|k, _| !k.starts_with(GAVE_UP));
         let asked: BTreeSet<String> = missing
             .start

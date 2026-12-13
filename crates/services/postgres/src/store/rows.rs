@@ -598,6 +598,7 @@ mod tests {
                 count: 2,
             }],
             messages: Vec::new(),
+            peers: Default::default(),
             tests: None,
             revised_from: [(ankh.clone(), "c0ffee".to_string())].into(),
             tells_from: 40,

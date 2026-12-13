@@ -81,6 +81,8 @@ struct Fake {
     start_errors: std::collections::VecDeque<RunnerError>,
     /// What every send fails with, typing nothing.
     send_error: Option<RunnerError>,
+    #[cfg(test)]
+    send_attempts: usize,
     /// What every send that types its text answers.
     delivery: Delivery,
     /// Whether a send that answers other than started leaves its text in the
@@ -185,6 +187,8 @@ impl FakeRunner {
                 stop_errors: std::collections::VecDeque::new(),
                 start_errors: std::collections::VecDeque::new(),
                 send_error: None,
+                #[cfg(test)]
+                send_attempts: 0,
                 delivery: Delivery::Started,
                 leaves: None,
                 enter_error: None,
@@ -207,6 +211,11 @@ impl FakeRunner {
     /// The `exec`, `start` and `stop` calls this runner is given, in order.
     pub fn calls(&self) -> Calls {
         self.fake().calls.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn send_attempts(&self) -> usize {
+        self.fake().send_attempts
     }
 
     #[cfg(test)]
@@ -565,6 +574,10 @@ impl Fake {
         text: &str,
         only_if_idle: bool,
     ) -> Result<Delivery, RunnerError> {
+        #[cfg(test)]
+        {
+            self.send_attempts += 1;
+        }
         if let Some(e) = &self.send_error {
             return Err(e.clone());
         }

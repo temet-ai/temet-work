@@ -20,6 +20,9 @@ temet-work issue ISSUE [--json]             one issue in full, with its text fro
 temet-work note ISSUE --kind KIND -         records a note on an open issue, its text on standard input:
                                             KIND is result, finding, tried or handoff
 temet-work notes ISSUE [--kind K] [--stage S]  the notes on an issue, done or open
+temet-work ask ISSUE ROLE -                 ask the refiner, author or reviewer for a numbered reply
+temet-work answer ISSUE N -                 reply to peer question N with text on standard input
+temet-work questions ISSUE [--before N]     read up to 20 peer questions and replies, newest first
 temet-work tell ISSUE ROLE -                an agent's: sends a message to the agent of ROLE (refiner,
                                             author, reviewer or arbiter) on the issue it works on, its
                                             text on standard input; it arrives once that agent's turn
@@ -504,6 +507,12 @@ fn take_issues(args: &[String], flag: &str) -> Result<(Vec<String>, Vec<IssueId>
         }
     }
     Ok((rest, issues))
+}
+
+fn peer_number(s: &str) -> Result<u32, String> {
+    s.parse::<std::num::NonZeroU32>()
+        .map(|n| n.get())
+        .map_err(|_| format!("{s} must be a positive question number"))
 }
 
 /// `s` as an issue, or why it is not one.
@@ -1178,6 +1187,38 @@ pub fn request_in_session(
                 step,
             }
         }
+        "ask" | "answer" => {
+            if args.len() != 4 {
+                return Err(format!(
+                    "expected {name} ISSUE {} -",
+                    if name == "ask" { "ROLE" } else { "N" }
+                ));
+            }
+            let issue = issue()?;
+            if name == "ask" {
+                Command::Ask {
+                    issue,
+                    role: args[2].clone(),
+                    text: read(Path::new(&args[3]))?,
+                }
+            } else {
+                Command::Answer {
+                    issue,
+                    question: peer_number(&args[2])?,
+                    text: read(Path::new(&args[3]))?,
+                }
+            }
+        }
+        "questions" => {
+            let (rest, before) = take(args, "--before")?;
+            if rest.len() != 2 {
+                return Err("expected questions ISSUE [--before N]".into());
+            }
+            Command::Questions {
+                issue: parsed_issue(&rest[1])?,
+                before: before.as_deref().map(peer_number).transpose()?,
+            }
+        }
         "tell" => Command::Tell {
             issue: issue()?,
             role: arg(2, "ROLE")?.to_string(),
@@ -1717,6 +1758,49 @@ pub(crate) mod tests {
 
     fn args(s: &str) -> Vec<String> {
         s.split(' ').map(String::from).collect()
+    }
+
+    #[test]
+    fn peer_question_commands() {
+        let parse = |line| {
+            request(&args(line), Some("author-1".into()), |path| {
+                assert_eq!(path, Path::new("-"));
+                Ok("Which gate?\n".into())
+            })
+            .map(|r| r.command)
+        };
+        assert_eq!(
+            parse("ask watch#12 refiner -").unwrap(),
+            Command::Ask {
+                issue: IssueId::new("watch", "12"),
+                role: "refiner".into(),
+                text: "Which gate?\n".into()
+            }
+        );
+        assert!(
+            matches!(parse("answer watch#12 2 -"), Ok(Command::Answer {question:2, text,..}) if text == "Which gate?\n")
+        );
+        assert!(matches!(
+            parse("questions watch#12 --before 42"),
+            Ok(Command::Questions {
+                before: Some(42),
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse("questions watch#12"),
+            Ok(Command::Questions { before: None, .. })
+        ));
+        for line in [
+            "answer watch#12 0 -",
+            "answer watch#12 -1 -",
+            "questions watch#12 --before 0",
+            "questions watch#12 --before later",
+            "questions watch#12 --before 4294967296",
+            "ask watch#12 author",
+        ] {
+            assert!(parse(line).is_err(), "{line}");
+        }
     }
 
     #[test]

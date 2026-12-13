@@ -248,6 +248,8 @@ pub struct IssueDetail {
     pub steps: Vec<crate::model::IssueStep>,
     /// Its messages, oldest first.
     pub messages: Vec<MessageLine>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peer_questions: Vec<crate::view::PeerQuestionLine>,
     /// Its review rounds.
     pub reviews: Vec<Review>,
     /// Its plan's checks.
@@ -410,6 +412,7 @@ impl Snapshot {
                 notes: issue.notes.clone(),
                 steps: issue.steps.clone(),
                 messages: issue.messages.clone(),
+                peer_questions: issue.peer_questions.clone(),
                 work_health: issue.work_health.clone(),
                 reviews: issue.reviews.clone(),
                 checks: issue.checks.clone(),
@@ -429,6 +432,7 @@ impl Snapshot {
                     notes: Vec::new(),
                     steps: Vec::new(),
                     messages: Vec::new(),
+                    peer_questions: Vec::new(),
                     work_health: None,
                     reviews: Vec::new(),
                     checks: Vec::new(),
@@ -593,6 +597,7 @@ impl Snapshot {
                         issue.notes = d.notes.clone();
                         issue.steps = d.steps.clone();
                         issue.messages = d.messages.clone();
+                        issue.peer_questions = d.peer_questions.clone();
                         issue.work_health = d.work_health.clone();
                         issue.reviews = d.reviews.clone();
                         issue.checks = d.checks.clone();
@@ -672,6 +677,7 @@ fn thin(at: &AtWork) -> Issue {
         steps: Vec::new(),
         used: Vec::new(),
         messages: Vec::new(),
+        peer_questions: Vec::new(),
     }
 }
 

@@ -597,7 +597,7 @@ fn an_unassigned_author_is_stopped_and_replaced_once_ended_on_its_folders_branch
             w.missing(),
             Missing {
                 start: vec![stop(old)],
-                given_up: Vec::new(),
+                ..Missing::default()
             },
             "its stop is asked for again, and no author starts while it runs"
         );
@@ -607,7 +607,7 @@ fn an_unassigned_author_is_stopped_and_replaced_once_ended_on_its_folders_branch
             w.missing(),
             Missing {
                 start: vec![author("1", "f1")],
-                given_up: Vec::new(),
+                ..Missing::default()
             }
         );
         w.apply(&started(next, Role::Author, "1"));

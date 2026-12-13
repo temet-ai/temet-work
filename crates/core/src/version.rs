@@ -284,6 +284,9 @@ impl Command {
             | Self::Rule { .. }
             | Self::Arbitrate { .. }
             | Self::Tell { .. }
+            | Self::Ask { .. }
+            | Self::Answer { .. }
+            | Self::Questions { .. }
             | Self::Hear
             | Self::Heard { .. }
             | Self::Choose { .. }

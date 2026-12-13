@@ -422,6 +422,9 @@ fn index(c: &Command) -> usize {
         Command::Pulls { .. } => 95,
         Command::PlanStages { .. } => 96,
         Command::Order { .. } => 97,
+        Command::Ask { .. } => 98,
+        Command::Answer { .. } => 99,
+        Command::Questions { .. } => 100,
     }
 }
 
@@ -915,6 +918,20 @@ fn commands() -> Vec<Command> {
                 members: vec![2],
             },
             expect: Some(0),
+        },
+        Command::Ask {
+            issue: issue(),
+            role: "refiner".into(),
+            text: "Which bell?".into(),
+        },
+        Command::Answer {
+            issue: issue(),
+            question: 1,
+            text: "The first.".into(),
+        },
+        Command::Questions {
+            issue: issue(),
+            before: None,
         },
     ]
 }

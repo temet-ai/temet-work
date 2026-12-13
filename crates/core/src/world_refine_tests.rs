@@ -393,7 +393,7 @@ fn a_send_before_work_starts_a_refiner_with_the_checks_and_plan_stops_a_running_
         w.missing(),
         Missing {
             start: vec![stop("refiner-1")],
-            given_up: vec![],
+            ..Missing::default()
         }
     );
 

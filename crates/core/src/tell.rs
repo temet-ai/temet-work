@@ -5,7 +5,9 @@
 use crate::command::Command;
 use crate::effect::Effect;
 use crate::ids::{AgentId, FolderId, IssueId, MachineId};
-use crate::model::{Agent, AgentState, Issue, Message, Role, Stage};
+use crate::model::{
+    Agent, AgentState, Exchange, Issue, Message, PeerMessage, PeerQuestions, Role, Stage,
+};
 use crate::text::clean;
 use crate::world::World;
 
@@ -19,6 +21,173 @@ const HEAR_BYTES: usize = 9_000;
 
 /// What goes between two messages given at once.
 const SEPARATOR: &str = "\n\n";
+
+impl PeerQuestions {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+pub(crate) const PAGE: usize = 20;
+
+impl Issue {
+    pub(crate) fn plain_messages(&self) -> impl Iterator<Item = &Message> {
+        let indexed = !self.peers.is_empty();
+        let len = if indexed {
+            self.peers.plain.len()
+        } else {
+            self.messages.len()
+        };
+        (0..len).map(move |n| &self.messages[if indexed { self.peers.plain[n] } else { n }])
+    }
+
+    pub(crate) fn peer_page(
+        &self,
+        before: Option<u32>,
+    ) -> impl Iterator<Item = (usize, &Exchange)> {
+        let end = before.map_or(usize::MAX, |n| n.saturating_sub(1) as usize);
+        self.peers
+            .entries
+            .iter()
+            .enumerate()
+            .take(end)
+            .rev()
+            .take(PAGE + 1)
+            .map(|(index, q)| (index + 1, q))
+    }
+
+    pub(crate) fn keep_message(&mut self, message: &Message, at: u64) -> bool {
+        if self.messages.iter().any(|m| m.n == message.n) {
+            return false;
+        }
+        let pos = self.messages.len();
+        match message.peer {
+            Some(PeerMessage::Question(n)) => {
+                if n as usize != self.peers.entries.len() + 1 {
+                    return false;
+                }
+                if self.peers.is_empty() {
+                    self.peers.plain.extend(0..pos);
+                    self.peers
+                        .pending
+                        .extend(self.messages.iter().enumerate().filter_map(|(pos, m)| {
+                            (m.heard_by.is_none() && m.not_heard.is_none()).then_some(pos)
+                        }));
+                }
+                self.peers
+                    .open
+                    .entry(message.to)
+                    .or_default()
+                    .insert(self.peers.entries.len());
+                *self.peers.waiting.entry(message.from_role).or_default() += 1;
+                self.peers.entries.push(Exchange {
+                    question: pos,
+                    answer: None,
+                    closed: None,
+                });
+            }
+            Some(PeerMessage::Answer(n)) => {
+                let Some(index) = n.checked_sub(1).map(|x| x as usize) else {
+                    return false;
+                };
+                let Some(q) = self.peers.entries.get(index) else {
+                    return false;
+                };
+                let asked = &mut self.messages[q.question];
+                if asked.to != message.from_role
+                    || asked.from_role != message.to
+                    || q.answer.is_some()
+                    || q.closed.is_some()
+                {
+                    return false;
+                }
+                asked.heard_by.get_or_insert_with(|| message.from.clone());
+                self.settle_peer(index, Some(pos), None);
+            }
+            None if !self.peers.is_empty() => self.peers.plain.push(pos),
+            None => {}
+        }
+        if !self.peers.is_empty() {
+            self.peers.pending.insert(pos);
+        }
+        self.messages.push(Message {
+            at,
+            heard_by: None,
+            not_heard: None,
+            ..message.clone()
+        });
+        true
+    }
+
+    fn settle_peer(&mut self, index: usize, answer: Option<usize>, reason: Option<String>) {
+        let q = &mut self.peers.entries[index];
+        let asked = &self.messages[q.question];
+        if !self
+            .peers
+            .open
+            .get_mut(&asked.to)
+            .is_some_and(|set| set.remove(&index))
+        {
+            return;
+        }
+        self.peers.pending.remove(&q.question);
+        q.answer = answer;
+        q.closed = reason;
+        if let Some(count) = self.peers.waiting.get_mut(&asked.from_role) {
+            *count -= 1;
+            if *count == 0 {
+                self.peers.waiting.remove(&asked.from_role);
+            }
+        }
+    }
+
+    pub(crate) fn failed_delivery(&mut self, pos: usize, why: &str) {
+        let m = &mut self.messages[pos];
+        if m.heard_by.is_some() || m.not_heard.is_some() {
+            return;
+        }
+        self.peers.pending.remove(&pos);
+        m.not_heard = Some(why.to_string());
+        if let Some(PeerMessage::Question(n)) = m.peer {
+            self.settle_peer(n as usize - 1, None, Some(why.to_string()));
+        }
+    }
+
+    pub(crate) fn finish_questions(&mut self, role: Role, heard_by: Option<&AgentId>, why: &str) {
+        let Some(open) = self.peers.open.get(&role) else {
+            return;
+        };
+        for index in open.clone() {
+            let q = &self.peers.entries[index];
+            let m = &self.messages[q.question];
+            if heard_by.is_some() && m.heard_by.as_ref() != heard_by {
+                continue;
+            }
+            if m.heard_by.is_none() {
+                self.failed_delivery(q.question, why);
+            } else {
+                self.settle_peer(index, None, Some(why.to_string()));
+            }
+        }
+    }
+
+    pub(crate) fn close_peers(&mut self, why: &str) {
+        if !self.peers.waiting.is_empty() || !self.peers.pending.is_empty() {
+            for role in [Role::Author, Role::Reviewer, Role::Refiner, Role::Arbiter] {
+                self.lose_recipient(role, why);
+            }
+        }
+    }
+
+    pub(crate) fn lose_recipient(&mut self, role: Role, why: &str) {
+        self.finish_questions(role, None, why);
+        for pos in self.peers.pending.clone() {
+            if self.messages[pos].to == role && self.messages[pos].peer.is_some() {
+                self.failed_delivery(pos, why);
+            }
+        }
+    }
+}
 
 impl World {
     /// The messages sent on `issue`, oldest first.
@@ -36,7 +205,19 @@ impl World {
     /// The messages to `role` on `issue` that have not reached an agent and
     /// still can, oldest first.
     pub fn unheard(&self, issue: &IssueId, role: Role) -> Vec<&Message> {
-        self.messages_on(issue)
+        let Some(i) = self.issues.get(issue) else {
+            return Vec::new();
+        };
+        if !i.peers.is_empty() {
+            return i
+                .peers
+                .pending
+                .iter()
+                .map(|&pos| &i.messages[pos])
+                .filter(|m| m.to == role)
+                .collect();
+        }
+        i.messages
             .iter()
             .filter(|m| m.to == role && m.heard_by.is_none() && m.not_heard.is_none())
             .collect()
@@ -95,24 +276,28 @@ impl World {
     /// agent working on the issue may tell another of its roles, and a tell
     /// that needs a session it cannot resume is refused with the reason.
     pub(crate) fn tell(&self, by: Option<&AgentId>, command: &Command) -> Result<Message, String> {
-        let Command::Tell { issue, role, text } = command else {
-            return Err(format!("{} is not tell", command.name()));
+        let name = command.name();
+        let (issue, text) = match command {
+            Command::Tell { issue, text, .. }
+            | Command::Ask { issue, text, .. }
+            | Command::Answer { issue, text, .. } => (issue, text),
+            _ => return Err(format!("{name} sends no message")),
         };
         let Some(by) = by else {
             return Err(format!(
-                "tell for {issue} is for the agents that work on it: a person reads and writes \
+                "{name} for {issue} is for the agents that work on it: a person reads and writes \
                  notes (temet-work notes, temet-work note) or types into an agent's terminal"
             ));
         };
         let Some(agent) = self.agents.get(by) else {
             return Err(format!(
-                "tell for {issue} is for the agents that work on it: {by} is not an agent this \
+                "{name} for {issue} is for the agents that work on it: {by} is not an agent this \
                  daemon started"
             ));
         };
         if let Some(why) = Self::taken_off(agent, issue) {
             return Err(format!(
-                "tell for {issue} is for the agents that work on it: {why}"
+                "{name} for {issue} is for the agents that work on it: {why}"
             ));
         }
         if agent.issue.as_ref() != Some(issue) {
@@ -121,7 +306,7 @@ impl World {
                 |i| format!("works on {i}"),
             );
             return Err(format!(
-                "tell for {issue} is for the agents that work on it: {by} {holds}, and a message \
+                "{name} for {issue} is for the agents that work on it: {by} {holds}, and a message \
                  reaches only the agents of the sender's own issue"
             ));
         }
@@ -133,10 +318,52 @@ impl World {
                 "{issue} is done, so its agents receive no new messages"
             ));
         }
-        if let Some(why) = self.moved_past(agent, "tell") {
+        if let Some(why) = self.moved_past(agent, name) {
             return Err(why);
         }
-        let to = Role::parse(role)?;
+        if !matches!(command, Command::Tell { .. })
+            && (agent.awaits_brief()
+                || !agent.works_on(issue)
+                || !self.agent_is_active_for_stage(agent, i)
+                || !matches!(
+                    agent.role,
+                    Role::Author | Role::Refiner | Role::Reviewer | Role::Arbiter
+                ))
+        {
+            return Err(format!("{by} is not active on {issue}"));
+        }
+        let (to, peer) = match command {
+            Command::Tell { role, .. } => (Role::parse(role)?, None),
+            Command::Ask { role, .. } => {
+                let role = Role::parse(role)?;
+                if !matches!(role, Role::Author | Role::Refiner | Role::Reviewer) {
+                    return Err(format!(
+                        "ask a refiner, author or reviewer on {issue}. For a ruling use temet-work arbitrate {issue} -"
+                    ));
+                }
+                let n =
+                    u32::try_from(i.peers.entries.len() + 1).map_err(|_| "too many questions")?;
+                (role, Some(PeerMessage::Question(n)))
+            }
+            Command::Answer { question, .. } => {
+                let q = question
+                    .checked_sub(1)
+                    .and_then(|n| i.peers.entries.get(n as usize))
+                    .ok_or_else(|| format!("no peer question {question} on {issue}"))?;
+                if q.answer.is_some() || q.closed.is_some() {
+                    return Err(format!("question {question} on {issue} is closed"));
+                }
+                let asked = &i.messages[q.question];
+                if asked.to != agent.role {
+                    return Err(format!(
+                        "only the {} may answer question {question} on {issue}",
+                        asked.to.name()
+                    ));
+                }
+                (asked.from_role, Some(PeerMessage::Answer(*question)))
+            }
+            _ => unreachable!(),
+        };
         if to == Role::Investigator {
             return Err(format!(
                 "tell reaches the refiner, author, reviewer or arbiter of {issue}; an \
@@ -145,19 +372,24 @@ impl World {
         }
         if to == agent.role {
             return Err(format!(
-                "{by} is the {} of {issue}: tell another of its roles",
+                "{by} is the {} of {issue}: {name} another of its roles",
                 to.name()
             ));
         }
         let text = clean(text).trim().to_string();
         if text.is_empty() {
             return Err(format!(
-                "tell for {issue} has no text: give the message on standard input"
+                "{name} for {issue} has no text: give the message on standard input"
             ));
         }
-        if text.len() > MESSAGE_BYTES {
+        let limit = if peer.is_some() {
+            8 * 1024
+        } else {
+            MESSAGE_BYTES
+        };
+        if text.len() > limit {
             return Err(format!(
-                "the message is {} bytes, over the {MESSAGE_BYTES} a message may hold; write the full finding as a note and send a shorter message",
+                "the message is {} bytes, over the {limit} a message may hold; write the full finding as a note and send a shorter message",
                 text.len()
             ));
         }
@@ -192,6 +424,7 @@ impl World {
             at: 0,
             heard_by: None,
             not_heard: None,
+            peer,
         })
     }
 
@@ -348,13 +581,18 @@ impl World {
     /// running agent once its turn ends, or a start that resumes the role's last session. Nothing
     /// goes to an agent a person stopped, one moved here without its brief, or a done or paused issue.
     pub(crate) fn deliveries(&self, issue: &IssueId) -> Vec<Effect> {
-        let Some(i) = self.issues.get(issue) else {
-            return Vec::new();
-        };
-        if i.stage == Stage::Done || self.paused(i) {
-            return Vec::new();
+        let mut out = crate::world::Missing::default();
+        if let Some(i) = self.issues.get(issue) {
+            self.deliver_issue(i, &mut out);
         }
-        let mut out = Vec::new();
+        out.start
+    }
+
+    fn deliver_issue(&self, i: &Issue, out: &mut crate::world::Missing) {
+        let issue = &i.id;
+        if i.stage == Stage::Done || self.paused(i) {
+            return;
+        }
         for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
             let unheard = self.unheard(issue, role);
             if unheard.is_empty() {
@@ -362,7 +600,7 @@ impl World {
             }
             match self.running(issue, role) {
                 Some(a) if !self.person_stops.contains_key(&a.id) && !a.awaits_brief() => {
-                    out.extend(unheard.iter().map(|m| Effect::Tell {
+                    out.start.extend(unheard.iter().map(|m| Effect::Tell {
                         agent: a.id.clone(),
                         issue: issue.clone(),
                         message: m.n,
@@ -371,31 +609,43 @@ impl World {
                 Some(_) => {}
                 None if self.needs(i, role)
                     || self.stopped_issues.contains_key(issue)
-                    || !unheard.iter().any(|m| crate::brief::asks_answer(&m.text)) => {}
-                None => {
-                    if let Ok(last) = self.call_of(issue, role) {
-                        out.push(Effect::StartAgent {
-                            group: last.group.clone(),
-                            role,
-                            issue: issue.clone(),
-                            folder: last.folder.clone(),
-                        });
+                    || !unheard
+                        .iter()
+                        .any(|m| m.peer.is_some() || crate::brief::asks_answer(&m.text)) => {}
+                None => match self.call_of(issue, role) {
+                    Ok(last) => out.start.push(Effect::StartAgent {
+                        group: last.group.clone(),
+                        role,
+                        issue: issue.clone(),
+                        folder: last.folder.clone(),
+                    }),
+                    Err(why) => {
+                        out.undeliverable
+                            .extend(unheard.iter().filter(|m| m.peer.is_some()).map(|m| {
+                                crate::Event::MessageNotHeard {
+                                    issue: issue.clone(),
+                                    message: m.n,
+                                    why: why.clone(),
+                                }
+                            }))
                     }
-                }
+                },
             }
         }
-        out
     }
 
     /// [`Self::deliveries`] for every issue, after each batch: a message whose
     /// delivery was lost to a restart, or whose agent ended before it arrived,
     /// is sent again.
-    pub(crate) fn deliveries_again(&self) -> Vec<Effect> {
-        self.issues
-            .values()
-            .filter(|i| !i.messages.is_empty())
-            .flat_map(|i| self.deliveries(&i.id))
-            .collect()
+    pub(crate) fn deliveries_again(&self, out: &mut crate::world::Missing) {
+        for i in self.issues.values() {
+            if !i.messages.is_empty()
+                && (i.peers.is_empty() || !i.peers.pending.is_empty())
+                && self.decides(&crate::Stream::Issue(i.id.clone()))
+            {
+                self.deliver_issue(i, out);
+            }
+        }
     }
 
     /// Whether `agent` waits on an answer from another agent of its issue: a
@@ -405,9 +655,11 @@ impl World {
         let Some(issue) = &agent.issue else {
             return false;
         };
-        let messages = self.messages_on(issue);
-        messages.iter().filter(|q| q.from == agent.id).any(|q| {
-            let answered = messages.iter().any(|r| {
+        let Some(i) = self.issues.get(issue) else {
+            return false;
+        };
+        i.plain_messages().filter(|q| q.from == agent.id).any(|q| {
+            let answered = i.plain_messages().any(|r| {
                 r.n > q.n
                     && r.from_role == q.to
                     && r.to == agent.role
@@ -424,7 +676,14 @@ impl World {
     /// still waits for this agent's step, so a crash retains its normal
     /// retry accounting and can resume the session.
     pub fn reminds(&self, agent: &Agent) -> bool {
-        self.waiting_on(agent) && !self.awaits_answer(agent) && !self.asked_arbiter(agent)
+        self.waiting_on(agent)
+            && !agent
+                .issue
+                .as_ref()
+                .and_then(|id| self.issues.get(id))
+                .is_some_and(|i| i.peers.waiting.contains_key(&agent.role))
+            && !self.awaits_answer(agent)
+            && !self.asked_arbiter(agent)
     }
 
     /// Whether `agent`, started to hear a message ([`Agent::called`]), has done

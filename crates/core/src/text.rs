@@ -1318,9 +1318,13 @@ pub fn issue(
             let _ = writeln!(out, "  {}", note_summary(n));
         }
     }
-    if !i.messages.is_empty() {
+    if !i.peers.is_empty() {
+        let _ = writeln!(out, "Peer questions: temet-work questions {id}");
+    }
+    let mut plain = i.plain_messages().peekable();
+    if plain.peek().is_some() {
         let _ = writeln!(out, "Messages:");
-        for m in &i.messages {
+        for m in plain {
             let _ = writeln!(out, "  {}", message_line(m));
         }
     }
@@ -1470,6 +1474,13 @@ fn used_line(u: &crate::used::RoleUse) -> String {
 pub fn sent(world: &World, message: &crate::model::Message) -> String {
     let issue = &message.issue;
     let role = message.to.name();
+    if let Some(peer) = message.peer {
+        let label = match peer {
+            crate::model::PeerMessage::Question(n) => format!("question {n}"),
+            crate::model::PeerMessage::Answer(n) => format!("answer to question {n}"),
+        };
+        return format!("{label} on {issue} recorded and queued for the {role}");
+    }
     let to = match world.running(issue, message.to) {
         Some(a) => format!("{}, the {role}, once its turn ends", a.id),
         None if world
@@ -1490,6 +1501,44 @@ pub fn sent(world: &World, message: &crate::model::Message) -> String {
         ),
     };
     format!("message {} on {issue} is sent; it reaches {to}", message.n)
+}
+
+/// Full text of one page of peer exchanges.
+pub fn questions(issue: &crate::model::Issue, before: Option<u32>) -> String {
+    let mut out = String::new();
+    let mut page = issue.peer_page(before);
+    let mut last = 0;
+    for (n, q) in page.by_ref().take(crate::tell::PAGE) {
+        last = n;
+        let _ = writeln!(
+            out,
+            "Question {n} on {}\n  {}",
+            issue.id,
+            message_line(&issue.messages[q.question])
+        );
+        if let Some(pos) = q.answer {
+            let _ = writeln!(
+                out,
+                "Answer to question {n}\n  {}",
+                message_line(&issue.messages[pos])
+            );
+        } else if let Some(why) = &q.closed {
+            let _ = writeln!(out, "Closed without an answer: {why}");
+        } else {
+            out.push_str("Open\n");
+        }
+    }
+    if page.next().is_some() {
+        let _ = writeln!(
+            out,
+            "Earlier questions: temet-work questions {} --before {last}",
+            issue.id
+        );
+    }
+    if out.is_empty() {
+        return format!("No peer questions on {} in this range.", issue.id);
+    }
+    out
 }
 
 /// A message between two agents of an issue as `temet-work issue` lists it:

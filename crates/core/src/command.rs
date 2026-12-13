@@ -382,6 +382,24 @@ pub enum Command {
         #[serde(default)]
         text: String,
     },
+    /// Ask another role on this issue for a numbered reply.
+    Ask {
+        issue: IssueId,
+        role: String,
+        text: String,
+    },
+    /// Reply to a peer question on this issue.
+    Answer {
+        issue: IssueId,
+        question: u32,
+        text: String,
+    },
+    /// Read peer questions newest first, strictly before the given number.
+    Questions {
+        issue: IssueId,
+        #[serde(default)]
+        before: Option<u32>,
+    },
     /// An agent takes the messages waiting for it on its issue while its turn
     /// goes on. The reply is their text and numbers, empty when none waits; none becomes
     /// heard until [`Command::Heard`] confirms it.
@@ -1332,6 +1350,9 @@ impl Command {
             | Self::Arbitrate { issue, .. }
             | Self::Choose { issue, .. }
             | Self::Tell { issue, .. }
+            | Self::Ask { issue, .. }
+            | Self::Answer { issue, .. }
+            | Self::Questions { issue, .. }
             | Self::Move { issue, .. }
             | Self::Refine { issue, .. }
             | Self::Depend { issue, .. }
@@ -1698,6 +1719,7 @@ impl World {
                     at: 0,
                     heard_by: None,
                     not_heard: None,
+                    peer: None,
                 },
             })
             .collect()
@@ -2647,7 +2669,11 @@ impl World {
                 reason,
                 self.activity.as_of_ms().unwrap_or(0),
             )?,
-            Command::Issue { issue, .. }
+            Command::Questions {
+                before: Some(0), ..
+            } => return Err("before must be a positive question number".into()),
+            Command::Questions { issue, .. }
+            | Command::Issue { issue, .. }
             | Command::Change { issue, .. }
             | Command::Ci { issue, .. }
             | Command::Timeline { issue, .. }
@@ -3391,9 +3417,11 @@ impl World {
             Command::Choose { .. } => Event::DecisionMade {
                 decision: self.choice(by, command)?,
             },
-            Command::Tell { .. } => Event::MessageSent {
-                message: self.tell(by, command)?,
-            },
+            Command::Tell { .. } | Command::Ask { .. } | Command::Answer { .. } => {
+                Event::MessageSent {
+                    message: self.tell(by, command)?,
+                }
+            }
             Command::Arbitrate { issue, .. } => Event::QuestionAsked {
                 issue: issue.clone(),
                 question: self.asking(by, command)?,

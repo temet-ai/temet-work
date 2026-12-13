@@ -1834,7 +1834,7 @@ impl Runners {
             if let (Some(n), Some(issue)) = (m.hears, &m.issue)
                 && world
                     .message(issue, n)
-                    .is_some_and(|told| told.heard_by.is_some())
+                    .is_some_and(|told| told.heard_by.is_some() || told.not_heard.is_some())
             {
                 continue;
             }
@@ -1880,10 +1880,11 @@ impl Runners {
                 continue;
             }
             let id = AgentId::new(m.agent.clone());
-            if seen
+            let state = seen
                 .get(&id)
-                .or_else(|| world.agents.get(&id).map(|a| &a.state))
-                == Some(&AgentState::Unknown)
+                .or_else(|| world.agents.get(&id).map(|a| &a.state));
+            if state == Some(&AgentState::Unknown)
+                || (m.hears.is_some() && matches!(state, Some(AgentState::Working { .. })))
             {
                 keep.push(m);
                 continue;
@@ -5880,6 +5881,7 @@ mod tests {
                 at: 0,
                 heard_by: None,
                 not_heard: None,
+                peer: None,
             },
         });
         let tell = Effect::Tell {
@@ -5902,6 +5904,7 @@ mod tests {
                 at: 0,
                 heard_by: None,
                 not_heard: None,
+                peer: None,
             },
         });
         carry(
@@ -7978,6 +7981,7 @@ mod tests {
                 at: 0,
                 heard_by: None,
                 not_heard: None,
+                peer: Some(temet_work_core::model::PeerMessage::Question(1)),
             },
         });
         let mut launch = w
@@ -8008,7 +8012,7 @@ mod tests {
     }
 
     #[test]
-    fn a_message_whose_resume_cannot_start_is_not_queued_again() {
+    fn peer_question_delivery_counts_sends_and_failures_on_resume() {
         for check_fails in [true, false] {
             let why = "the octarine fuse blew";
             let mut fake = FakeRunner::default();
@@ -8018,6 +8022,7 @@ mod tests {
                 fake.fail_next_start(RunnerError::Other(why.into()));
             }
             let mut part = Runners::default();
+            let starts = fake.starts();
             part.add(Box::new(fake));
             let mut w = world();
             let issue = IssueId::new("ankh", "1");
@@ -8036,7 +8041,16 @@ mod tests {
                 )),
                 "{events:?}"
             );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, Event::MessageNotHeard { .. }))
+                    .count(),
+                1
+            );
+            assert_eq!(starts.lock().unwrap().len(), usize::from(!check_fails));
             apply(&mut w, &events);
+            assert!(temet_work_core::text::questions(&w.issues[&issue], None).contains(why));
             assert!(w.unheard(&issue, Role::Author).is_empty());
             assert_eq!(w.message(&issue, 1).expect("message").heard_by, None);
         }
@@ -9963,6 +9977,104 @@ mod tests {
     /// The screens the part has read so far.
     fn screens_read(handle: &Shared) -> usize {
         handle.reads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[test]
+    fn peer_questions_pause_reminders_until_settled() {
+        use temet_work_core::{Command, model::Stage};
+        let issue = IssueId::new("ankh", "1");
+        for case in ["answer", "failure", "no answer", "end before receipt"] {
+            let mut w = world();
+            at_stage(&mut w, Stage::Working);
+            let (mut part, handle) = shared();
+            let author = run(&mut part, &mut w, &["cat"]);
+            run_as(&mut part, &mut w, Role::Refiner, &["cat"]);
+            let recipient = w.running(&issue, Role::Refiner).unwrap().id.clone();
+            let calls = || {
+                (
+                    typed_reminders(&handle),
+                    screens_read(&handle),
+                    stops(&handle),
+                )
+            };
+            let send = |w: &mut World, by: &AgentId, cmd| {
+                let events = w.events(Some(by), &cmd).unwrap();
+                assert_eq!(events.len(), 1);
+                apply(w, &events);
+            };
+            let reply = |question| Command::Answer {
+                issue: issue.clone(),
+                question,
+                text: "The first bell.".into(),
+            };
+            still(&mut part, &mut w, 0);
+            for text in ["Which bell?", "Which shift?"] {
+                send(
+                    &mut w,
+                    &author,
+                    Command::Ask {
+                        issue: issue.clone(),
+                        role: "refiner".into(),
+                        text: text.into(),
+                    },
+                );
+            }
+            let minute = 60_000;
+            for t in [10, 20, 30] {
+                still(&mut part, &mut w, t * minute);
+                assert_eq!(calls(), (0, 0, 0), "{case} at {t}");
+            }
+            send(&mut w, &recipient, reply(1));
+            still(&mut part, &mut w, 40 * minute);
+            assert_eq!(calls(), (0, 0, 0), "{case}");
+            let change = |state| Event::AgentChanged {
+                agent: recipient.clone(),
+                state,
+                lost: false,
+            };
+            let failure = Event::MessageNotHeard {
+                issue: issue.clone(),
+                message: 2,
+                why: "the clacks is down".into(),
+            };
+            match case {
+                "answer" => send(&mut w, &recipient, reply(2)),
+                "failure" => {
+                    w.apply(&failure);
+                }
+                "no answer" => {
+                    w.apply(&Event::MessageHeard {
+                        issue: issue.clone(),
+                        message: 2,
+                        agent: recipient.clone(),
+                        resumed: false,
+                    });
+                    w.apply(&change(AgentState::Idle));
+                    assert!(!w.reminds(&w.agents[&author]));
+                    w.apply(&change(AgentState::Working {
+                        doing: String::new(),
+                    }));
+                    w.apply(&change(AgentState::Idle));
+                    assert!(
+                        temet_work_core::text::questions(&w.issues[&issue], None)
+                            .contains("without answering")
+                    );
+                }
+                _ => {
+                    w.apply(&change(AgentState::Ended));
+                    assert_eq!(w.unheard(&issue, Role::Refiner).len(), 1);
+                    assert!(!w.reminds(&w.agents[&author]));
+                    w.apply(&failure);
+                }
+            }
+            assert!(w.reminds(&w.agents[&author]), "{case}");
+            for t in [41 * minute, 51 * minute - 1] {
+                still(&mut part, &mut w, t);
+                assert_eq!(calls(), (0, 0, 0), "{case} at {t}");
+            }
+            still(&mut part, &mut w, 51 * minute);
+            assert_eq!(calls(), (1, 0, 0), "{case}");
+        }
     }
 
     /// The questions to the arbiter among `events`.

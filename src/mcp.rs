@@ -400,8 +400,26 @@ fn tools() -> Vec<Tool> {
             }, "required": ["issue", "question", "options", "took", "why"]}),
         },
         Tool {
+            name: "ask",
+            description: "Ask another role on your issue for a numbered reply. Your reminders pause until it answers or the question closes. Up to 8 KiB.",
+            acts: true,
+            schema: json!({"type":"object", "properties":{"issue":issue_field(), "role":{"type":"string","enum":["refiner","author","reviewer"]}, "text":{"type":"string"}}, "required":["issue","role","text"]}),
+        },
+        Tool {
+            name: "answer",
+            description: "Reply once to a numbered peer question addressed to your role on this issue. Up to 8 KiB.",
+            acts: true,
+            schema: json!({"type":"object", "properties":{"issue":issue_field(), "question":{"type":"integer","minimum":1}, "text":{"type":"string"}}, "required":["issue","question","text"]}),
+        },
+        Tool {
+            name: "questions",
+            description: "Read up to 20 peer questions and answers in full, newest first. The optional before number is exclusive.",
+            acts: false,
+            schema: json!({"type":"object", "properties":{"issue":issue_field(), "before":{"type":"integer","minimum":1}}, "required":["issue"]}),
+        },
+        Tool {
             name: "tell",
-            description: "An agent's: send a message to the agent of another role on the issue you work on: refiner, author, reviewer or arbiter. Ask the one who knows instead of guessing, answer a question another agent of this issue sent you, or tell it what you changed that it relies on or will judge. It arrives before that agent's next model request when it runs Claude Code, else once its turn ends; one that has ended is resumed to read it. A message moves no stage. Agents of other issues, investigators and people are not reached, and cannot send one.",
+            description: "An agent's: send a message to the agent of another role on the issue you work on: refiner, author, reviewer or arbiter. Use ask and answer for numbered replies. It arrives before that agent's next model request when it runs Claude Code, else once its turn ends; one that has ended is resumed to read it. A message moves no stage. Agents of other issues, investigators and people are not reached, and cannot send one.",
             acts: true,
             schema: json!({"type": "object", "properties": {
                 "issue": issue_field(),
@@ -689,6 +707,13 @@ fn number(args: &Value, key: &str) -> Result<u64, String> {
     args.get(key)
         .and_then(Value::as_u64)
         .ok_or_else(|| format!("{key} is missing or not a whole number"))
+}
+
+fn peer_number(args: &Value, key: &str) -> Result<u32, String> {
+    u32::try_from(number(args, key)?)
+        .ok()
+        .filter(|&n| n > 0)
+        .ok_or_else(|| format!("{key} must be a positive question number"))
 }
 
 /// The whole numbers in the list `key`, or none when it is left out.
@@ -1009,6 +1034,23 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
                 cost: args.get("cost").and_then(Value::as_str).map(String::from),
             }
         }
+        "ask" => Command::Ask {
+            issue: issue(args)?,
+            role: text(args, "role")?,
+            text: text(args, "text")?,
+        },
+        "answer" => Command::Answer {
+            issue: issue(args)?,
+            question: peer_number(args, "question")?,
+            text: text(args, "text")?,
+        },
+        "questions" => Command::Questions {
+            issue: issue(args)?,
+            before: args
+                .get("before")
+                .map(|_| peer_number(args, "before"))
+                .transpose()?,
+        },
         "tell" => {
             let given = |key: &str| {
                 args.get(key)
@@ -1425,6 +1467,7 @@ mod tests {
                 "offerings",
                 "offers",
                 "project_of",
+                "questions",
                 "runs",
                 "scores",
                 "screen",
@@ -1438,7 +1481,7 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 58);
+        assert_eq!(names(Level::Act).len(), 61);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 
@@ -2289,6 +2332,61 @@ mod tests {
             &mut sent,
         );
         assert!(matches!(&sent[0].command, Command::Plan { plan, .. } if plan.checks.len() == 1));
+    }
+
+    #[test]
+    fn peer_question_commands() {
+        for (name, args, line) in [
+            (
+                "ask",
+                json!({"issue":"watch#12","role":"refiner","text":"Which gate?"}),
+                "ask watch#12 refiner -",
+            ),
+            (
+                "answer",
+                json!({"issue":"watch#12","question":4,"text":"West"}),
+                "answer watch#12 4 -",
+            ),
+            (
+                "questions",
+                json!({"issue":"watch#12","before":7}),
+                "questions watch#12 --before 7",
+            ),
+        ] {
+            let mut sent = Vec::new();
+            let write = name != "questions";
+            if write {
+                assert_eq!(
+                    call(Level::Read, name, args.clone(), &mut sent)["result"]["isError"],
+                    true
+                );
+                assert!(sent.is_empty());
+            }
+            let level = if write { Level::Act } else { Level::Read };
+            call(level, name, args.clone(), &mut sent);
+            let words = line
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+            let cmd =
+                crate::cli::request(&words, None, |_| Ok(args["text"].as_str().unwrap().into()))
+                    .unwrap()
+                    .command;
+            assert_eq!(sent.len(), 1, "{name}");
+            assert_eq!(sent[0].command, cmd);
+            assert_eq!(sent[0].command.changes(), write);
+            assert_eq!(sent[0].secret.as_deref(), Some("reviewer-secret"));
+        }
+        let mut sent = Vec::new();
+        for n in [json!(0), json!(-1), json!(4294967296_u64), json!("3")] {
+            call(
+                Level::Read,
+                "questions",
+                json!({"issue":"watch#12","before":n}),
+                &mut sent,
+            );
+        }
+        assert!(sent.is_empty());
     }
 
     fn tell_is_an_act_tool_and_preserves_the_sender_and_message() {
