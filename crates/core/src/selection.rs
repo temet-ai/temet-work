@@ -116,32 +116,40 @@ impl Selection {
             return false;
         }
         if !self.merges.is_empty() {
-            let mut stages: Vec<_> = self.stages.iter().map(|s| s.stage.clone()).collect();
-            if named && let Some(merge) = flow.merge_stage() {
-                let next = flow.descendants(&merge.name);
-                let saved = stages
-                    .iter()
-                    .find(|s| s.kind == Kind::Merge)
-                    .map(|s| s.name.clone());
-                for stage in flow
-                    .stages
-                    .iter()
-                    .filter(|s| next.contains(s.name.as_str()))
-                {
-                    if self.get(&stage.name).is_some() {
-                        continue;
-                    }
-                    let mut stage = stage.clone();
-                    if let Some(name) = &saved {
-                        for parent in stage.after.iter_mut().filter(|p| **p == merge.name) {
-                            parent.clone_from(name);
-                        }
-                    }
-                    stages.push(stage);
-                }
+            let mut stages = Vec::with_capacity(flow.stages.len());
+            let mut selected = BTreeMap::new();
+            for node in &self.stages {
+                selected.insert(&node.stage.name, &node.stage.after);
+                stages.push(node.stage.clone());
             }
+            let merge = flow.merge_stage().filter(|_| named);
+            let next = merge.map(|m| flow.descendants(&m.name)).unwrap_or_default();
+            let saved = stages
+                .iter()
+                .find(|s| s.kind == Kind::Merge)
+                .map(|s| s.name.clone());
+            let mut changed = false;
+            for stage in &flow.stages {
+                if let Some(after) = selected.get(&stage.name) {
+                    changed |= *after != &stage.after;
+                    continue;
+                }
+                if !next.contains(stage.name.as_str()) {
+                    changed = true;
+                    continue;
+                }
+                let mut stage = stage.clone();
+                if let (Some(merge), Some(name)) = (merge, &saved) {
+                    for parent in stage.after.iter_mut().filter(|p| **p == merge.name) {
+                        changed |= parent != name;
+                        parent.clone_from(name);
+                    }
+                }
+                stages.push(stage);
+            }
+            changed |= stages.len() != flow.stages.len();
             flow.stages = stages;
-            return true;
+            return changed;
         }
         let mut changed = false;
         let mut aliases = BTreeMap::new();

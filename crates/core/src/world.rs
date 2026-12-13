@@ -1271,6 +1271,13 @@ impl World {
                     self.owe_switch_backs(issue, &folders);
                     self.release(folders, &mut out);
                 } else if moved {
+                    let item = &self.issues[issue];
+                    if item.stage == Stage::Ready
+                        && self.out_of_scope(item)
+                        && let Some(group) = self.covering_group(item)
+                    {
+                        self.issues.get_mut(issue).unwrap().group = Some(group);
+                    }
                     self.recheck_member(issue, &mut out, &mut workflows);
                 }
             }
@@ -6214,8 +6221,8 @@ impl World {
                     back.push(i.id.clone());
                 }
                 Stage::Ready => {
-                    if let Some(g) = self.groups.values().find(|g| self.takes(g, i)) {
-                        moved.push((i.id.clone(), g.id.clone()));
+                    if let Some(group) = self.covering_group(i) {
+                        moved.push((i.id.clone(), group));
                     }
                 }
                 _ => {}
@@ -6232,6 +6239,13 @@ impl World {
                 i.group = Some(group);
             }
         }
+    }
+
+    fn covering_group(&self, issue: &Issue) -> Option<GroupId> {
+        self.groups
+            .values()
+            .find(|g| self.takes(g, issue))
+            .map(|g| g.id.clone())
     }
 
     /// Whether a group works on an issue: one of its projects, and one of its

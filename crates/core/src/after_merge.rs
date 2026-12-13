@@ -1333,6 +1333,9 @@ pub(crate) mod tests {
         SCANS.set(0);
         assert!(pair.apply(&run(Some("build"))).is_empty());
         assert_eq!(SCANS.get(), 1);
+        crate::milestone_run::TRAVERSALS.set(0);
+        crate::view::View::new(&pair, &Default::default());
+        assert_eq!(crate::milestone_run::TRAVERSALS.get(), 1);
         SCANS.set(0);
         assert_eq!(pair.apply(&run(None)), std::slice::from_ref(&dispatch));
         assert_eq!(SCANS.get(), 1);

@@ -286,6 +286,25 @@ fn a_named_milestone_run_admits_only_the_stages_it_reaches() {
     assert_eq!(moved.issues[&id].active_review().unwrap().stage, "parallel");
     assert!(moved.apply(&reassigned).is_empty());
     assert_eq!(moved.workflows, records);
+    let mut split = w.clone();
+    split.apply(&group(&["2"], 3));
+    let mut guild = group(&["4"], 1);
+    let destination = GroupId::new("guild");
+    if let Event::GroupCreated { group, name, .. } = &mut guild {
+        *group = destination.clone();
+        *name = "Thieves' Guild".into();
+    }
+    split.apply(&guild);
+    assert_eq!(split.issues[&id].group, Some(GroupId::new("watch")));
+    assert!(matches!(
+        split.apply(&reassigned).as_slice(),
+        [Effect::StartAgent { role: Role::Reviewer, issue, group, .. }]
+            if issue == &id && group == &destination
+    ));
+    assert_eq!(split.issues[&id].group.as_ref(), Some(&destination));
+    assert_eq!(split.issues[&id].active_review().unwrap().stage, "parallel");
+    assert!(split.apply(&reassigned).is_empty());
+    assert_eq!(split.workflows, records);
     let mut held = w.clone();
     held.apply(&Event::Held);
     assert!(held.apply(&reassigned).is_empty());
