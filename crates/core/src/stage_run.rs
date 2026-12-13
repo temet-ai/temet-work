@@ -462,7 +462,6 @@ mod tests {
             head: head.into(),
         }
     }
-    #[test]
     fn workflow_manual_admission_settles_a_run_without_starting_the_next_one() {
         let (mut w, id) = watch(RUN, "", false);
         w.apply(&Event::IssueFlowsEnabled);
@@ -677,6 +676,7 @@ mod tests {
 
     #[test]
     fn pre_merge_run_stage_runs_once_per_head_routes_failures_and_supports_any_position() {
+        workflow_manual_admission_settles_a_run_without_starting_the_next_one();
         an_edit_changes_a_waiting_command_and_leaves_a_dispatched_command_alone();
         let (mut w, id) = watch(RUN, "", false);
         let n = started(&ready(&mut w, &id, "cafe"));

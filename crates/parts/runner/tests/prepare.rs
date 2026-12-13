@@ -1094,7 +1094,6 @@ fn a_folder_being_prepared_switched_back_or_removed_is_not_worked_on_twice_at_on
     }
 }
 
-#[test]
 fn a_preparation_that_fails_holds_back_no_start_on_its_machine() {
     let fake =
         FakeRunner::default().exec_fails(RunnerError::Other("sh exited 1 on this machine".into()));
@@ -1139,7 +1138,6 @@ fn a_preparation_that_fails_holds_back_no_start_on_its_machine() {
     assert_eq!(fake.starts().lock().expect("lock").len(), 1);
 }
 
-#[test]
 fn a_removal_that_fails_on_a_machine_the_configuration_no_longer_lists_is_given_up() {
     let fake = FakeRunner::default().exec_fails(RunnerError::Other("mac is not known".into()));
     let mut part = local::part(fake.clone());
@@ -1159,6 +1157,8 @@ fn a_removal_that_fails_on_a_machine_the_configuration_no_longer_lists_is_given_
 
 #[test]
 fn folder_failures_report_nothing_back_off_to_thirty_minutes_and_reset_after_success() {
+    a_preparation_that_fails_holds_back_no_start_on_its_machine();
+    a_removal_that_fails_on_a_machine_the_configuration_no_longer_lists_is_given_up();
     let unreached = "mac cannot be reached";
     for (operation, effect, w, why, done) in [
         (

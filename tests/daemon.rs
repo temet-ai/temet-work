@@ -413,7 +413,6 @@ fn persons_stages() -> Request {
     )
 }
 
-#[test]
 fn staged_plan_uses_the_workflow_version_and_starts_the_saved_stage() {
     use std::cell::RefCell;
     use temet_work::socket::{self, Reply, Transport};
@@ -587,7 +586,6 @@ fn staged_plan_uses_the_workflow_version_and_starts_the_saved_stage() {
 }
 
 #[cfg(feature = "store")]
-#[test]
 fn staged_plan_settles_roles_before_committing_the_plan() {
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
@@ -6884,6 +6882,9 @@ fn a_persons_commands_reach_the_daemon_and_change_its_issues() {
 #[test]
 fn issues_move_through_plan_review_choices_and_refines() {
     checks![
+        staged_plan_uses_the_workflow_version_and_starts_the_saved_stage,
+        #[cfg(feature = "store")]
+        staged_plan_settles_roles_before_committing_the_plan,
         the_issue_command_shows_the_text_the_last_sync_read_above_the_plan,
         the_issue_command_before_the_first_sync_says_the_text_was_not_read,
         an_overturn_and_a_keep_go_through_the_daemon_and_reach_the_next_brief,
