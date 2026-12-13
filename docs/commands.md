@@ -205,7 +205,8 @@ even when a new agent has taken over. Each question accepts one answer from the
 role it addressed. A `tell` leaves numbered questions open. Neither command
 changes the stage.
 
-Idle reminders pause while the asker's role has any open peer question. The usual
+Idle reminders pause while the asker's role has any open peer question. This
+also cancels a reminder waiting to retry a busy terminal. The usual
 interval starts again after the last answer is recorded or the question closes
 without an answer. A permanent delivery failure closes it, as does a recipient
 finishing its response turn or leaving after receipt without answering. A failed

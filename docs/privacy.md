@@ -882,6 +882,9 @@ sender id and role, recipient role, transport number and peer question number.
 The issue row links the messages and records delivery, who received them and
 any failure or reason for closing without an answer. A reply can confirm receipt
 before the hook does. Answering or closing a question keeps both messages.
+If the runner reports a completed first turn on a message-only resume without
+reporting its start, the daemon records the working and idle transitions from
+the turn count. The count itself stays in the runner's memory.
 
 The recipient gets the text through the runtime's tool hook, terminal input
 or the first prompt of a resumed session. Its model provider can see the text.

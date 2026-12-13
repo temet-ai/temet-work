@@ -1667,11 +1667,16 @@ impl World {
                 {
                     i.messages[pos].heard_by = Some(agent.clone());
                     i.peers.pending.remove(&pos);
-                    if !resumed
-                        && let Some(a) = self.agents.get_mut(agent)
-                        && !matches!(a.state, AgentState::Working { .. })
-                    {
-                        a.worked_since_heard = false;
+                    if let Some(a) = self.agents.get_mut(agent) {
+                        if *resumed && a.worked_since_heard && a.state == AgentState::Idle {
+                            i.finish_questions(
+                                a.role,
+                                Some(agent),
+                                "recipient finished the turn without answering",
+                            );
+                        } else if !resumed && !matches!(a.state, AgentState::Working { .. }) {
+                            a.worked_since_heard = false;
+                        }
                     }
                 }
             }

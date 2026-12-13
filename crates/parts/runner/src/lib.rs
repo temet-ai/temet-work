@@ -4687,6 +4687,9 @@ impl Part for Runners {
                 {
                     events.push(Event::LaunchSettled { agent: id.clone() });
                 }
+                let first_reply = world.agents[&id].called
+                    && self.begun.get(&agent) != Some(&true)
+                    && (self.resuming.contains_key(&agent) || self.resumed.contains(&agent));
                 if let Some(n) = u.turns {
                     self.turns.insert(agent.clone(), n);
                 }
@@ -4769,7 +4772,7 @@ impl Part for Runners {
                 if before == Some(&state) {
                     if state != AgentState::Idle
                         || u.turns.is_none_or(|n| n == 0)
-                        || !world.quota_recovering(&id)
+                        || !(first_reply || world.quota_recovering(&id))
                         || seen.contains_key(&id)
                     {
                         continue;
@@ -8429,39 +8432,100 @@ mod tests {
 
     #[test]
     fn a_message_only_resume_reported_by_the_feed_is_heard_once() {
-        let mut part = Runners::default();
-        part.add(Box::new(Unanswered::default()));
-        let mut w = world();
-        let run = message_run(&mut w);
-        let Outcome::Later { events, work } = part.carry_out(&run, &w, 0) else {
-            panic!("the start is work");
-        };
-        apply(&mut w, &events);
-        let note = work.wait();
-        step(&mut part, &mut w, 0);
-        let Outcome::Done { events, .. } = part.settled(note, &w, 0) else {
-            panic!("the feed recovered the start");
-        };
-        assert!(
-            matches!(
-                events.as_slice(),
-                [
-                    Event::SessionResumed { .. },
-                    Event::MessageHeard {
-                        message: 1,
-                        resumed: true,
-                        ..
-                    },
-                    Event::LaunchSettled { .. },
-                ]
-            ),
-            "{events:?}"
-        );
-        apply(&mut w, &events);
-        assert!(
-            w.unheard(&IssueId::new("ankh", "1"), Role::Author)
-                .is_empty()
-        );
+        use temet_work_core::model::PeerMessage;
+        let issue = IssueId::new("ankh", "1");
+        for case in ["feed first", "receipt first", "zero then one"] {
+            let mut part = Runners::default();
+            let mut fake = FakeRunner::default();
+            if case == "zero then one" {
+                fake.miss_launch_turns();
+            }
+            if case == "feed first" {
+                part.add(Box::new(Unanswered(fake.clone())));
+            } else {
+                part.add(Box::new(fake.clone()));
+            }
+            let mut w = world();
+            let run = message_run(&mut w);
+            let Outcome::Later { events, work } = part.carry_out(&run, &w, 0) else {
+                panic!("{case}: the start is work");
+            };
+            apply(&mut w, &events);
+            let note = work.wait();
+            if case == "feed first" {
+                step(&mut part, &mut w, 0);
+                assert_eq!(w.unheard(&issue, Role::Author).len(), 1, "{case}");
+            }
+            let Outcome::Done { events, .. } = part.settled(note, &w, 0) else {
+                panic!("{case}: the start settled");
+            };
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [
+                        Event::SessionResumed { .. },
+                        Event::MessageHeard {
+                            message: 1,
+                            resumed: true,
+                            ..
+                        },
+                        Event::LaunchSettled { .. },
+                    ]
+                ),
+                "{case}: {events:?}"
+            );
+            apply(&mut w, &events);
+            let author = w.message(&issue, 1).unwrap().heard_by.clone().unwrap();
+            assert!(w.unheard(&issue, Role::Author).is_empty(), "{case}");
+            let waiting = |w: &World| w.issues[&issue].peers.waits_for(Role::Reviewer);
+            if case != "feed first" {
+                assert!(waiting(&w), "{case}");
+                step(&mut part, &mut w, 1);
+            }
+            if case == "zero then one" {
+                assert!(waiting(&w));
+                assert!(!w.call_over(&w.agents[&author]));
+                let t = TerminalId("t1".into());
+                fake.work(&t);
+                fake.updates();
+                fake.unblock(&t);
+                step(&mut part, &mut w, 2);
+            }
+            assert!(!waiting(&w), "{case}");
+            assert!(w.call_over(&w.agents[&author]), "{case}");
+            assert!(
+                temet_work_core::text::questions(&w.issues[&issue], None)
+                    .contains("without answering"),
+                "{case}"
+            );
+            let first = w.message(&issue, 1).unwrap().clone();
+            w.apply(&Event::MessageSent {
+                message: temet_work_core::model::Message {
+                    n: 2,
+                    peer: Some(PeerMessage::Question(2)),
+                    heard_by: None,
+                    ..first
+                },
+            });
+            w.apply(&Event::MessageHeard {
+                issue: issue.clone(),
+                message: 2,
+                agent: author.clone(),
+                resumed: false,
+            });
+            fake.reconnect();
+            let events = step(&mut part, &mut w, 3);
+            assert!(waiting(&w), "{case}: stale turn");
+            assert!(!w.call_over(&w.agents[&author]), "{case}");
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, Event::MessageHeard { .. })),
+                "{case}"
+            );
+            assert_eq!(fake.starts().lock().unwrap().len(), 1, "{case}");
+            assert_eq!(fake.send_attempts(), 0, "{case}");
+        }
     }
 
     #[test]
