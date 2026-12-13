@@ -1592,6 +1592,13 @@ fn project_issue_format_applies_to_file_and_issue_write() {
             );
         }
     }
+    let file_with = |text: &str| {
+        let mut command = file("ankh", "Wind the clock", None);
+        if let Command::File { body, .. } = &mut command {
+            *body = text.into();
+        }
+        command
+    };
     let required = "issue_sections=['Done when']";
     for (settings, body, missing) in [
         (required, "Wind it", Some("## Done when")),
@@ -1613,11 +1620,7 @@ fn project_issue_format_applies_to_file_and_issue_write() {
     ] {
         let mut w = base.clone();
         w.apply(&format_file("ankh", settings));
-        let mut command = file("ankh", "Wind the clock", None);
-        if let Command::File { body: b, .. } = &mut command {
-            *b = body.into()
-        }
-        let filed = w.filing(Some(&me), &command);
+        let filed = w.filing(Some(&me), &file_with(body));
         let asked = w.events(None, &write(body));
         let case = format!("{settings} {body:?}");
         if let Some(missing) = missing {
@@ -1641,15 +1644,30 @@ fn project_issue_format_applies_to_file_and_issue_write() {
             );
         }
     }
-    for name in crate::flow::default_facts().issue_sections {
-        let text = BODY.replace(&format!("## {name}"), "text");
-        assert!(
-            base.events(None, &write(&text))
-                .unwrap_err()
-                .contains(&name),
-            "{name}"
+    let check_missing = |text: &str, missing: &str| {
+        let expected = format!("the issue lacks {missing}");
+        assert_eq!(
+            base.filing(Some(&me), &file_with(text)).unwrap_err(),
+            expected,
+            "File {text:?}"
         );
+        assert_eq!(
+            base.events(None, &write(text)).unwrap_err(),
+            expected,
+            "Write {text:?}"
+        );
+    };
+    for name in crate::flow::default_facts().issue_sections {
+        let heading = format!("## {name}");
+        check_missing(&BODY.replace(&heading, "text"), &heading);
     }
+    let all = "## What it is for, ## What changes, ## Done when, ## Out of scope";
+    check_missing("Wind it", all);
+    check_missing(&format!("```\n{BODY}\n```"), all);
+    check_missing(
+        &BODY.replace("## Done when\n", "~~~\n## Done when\n~~~\n"),
+        "## Done when",
+    );
     base.apply(&format_file("ankh", "filed_by=true"));
     base.agents.get_mut(&me).unwrap().session_id = Some("watch-12".into());
     let mut cmd = file("ankh", "Wind the clock", None);
