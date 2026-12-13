@@ -2083,19 +2083,9 @@ impl World {
                             revision: i.publication.revision,
                         });
                     } else {
-                        self.finish_comparison(issue, &mut out);
+                        let flow = workflows.definition(self, issue);
+                        self.finish_comparison(issue, &mut out, &flow);
                         self.plan_changed(issue, &mut out);
-                    }
-                    if !i.publication.comparing
-                        && let Some(flow) = &i.flow
-                    {
-                        let stage = flow.stage.clone();
-                        self.advance_stage(
-                            issue,
-                            &stage,
-                            &mut out,
-                            workflows.definition(self, issue),
-                        );
                     }
                 }
             }
@@ -2105,16 +2095,9 @@ impl World {
                         && i.publication.revision == *revision
                         && i.stage == Stage::Ready
                 }) {
-                    self.finish_comparison(issue, &mut out);
+                    let flow = workflows.definition(self, issue);
+                    self.finish_comparison(issue, &mut out, &flow);
                     self.plan_changed(issue, &mut out);
-                    if let Some(stage) = self
-                        .issues
-                        .get(issue)
-                        .and_then(|i| i.flow.as_ref().map(|f| f.stage.clone()))
-                    {
-                        let flow = workflows.definition(self, issue);
-                        self.advance_stage(issue, &stage, &mut out, &flow);
-                    }
                 }
             }
             Event::PlanPublished { issue, result } => {

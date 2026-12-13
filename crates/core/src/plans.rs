@@ -305,7 +305,12 @@ impl World {
             .collect();
     }
 
-    pub(crate) fn finish_comparison(&mut self, issue: &IssueId, out: &mut Vec<Effect>) {
+    pub(crate) fn finish_comparison(
+        &mut self,
+        issue: &IssueId,
+        out: &mut Vec<Effect>,
+        def: &crate::flow::Flow,
+    ) {
         let Some(i) = self.issues.get_mut(issue) else {
             return;
         };
@@ -313,7 +318,7 @@ impl World {
         i.publication.previous.clear();
         if let Some(flow) = &i.flow {
             let stage = flow.stage.clone();
-            self.advance_stage(issue, &stage, out);
+            self.advance_stage(issue, &stage, out, def);
         }
     }
 }

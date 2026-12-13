@@ -4682,7 +4682,13 @@ fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
             .iter()
             .any(|wait| wait.words == "plans are being compared")
     );
-    assert!(w.missing().start.is_empty());
+    assert_eq!(
+        w.missing().start,
+        [Effect::ComparePlan {
+            issue: id.clone(),
+            revision: 1
+        }]
+    );
     let compared = Event::PlanCompared {
         issue: id.clone(),
         revision: 1,
