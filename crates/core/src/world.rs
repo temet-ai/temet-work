@@ -2068,6 +2068,8 @@ impl World {
                     && i.stage == Stage::Refining
                 {
                     i.plan = Some(plan.clone());
+                    i.publication.functions.clone_from(&plan.functions);
+                    i.publication.repositories.clone_from(&plan.repos);
                     i.stage = Stage::Ready;
                     out.extend(done);
                     i.publication.revision = i.publication.revision.saturating_add(1);

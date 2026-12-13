@@ -285,6 +285,9 @@ impl Tracker for Bridged {
             if self.minor < 10 {
                 return Err(TrackerError::NotOffered("edit_lines".into()));
             }
+            if self.minor < 11 && !edit.reject_existing.is_empty() {
+                return Err(TrackerError::NotOffered("edit_lines precondition".into()));
+            }
             self.ask_for(
                 &Request::EditLines {
                     project: project.into(),

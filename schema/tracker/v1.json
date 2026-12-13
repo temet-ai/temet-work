@@ -77,6 +77,12 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "reject_existing": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -1035,5 +1041,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work tracker contract",
-  "version": "1.10"
+  "version": "1.11"
 }

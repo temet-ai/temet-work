@@ -220,7 +220,7 @@ Tracker 1.10 adds four calls. Each takes `project` and `key`. The bridge returns
 | `tracker.add_labels` | `labels`, an array of names to add while preserving existing labels | empty |
 | `tracker.plan_block` | `on`, the blocker key or qualified reference | true only for a newly created link, false for an existing one |
 | `tracker.unblock` | `on`, the same reference | empty, including when already absent |
-| `tracker.edit_lines` | `edit` with `add` and `remove` arrays of complete `Related: ` or `Depends on ` lines | empty |
+| `tracker.edit_lines` | `edit` with `add` and `remove` arrays of complete `Related: ` or `Depends on ` lines; optional `reject_existing` lines fail if the fresh document already contains them | empty |
 
 Apply line changes to the current document, preserving unrelated text and rich
 content. Skip existing additions. Report conflicts so the daemon can read again.

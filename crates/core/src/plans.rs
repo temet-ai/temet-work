@@ -25,6 +25,10 @@ pub struct Publication {
     pub deleted: Entries,
     pub confirming: Entries,
     pub removed: Entries,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<ProjectId>,
     pub written_ms: u64,
     pub failures: u32,
     pub retry_ms: Option<u64>,
@@ -117,7 +121,16 @@ impl Issue {
         }
         for entry in seen {
             p.confirming.remove(entry);
-            if !p.removed.contains(entry) {
+            if p.removed.remove(entry) {
+                p.owned.remove(entry);
+                p.present.insert(entry.clone());
+                p.deleted.remove(entry);
+                if let Entry::Blocker(on) = entry
+                    && !self.depends_on.contains(on)
+                {
+                    self.depends_on.push(on.clone());
+                }
+            } else {
                 p.present.insert(entry.clone());
             }
         }
@@ -161,6 +174,31 @@ impl Index {
                     .or_default()
                     .extend(others.iter().filter(|other| *other != id));
             }
+        }
+        by_name
+    }
+
+    pub(crate) fn matches_functions(
+        &self,
+        id: &IssueId,
+        functions: &[String],
+        repos: &[ProjectId],
+    ) -> BTreeMap<String, BTreeSet<IssueId>> {
+        let repos = if repos.is_empty() {
+            std::slice::from_ref(&id.project)
+        } else {
+            repos
+        };
+        let mut by_name = BTreeMap::new();
+        for name in functions {
+            let peers = repos
+                .iter()
+                .filter_map(|repo| self.names.get(&(repo.clone(), name.clone())))
+                .flatten()
+                .filter(|peer| *peer != id)
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            by_name.insert(name.clone(), peers);
         }
         by_name
     }

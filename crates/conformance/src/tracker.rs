@@ -158,6 +158,7 @@ pub fn check(tracker: &dyn Tracker, harness: &dyn Harness) -> Result<(), String>
         let edit = ::tracker::LineEdit {
             add: vec![line.clone()],
             remove: vec![],
+            reject_existing: vec![],
         };
         block_on(tracker.edit_lines(&project, &key, &before, &edit))
             .map_err(|e| format!("edit_lines: {e}"))?;
@@ -170,6 +171,7 @@ pub fn check(tracker: &dyn Tracker, harness: &dyn Harness) -> Result<(), String>
         let undo = ::tracker::LineEdit {
             add: vec![],
             remove: vec![line],
+            reject_existing: vec![],
         };
         block_on(tracker.edit_lines(&project, &key, &added, &undo))
             .map_err(|e| format!("edit_lines: {e}"))?;

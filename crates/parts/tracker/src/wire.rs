@@ -13,7 +13,7 @@ pub const MAJOR: u32 = 1;
 
 /// The contract's minor version, raised for any change that is not major, such as an added
 /// method or optional field or a changed description.
-pub const MINOR: u32 = 10;
+pub const MINOR: u32 = 11;
 
 /// The trait methods no request names, which stay in this process: the id, the channel, change offers, whether
 /// calls block, the kept answers and their seed, whether it links issues, and an issue's text at
@@ -39,6 +39,8 @@ pub const IN_PROCESS: &[&str] = &[
 )]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Request {
+    /// Edits managed lines after a fresh read. Lines named by `reject_existing`
+    /// refuse if they appeared since publication preflight.
     EditLines {
         project: String,
         key: String,

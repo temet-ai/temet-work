@@ -1,4 +1,7 @@
 use super::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use temet_work_core::plans::{Entries, Entry, Published};
 
 pub struct Document {
@@ -18,6 +21,8 @@ impl From<TrackedIssue> for Document {
 pub struct LineEdit {
     pub add: Vec<String>,
     pub remove: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reject_existing: Vec<String>,
 }
 
 impl LineEdit {
@@ -31,6 +36,12 @@ impl LineEdit {
             {
                 return Err(TrackerError::Other("invalid plan line".into()));
             }
+        }
+        if self.reject_existing.iter().any(|line| {
+            body.lines()
+                .any(|current| current.trim_end_matches('\r') == line)
+        }) {
+            return Err(TrackerError::Other("plan line appeared before edit".into()));
         }
         let mut text = String::new();
         let mut remove = self.remove.clone();
@@ -60,6 +71,25 @@ impl LineEdit {
             }
         }
         Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_human_related_line_added_after_preflight_is_not_claimed() {
+        let edit = LineEdit {
+            add: vec!["Related: #7".into()],
+            reject_existing: vec!["Related: #7".into()],
+            ..Default::default()
+        };
+        let before = "human text";
+        assert_eq!(edit.apply(before).unwrap(), "human text\nRelated: #7");
+        let after = "human text\nRelated: #7";
+        assert!(edit.apply(after).is_err());
+        assert_eq!(after, "human text\nRelated: #7");
     }
 }
 
@@ -111,8 +141,12 @@ async fn write(
     changes: Vec<Change>,
     verify: Vec<Change>,
     result: &mut Published,
+    active: &AtomicBool,
 ) -> Result<(), TrackerError> {
     let document = tracker.plan_issue(project, key).await?;
+    if !active.load(Ordering::Acquire) {
+        return Ok(());
+    }
     for check in verify {
         if check.present(&document.issue) {
             result.confirmed.insert(check.entry);
@@ -134,6 +168,9 @@ async fn write(
         } else if let Entry::Label(name) = change.entry {
             labels.push(name);
         } else if matches!(change.entry, Entry::Blocker(_)) && tracker.links() {
+            if !active.load(Ordering::Acquire) {
+                return Ok(());
+            }
             if change.remove {
                 tracker.unblock(project, key, &change.key).await?;
                 result.removed.insert(change.entry);
@@ -161,10 +198,17 @@ async fn write(
         }
     }
     if !labels.is_empty() {
+        if !active.load(Ordering::Acquire) {
+            return Ok(());
+        }
         tracker.add_labels(project, key, &labels).await?;
         result.created.extend(labels.into_iter().map(Entry::Label));
     }
     if !edits.is_empty() {
+        if !active.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        lines.reject_existing = lines.add.clone();
         tracker.edit_lines(project, key, &document, &lines).await?;
         for change in edits {
             if change.remove {
@@ -181,6 +225,7 @@ pub(super) struct Answer {
     issue: IssueId,
     result: Published,
     error: Option<TrackerError>,
+    active: Arc<AtomicBool>,
 }
 
 impl Trackers {
@@ -194,7 +239,9 @@ impl Trackers {
             return (None, None);
         };
         let p = &issue.publication;
-        if !world.decides(&Stream::Issue(id.clone())) || self.publishing.contains(id) || p.comparing
+        if !world.decides(&Stream::Issue(id.clone()))
+            || self.publishing.contains_key(id)
+            || p.comparing
         {
             return (None, None);
         }
@@ -235,9 +282,11 @@ impl Trackers {
                     .map(|e| Change::new(world, id, e, true)),
             )
             .collect();
-        self.publishing.insert(id.clone());
+        let active = Arc::new(AtomicBool::new(true));
+        self.publishing.insert(id.clone(), active.clone());
         let issue = id.clone();
         let lost = id.clone();
+        let work_active = active.clone();
         let blocks = route.as_ref().is_ok_and(|(t, _, _)| t.blocks());
         let job = work(
             blocks,
@@ -251,6 +300,7 @@ impl Trackers {
                         changes,
                         verify,
                         &mut result,
+                        &work_active,
                     )
                     .await
                     .err(),
@@ -260,12 +310,14 @@ impl Trackers {
                     issue,
                     result,
                     error,
+                    active: work_active,
                 }
             },
             move |why| Answer {
                 issue: lost,
                 result: Published::default(),
                 error: Some(TrackerError::Other(why)),
+                active,
             },
         );
         (Some(job), None)
@@ -276,10 +328,18 @@ impl Trackers {
             issue,
             mut result,
             error,
+            active,
         } = answer;
+        if self
+            .publishing
+            .get(&issue)
+            .is_none_or(|current| !Arc::ptr_eq(current, &active))
+        {
+            return Outcome::done();
+        }
         self.publishing.remove(&issue);
         self.plan_errors.remove(&issue);
-        if !world.decides(&Stream::Issue(issue.clone())) {
+        if !active.load(Ordering::Acquire) || !world.decides(&Stream::Issue(issue.clone())) {
             return Outcome::done();
         }
         if let Some(e) = error {
@@ -334,7 +394,7 @@ impl Trackers {
                 continue;
             };
             let p = &i.publication;
-            if item.closed || self.publishing.contains(&id) || started < p.written_ms {
+            if item.closed || self.publishing.contains_key(&id) || started < p.written_ms {
                 continue;
             }
             let mut seen = Entries::new();
@@ -344,7 +404,7 @@ impl Trackers {
                     continue;
                 }
                 if Change::new(world, &id, e.clone(), false).present(item) {
-                    if p.confirming.contains(e) {
+                    if p.confirming.contains(e) || p.removed.contains(e) {
                         seen.insert(e.clone());
                     }
                 } else if !p.confirming.contains(e) {

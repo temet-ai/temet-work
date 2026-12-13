@@ -3084,6 +3084,33 @@ fn depend(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, S
             why: "depend names no issue".into(),
         }));
     };
+    if let temet_work_core::Command::Depend { on, .. } = &request.command {
+        let owned = host
+            .world()
+            .issues
+            .get(issue)
+            .map(|i| {
+                on.iter()
+                    .filter(|on| {
+                        i.publication
+                            .owned
+                            .contains(&temet_work_core::plans::Entry::Blocker((*on).clone()))
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        for on in owned {
+            host.handle(
+                now_ms,
+                temet_work_core::Event::DependencyLinked {
+                    issue: issue.clone(),
+                    on,
+                    at_ms: now_ms,
+                },
+            )?;
+        }
+    }
     if links.is_empty() {
         return Ok(Answered::now(Reply::Done {
             text: format!("nothing changed: {issue} waits for each of them already"),
@@ -3632,6 +3659,7 @@ mod tests {
         cases![
             request_line_logs_changes_and_refusals_and_no_answered_read,
             the_daemon_answers_closed_with_the_issues_a_person_closed,
+            a_depend_request_retires_ownership_of_an_existing_plan_blocker,
             a_request_is_the_persons_only_with_the_token_in_the_file_read_for_each_request,
             the_relay_marks_a_request_and_passes_anything_else_on,
             a_request_without_the_new_fields_still_parses_and_debug_hides_the_secret,
@@ -3858,6 +3886,17 @@ mod tests {
                 text: "wind_clock".into()
             }
         );
+        let loaded = temet_work_core::World::from_loaded(
+            host.world().objects().without_done_plans(),
+            Default::default(),
+        );
+        let mut reloaded = Host::new(loaded, Vec::new());
+        assert_eq!(
+            answer(&mut reloaded, 0, &functions, &Peer::Person).unwrap(),
+            Reply::Done {
+                text: "wind_clock".into()
+            }
+        );
         let mut ask = |group: &str| {
             let group = GroupId::new(group);
             let request = Request::new(None, Command::Closed { group });
@@ -3876,6 +3915,72 @@ mod tests {
                 why: "there is no group guild".into()
             }
         );
+    }
+
+    fn a_depend_request_retires_ownership_of_an_existing_plan_blocker() {
+        use temet_work_core::{
+            Event, World,
+            ids::{IssueId, ProjectId},
+            model::Plan,
+            plans::Entry,
+        };
+        let target = IssueId::new("ankh", "12");
+        let blocker = IssueId::new("ankh", "7");
+        let (mut world, _) = World::replay(&[
+            Event::ProjectAdded {
+                project: ProjectId::new("ankh"),
+                tracker: "fake".into(),
+                name: "ankh-morpork/watch".into(),
+                code_host: None,
+                repo: None,
+            },
+            Event::IssueSynced {
+                labels: None,
+                issue: target.clone(),
+                title: "Wind the clock".into(),
+                milestone: None,
+                depends_on: vec![blocker.clone()],
+                order: 12,
+                from_outside: false,
+                closed: false,
+            },
+            Event::IssueSynced {
+                labels: None,
+                issue: blocker.clone(),
+                title: "Oil the clock".into(),
+                milestone: None,
+                depends_on: Vec::new(),
+                order: 7,
+                from_outside: false,
+                closed: false,
+            },
+        ]);
+        let entry = Entry::Blocker(blocker.clone());
+        let issue = world.issues.get_mut(&target).unwrap();
+        issue.plan = Some(Plan {
+            depends_on: vec![blocker.clone()],
+            ..Default::default()
+        });
+        issue.publication.owned.insert(entry.clone());
+        let mut host = Host::new(world, Vec::new());
+        let request = Request::new(
+            None,
+            temet_work_core::Command::Depend {
+                issue: target.clone(),
+                on: vec![blocker],
+            },
+        );
+        let response = depend(&mut host, 1, &request).unwrap().wait();
+        assert!(matches!(response, Reply::Done { .. }));
+        assert!(
+            !host.world().issues[&target]
+                .publication
+                .owned
+                .contains(&entry)
+        );
+        let mut loaded = World::from_loaded(host.world().objects(), Default::default());
+        loaded.issues.get_mut(&target).unwrap().plan = Some(Plan::default());
+        assert!(!loaded.plan_delta(&target).remove.contains(&entry));
     }
 
     /// A person-token file no test makes.

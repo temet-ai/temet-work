@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use temet_work_core::ids::{IssueId, MilestoneId, ProjectId};
@@ -959,6 +960,7 @@ pub struct FakeTracker {
     /// Whether it links issues, as GitHub does; when not, as GitLab, it reads
     /// what an issue waits for from its text only, and refuses a link.
     pub links: bool,
+    pub plan_issue_gate: Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>,
 }
 
 impl Default for FakeTracker {
@@ -986,6 +988,7 @@ impl FakeTracker {
             changed: Vec::new(),
             conditional: Arc::default(),
             links: true,
+            plan_issue_gate: None,
         }
     }
 }
@@ -1001,6 +1004,16 @@ impl FakeTracker {
 }
 
 impl BlockingTracker for FakeTracker {
+    fn plan_issue(&mut self, project: &str, key: &str) -> Result<Document, TrackerError> {
+        if let Some((started, release)) = self.plan_issue_gate.take() {
+            started.wait();
+            release.wait();
+        }
+        <Self as BlockingTracker>::issue(self, project, key)?
+            .map(Document::from)
+            .ok_or_else(|| TrackerError::NotFound(key.into()))
+    }
+
     fn add_labels(
         &mut self,
         project: &str,
@@ -1287,7 +1300,7 @@ impl BlockingTracker for FakeTracker {
 /// closes merged issues, and gives the address of each project's and area's issues.
 #[derive(Default)]
 pub struct Trackers {
-    publishing: BTreeSet<IssueId>,
+    publishing: BTreeMap<IssueId, Arc<AtomicBool>>,
     plan_errors: BTreeMap<IssueId, String>,
     adapters: Vec<Adapter>,
     /// The sources whose sync is running, so a second does not start.
@@ -2097,6 +2110,16 @@ impl Trackers {
 impl Part for Trackers {
     fn id(&self) -> &'static str {
         "tracker"
+    }
+
+    fn claims_changed(&mut self, world: &World) {
+        self.publishing.retain(|id, active| {
+            let held = world.decides(&Stream::Issue(id.clone()));
+            if !held {
+                active.store(false, std::sync::atomic::Ordering::Release);
+            }
+            held
+        });
     }
 
     /// Each service's answers kept with their ETags, under `tracker ID`.
@@ -3626,6 +3649,9 @@ mod tests {
         fn issue(&mut self, p: &str, k: &str) -> Result<Option<TrackedIssue>, TrackerError> {
             self.fake().issue(p, k)
         }
+        fn plan_issue(&mut self, p: &str, k: &str) -> Result<Document, TrackerError> {
+            self.fake().plan_issue(p, k)
+        }
         fn add_labels(&mut self, p: &str, k: &str, labels: &[String]) -> Result<(), TrackerError> {
             self.fake().add_labels(p, k, labels)
         }
@@ -3840,6 +3866,122 @@ mod tests {
         tick(&mut text_part, &mut w, 501);
         assert_eq!(shared.fake().issues[0].1.body, "Watch rota\nDepends on #2");
         assert_eq!(shared.fake().mutations.len(), 8);
+    }
+
+    #[test]
+    fn a_freshly_restored_plan_blocker_is_observed_before_any_absent_sync() {
+        use temet_work_core::{model::Plan, plans::Entry};
+        let mut w = configured();
+        let shared = Shared(Arc::new(Mutex::new(fake())));
+        let mut part = Trackers::default().every(0);
+        part.add(Box::new(shared.clone()));
+        let initial = due_here(&mut part, &w, 0).events;
+        apply(&mut w, &initial);
+        let id = IssueId::new("ankh", "1");
+        let on = IssueId::new("ankh", "2");
+        let submit = |w: &mut World, plan: Plan| {
+            w.issues.get_mut(&id).unwrap().stage = Stage::Refining;
+            w.apply(&Event::PlanWritten {
+                issue: id.clone(),
+                plan,
+            });
+        };
+        submit(
+            &mut w,
+            Plan {
+                depends_on: vec![on.clone()],
+                ..Default::default()
+            },
+        );
+        let published = due_here(&mut part, &w, 1).events;
+        apply(&mut w, &published);
+        assert_eq!(shared.fake().mutations, ["block 1 2"]);
+        submit(&mut w, Plan::default());
+        let unblocked = due_here(&mut part, &w, 2).events;
+        apply(&mut w, &unblocked);
+        let blocker = Entry::Blocker(on.clone());
+        assert_eq!(shared.fake().mutations, ["block 1 2", "unblock 1 2"]);
+        assert!(w.issues[&id].publication.removed.contains(&blocker));
+
+        shared.fake().issues[0].1.depends_on.push("2".into());
+        let restored = due_here(&mut part, &w, 3).events;
+        assert!(
+            restored.iter().any(|event| matches!(
+                event,
+                Event::PlanObserved { issue, seen, .. }
+                    if issue == &id && seen.contains(&blocker)
+            )),
+            "{restored:?}"
+        );
+        apply(&mut w, &restored);
+        let reloaded = World::from_loaded(w.objects(), Default::default());
+        assert!(reloaded.issues[&id].depends_on.contains(&on));
+        assert!(!reloaded.issues[&id].publication.owned.contains(&blocker));
+        assert_eq!(shared.fake().mutations, ["block 1 2", "unblock 1 2"]);
+    }
+
+    #[test]
+    fn a_claim_transfer_during_the_plan_read_cancels_the_former_publication() {
+        use temet_work_core::{Claims, model::Plan, stream::Stream};
+        let mut w = configured();
+        let id = IssueId::new("ankh", "1");
+        let shared = Shared(Arc::new(Mutex::new(fake())));
+        shared
+            .fake()
+            .issues
+            .push(("ankh/morpork".into(), issue("1", None)));
+        let mut part = Trackers::default();
+        part.add(Box::new(shared.clone()));
+        apply(&mut w, &due_here(&mut part, &configured(), 0).events);
+        w.issues.get_mut(&id).unwrap().stage = Stage::Refining;
+        w.apply(&Event::PlanWritten {
+            issue: id.clone(),
+            plan: Plan {
+                labels: vec!["lamps".into()],
+                ..Default::default()
+            },
+        });
+        w.apply(&Event::PlanCompared {
+            issue: id.clone(),
+            revision: 1,
+        });
+        w.claims = Some(Claims {
+            daemon: "old".into(),
+            issues: [id.clone()].into(),
+            ..Default::default()
+        });
+        part.claims_changed(&w);
+        let started = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
+        shared.fake().plan_issue_gate = Some((started.clone(), release.clone()));
+        let jobs = part.due(&w, 1).work;
+        assert_eq!(jobs.len(), 1);
+        let work = jobs.into_iter().next().unwrap();
+        let pending = std::thread::spawn(move || work.wait());
+        started.wait();
+        w.claims = Some(Claims {
+            daemon: "new".into(),
+            others: [(Stream::Issue(id.clone()), "new".into())].into(),
+            ..Default::default()
+        });
+        part.claims_changed(&w);
+        release.wait();
+        let note = pending.join().unwrap();
+        let former = part.settled(note, &w, 2);
+        assert!(matches!(former, Outcome::Done { ref events, .. } if events.is_empty()));
+        assert!(shared.fake().mutations.is_empty());
+
+        w.claims = Some(Claims {
+            daemon: "new".into(),
+            issues: [id.clone()].into(),
+            ..Default::default()
+        });
+        part.claims_changed(&w);
+        let jobs = part.due(&w, 3).work;
+        assert_eq!(jobs.len(), 1);
+        let outcome = part.settled(jobs.into_iter().next().unwrap().wait(), &w, 4);
+        assert!(matches!(outcome, Outcome::Done { .. }));
+        assert_eq!(shared.fake().mutations, ["labels 1"]);
     }
 
     #[test]

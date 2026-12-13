@@ -1504,6 +1504,16 @@ mod spawned {
                     scratch.display(),
                     report.cleanup
                 );
+                assert!(
+                    report
+                        .cleanup
+                        .iter()
+                        .all(|failure| !failure.contains(&name_host)),
+                    "database {}, scratch {}, cleanup {:?}",
+                    database_name.trim(),
+                    scratch.display(),
+                    report.cleanup
+                );
                 assert!(lock::take(&state).is_ok(), "the lock is free");
             }),
             ("the_replays_case_read_needs_the_person_token", &|| {

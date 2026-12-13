@@ -12,17 +12,40 @@ use crate::placement::{Hold, StartWait, Unlisted, Why};
 use crate::world::World;
 
 pub fn functions(world: &World, by: Option<&crate::ids::AgentId>, id: &IssueId) -> String {
-    let Some(plan) = world.issues.get(id).and_then(|i| i.plan.as_ref()) else {
+    let Some(issue) = world.issues.get(id) else {
         return String::new();
     };
-    let matches = world.plans.matches(id);
+    let (functions, matches) = match &issue.plan {
+        Some(plan) => (
+            plan.functions.clone(),
+            world
+                .plans
+                .matches(id)
+                .into_iter()
+                .map(|(name, peers)| {
+                    (
+                        name.to_string(),
+                        peers
+                            .into_iter()
+                            .cloned()
+                            .collect::<std::collections::BTreeSet<_>>(),
+                    )
+                })
+                .collect(),
+        ),
+        None if issue.stage == Stage::Done => (
+            issue.publication.functions.clone(),
+            world.plans.matches_functions(
+                id,
+                &issue.publication.functions,
+                &issue.publication.repositories,
+            ),
+        ),
+        None => return String::new(),
+    };
     let analyst = world.is_analyst(by);
     let mut lines = Vec::new();
-    for name in plan
-        .functions
-        .iter()
-        .collect::<std::collections::BTreeSet<_>>()
-    {
+    for name in functions.iter().collect::<std::collections::BTreeSet<_>>() {
         let peers = matches
             .get(name.as_str())
             .into_iter()
