@@ -111,7 +111,7 @@ pub enum LabelAction {
 /// Controls for a new issue, before its tracker assigns a number.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InitialWorkflow {
-    #[serde(default)]
+    #[serde(default = "crate::workflow::automatic")]
     pub runs: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,

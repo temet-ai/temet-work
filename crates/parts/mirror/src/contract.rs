@@ -100,7 +100,9 @@ pub fn issue_write(
     }
     let world = host.world();
     ensure(
-        saves == 1 && world.workflows[&issue].until.as_deref() == Some("plan-review"),
+        saves == 1
+            && world.workflows[&issue].runs
+            && world.workflows[&issue].until.as_deref() == Some("plan-review"),
         "workflow save",
     )?;
     let record = &world.writes[id];

@@ -410,7 +410,7 @@ mod tests {
             repo: None,
         });
         let write:Write=serde_json::from_value(serde_json::json!({
-          "kind":"issue","title":"Boots","depends_on":[7,7],"workflow":{"until":"plan-review"},
+          "kind":"issue","title":"Boots","depends_on":[7,7],"workflow":{"runs":false,"until":"plan-review"},
           "body":"Filed by session watch-12.\n## What it is for\n## What changes\n## Done when\n## Out of scope"
         })).unwrap();
         let command = Command::Write {

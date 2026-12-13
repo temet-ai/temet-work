@@ -1055,7 +1055,7 @@ milestone write finishes, an issue can name that milestone.
     `depends_on` lists positive issue numbers in this repository. The daemon links
     distinct blockers in order. A workflow needs exactly one active project tracking
     the repository on the selected service. A repository with no project can still
-    receive an issue with blockers. `workflow` takes `runs` (default false), `until`
+    receive an issue with blockers. `workflow` takes `runs` (default true), `until`
     and the same optional `stages` list as `set_workflow`. An empty blocker list
     works for a workflow alone.
 
