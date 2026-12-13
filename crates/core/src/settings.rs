@@ -162,6 +162,15 @@ impl Resolved {
     }
 }
 
+/// The project settings a schedule inherits without an issue role.
+pub struct ScheduleDefaults {
+    pub runner: String,
+    pub runtime: String,
+    pub permission: String,
+    pub remind_after: u64,
+    pub reminders: u64,
+}
+
 /// What a part offers for one setting, so a value naming a
 /// service this build does not have is refused. Parts report it; the host puts
 /// it in the world.
@@ -1302,6 +1311,23 @@ impl World {
             scope: None,
             by: None,
         })
+    }
+
+    pub fn schedule_defaults(&self, project: &ProjectId) -> ScheduleDefaults {
+        let scope = Scope::Project(project.clone());
+        let read = |key: &str| self.resolve(&scope, None, key).map(|r| r.value);
+        let text = |key: &str| read(key).map(|v| v.to_string()).unwrap_or_default();
+        let number = |key: &str| match read(key) {
+            Some(Value::Number(n)) => n,
+            _ => 0,
+        };
+        ScheduleDefaults {
+            runner: text("runner"),
+            runtime: text("runtime"),
+            permission: text("permission"),
+            remind_after: number("remind_after"),
+            reminders: number("reminders"),
+        }
     }
 
     fn setting_default(&self, key: &str) -> Option<Value> {

@@ -1823,6 +1823,14 @@ pub(crate) fn admitted(host: &Host, request: &Request, peer: &Peer) -> Result<Re
     let sender = sender_of(request, peer);
     let world = host.world();
     world.admit(&sender, &request.command)?;
+    if let temet_work_core::Command::RunNote { text, .. } = &request.command
+        && request
+            .secret
+            .as_ref()
+            .is_some_and(|s| !s.is_empty() && text.contains(s))
+    {
+        return Err("result contains a credential".into());
+    }
     Ok(Request {
         command: world.narrowed(sender.by.as_ref(), request.command.clone()),
         ..request.clone()
@@ -2362,6 +2370,9 @@ fn answer_here(
             },
         }),
         Ok(events) => {
+            if let temet_work_core::Command::RunNote { run, text } = &request.command {
+                host.keep_run_note(run, text, now_ms)?;
+            }
             let changed = changed_setting(&request.command, events.first());
             let dropped = match &request.command {
                 temet_work_core::Command::Move { issue, .. } => host.world().open_pulls(issue),
@@ -2403,6 +2414,11 @@ fn answer_here(
                             text: format!("decision {} is recorded", id.0),
                         });
                     }
+                }
+                temet_work_core::Command::RunNote { run, .. } => {
+                    return Ok(Reply::Done {
+                        text: format!("result recorded for run {run}"),
+                    });
                 }
                 temet_work_core::Command::Note { issue, id, .. } => {
                     return Ok(Reply::Done {

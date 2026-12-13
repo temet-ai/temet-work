@@ -183,6 +183,7 @@ pub struct World {
     pub readiness_waits: Vec<crate::admission::ReadinessWait>,
     pub summaries: crate::summary::Summaries,
     pub personal_schedules: crate::schedule::Personal,
+    pub schedule_runs: BTreeMap<(ProjectId, u64), crate::schedule_run::Execution>,
     pub schedule_queues: BTreeMap<ProjectId, crate::schedule::Queue>,
     pub schedule_plans: BTreeMap<ProjectId, crate::schedule::Plan>,
     pub schedule_zones: crate::schedule::Resolved,
@@ -3724,6 +3725,12 @@ impl World {
             .values()
             .filter(|p| p.leaving)
             .filter(|p| {
+                !self
+                    .schedule_runs
+                    .values()
+                    .any(|e| e.window.project == p.id && !e.cleaned)
+            })
+            .filter(|p| {
                 !self.issues.values().any(|i| {
                     i.after_merge.contains(&p.id)
                         || (i.id.project == p.id
@@ -3737,6 +3744,7 @@ impl World {
                 self.milestone_runs.retain(|(project, _), _| *project != p);
                 self.schedule_plans.remove(&p);
                 self.schedule_queues.remove(&p);
+                self.schedule_runs.retain(|(project, _), _| project != &p);
                 self.order_bodies.retain(|(project, _), _| *project != p);
                 self.order_lists.retain(|(project, _), _| *project != p);
                 self.gone.insert(p.clone(), left);

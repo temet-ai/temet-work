@@ -63,6 +63,7 @@ struct Known {
 #[derive(Default)]
 struct Shared {
     known: BTreeMap<String, Known>,
+    scheduled: BTreeMap<String, BTreeMap<String, String>>,
     updates: Vec<Update>,
     listed: Option<Vec<Update>>,
     problem: Option<String>,
@@ -154,10 +155,21 @@ fn poll(server: &Server, shared: &Mutex<Shared>) {
     poll_with_clock(server, shared, Instant::now);
 }
 
+fn starting(name: &str, labels: &BTreeMap<String, String>) -> Update {
+    Update {
+        terminal: TerminalId(name.to_owned()),
+        labels: labels.clone(),
+        status: Status::Unknown,
+        turns: None,
+        doing: None,
+    }
+}
+
 fn poll_with_clock(server: &Server, shared: &Mutex<Shared>, clock: impl Fn() -> Instant) {
     if lock(shared).retry_at.is_some_and(|at| clock() < at) {
         return;
     }
+    let confirmed = lock(shared).scheduled.clone();
     let sessions = match server.list() {
         Ok(sessions) => sessions,
         Err(e) => {
@@ -211,18 +223,20 @@ fn poll_with_clock(server: &Server, shared: &Mutex<Shared>, clock: impl Fn() -> 
             .map(|(session, _)| session.name.clone())
             .collect();
         let before = s.updates.len();
-        let vanished: Vec<String> = s
+        let vanished: BTreeSet<String> = s
             .known
             .keys()
+            .chain(confirmed.keys())
             .filter(|n| !read.iter().any(|(session, _)| &session.name == *n))
             .cloned()
             .collect();
         for name in vanished {
             let turns = s.known.remove(&name).map(|k| k.turns);
+            let labels = s.scheduled.remove(&name).unwrap_or_default();
             s.started.remove(&name);
             s.updates.push(Update {
                 terminal: TerminalId(name),
-                labels: BTreeMap::new(),
+                labels,
                 status: Status::Gone,
                 doing: None,
                 turns,
@@ -252,6 +266,7 @@ fn poll_with_clock(server: &Server, shared: &Mutex<Shared>, clock: impl Fn() -> 
             };
             if status == Status::Gone {
                 s.known.remove(&session.name);
+                s.scheduled.remove(&session.name);
                 s.started.remove(&session.name);
             } else {
                 s.known.insert(session.name, Known { status, turns });
@@ -264,6 +279,11 @@ fn poll_with_clock(server: &Server, shared: &Mutex<Shared>, clock: impl Fn() -> 
             }
         }
         if first {
+            for (name, labels) in &s.scheduled {
+                if !confirmed.contains_key(name) && !live.contains(name) {
+                    listed.push(starting(name, labels));
+                }
+            }
             s.listed = Some(listed);
         }
         let wake = (first || s.updates.len() > before).then(|| s.wake.clone());
@@ -516,6 +536,15 @@ impl Runner for Tmux {
             }
             match started {
                 Ok(()) => {
+                    if labels.contains_key("schedule") {
+                        let mut s = lock(&self.shared);
+                        if let Some(list) = &mut s.listed
+                            && !list.iter().any(|u| u.terminal.0 == name)
+                        {
+                            list.push(starting(&name, &labels));
+                        }
+                        s.scheduled.insert(name.clone(), labels.clone());
+                    }
                     self.start_polling();
                     return Ok(TerminalId(name));
                 }
@@ -887,9 +916,21 @@ mod tests {
                 runner
                     .start(&start_of("author-2", &["claude"]))
                     .expect("start");
+                runner.start(&command_run()).unwrap();
             }
             ran
         }
+    }
+
+    fn command_run() -> Start {
+        let mut start = start_of("watch", &["ring"]);
+        start.labels = [
+            ("schedule".into(), "bell".into()),
+            ("attempt".into(), "0".into()),
+            ("log".into(), "yard".into()),
+        ]
+        .into();
+        start
     }
 
     #[test]
@@ -906,6 +947,29 @@ mod tests {
             .by_hand();
         let _ = shell.runner.set(runner.clone());
         runner.poll_now();
+        let feed = runner.feed();
+        let listed = feed.listed().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].labels["schedule"], "bell");
+        assert!(feed.updates().is_empty());
+        shell.tmux.end(&listed[0].terminal.0);
+        runner.poll_now();
+        let updates = feed.updates();
+        assert_eq!(
+            updates
+                .iter()
+                .filter(|u| u.labels.get("schedule").is_some_and(|v| v == "bell")
+                    && u.status == Status::Gone)
+                .count(),
+            1
+        );
+        runner.poll_now();
+        assert!(
+            !feed
+                .updates()
+                .iter()
+                .any(|u| u.terminal == listed[0].terminal)
+        );
         assert!(
             shell.done.load(Ordering::SeqCst),
             "it started during the poll"
@@ -977,6 +1041,8 @@ mod tests {
     #[test]
     fn a_list_that_fails_is_a_problem_until_one_works() {
         let (runner, tmux) = emulated("fails");
+        let fast = runner.start(&command_run()).unwrap();
+        tmux.end(&fast.0);
         runner
             .start(&start_of("author-1", &["claude"]))
             .expect("start");
@@ -990,6 +1056,15 @@ mod tests {
         let due = lock(&runner.shared).retry_at.expect("retry due");
         poll_with_clock(&runner.server(), &runner.shared, || due);
         assert_eq!(feed.problem(), None);
+        assert_eq!(
+            feed.updates()
+                .iter()
+                .filter(|u| u.terminal == fast
+                    && u.status == Status::Gone
+                    && u.labels["schedule"] == "bell")
+                .count(),
+            1
+        );
         assert!(
             feed.listed().is_some(),
             "the first read after lists in full"

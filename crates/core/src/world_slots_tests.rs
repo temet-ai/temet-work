@@ -561,3 +561,197 @@ fn a_project_counts_issues_in_worktrees_until_release_across_machines() {
         assert_eq!(w.folders[&FolderId::new("f3")].holder, Some(issue("2")));
     }
 }
+
+#[test]
+fn schedule_placement_uses_the_first_eligible_machine() {
+    use crate::machine::Limits;
+    use crate::schedule::{
+        Cause, Change,
+        tests::{Runs, world},
+    };
+    use crate::{Claims, Host, Part};
+    struct Checks;
+    impl Part for Checks {
+        fn id(&self) -> &'static str {
+            "watch-checks"
+        }
+        fn disk_free(&self) -> BTreeMap<MachineId, crate::model::DiskReading> {
+            [(
+                machine("attic"),
+                crate::model::DiskReading {
+                    free_bytes: 0,
+                    read_ms: 5,
+                },
+            )]
+            .into()
+        }
+
+        fn schedule_candidate(
+            &mut self,
+            _: &World,
+            t: &crate::schedule_run::Target,
+            _: u64,
+        ) -> Result<(), String> {
+            match t.machine.0.as_str() {
+                "door" => Err("runner is local only".into()),
+                "yard" if t.account.is_some() => Err("not signed in".into()),
+                "tower" if !t.plugins.is_empty() => Err("missing plugin".into()),
+                _ => Ok(()),
+            }
+        }
+    }
+    let project = ProjectId::new("watch");
+    for (case, action, prefs, winner) in [
+        (
+            "rejected and full",
+            "run='ring'",
+            "'keep','cells','yard'",
+            "yard",
+        ),
+        ("preference", "run='ring'", "'tower','yard'", "tower"),
+        ("fallback", "run='ring'", "'keep','cells','door'", "local"),
+        ("disk", "run='ring'", "'attic','tower'", "tower"),
+        (
+            "separate pools",
+            "brief='report'",
+            "'cells','yard'",
+            "cells",
+        ),
+        (
+            "login and plugin",
+            "brief='report'\nplugins=['bells']",
+            "'yard','tower','cells'",
+            "cells",
+        ),
+        (
+            "account",
+            "brief='report'\nprogram='quill'\naccount='vimes'",
+            "'tower','cells'",
+            "cells",
+        ),
+        ("all blocked", "run='ring'", "'keep','cells'", ""),
+    ] {
+        let mut w = world(&format!(
+            "[[schedule]]\nname='bell'\nevery='hour'\n{action}\nmachines=[{prefs}]"
+        ));
+        w.account_folders.insert(
+            "vimes".into(),
+            crate::model::AccountFolder {
+                machine: machine("cells"),
+                folder: "/watch/vimes".into(),
+                runtime: "quill".into(),
+            },
+        );
+        for id in ["keep", "cells", "yard", "local", "door", "attic", "tower"] {
+            w.apply(&Event::MachineSet {
+                machine: machine(id),
+                limits: Limits {
+                    commands: Some(1),
+                    sessions: Some(1),
+                    accept: (id == "keep").then(Vec::new),
+                    disk_free_min: (id == "attic").then_some(1),
+                },
+            });
+        }
+        let holder = |id: &str| crate::capacity::Slot {
+            owner: crate::Stream::Project(ProjectId::new("guild")),
+            machine: machine(id),
+            job: "repair clock".into(),
+            command: true,
+        };
+        for id in ["cells", "local", "yard", "tower"] {
+            if id == "cells" || winner.is_empty() {
+                w.apply(&Event::SlotRequested {
+                    slot: holder(id),
+                    ticket: 41,
+                });
+                w.apply(&Event::SlotGranted {
+                    slot: holder(id),
+                    ticket: Some(41),
+                });
+            }
+        }
+        let runs = Runs::default();
+        let mut host = Host::new(w, vec![Box::new(Checks), Box::new(runs.clone())]).defer();
+        host.set_claims(Some(Claims {
+            projects: [project.clone()].into(),
+            others: [(holder("cells").owner, "carrot".into())].into(),
+            global: true,
+            ..Default::default()
+        }));
+        host.flush(5).unwrap();
+        assert_eq!(
+            host.world().holders(&machine("cells"), true),
+            ["repair clock"],
+            "{case}"
+        );
+        host.handle(
+            6,
+            Event::ScheduleChanged {
+                project: project.clone(),
+                name: "bell".into(),
+                change: Box::new(Change::Triggered {
+                    cause: Cause::Signal("watch".into()),
+                }),
+            },
+        )
+        .unwrap();
+        let mut batch = host.flush(6).unwrap();
+        if winner.is_empty() {
+            assert!(
+                batch.jobs.is_empty()
+                    && host
+                        .world()
+                        .requests
+                        .keys()
+                        .all(|s| s.job == "repair clock")
+                    && !batch.batch.events.iter().any(|(_, e)| matches!(
+                        e,
+                        Event::SlotRequested { .. }
+                            | Event::SlotGranted {
+                                ticket: Some(_),
+                                ..
+                            }
+                    )),
+                "{case}"
+            );
+            assert!(host.problems().values().any(|why|why.contains("project not accepted") && why.contains("no free slot")),"{case}");
+            assert!(host.flush(7).unwrap().batch.events.is_empty());
+            host.follow(
+                8,
+                &Event::SlotReleased {
+                    slot: holder("cells"),
+                    ticket: 41,
+                },
+            )
+            .unwrap();
+            batch = host.flush(8).unwrap();
+        }
+        let expected = if winner.is_empty() { "cells" } else { winner };
+        assert_eq!(batch.jobs.len(), 1, "{case}: {:?}", host.problems());
+        for kind in ["request", "grant"] {
+            let selected: Vec<_> = batch
+                .batch
+                .events
+                .iter()
+                .filter_map(|(_, e)| match e {
+                    Event::SlotRequested { slot, .. } if kind == "request" => {
+                        Some(slot.machine.0.as_str())
+                    }
+                    Event::SlotGranted {
+                        slot,
+                        ticket: Some(_),
+                    } if kind == "grant" => Some(slot.machine.0.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(selected, [expected], "{case} {kind}");
+        }
+        host.settle(9, batch.jobs.pop().unwrap().run()).unwrap();
+        let starts = runs.take();
+        assert_eq!(starts.len(), 1, "{case}");
+        assert_eq!(starts[0].work.option("machine"), Some(expected), "{case}");
+        assert!(host.flush(10).unwrap().jobs.is_empty(), "{case}");
+        assert!(runs.take().is_empty(), "{case}");
+    }
+}

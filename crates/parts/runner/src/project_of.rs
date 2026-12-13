@@ -15,7 +15,7 @@ case "$url" in
   *) exit 1 ;;
 esac"#;
 
-fn key(address: &str) -> Option<(String, String)> {
+pub(super) fn key(address: &str) -> Option<(String, String)> {
     let address = address.trim().split(['?', '#']).next()?;
     let (host, path) = if let Some((scheme, rest)) = address.split_once("://") {
         let (authority, path) = rest.split_once('/')?;

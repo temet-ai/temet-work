@@ -61,12 +61,7 @@ impl World {
         use Effect::*;
         let machine = self.start_machine(e)?;
         if let RunSchedule { project, run } = e {
-            return Some(Slot {
-                owner: Stream::Project(project.clone()),
-                machine,
-                command: matches!(run.work.action, crate::schedule::Action::Run(_)),
-                job: format!("{project} schedule {} ({})", run.name, run.input.arrival),
-            });
+            return Some(run.slot(project, machine));
         }
         let (owner, role) = match e {
             StartAgent { issue, role, .. } => (Stream::Issue(issue.clone()), Some(*role)),

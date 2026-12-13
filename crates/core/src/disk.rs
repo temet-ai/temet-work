@@ -31,8 +31,7 @@ pub fn gigabytes(bytes: u64) -> String {
 }
 
 impl World {
-    /// The machines whose disk is read: this one always, and each machine with
-    /// a work folder the configuration still lists, in id order.
+    /// This machine, listed work folders and the candidates of waiting schedules.
     pub fn disk_machines(&self) -> Vec<MachineId> {
         let mut machines: BTreeSet<MachineId> = self
             .folders
@@ -40,6 +39,19 @@ impl World {
             .filter(|f| !f.leaving)
             .map(|f| f.machine.clone())
             .collect();
+        if self
+            .schedule_queues
+            .values()
+            .any(|q| q.entries.values().any(|e| e.waiting.is_some()))
+        {
+            machines.extend(self.slots.keys().chain(self.disk_limits.keys()).cloned());
+        }
+        machines.extend(
+            self.schedule_runs
+                .values()
+                .filter(|e| e.result.is_none())
+                .map(|e| e.target.machine.clone()),
+        );
         machines.insert(MachineId::new(LOCAL));
         machines.into_iter().collect()
     }
@@ -235,8 +247,7 @@ impl World {
     /// [`World::missing`] asks again after each batch.
     pub(crate) fn waits_for_disk(&self, effect: &Effect) -> bool {
         if let Effect::RunSchedule { run, .. } = effect
-            && matches!(run.work.action, crate::schedule::Action::Run(_))
-            && run.lookup("event.kind").as_deref() == Some("low_disk")
+            && run.low_disk()
         {
             return false;
         }

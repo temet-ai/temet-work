@@ -9,15 +9,19 @@ use std::sync::{Arc, Mutex};
 
 use runner::{Feed, Program, Runner, RunnerError, Runners, Start, TerminalId, Update};
 
-/// The environment every git command here runs with: no configuration but the
-/// repository's own, and a home of the test's own. `XDG_CONFIG_HOME` is that
-/// home too, so the person's own `git/ignore` there hides nothing.
+/// Git uses the test's home and repository settings, with no templates or
+/// automatic maintenance.
 pub fn hermetic(command: &mut Command, home: &Path) {
     command
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TEMPLATE_DIR", "")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "maintenance.auto")
+        .env("GIT_CONFIG_VALUE_0", "false")
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home)
+        .env("XDG_STATE_HOME", home.join("state"))
         .env("GIT_AUTHOR_NAME", "Sam Vimes")
         .env("GIT_AUTHOR_EMAIL", "vimes@example.com")
         .env("GIT_COMMITTER_NAME", "Sam Vimes")
@@ -163,6 +167,8 @@ impl Repos {
 #[derive(Clone)]
 pub struct Local {
     home: PathBuf,
+    terminals: Option<runner::fake::FakeRunner>,
+    programs: Arc<Mutex<Vec<Program>>>,
     /// The machine each program was sent to, in order.
     sent: Arc<Mutex<Vec<Option<String>>>>,
 }
@@ -171,8 +177,18 @@ impl Local {
     pub fn new(home: &Path) -> Self {
         Self {
             home: home.to_path_buf(),
+            terminals: None,
+            programs: Arc::default(),
             sent: Arc::default(),
         }
+    }
+
+    pub fn with_terminals(mut self, fake: runner::fake::FakeRunner) -> Self {
+        self.terminals = Some(fake);
+        self
+    }
+    pub fn programs(&self) -> Vec<Program> {
+        self.programs.lock().unwrap().clone()
     }
 
     /// How many programs it has run.
@@ -204,7 +220,10 @@ impl Runner for Local {
         true
     }
 
-    fn start(&self, _start: &Start) -> Result<TerminalId, RunnerError> {
+    fn start(&self, start: &Start) -> Result<TerminalId, RunnerError> {
+        if let Some(fake) = &self.terminals {
+            return fake.start(start);
+        }
         Err(RunnerError::NotBuilt("terminals".into()))
     }
 
@@ -215,6 +234,7 @@ impl Runner for Local {
             .lock()
             .expect("lock")
             .push(machine.map(String::from));
+        self.programs.lock().unwrap().push(program.clone());
         let mut command = Command::new(&program.argv[0]);
         command
             .args(&program.argv[1..])
@@ -248,6 +268,9 @@ impl Runner for Local {
     }
 
     fn feed(&self) -> Arc<dyn Feed> {
+        if let Some(fake) = &self.terminals {
+            return fake.feed();
+        }
         Arc::new(Quiet)
     }
 }

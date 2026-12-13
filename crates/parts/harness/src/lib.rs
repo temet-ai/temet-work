@@ -27,7 +27,8 @@ pub use temet_work_core::variants::{Do, Piece, Place, Variant};
 pub use temet_work_core::corpus::{Ask, Dir, Rule, Spec, Subject};
 pub use temet_work_core::ids::{AgentId, IssueId, MachineId, ProjectId};
 pub use temet_work_core::launch::{
-    BIN_VAR, Brief, InputBox, InputCheck, Program, Resume, ResumeRun, Sandbox,
+    BIN_VAR, Brief, InputBox, InputCheck, Program, Resume, ResumeRun, Sandbox, ScheduleBrief,
+    ScheduleProgram,
 };
 
 pub mod input;
@@ -94,6 +95,9 @@ pub trait Harness: Send + Sync {
     /// prompt, and the model, effort, compact size and subagent model the brief
     /// names, where this runtime takes them ([`Harness::takes`]).
     fn program(&self, brief: &Brief) -> Program;
+    fn schedule_program(&self, _brief: &ScheduleBrief) -> Result<Program, String> {
+        Err(format!("{} does not offer scheduled sessions", self.id()))
+    }
 
     /// A fresh terminal whose task arrives through its input box.
     fn interactive(&self, _brief: &Brief) -> Option<Program> {
@@ -322,6 +326,13 @@ impl Harness for Shared {
     }
     fn one_shot(&self, model: &str, prompt: &str, run: &dyn Execute) -> Result<String, Failure> {
         self.0.one_shot(model, prompt, run)
+    }
+
+    fn schedule_program(&self, brief: &ScheduleBrief) -> Result<Program, String> {
+        self.0.schedule_program(brief)
+    }
+    fn account_var(&self) -> Option<String> {
+        self.0.account_var()
     }
 
     fn id(&self) -> &'static str {
@@ -641,6 +652,12 @@ impl Harness for FakeHarness {
         )
     }
 
+    fn schedule_program(&self, brief: &ScheduleBrief) -> Result<Program, String> {
+        Ok(Program {
+            argv: vec![self.id().into(), brief.task.clone()],
+            env: vec![],
+        })
+    }
     fn id(&self) -> &'static str {
         "fake"
     }
@@ -934,9 +951,7 @@ impl Harnesses {
     /// or why it cannot: the harness takes no agent file.
     pub fn program_as(&self, id: &str, brief: &Brief, agent: &str) -> Result<Program, String> {
         let runtime = self.runtime(id)?;
-        let args = runtime
-            .agent_args(agent)
-            .ok_or_else(|| format!("{id} takes no agent file, so it cannot start as {agent}"))?;
+        let args = agent_options(runtime, agent)?;
         let mut program = runtime.program(brief);
         program.insert_options(args);
         Ok(program)
@@ -1127,7 +1142,64 @@ fn list(ids: &[&str]) -> String {
     }
 }
 
+fn agent_options(runtime: &dyn Harness, agent: &str) -> Result<Vec<String>, String> {
+    let id = runtime.id();
+    runtime
+        .agent_args(agent)
+        .ok_or_else(|| format!("{id} takes no agent file, so it cannot start as {agent}"))
+}
+
+fn scheduled(
+    runtime: &dyn Harness,
+    brief: &ScheduleBrief,
+    checked: bool,
+) -> Result<ScheduleProgram, String> {
+    let id = runtime.id();
+    if let Some(model) = &brief.model {
+        runtime.takes().check_model(id, model)?;
+    }
+    if let Some(effort) = &brief.effort {
+        runtime.takes().check_effort(id, effort)?;
+    }
+    runtime.takes().check_permission(id, &brief.permission)?;
+    let mut program = runtime.schedule_program(brief)?;
+    if program.argv.first().is_none_or(String::is_empty) {
+        return Err(format!("empty program from {id}"));
+    }
+    if let Some(agent) = &brief.agent {
+        program.insert_options(agent_options(runtime, agent)?);
+    }
+    let mut trust = runtime.trust_program(&brief.folder);
+    if let Some(a) = &brief.account {
+        let var = runtime
+            .account_var()
+            .ok_or_else(|| format!("{id} does not support accounts"))?;
+        for cmd in std::iter::once(&mut program).chain(trust.iter_mut()) {
+            with_account(cmd, &var, &a.folder);
+        }
+    }
+    let readiness = checked.then(|| session::schedule_check(id, brief, &program));
+    Ok(ScheduleProgram {
+        program,
+        trust,
+        readiness,
+    })
+}
+
 impl Part for Harnesses {
+    fn schedule_builders(&self) -> temet_work_core::launch::Builders {
+        let mut map = temet_work_core::launch::Builders::new();
+        for runtime in &self.adapters {
+            let checked = self.checks.contains_key(runtime.id());
+            let runtime = runtime.clone();
+            map.insert(
+                runtime.id().into(),
+                std::sync::Arc::new(move |brief| scheduled(runtime.as_ref(), brief, checked)),
+            );
+        }
+        map
+    }
+
     fn flow_problems(&mut self, world: &World) -> Vec<(String, String)> {
         self.session_problems(world)
     }
@@ -3246,6 +3318,13 @@ mod tests {
         fn is_default(&self) -> bool {
             true
         }
+        fn schedule_program(&self, brief: &ScheduleBrief) -> Result<Program, String> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Program {
+                argv: vec!["away-agent".into(), brief.task.clone()],
+                env: vec![],
+            })
+        }
         fn program(&self, brief: &Brief) -> Program {
             self.try_program(brief).unwrap_or_default()
         }
@@ -3280,6 +3359,17 @@ mod tests {
 
     #[test]
     fn a_runtime_that_blocks_makes_its_program_as_work_and_settles_into_a_run() {
+        let (scheduled, calls) = away(false);
+        let make = scheduled.schedule_builders()["away"].clone();
+        let brief = ScheduleBrief {
+            task: "/bells\nWatch 12".into(),
+            ..Default::default()
+        };
+        let job = Work::blocking(move || make(&brief).unwrap());
+        assert_eq!(asked(&calls), 0);
+        let built = job.wait().downcast::<ScheduleProgram>().unwrap();
+        assert_eq!(built.program.argv, ["away-agent", "/bells\nWatch 12"]);
+        assert_eq!(asked(&calls), 1);
         let world = world_with_issue();
         let (mut part, n) = away(false);
         let Outcome::Later { events, work } = part.carry_out(&start(Role::Author, "1"), &world, 0)

@@ -132,21 +132,45 @@ pub fn parts_with_listener(
         let mut part = runner::Runners::default()
             .local_socket(listener)
             .prompt_dir(dir);
+        #[cfg(any(
+            feature = "runner-herdr",
+            feature = "runner-tmux",
+            feature = "runner-bridge"
+        ))]
+        let endpoint = |address: &str| {
+            format!(
+                "{}:{}:{address}",
+                rustix::system::uname().nodename().to_string_lossy(),
+                rustix::process::getuid().as_raw()
+            )
+        };
         #[cfg(feature = "runner-herdr")]
-        part.add(Box::new(herdr::runner::Herdr::default().build(BUILD)));
+        {
+            let address = herdr::runner::socket_path().unwrap_or_default();
+            part.schedule_endpoint("herdr", endpoint(&address.to_string_lossy()));
+            part.add_remote(Box::new(herdr::runner::Herdr::default().build(BUILD)));
+        }
         #[cfg(feature = "runner-tmux")]
-        part.add(Box::new(match log {
-            Some(log) => tmux::runner::Tmux::default()
-                .log(log)
-                .scripts(&log.with_file_name("tmux")),
-            None => tmux::runner::Tmux::default(),
-        }));
+        {
+            let tmux = match log {
+                Some(log) => tmux::runner::Tmux::default()
+                    .log(log)
+                    .scripts(&log.with_file_name("tmux")),
+                None => tmux::runner::Tmux::default(),
+            };
+            part.schedule_endpoint(runner::Runner::id(&tmux), endpoint(&tmux.socket_name()));
+            part.add(Box::new(tmux));
+        }
         #[cfg(feature = "runner-bridge")]
         for r in &extensions.runners {
             let id = runner::Runner::id(r);
             if part.ids().contains(&id) {
                 return Err(taken("runner", id, &part.ids()));
             }
+            part.schedule_endpoint(
+                id,
+                endpoint(&log.unwrap_or_else(|| Path::new("")).to_string_lossy()),
+            );
             part.add(Box::new(r.clone()));
         }
         parts.push(Box::new(part));
@@ -750,6 +774,10 @@ pub fn start_after(
     path: &Path,
     parts: Vec<Box<dyn Part>>,
 ) -> Result<(Host, temet_work_core::AfterLoad), String> {
+    let mut parts = parts;
+    for part in &mut parts {
+        part.schedule_history(keep.schedule_history());
+    }
     let catalog = temet_work_core::host::catalog(&parts);
     let loaded = temet_work_core::work::block_on(keep.load())?;
     let from_store = loaded.is_some();

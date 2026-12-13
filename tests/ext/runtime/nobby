@@ -53,7 +53,14 @@ def answer(method, params):
         if EXTRA:
             found["features"] = ["octarine"]
             found["colour"] = "octarine"
+        if "--scheduled" in args:
+            found["features"].append("schedule_program")
         return found
+    if method == "harness.schedule_program" and "--scheduled" in args:
+        brief = params["brief"]
+        if "role" in brief or "issue" in brief:
+            raise Refused("a schedule has no role")
+        return program(brief)
     if method == "harness.program":
         return program(params["brief"])
     if method == "harness.takes":

@@ -16,6 +16,7 @@ pub struct Bridged {
     rpc: Rpc,
     takes: Takes,
     takes_session_id: bool,
+    minor: u32,
     features: Vec<String>,
     small_model: Option<String>,
 }
@@ -26,22 +27,25 @@ pub struct Bridged {
 pub fn start(id: &str, command: Vec<String>) -> Result<Bridged, String> {
     let rpc = Rpc::new(id, wire::FAMILY, wire::MAJOR, wire::MINOR, command);
     let found = rpc.discover()?;
+    let minor = found
+        .protocol
+        .split_once('.')
+        .and_then(|(_, minor)| minor.parse::<u32>().ok())
+        .unwrap_or_default();
     let mut bridged = Bridged {
         rpc,
         takes: Takes::default(),
         takes_session_id: false,
-        small_model: found
-            .protocol
-            .split_once('.')
-            .and_then(|(_, minor)| minor.parse::<u32>().ok())
-            .filter(|minor| *minor >= 12)
-            .and_then(|_| {
+        minor,
+        small_model: (minor >= 12)
+            .then(|| {
                 found.features.iter().find_map(|s| {
                     s.strip_prefix("one_shot:")
                         .filter(|m| !m.is_empty())
                         .map(str::to_owned)
                 })
-            }),
+            })
+            .flatten(),
         features: found.features,
     };
     bridged.takes = match bridged.ask(&Request::Takes)? {
@@ -140,6 +144,25 @@ impl Harness for Bridged {
         match rpc::joined(&method, value) {
             Ok(Reply::OneShot(text)) if text.len() <= 32768 => Ok(text),
             _ => Err(Failure::Invalid),
+        }
+    }
+
+    fn schedule_program(&self, brief: &harness::ScheduleBrief) -> Result<Program, String> {
+        if self.minor < 14 {
+            return Err(format!(
+                "{} speaks harness/1.{} and schedule_program needs harness/1.14",
+                self.id(),
+                self.minor
+            ));
+        }
+        if !self.features.iter().any(|f| f == "schedule_program") {
+            return Err(format!("{} does not advertise schedule_program", self.id()));
+        }
+        match self.ask(&Request::ScheduleProgram {
+            brief: brief.clone(),
+        })? {
+            Reply::ScheduleProgram(p) => Ok(p),
+            other => Err(self.wrong("schedule_program", &other)),
         }
     }
 

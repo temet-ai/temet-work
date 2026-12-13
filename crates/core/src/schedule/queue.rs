@@ -65,6 +65,12 @@ pub struct Activation {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
+    #[serde(default)]
+    pub activated_after: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<crate::schedule_run::Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<Activation>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -128,6 +134,10 @@ pub enum ResultOfRun {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
+    Placed {
+        target: Box<crate::schedule_run::Target>,
+    },
+    Execution(Box<crate::schedule_run::Execution>),
     Enabled {
         key: String,
         next: Option<Alarm>,
@@ -242,6 +252,11 @@ impl Entry {
             return None;
         }
         let input = self.waiting.take()?;
+        let mut work = s.work.clone();
+        if let Some(target) = self.target.clone() {
+            work.options
+                .insert("machine".into(), target.machine.0.into());
+        }
         if let Some(limit) = s.limit {
             while self
                 .starts
@@ -263,7 +278,7 @@ impl Entry {
             name: name.into(),
             id,
             input,
-            work: s.work.clone(),
+            work,
         })
     }
 }
@@ -286,6 +301,7 @@ impl Queue {
                     self.entries.insert(
                         name.into(),
                         Entry {
+                            activated_after: self.serial,
                             key: key.clone(),
                             next: *next,
                             ..Entry::default()
@@ -375,7 +391,11 @@ impl Queue {
                     }
                 }
             }
-            Change::Enabled { .. } | Change::Removed => unreachable!(),
+            Change::Placed { target } => {
+                e.target = Some(*target.clone());
+                return None;
+            }
+            Change::Execution(_) | Change::Enabled { .. } | Change::Removed => unreachable!(),
         }
         self.serial = arrival;
         None

@@ -83,6 +83,14 @@ impl World {
 }
 
 impl crate::Host {
+    pub fn keep_run_note(&mut self, run: &str, text: &str, now: u64) -> Result<(), String> {
+        let e = self.world().live_result(run)?;
+        let p = e.window.project.clone();
+        let key = e.log_key();
+        self.put_text(&p, key, crate::redact::text(text).into_owned(), now);
+        Ok(())
+    }
+
     /// Holds each of `texts`, by key, for the next batch to put under
     /// `project` at version 1, unless the world marks it kept already. It
     /// runs before the start that marks them.

@@ -125,6 +125,20 @@ fn an_event_on_another_daemons_issue_is_left_to_it_but_its_projects_sync_is_not(
 }
 
 fn a_followed_event_brings_both_worlds_to_the_same_objects() {
+    let (active, e) = crate::schedule::tests::matched_execution();
+    let mut follower = Host::new(active, Vec::new());
+    follower.set_claims(Some(Claims::default()));
+    assert!(follower.world().live_result(&e.id).is_err());
+    assert!(follower.flush(5).unwrap().jobs.is_empty());
+    follower.set_claims(Some(Claims {
+        projects: [e.window.project.clone()].into(),
+        ..Default::default()
+    }));
+    assert_eq!(follower.world().live_result(&e.id), Ok(&e));
+    assert_eq!(
+        follower.world().stream(&e.event()),
+        Stream::Project(e.window.project.clone())
+    );
     let mut ankh_claims = holding("ankh", &[twelve()], &[(watch("13"), "lancre")]);
     ankh_claims.global = true;
     ankh_claims.projects.insert(pid("watch"));

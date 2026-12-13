@@ -7,7 +7,7 @@ pub type ZoneRequest = BTreeMap<String, BTreeSet<String>>;
 pub type Resolved = BTreeMap<String, Result<TimeZone, String>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Definition {
+pub(crate) struct Definition {
     pub key: String,
     pub schedule: Schedule,
     personal: bool,
@@ -15,15 +15,13 @@ pub(super) struct Definition {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
-    pub(super) entries: BTreeMap<String, Definition>,
+    pub(crate) entries: BTreeMap<String, Definition>,
     problems: Vec<String>,
 }
 
 impl Definition {
-    fn zone(&self, resolved: &Resolved) -> Option<TimeZone> {
-        if self.schedule.zone == "UTC"
-            || matches!(self.schedule.timing, Timing::After(_) | Timing::On(_))
-        {
+    pub(crate) fn zone(&self, resolved: &Resolved) -> Option<TimeZone> {
+        if self.schedule.zone == "UTC" {
             return Some(TimeZone::UTC);
         }
         resolved.get(&self.schedule.zone)?.as_ref().ok().cloned()
@@ -182,7 +180,12 @@ impl World {
             if e.key != d.key || e.since.is_none() {
                 *e = super::Entry::default();
                 e.key.clone_from(&d.key);
+                e.activated_after = queue.serial;
                 e.since = Some(super::Activation { at_ms, position });
+                e.cursor = self
+                    .repository_feeds
+                    .get(project)
+                    .and_then(|f| f.last_change.clone());
             }
         }
     }
@@ -249,10 +252,7 @@ impl World {
             }
             for d in plan.entries.values() {
                 let name = &d.schedule.zone;
-                if !self.schedule_zones.contains_key(name)
-                    && name != "UTC"
-                    && !matches!(d.schedule.timing, Timing::After(_) | Timing::On(_))
-                {
+                if !self.schedule_zones.contains_key(name) && name != "UTC" {
                     needed
                         .entry(name.clone())
                         .or_default()
@@ -285,6 +285,18 @@ impl World {
                     format!("schedules of {source}, entry {}", n + 1),
                     why.clone(),
                 ));
+            }
+            for e in self
+                .schedule_runs
+                .values()
+                .filter(|e| &e.window.project == p && e.result.is_none())
+            {
+                if let Some(why) = &e.retry_reason {
+                    out.push((
+                        format!("schedules of {p}, {} run {}", e.run.name, e.run.id),
+                        why.clone(),
+                    ));
+                }
             }
             for (name, d) in &plan.entries {
                 let place = if d.personal {
@@ -463,9 +475,27 @@ impl World {
         if !self.projects.contains_key(p) {
             return;
         }
+        if let Change::Execution(run) = change {
+            self.record_execution(run, at);
+            return;
+        }
         let empty = Plan::default();
         let plan = self.schedule_plans.get(p).unwrap_or(&empty);
         let queue = self.schedule_queues.entry(p.clone()).or_default();
+        if matches!(change, Change::Enabled { .. }) {
+            queue.apply(plan, name, at, change);
+            if let Some(entry) = queue.entries.get_mut(name) {
+                entry.since.get_or_insert(super::Activation {
+                    at_ms: at,
+                    position: self.repository_feeds.get(p).map_or(0, |f| f.position()),
+                });
+                entry.cursor = self
+                    .repository_feeds
+                    .get(p)
+                    .and_then(|f| f.last_change.clone());
+            }
+            return;
+        }
         if let Some(run) = queue.apply(plan, name, at, change) {
             out.push(Effect::RunSchedule {
                 project: p.clone(),

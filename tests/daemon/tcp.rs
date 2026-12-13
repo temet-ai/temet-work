@@ -757,11 +757,12 @@ fn variant(command: &Command) -> usize {
         Command::PreviewWorkflow { .. } => 106,
         Command::ApplyWorkflow { .. } => 107,
         Command::StartStage { .. } => 108,
+        Command::RunNote { .. } => 109,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 109;
+const VARIANTS: usize = 110;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -1318,6 +1319,10 @@ fn one_of_each() -> Vec<Command> {
             stage: "plan".into(),
             guard: Default::default(),
         },
+        Command::RunNote {
+            run: "bell".into(),
+            text: "Lanterns are ready".into(),
+        },
     ];
     assert_eq!(
         all.iter().map(variant).collect::<Vec<_>>(),
@@ -1365,7 +1370,11 @@ pub(super) fn the_same_request_gets_equal_replies_through_the_socket_and_through
         let by_socket = socket.send(&unnamed);
         let by_tcp = remote.send(&unnamed);
         assert_eq!(by_socket, by_tcp, "{name} from no agent");
-        if command.changes() {
+        if matches!(command, Command::RunNote { .. }) {
+            assert!(
+                matches!(&by_tcp,Ok(Reply::Refused{why,..}) if why=="no live session accepts this result")
+            );
+        } else if command.changes() {
             assert!(
                 matches!(&by_tcp, Ok(Reply::Refused { why, .. })
                     if why.starts_with(&format!("{name} is a person's command and the request carries no person token"))),

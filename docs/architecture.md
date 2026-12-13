@@ -1000,6 +1000,15 @@ named captures through debounce and retry. The writer releases the work after
 commit. Followers and replay apply the recorded queue decisions without matching
 again. Event schedules use the existing feed and the schedule queue's next wake.
 
+The project claimant places a ready run through the machine slot requests.
+It commits the run and its history boundaries before starting preparation.
+The runner uses the checkout lock and reads the committed changes through
+the writer. The harness supplies a program builder for each session runtime.
+A second commit records the launch attempt and any credential digest before
+the terminal starts. A successor follows that attempt by its labels and
+collects the saved output. The run keeps its place through terminal shutdown.
+Completed runs and their text belong to the project stream.
+
 Project followers receive each committed change separately from the summary
 snapshot. The store resolves a history cursor by project and change ID, then
 filters by kind and reads in project stream order (`docs/commands.md`, “Repository

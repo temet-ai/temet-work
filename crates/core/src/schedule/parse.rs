@@ -21,7 +21,7 @@ fn enabled(t: &Table) -> Result<bool, String> {
     })
 }
 
-fn duration(t: &Table, key: &str) -> Result<u64, String> {
+pub(super) fn duration(t: &Table, key: &str) -> Result<u64, String> {
     let Some(value) = text(t, key)? else {
         return Ok(0);
     };
@@ -106,17 +106,28 @@ fn work(t: &Table) -> Result<Work, String> {
                 if matches!(action, Action::Issue(_))
                     && (v.as_integer().is_some_and(|i| i > 0)
                         || v.as_str().is_some_and(|s| !s.trim().is_empty())) => {}
+            "plugins"
+                if matches!(action, Action::Run(_) | Action::Session { .. })
+                    && v.as_array().is_some_and(|a| {
+                        a.iter()
+                            .all(|s| s.as_str().is_some_and(|s| !s.trim().is_empty()))
+                    }) => {}
             "labels" | "machines"
                 if v.as_array().is_some_and(|list| {
                     list.iter()
                         .all(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
                 }) => {}
-            "program" | "agent" | "model" | "effort"
+            "program" | "agent" | "model" | "effort" | "account"
                 if matches!(action, Action::Session { .. }) =>
             {
                 text(t, key)?;
             }
-            "machine" | "checkout" | "report_to" => {
+            "checkout" if matches!(v.as_str(), Some("folder" | "worktree" | "readers")) => {}
+            "checkout" => return Err("checkout takes folder, worktree or readers".into()),
+            "machine" if t.contains_key("machines") => {
+                return Err("choose machine or machines".into());
+            }
+            "machine" | "report_to" => {
                 text(t, key)?;
             }
             _ => return Err(format!("unknown or inapplicable schedule key {key}")),

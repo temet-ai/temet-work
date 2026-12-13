@@ -12,6 +12,32 @@ pub use calendar::{Tick, Timing};
 pub use parse::{personal, project};
 pub use trigger::{Payload, Trigger};
 
+impl Work {
+    pub fn option(&self, name: &str) -> Option<&str> {
+        self.options.get(name)?.as_str()
+    }
+    pub fn list(&self, name: &str) -> Vec<String> {
+        self.options
+            .get(name)
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(|s| s.trim().to_owned()))
+            .collect()
+    }
+    pub fn timeout_ms(&self) -> u64 {
+        self.option("timeout")
+            .and_then(|s| {
+                parse::duration(
+                    &toml::Table::from_iter([("timeout".into(), toml::Value::String(s.into()))]),
+                    "timeout",
+                )
+                .ok()
+            })
+            .unwrap_or(3_600_000)
+    }
+}
+
 pub type Definitions = BTreeMap<String, Schedule>;
 pub type Personal = BTreeMap<ProjectId, Definitions>;
 

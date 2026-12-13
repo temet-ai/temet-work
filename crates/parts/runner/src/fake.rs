@@ -75,6 +75,7 @@ struct Fake {
     exec_error: Option<RunnerError>,
     /// What an `exec` prints, by the program's second argument (its command).
     next_outputs: std::collections::VecDeque<String>,
+    listed: Option<Vec<Update>>,
     prints: BTreeMap<String, String>,
     /// What the next stops fail with, in order, changing nothing.
     stop_errors: std::collections::VecDeque<RunnerError>,
@@ -186,6 +187,7 @@ impl FakeRunner {
                 limits: Vec::new(),
                 exec_error: None,
                 next_outputs: Default::default(),
+                listed: None,
                 prints: BTreeMap::from([("readiness".into(), "ready".into())]),
                 stop_errors: std::collections::VecDeque::new(),
                 start_errors: std::collections::VecDeque::new(),
@@ -248,6 +250,10 @@ impl FakeRunner {
     pub fn prints(self, command: &str, output: &str) -> Self {
         self.fake().prints.insert(command.into(), output.into());
         self
+    }
+
+    pub fn list_next(&self, updates: Vec<Update>) {
+        self.fake().listed = Some(updates);
     }
 
     pub fn print_next(&self, output: &str) {
@@ -577,6 +583,7 @@ impl Fake {
         }
         let command = match program.argv.get(3).map(String::as_str) {
             Some(crate::unpushed::SCRIPT_NAME) => crate::unpushed::SCRIPT_NAME,
+            Some(name) if self.prints.contains_key(name) => name,
             _ => program.argv.get(1).map_or("", String::as_str),
         };
         if let Some(out) = self.next_outputs.pop_front() {
@@ -780,6 +787,14 @@ impl Runner for FakeRunner {
 struct FakeFeed(Arc<Mutex<Fake>>);
 
 impl Feed for FakeFeed {
+    fn listed(&self) -> Option<Vec<Update>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .listed
+            .take()
+    }
+
     fn updates(&self) -> Vec<Update> {
         self.0
             .lock()

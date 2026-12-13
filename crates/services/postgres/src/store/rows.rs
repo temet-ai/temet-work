@@ -111,6 +111,7 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ),
         ObjectKey::Account(name) => fact("account", name),
         ObjectKey::PersonalSchedules(p) => fact("personal_schedule", p.to_string()),
+        ObjectKey::ScheduleRun(p, id) => fact("schedule_run", format!("{p} {id}")),
         ObjectKey::ScheduleQueue(p) => fact("schedule_queue", p.to_string()),
         ObjectKey::Variant(name) => fact("variant", name),
         ObjectKey::Group(g) => row("groups", g),
@@ -250,6 +251,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Quota(v) => to(v)?,
         Object::Account(v) => to(v)?,
         Object::PersonalSchedules(v) => to(v)?,
+        Object::ScheduleRun(v) => to(v)?,
         Object::ScheduleQueue(v) => to(v)?,
         Object::Variant(v) => to(v)?,
         Object::Group(v) => to(v)?,
@@ -410,6 +412,16 @@ pub(crate) fn get(
             ObjectKey::PersonalSchedules(ProjectId::new(key)),
             Object::PersonalSchedules(from(v)?),
         ),
+        ("facts", "schedule_run") => {
+            let (project, id) = key.rsplit_once(' ').ok_or("missing schedule run id")?;
+            (
+                ObjectKey::ScheduleRun(
+                    ProjectId::new(project),
+                    id.parse().map_err(|_| "invalid schedule run id")?,
+                ),
+                Object::ScheduleRun(from(v)?),
+            )
+        }
         ("facts", "schedule_queue") => (
             ObjectKey::ScheduleQueue(ProjectId::new(key)),
             Object::ScheduleQueue(from(v)?),
@@ -583,6 +595,12 @@ pub(crate) fn get(
         _ => return Err(bad()),
     })
 }
+
+#[cfg(test)]
+use ::store::core as schedule_core;
+#[cfg(test)]
+#[path = "../../../../../tests/common/scheduled.rs"]
+mod scheduled;
 
 #[cfg(test)]
 mod tests {
@@ -1037,6 +1055,11 @@ mod tests {
     #[test]
     fn every_kind_of_object_reads_back_as_it_was_put() {
         let mut objects = every_kind();
+        let (_, run) = scheduled::live();
+        objects.push((
+            ObjectKey::ScheduleRun(run.window.project.clone(), run.run.id),
+            Object::ScheduleRun(Box::new(run)),
+        ));
         let slot = ::store::core::capacity::Slot {
             machine: MachineId::new("sto-lat"),
             owner: ::store::core::Stream::Issue(IssueId::new("watch", "12")),

@@ -3,6 +3,9 @@
 //! alone leaves its plan and review rounds as they were.
 
 mod common;
+use store::core as schedule_core;
+#[path = "../../../../tests/common/scheduled.rs"]
+mod scheduled;
 
 use std::collections::BTreeMap;
 
@@ -1640,7 +1643,7 @@ fn launch_safety_upgrade(db: &Db, installed: bool) {
     ]]);
     block_on(store.commit(legacy)).unwrap();
     db.run("DELETE FROM temet_work.facts WHERE kind IN ('quota', 'launches');
-ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_summaries_and_merges_check TO facts_kind_with_milestone_run_check;
+ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_schedule_runs_check TO facts_kind_with_milestone_run_check;
         DELETE FROM public.temet_work_migrations WHERE version >= '20261211180000'");
     let boundary = MIGRATIONS
         .iter()
@@ -1740,7 +1743,22 @@ fn schedules_round_trip(db: &Db) {
     .unwrap();
     h.handle(1, Event::PersonalSchedulesSet { definitions })
         .unwrap();
+    let (_, run) = scheduled::live();
+    h.handle(1, run.event()).unwrap();
     let batch = h.flush(1).unwrap().batch;
+    block_on(store.commit(vec![batch])).unwrap();
+    let active = loaded(&store).unwrap();
+    assert_eq!(active.schedule_runs[&run.key()], run);
+    let mut h = Host::new(active, vec![]);
+    let cmd = store::core::Command::RunNote {
+        run: run.id.clone(),
+        text: "Three lamps".into(),
+    };
+    let events = h.world().events(None, &cmd).unwrap();
+    h.keep_run_note(&run.id, "Three lamps", 2).unwrap();
+    for event in events {
+        h.handle(2, event).unwrap();
+    }
     h.handle(
         10,
         Event::ScheduleChanged {
@@ -1754,8 +1772,17 @@ fn schedules_round_trip(db: &Db) {
     .unwrap();
     let second = h.flush(10).unwrap();
     assert_eq!(second.next_ms, Some(10_010));
-    block_on(store.commit(vec![batch, second.batch])).unwrap();
+    block_on(store.commit(vec![second.batch])).unwrap();
     let w = loaded(&store).unwrap();
+    assert_eq!(w.schedule_runs, h.world().schedule_runs);
+    assert_eq!(
+        w.schedule_runs[&run.key()].result,
+        Some(schedule::ResultOfRun::Passed)
+    );
+    let saved = block_on(store.text(project.clone(), run.log_key()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.text.as_deref(), Some("Three lamps"));
     assert_eq!(w.personal_schedules, h.world().personal_schedules);
     assert_eq!(w.schedule_queues, h.world().schedule_queues);
     assert_eq!(w.schedule_due_ms(), Some(10_010));

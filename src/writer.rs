@@ -143,6 +143,25 @@ async fn report_retry(
 }
 
 impl Keep {
+    pub fn schedule_history(&self) -> temet_work_core::schedule_run::Read {
+        #[cfg(feature = "store")]
+        let store = self.store.clone();
+        std::sync::Arc::new(move |window| {
+            schedule_pages(window, |_after| {
+                #[cfg(feature = "store")]
+                if let Some(store) = &store {
+                    return temet_work_core::work::block_on(store.repository_changes(
+                        window.project.clone(),
+                        _after,
+                        None,
+                    ))
+                    .map_err(|e| e.to_string());
+                }
+                Err("no history store".into())
+            })
+        })
+    }
+
     /// Recover the steps of issues this daemon owns after it has its claims.
     #[cfg(feature = "store")]
     pub(crate) fn fold_steps(
@@ -1046,9 +1065,126 @@ fn without_files(diff: &str, paths: &[String]) -> String {
     out
 }
 
+fn schedule_pages(
+    window: &temet_work_core::schedule_run::Window,
+    mut page: impl FnMut(Option<String>) -> Result<temet_work_core::repository_change::Page, String>,
+) -> Result<String, String> {
+    const MAX: usize = 1_000_000;
+    const GAP: &str = "[gap in repository history]\n";
+    let mut after = window.after.clone();
+    let mut lines = String::new();
+    if window.through.is_none() || after == window.through {
+        return Ok(lines);
+    }
+    let mut visited = std::collections::BTreeSet::new();
+    while visited.insert(after.clone()) {
+        let entries = page(after.clone())?;
+        for change in entries.changes {
+            if change.at_ms >= window.from_ms {
+                let line = serde_json::to_string(&change).map_err(|e| e.to_string())?;
+                if lines.len() + line.len() + 1 > MAX - GAP.len() {
+                    lines.push_str(GAP);
+                    return Ok(lines);
+                }
+                lines.push_str(&line);
+                lines.push('\n');
+            }
+            if Some(&change.id) == window.through.as_ref() {
+                return Ok(lines);
+            }
+        }
+        after = entries.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    lines.push_str(GAP);
+    Ok(lines)
+}
+
 #[cfg(all(test, feature = "store"))]
 mod retry_tests {
     use super::*;
+
+    #[test]
+    fn change_pages_use_the_committed_window_once() {
+        use temet_work_core::{
+            ids::ProjectId,
+            repository_change::{Change, Detail, Page, Source},
+            schedule_run::Window,
+        };
+        let project = ProjectId::new("watch");
+        let change = |n: u64| Change {
+            project: project.clone(),
+            id: n.to_string(),
+            at_ms: n,
+            source: Source::Channel,
+            detail: Detail::Merged {
+                number: n.to_string(),
+            },
+        };
+        let mut window = Window {
+            project: project.clone(),
+            after: Some("8".into()),
+            through: Some("12".into()),
+            from_ms: 10,
+            since: None,
+            date: "1970-01-01".into(),
+            repo: "ankh-morpork/watch".into(),
+        };
+        let mut reads = vec![];
+        let text = schedule_pages(&window, |after| {
+            let cursor = after.unwrap();
+            reads.push(cursor.clone());
+            Ok(if cursor == "8" {
+                Page {
+                    changes: vec![change(9), change(10)],
+                    next: Some("10".into()),
+                }
+            } else {
+                Page {
+                    changes: vec![change(11), change(12), change(13)],
+                    next: Some("13".into()),
+                }
+            })
+        })
+        .unwrap();
+        assert_eq!(reads, ["8", "10"]);
+        assert_eq!(
+            text.lines()
+                .map(|line| serde_json::from_str::<Change>(line).unwrap())
+                .collect::<Vec<_>>(),
+            [change(10), change(11), change(12)]
+        );
+        let mut count = 0;
+        let limited = schedule_pages(&window, |_| {
+            count += 1;
+            let mut large = change(11);
+            large.id = "x".repeat(1_000_000);
+            Ok(Page {
+                changes: vec![change(10), large],
+                next: Some("11".into()),
+            })
+        })
+        .unwrap();
+        assert_eq!(count, 1);
+        assert!(limited.len() <= 1_000_000 && limited.ends_with("[gap in repository history]\n"));
+        assert_eq!(
+            serde_json::from_str::<Change>(limited.lines().next().unwrap()).unwrap(),
+            change(10)
+        );
+        window.after.clone_from(&window.through);
+        assert_eq!(
+            schedule_pages(&window, |_| panic!("read while idle")).unwrap(),
+            ""
+        );
+        window.after = None;
+        assert!(
+            schedule_pages(&window, |_| Ok(Page::default()))
+                .unwrap()
+                .contains("gap")
+        );
+    }
 
     #[tokio::test]
     async fn renewals_report_failures_keep_their_tick_and_without_a_claimer_wait_renew_after() {

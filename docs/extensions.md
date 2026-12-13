@@ -231,6 +231,11 @@ speak, is refused at the daemon's start with a line naming both versions. A runt
 extension is then asked what it takes (`harness.takes`), and that answer is the one the
 build reports for its id.
 
+A runtime that handles scheduled sessions advertises `schedule_program`
+in `features` and speaks at least `harness/1.14`. The host calls
+`harness.schedule_program` with the working folder and filled brief,
+without an issue or role. Older runtimes can still handle ordinary launches.
+
 The runner contract has no notifications, so a bridged runner's feed is pulled: once the
 runner part follows it, a thread of the bridge asks for `runner.updates`, `runner.listed`,
 `runner.problem` and `runner.following` every 250 ms and wakes the part when there is news.

@@ -16,6 +16,7 @@ temet-work                                  a person at a desktop: opens the app
 temet-work status [--json]                  the state as text, or with --json as data
 temet-work list PROJECT                     open milestones and issues as JSON
 temet-work issue ISSUE [--json]             one issue in full, with its text from the last sync
+temet-work note --run ID -                 finishes the scheduled session with its result from stdin
 temet-work note ISSUE --kind KIND -         records a note on an open issue, its text on standard input:
                                             KIND is result, finding, tried or handoff
 temet-work notes ISSUE --step N --as-read     the results as step N received them
@@ -1223,6 +1224,18 @@ pub fn request(
             json,
             issue: issue()?,
         },
+        "note" if args.iter().any(|s| s == "--run") => {
+            let (rest, run) = take(args, "--run")?;
+            let usage = "use note --run ID - or note --run ID FILE";
+            let run = run.filter(|s| !s.trim().is_empty()).ok_or(usage)?;
+            if rest.len() != 2 || rest[1].starts_with("--") {
+                return Err(usage.into());
+            }
+            Command::RunNote {
+                run,
+                text: read(Path::new(&rest[1]))?,
+            }
+        }
         "note" => {
             let (rest, kind) = take(args, "--kind")?;
             let (rest, replaces) = take(&rest, "--replaces")?;
@@ -3691,6 +3704,16 @@ pub(crate) mod tests {
     }
 
     fn a_notes_id_is_a_version_7_uuid_that_sorts_by_when_it_was_made() {
+        let args = ["note", "--run", "bell", "-"].map(String::from);
+        let note = request(&args, None, |from| {
+            assert_eq!(from, Path::new("-"));
+            Ok("Watch report\n".into())
+        })
+        .unwrap();
+        assert!(
+            matches!(note.command, Command::RunNote { run, text } if run == "bell" && text == "Watch report\n")
+        );
+        assert!(request(&args[..3], None, |_| panic!("no input")).is_err());
         let first = fresh_id().expect("an id");
         std::thread::sleep(std::time::Duration::from_millis(2));
         let second = fresh_id().expect("an id");

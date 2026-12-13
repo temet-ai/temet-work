@@ -714,6 +714,17 @@ fn the_cases_log_holds_a_canary_a_try_and_a_held_slot() {
 }
 
 fn a_world_started_from_its_objects_is_the_replayed_one() {
+    let (mut active, mut execution) = crate::schedule::tests::matched_execution();
+    let loaded = World::from_loaded(active.objects(), Default::default());
+    assert_eq!(loaded.schedule_runs, active.schedule_runs);
+    execution.log = Some(execution.log_key());
+    for event in execution.finish(crate::schedule::ResultOfRun::Passed, 5) {
+        active.apply(&event);
+    }
+    let loaded = World::from_loaded(active.objects(), Default::default());
+    assert_eq!(loaded.schedule_runs, active.schedule_runs);
+    assert_eq!(loaded.texts, active.texts);
+    assert!(World::default().schedule_runs.is_empty());
     for log in logs() {
         let (replayed, _) = World::default().replay_at(timed(&log));
         let loaded = World::from_loaded(replayed.objects(), BTreeMap::new());

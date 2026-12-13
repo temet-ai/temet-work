@@ -15,7 +15,7 @@ pub const MAJOR: u32 = 1;
 
 /// The contract's minor version, raised for any change that is not major, such as an added
 /// method or optional field or a changed description.
-pub const MINOR: u32 = 13;
+pub const MINOR: u32 = 14;
 
 /// The trait methods no request names: the runtime's id, whether it is the
 /// build's default, its input box check, its instruction-file rules and
@@ -42,7 +42,13 @@ pub const IN_PROCESS: &[&str] = &[
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Request {
     /// A single prompt without a terminal, when discovery advertises one_shot.
-    OneShot { model: String, prompt: String },
+    OneShot {
+        model: String,
+        prompt: String,
+    },
+    ScheduleProgram {
+        brief: crate::ScheduleBrief,
+    },
     /// The program that starts an agent with this brief.
     Program {
         /// The brief.
@@ -118,6 +124,7 @@ pub enum Request {
 pub enum Reply {
     /// The final text of a one-shot prompt.
     OneShot(String),
+    ScheduleProgram(Program),
     /// The program.
     Program(Program),
     /// What it takes.
@@ -159,6 +166,9 @@ pub fn answer(adapter: &dyn Harness, request: Request) -> Result<Reply, String> 
                 .one_shot(&model, &prompt, &crate::Process)
                 .map_err(|e| e.reason().to_string())?,
         ),
+        Request::ScheduleProgram { brief } => {
+            Reply::ScheduleProgram(adapter.schedule_program(&brief)?)
+        }
         Request::Program { brief } => Reply::Program(adapter.program(&brief)),
         Request::Takes => Reply::Takes(adapter.takes()),
         Request::Trust { folder, home } => {

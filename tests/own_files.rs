@@ -92,7 +92,13 @@ fn schedules_in_the_examples_belong_to_their_project() {
     let book = temet_work_core::flow::parse(block).unwrap().schedules;
     assert_eq!(book.problems, Vec::<String>::new());
     assert_eq!(book.entries.len(), 2);
-    assert!(book.entries.contains_key("night-watch"));
+    let check = &book.entries["night-watch"].work;
+    assert!(
+        matches!(&check.action,temet_work_core::schedule::Action::Run(cmd) if cmd=="scripts/check-rota")
+    );
+    assert_eq!(check.list("machines"), ["tower", "yard"]);
+    assert_eq!(check.option("checkout"), Some("worktree"));
+    assert_eq!(check.timeout_ms(), 900_000);
     let example = section
         .split_once("### Starting a schedule on a change")
         .unwrap()
@@ -106,6 +112,16 @@ fn schedules_in_the_examples_belong_to_their_project() {
     let schedules = temet_work_core::flow::parse(example).unwrap().schedules;
     assert!(schedules.problems.is_empty(), "{:?}", schedules.problems);
     assert!(matches!(&schedules.entries["lamps"].timing, Timing::On(t) if t.kind == Kind::Closed));
+    let session = &schedules.entries["lamps"].work;
+    assert!(
+        matches!(&session.action,temet_work_core::schedule::Action::Session{skill:Some(skill),brief:Some(brief)} if skill=="lamps" && brief.contains("{event.number}"))
+    );
+    assert_eq!(session.option("program"), Some("codex"));
+    assert_eq!(session.option("effort"), Some("high"));
+    assert_eq!(session.option("checkout"), Some("readers"));
+    assert_eq!(session.timeout_ms(), 2_700_000);
+    assert!(read("docs/commands.md").contains(r#"temet-work note --run "$TEMET_WORK_RUN" -"#));
+    assert!(read("docs/privacy.md").contains("schedule/RUN/log"));
     let (_, mine) = documented()
         .into_iter()
         .find(|(_, b)| b.contains("[[schedule]]"))

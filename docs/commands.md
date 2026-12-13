@@ -2001,6 +2001,21 @@ closed` a closed issue's title. A choice keeps its question and each option on o
 each run of spaces and line breaks in them stored as one space, so that `status` lists
 the decision on one line and `--took` matches an option however it was wrapped.
 
+## Scheduled session results
+
+From the scheduled session, send the result as standard input or name
+a file in place of `-`.
+
+```sh
+printf '%s\n' 'All three lamps are lit.' | temet-work note --run "$TEMET_WORK_RUN" -
+```
+
+The client reads the session credential from its environment. Only the
+live session can finish that run. The first nonempty result (up to
+1,000,000 bytes) ends the run and becomes its saved text. The daemon
+refuses a second result, a missing credential or another run's id.
+Issue notes use their own command form below.
+
 ## Notes on an issue
 
 A note is what an agent, a person or an outside client learned on an issue, kept on the

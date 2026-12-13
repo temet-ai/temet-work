@@ -1,5 +1,23 @@
 {
   "$defs": {
+    "AgentAccount": {
+      "description": "The account an agent was started under: the account's name and its config\nfolder on the agent's machine, as they were at the start.",
+      "properties": {
+        "folder": {
+          "description": "The folder the runtime keeps that account's sign-in and user files in.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The account's name, as the machine file's `[[account]]` gives it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "folder"
+      ],
+      "type": "object"
+    },
     "AgentId": {
       "description": "One agent session.",
       "type": "string"
@@ -224,6 +242,22 @@
             },
             "result": {
               "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "schedule_program",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/Program"
             }
           },
           "required": [
@@ -547,6 +581,30 @@
               "required": [
                 "model",
                 "prompt"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "schedule_program",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "brief": {
+                  "$ref": "#/$defs/ScheduleBrief"
+                }
+              },
+              "required": [
+                "brief"
               ],
               "type": "object"
             }
@@ -986,6 +1044,53 @@
       ],
       "type": "object"
     },
+    "ScheduleBrief": {
+      "properties": {
+        "account": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentAccount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "folder": {
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permission": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "task",
+        "folder",
+        "permission"
+      ],
+      "type": "object"
+    },
     "Session": {
       "description": "An agent's session, as a reader of its runtime's own files finds it\n([`Harness::usage`]).",
       "properties": {
@@ -1151,5 +1256,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.13"
+  "version": "1.14"
 }

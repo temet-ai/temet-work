@@ -62,6 +62,77 @@ impl harness::Execute for Print<'_> {
 
 #[test]
 fn every_runtime_passes_the_runtime_contract() {
+    use temet_work_core::Part;
+    let mut providers = harness::Harnesses::default();
+    providers.add_checked(Box::new(Claude), claude::harness::readiness());
+    providers.add(Box::new(Codex));
+    providers.add(Box::new(Opencode));
+    let builders = providers.schedule_builders();
+    let mut selection = harness::ScheduleBrief {
+        folder: "/watch".into(),
+        task: "/lanterns\nWatch 12".into(),
+        permission: "auto".into(),
+        account: Some(harness::AgentAccount {
+            name: "vimes".into(),
+            folder: "/work/vimes".into(),
+        }),
+        agent: Some("lamplighter".into()),
+        model: Some("sonnet".into()),
+        effort: Some("high".into()),
+    };
+    let built = builders["claude"](&selection).unwrap();
+    assert!(
+        built
+            .program
+            .argv
+            .windows(2)
+            .any(|a| a == ["--agent", "lamplighter"])
+    );
+    assert!(!built.program.argv.iter().any(|a| a == "--settings"));
+    for program in [
+        &built.program,
+        built.trust.as_ref().unwrap(),
+        built.readiness.as_ref().unwrap(),
+    ] {
+        assert!(
+            program
+                .env
+                .iter()
+                .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v == "/work/vimes")
+        );
+    }
+    assert!(
+        built
+            .readiness
+            .unwrap()
+            .env
+            .iter()
+            .any(|(k, v)| k == "TEMET_WORK_CHECK_CWD" && v == "/watch")
+    );
+    selection.model = None;
+    selection.account = None;
+    assert!(
+        builders["codex"](&selection)
+            .unwrap_err()
+            .contains("agent file")
+    );
+    selection.agent = None;
+    assert!(
+        builders["opencode"](&selection)
+            .unwrap_err()
+            .contains("requires a model")
+    );
+    selection.model = Some("openrouter/google/gemini-2.5-pro".into());
+    let program = builders["opencode"](&selection).unwrap().program;
+    assert!(
+        program
+            .argv
+            .windows(2)
+            .any(|a| a == ["--model", "openrouter/google/gemini-2.5-pro#high"])
+    );
+    selection.model = None;
+    selection.effort = Some("tower".into());
+    assert!(builders["codex"](&selection).unwrap_err().contains("tower"));
     let runtimes: [&dyn Harness; 5] = [&FakeHarness, &Claude, &Codex, &Gemini, &Opencode];
     for runtime in runtimes {
         assert_eq!(check(runtime), Ok(()), "{}", runtime.id());
@@ -78,6 +149,28 @@ fn every_runtime_passes_the_runtime_contract() {
             runtime.id()
         );
         assert_eq!(stand.calls.get(), 1, "{}", runtime.id());
+        let brief = harness::ScheduleBrief {
+            task: "/lanterns\nWatch 12".into(),
+            permission: "auto".into(),
+            model: Some("hex".into()),
+            ..Default::default()
+        };
+        let ask = harness::wire::Request::ScheduleProgram {
+            brief: brief.clone(),
+        };
+        let packed = serde_json::to_string(&ask).unwrap();
+        assert!(!packed.contains("role") && !packed.contains("issue"));
+        let harness::wire::Reply::ScheduleProgram(p) =
+            harness::wire::answer(runtime, serde_json::from_str(&packed).unwrap()).unwrap()
+        else {
+            panic!("missing schedule program")
+        };
+        assert_eq!(p.argv.last(), Some(&brief.task));
+        assert!(!p.argv.iter().any(|arg| arg.contains("temet-work hook")));
+        assert!(!p.env.iter().any(|(k, _)| k == "TEMET_WORK_AGENT"));
+        if runtime.id() != FakeHarness.id() {
+            assert!(p.argv.iter().any(|a| a == "hex"), "{}", runtime.id());
+        }
     }
 }
 

@@ -31,17 +31,20 @@ impl Gemini {
     }
 
     fn fresh(brief: &Brief) -> Program {
+        Self::base(&brief.permission, &brief.model, &brief.session_id)
+    }
+    fn base(permission: &str, model: &Option<String>, session_id: &Option<String>) -> Program {
         let mut argv = vec![
             "gemini".to_string(),
             "--approval-mode".into(),
-            Self::approval_mode(&brief.permission).into(),
+            Self::approval_mode(permission).into(),
             "--skip-trust".into(),
         ];
-        if let Some(model) = &brief.model {
+        if let Some(model) = model {
             argv.push("--model".into());
             argv.push(model.clone());
         }
-        if let Some(id) = &brief.session_id {
+        if let Some(id) = session_id {
             argv.push("--session-id".into());
             argv.push(id.clone());
         }
@@ -109,6 +112,13 @@ impl Harness for Gemini {
 
     fn interactive(&self, brief: &Brief) -> Option<Program> {
         Some(Self::fresh(brief))
+    }
+
+    fn schedule_program(&self, brief: &::harness::ScheduleBrief) -> Result<Program, String> {
+        let mut program = Self::base(&brief.permission, &brief.model, &None);
+        program.argv.push("--prompt-interactive".into());
+        program.argv.push(brief.task.clone());
+        Ok(program)
     }
 
     fn program(&self, brief: &Brief) -> Program {

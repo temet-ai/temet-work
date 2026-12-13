@@ -262,6 +262,34 @@ impl World {
         machine: &MachineId,
         except: Option<&AgentId>,
     ) -> bool {
+        self.schedule_readers(project, machine, "") || self.other_reader(project, machine, except)
+    }
+
+    pub fn readers_folder_in_use_except(
+        &self,
+        project: &ProjectId,
+        machine: &MachineId,
+        run: &str,
+    ) -> bool {
+        self.schedule_readers(project, machine, run) || self.other_reader(project, machine, None)
+    }
+
+    fn schedule_readers(&self, project: &ProjectId, machine: &MachineId, run: &str) -> bool {
+        self.schedule_runs.values().any(|e| {
+            e.id != run
+                && &e.window.project == project
+                && &e.target.machine == machine
+                && e.holds_slot()
+                && e.run.work.option("checkout") == Some("readers")
+        })
+    }
+
+    fn other_reader(
+        &self,
+        project: &ProjectId,
+        machine: &MachineId,
+        except: Option<&AgentId>,
+    ) -> bool {
         self.agents.values().any(|a| {
             Some(&a.id) != except
                 && a.state != AgentState::Ended
