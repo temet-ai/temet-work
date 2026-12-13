@@ -343,6 +343,8 @@ impl Runners {
         let scope = world.agent_scope(&launch.group, launch.brief.issue.as_ref());
         if cancelled
             || !world.still_wanted(launch, &target.runtime)
+            || !world.session_allowed(launch)
+            || self.plugins_missing(world, launch, &target.runtime)
             || self.pick(world, &scope, launch.brief.role) != Ok(runner)
             || world.launch_wait(launch, &target.runtime, now).is_some()
         {

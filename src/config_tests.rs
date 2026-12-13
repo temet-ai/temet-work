@@ -499,6 +499,10 @@ fn every_setting_is_accepted_in_one_file_and_refused_in_the_other_naming_its_fil
         };
         let key = files::home(spec.key);
         let machine = match spec.key {
+            "worktree_cap" => Config::parse(&ROTA.replace(
+                "authors = 2",
+                "authors = 2\n[project.settings]\nworktree_cap = 2",
+            )),
             "webhook_channel" | "notify" | "case_test" => Config::parse(&ROTA.replace(
                 "authors = 2\n",
                 &format!("authors = 2\n{} = {value}\n", spec.key),
@@ -903,69 +907,72 @@ fn a_machines_slots_are_logged_first_and_a_save_without_them_takes_them_away() {
     let mut host = host();
     let checkout = "\n[[project.checkout]]\nmachine = \"mac\"\npath = \"/Users/vimes/src/rota\"\n";
     let rota = ROTA.replacen("\n[[agent]]", &format!("{checkout}\n[[agent]]"), 1);
-    let machines = "\n[[machine]]\nid = \"local\"\nslots = 2\n\n[[machine]]\nid = \"mac\"\nslots = 1\ndisk_free_min = 50\n";
+    let machines = "\n[[machine]]\nid = 'local'\nslots = 3\n\n[[machine]]\nid = 'mac'\nsessions = 1\ncommands = 2\naccept = ['rota']\ndisk_free_min = 50\n";
     let text = format!("{rota}{RUNNER}{machines}");
     let parsed = Config::parse(&text).expect("parsed");
-    assert_eq!(
-        parsed.machines,
-        vec![
-            MachineConf {
-                id: "local".into(),
-                disk_free_min: None,
-                slots: Some(2),
-            },
-            MachineConf {
-                id: "mac".into(),
-                disk_free_min: Some(50),
-                slots: Some(1),
-            },
-        ]
-    );
+    let remote = Limits {
+        sessions: Some(1),
+        commands: Some(2),
+        accept: Some(vec![ProjectId::new("rota")]),
+        disk_free_min: Some(50),
+    };
     let events = parsed.events(host.world());
     assert_eq!(
         events[..2],
         [
             Event::MachineSet {
                 machine: MachineId::new(LOCAL),
-                slots: Some(2),
+                limits: Limits::sessions(Some(3))
             },
             Event::MachineSet {
                 machine: MachineId::new("mac"),
-                slots: Some(1),
+                limits: remote.clone()
             },
-        ],
-        "the slots come before every other event"
+        ]
     );
+    let normalized = format!(
+        "{ROTA}{RUNNER}{machines}\n[[machine.checkout]]\nproject='rota'\npath='/Users/vimes/src/rota'\n"
+    );
+    assert_eq!(Config::parse(&normalized).unwrap(), parsed);
+    assert!(Config::parse(&normalized.replace(ROTA, &rota)).is_err());
+    let local=ROTA.replace("path = \"/home/vimes/src/rota\"\nauthors = 2","[[machine]]\nid='local'\n[[machine.checkout]]\nproject='rota'\nfolders_in='/home/vimes/src'\nauthors=2");
+    let local = Config::parse(&local).unwrap();
+    assert!(local.projects[0].clones);
+    assert_eq!(local.projects[0].path, "/home/vimes/src/rota");
+    assert_eq!(local.projects[0].authors, Authors::Worktrees(2));
+    apply(&mut host, path, &text, 0).unwrap();
+    assert_eq!(host.world().slots[&MachineId::new("mac")], remote);
+    assert_eq!(host.world().slots[&MachineId::new(LOCAL)].sessions, Some(3));
     assert!(
-        !events[2..]
-            .iter()
-            .any(|e| matches!(e, Event::MachineSet { .. }))
-    );
-    apply(&mut host, path, &text, 0).expect("applied");
-    assert_eq!(
-        host.world().slots,
-        BTreeMap::from([(MachineId::new(LOCAL), 2), (MachineId::new("mac"), 1)])
-    );
-    assert!(
-        !Config::parse(&text)
-            .expect("parsed")
+        !parsed
             .events(host.world())
             .iter()
             .any(|e| matches!(e, Event::MachineSet { .. }))
     );
-    let fewer = format!("{rota}{RUNNER}\n[[machine]]\nid = \"local\"\nslots = 2\n");
+    let fewer = format!("{rota}{RUNNER}\n[[machine]]\nid='local'\nsessions=3\n");
     assert_eq!(
-        Config::parse(&fewer).expect("parsed").events(host.world())[..1],
-        [Event::MachineSet {
+        Config::parse(&fewer).unwrap().events(host.world())[0],
+        Event::MachineSet {
             machine: MachineId::new("mac"),
-            slots: None,
-        }]
+            limits: Limits::default()
+        }
     );
-    apply(&mut host, path, &fewer, 0).expect("applied");
-    assert_eq!(
-        host.world().slots,
-        BTreeMap::from([(MachineId::new(LOCAL), 2)])
-    );
+    apply(&mut host, path, &fewer, 0).unwrap();
+    assert_eq!(host.world().slots.len(), 1);
+    assert!(host.world().disk_limits.is_empty());
+    for invalid in [
+        "sessions=0",
+        "commands=0",
+        "slots=2\nsessions=3",
+        "accept=['ghost']",
+        "accept=['rota','rota']",
+        "[[machine.checkout]]\nproject='ghost'\npath='/srv/watch'",
+    ] {
+        assert!(
+            Config::parse(&format!("{ROTA}\n[[machine]]\nid='local'\n{invalid}")).is_err(),
+            "{invalid}"
+        );
+    }
 }
 
 fn a_machine_table_takes_a_checkouts_machine_and_refuses_a_twin_an_unknown_key_and_zero() {
@@ -980,13 +987,14 @@ fn a_machine_table_takes_a_checkouts_machine_and_refuses_a_twin_an_unknown_key_a
         vec![
             MachineConf {
                 id: "mac".into(),
-                disk_free_min: Some(50),
-                slots: None,
+                limits: Limits {
+                    disk_free_min: Some(50),
+                    ..Default::default()
+                },
             },
             MachineConf {
                 id: "local".into(),
-                disk_free_min: None,
-                slots: None,
+                limits: Limits::default(),
             },
         ]
     );

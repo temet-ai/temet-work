@@ -416,109 +416,42 @@ fn an_issue_reaching_done_lists_the_project_again_for_its_case() {
 }
 
 #[test]
-fn a_case_takes_a_free_slot_no_issue_holds_or_wants_gives_it_up_to_an_issue_and_its_run_frees_it() {
+fn cases_use_command_slots_and_leave_sessions_free() {
     let mut w = world();
+    let machine = MachineId::new(MAC);
     w.apply(&Event::MachineSet {
-        machine: MachineId::new(MAC),
-        slots: Some(1),
+        machine: machine.clone(),
+        limits: crate::machine::Limits {
+            commands: Some(1),
+            sessions: Some(1),
+            ..Default::default()
+        },
     });
     w.apply(&listed(&["1"]));
     w.apply(&found("1"));
-    assert_eq!(case(&w, "1").slot, Some(MachineId::new(MAC)));
-    assert_eq!(w.slots_in_use(&MachineId::new(MAC)), 1);
-    assert!(!w.slot_spare(&MachineId::new(MAC)));
-    assert!(w.slot_free(&MachineId::new(MAC)));
-    assert!(w.missing().start.contains(&Effect::RunCase {
+    let effect = Effect::RunCase {
         project: ankh(),
         key: "1".into(),
-    }));
-    w.apply(&ran("1", RunOutcome::Failed, RunOutcome::Passed));
-    assert_eq!(case(&w, "1").slot, None);
-    assert!(w.slot_spare(&MachineId::new(MAC)));
-
-    let mut w = world();
-    let mac = MachineId::new(MAC);
-    w.apply(&Event::MachineSet {
-        machine: mac.clone(),
-        slots: Some(1),
-    });
-    let fifty = IssueId::new("ankh", "50");
-    w.apply(&Event::IssueSynced {
-        labels: None,
-        issue: fifty.clone(),
-        title: "Wind the clock".into(),
-        milestone: None,
-        depends_on: Vec::new(),
-        order: 1,
-        from_outside: false,
-        closed: false,
-    });
-    w.apply(&listed(&["1"]));
-    w.apply(&found("1"));
-    assert_eq!(case(&w, "1").slot, Some(mac.clone()));
-    if let Some(i) = w.issues.get_mut(&fifty) {
-        i.stage = crate::model::Stage::Working;
-        i.folder = Some(FolderId::new("w1"));
-    }
-    w.apply(&Event::MachineSet {
-        machine: mac.clone(),
-        slots: Some(1),
-    });
-    assert_eq!(w.slot_holders.get(&fifty), Some(&mac));
-    assert_eq!(w.slot_short(&w.issues[&fifty]), None);
-    assert_eq!(case(&w, "1").slot, Some(mac.clone()));
-    assert_eq!(w.slots_in_use(&mac), 2);
-    w.apply(&ran("1", RunOutcome::Failed, RunOutcome::Passed));
-    assert_eq!(w.slots_in_use(&mac), 1);
-
-    let mut w = world();
-    w.apply(&Event::MachineSet {
-        machine: MachineId::new(MAC),
-        slots: Some(1),
-    });
-    let fifty = IssueId::new("ankh", "50");
-    w.apply(&Event::IssueSynced {
-        labels: None,
-        issue: fifty.clone(),
-        title: "Wind the clock".into(),
-        milestone: None,
-        depends_on: Vec::new(),
-        order: 1,
-        from_outside: false,
-        closed: false,
-    });
-    if let Some(i) = w.issues.get_mut(&fifty) {
-        i.stage = crate::model::Stage::Working;
-        i.folder = Some(FolderId::new("w1"));
-    }
-    w.apply(&listed(&["1"]));
-    assert_eq!(w.slot_holders.get(&fifty), Some(&MachineId::new(MAC)));
-    w.apply(&found("1"));
-    assert_eq!(case(&w, "1").slot, None);
-    assert!(
-        !w.missing()
-            .start
-            .iter()
-            .any(|e| matches!(e, Effect::RunCase { .. }))
-    );
-    if let Some(i) = w.issues.get_mut(&fifty) {
-        i.stage = crate::model::Stage::Done;
-        i.folder = None;
-    }
+    };
+    assert!(w.missing().start.contains(&effect));
+    let slot = w.slot_for(&effect).unwrap();
+    assert!(slot.command);
+    assert_eq!(slot.machine, machine);
+    w.active_slots.insert(slot.clone());
+    assert!(w.slot_free(&machine));
+    assert!(!w.missing().start.contains(&effect));
+    w.active_slots.clear();
+    assert!(w.missing().start.contains(&effect));
     w.apply(&Event::Held);
-    assert_eq!(case(&w, "1").slot, Some(MachineId::new(MAC)));
-    assert!(
-        !w.missing()
-            .start
-            .iter()
-            .any(|e| matches!(e, Effect::RunCase { .. }))
-    );
+    assert!(!w.missing().start.contains(&effect));
     assert!(
         w.missing()
             .start
             .iter()
             .any(|e| matches!(e, Effect::ReadCaseText { .. }))
     );
+    w.apply(&ran("1", RunOutcome::Failed, RunOutcome::Passed));
+    assert_eq!(case(&w, "1").slot, None);
 }
 
 #[test]

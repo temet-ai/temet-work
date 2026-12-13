@@ -431,7 +431,26 @@ merge = true
         matches!(&problems[..], [(path, why)] if path.contains(FILE) && why.contains("stage land") && why.contains("chek")),
         "{problems:?}"
     );
-    w.apply(&read(&[(FILE.into(), DEFAULT_FLOW.into())]));
+    let corrected = "[project]\nworktrees = 'trees'\n[[stage]]\nname = 'plan'\n";
+    for (key, help) in [
+        ("worktrees = 3", "worktree_cap"),
+        ("free_min_gb = 20", "disk_free_min"),
+        ("sync_s = 3", "sync_every"),
+        ("[workflow]", "[[group]]"),
+        ("[warm]", "sessions"),
+        ("[shepherd]", "dropped"),
+    ] {
+        w.apply(&read(&[(FILE.into(), format!("{key}\n{corrected}"))]));
+        let flow = w.flow_of(&ankh()).0;
+        assert_eq!(flow.stages[0].name, "plan", "{key}");
+        assert_eq!(flow.facts.worktrees.as_deref(), Some("trees"), "{key}");
+        let problems = w.project_file_problems();
+        assert!(
+            matches!(&problems[..], [(_, why)] if why.contains(help)),
+            "{key}: {problems:?}"
+        );
+    }
+    w.apply(&read(&[(FILE.into(), corrected.into())]));
     assert!(w.project_file_problems().is_empty());
     let mut w = watch(None);
     stage_agents(&mut w);
@@ -676,7 +695,11 @@ fn default_flow_plan_review_starts_both_reviewers_in_readers_folder_and_waits_fo
     );
     assert!(w.issues[&twelve].pulls.is_empty());
     assert!(w.issues[&twelve].checks_ok.is_none());
-    assert!(!w.slot_holders.contains_key(&twelve));
+    assert!(
+        w.folders
+            .values()
+            .all(|folder| folder.holder.as_ref() != Some(&twelve))
+    );
     assert_eq!(w.issues[&twelve].stage, IssueStage::InReview { round: 1 });
 
     let readers_dir = w.readers_folder(&ankh(), &MachineId::new(crate::world::LOCAL));

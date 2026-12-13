@@ -269,6 +269,44 @@ impl Part for Places {
 fn the_parts_start_agents_in_their_folders_and_the_first_part_wins() {
     each_round_the_parts_addresses_are_put_in_the_world_and_the_first_part_wins();
     a_synced_issue_starts_a_refiner_through_the_parts_and_logs_it();
+    let slow = Slow::default();
+    let ran = slow.ran.clone();
+    let mut h = host(vec![Box::new(Brains), Box::new(slow)]).defer();
+    let machine = MachineId::new("local");
+    h.handle(
+        0,
+        Event::MachineSet {
+            machine: machine.clone(),
+            limits: crate::machine::Limits::sessions(Some(1)),
+        },
+    )
+    .unwrap();
+    h.handle(1, synced("1")).unwrap();
+    h.handle(2, synced("2")).unwrap();
+    let mut first = h.flush(3).unwrap();
+    assert_eq!(first.jobs.len(), 1);
+    assert_eq!(h.world().slots_in_use(&machine), 1);
+    assert!(ran.lock().unwrap().is_empty());
+    assert!(h.flush(4).unwrap().jobs.is_empty());
+    h.settle(5, first.jobs.pop().unwrap().run()).unwrap();
+    assert_eq!(ran.lock().unwrap().len(), 1);
+    h.handle(
+        6,
+        Event::AgentChanged {
+            agent: AgentId::new("refiner-1"),
+            state: AgentState::Ended,
+            lost: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(h.world().slots_in_use(&machine), 0);
+    let next = h.flush(7).unwrap();
+    assert_eq!(next.jobs.len(), 1);
+    assert!(h.flush(8).unwrap().jobs.is_empty());
+    for job in next.jobs {
+        h.settle(9, job.run()).unwrap();
+    }
+    assert_eq!(ran.lock().unwrap().len(), 2);
     an_author_runs_in_its_folder_and_a_refiner_in_the_readers_folder_of_the_project();
 }
 
@@ -1210,6 +1248,7 @@ fn work_that_fails_lists_its_effect_as_a_problem_until_it_is_done() {
         &mut stack,
         part,
         Origin {
+            slot: None,
             checking: None,
             effect: Some(close("13").describe()),
             ticket: None,

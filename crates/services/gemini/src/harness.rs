@@ -67,6 +67,13 @@ impl Harness for Gemini {
         "gemini"
     }
 
+    fn signed_in(&self) -> Result<::harness::SignIn, String> {
+        let dir = std::env::var_os("HOME")
+            .map(|h| std::path::PathBuf::from(h).join(".gemini/extensions"))
+            .ok_or("missing account folder")?;
+        installed(&dir)
+    }
+
     fn takes(&self) -> Takes {
         Takes {
             models: MODELS.map(String::from).to_vec(),
@@ -93,6 +100,17 @@ impl Harness for Gemini {
     fn takes_session_id(&self) -> bool {
         true
     }
+}
+
+fn installed(dir: &std::path::Path) -> Result<::harness::SignIn, String> {
+    Ok(
+        ::harness::SignIn::yes().with_plugins(::harness::plugin_files(dir, |p| {
+            p.join("gemini-extension.json")
+                .is_file()
+                .then(|| p.file_name()?.to_str().map(str::to_owned))
+                .flatten()
+        })?),
+    )
 }
 
 fn input_box(screen: &str) -> ::harness::InputBox {
@@ -143,6 +161,22 @@ fn input_box(screen: &str) -> ::harness::InputBox {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_installed_plugins_are_reported() {
+        let home = std::env::temp_dir().join(format!("watch-gemini-{}", std::process::id()));
+        let dir = home.join("plugins");
+        assert_eq!(super::installed(&dir).unwrap().plugins, Some(vec![]));
+        let item = dir.join("guild/gemini-extension.json");
+        std::fs::create_dir_all(item.parent().unwrap()).unwrap();
+        std::fs::write(item, "{}").unwrap();
+        std::fs::write(dir.join("readme"), "").unwrap();
+        assert_eq!(
+            super::installed(&dir).unwrap().plugins,
+            Some(vec!["guild".into()])
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     fn first_input_requires_the_composer() {
         use ::harness::InputBox;

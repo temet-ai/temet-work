@@ -141,7 +141,11 @@ fn view_saying(follower: &mut BufReader<UnixStream>, said: &str) -> View {
             continue;
         }
         if let Ok(Reply::View { view }) = serde_json::from_str::<Reply>(&line)
-            && view.problems.values().any(|p| p.contains(said))
+            && (view.problems.values().any(|p| p.contains(said))
+                || view
+                    .machines
+                    .iter()
+                    .any(|m| format!("{} sessions {:?}", m.name, m.slots) == said))
         {
             return view;
         }
@@ -158,11 +162,24 @@ fn a_saved_old_file_or_one_untrue_here_is_refused_and_the_last_good_one_stays() 
     let at = dir.join("d.sock");
     start(&at, &config, &good);
     let mut follower = follow(&at);
+    for (setting, n) in [("slots", 3), ("sessions", 4)] {
+        save(
+            &config,
+            &format!(
+                "{good}\n[[machine]]\nid='local'\n{setting}={n}\ncommands=1\naccept=['watch']\n"
+            ),
+        );
+        let view = view_saying(&mut follower, &format!("local sessions Some({n})"));
+        let m = view.machines.iter().find(|m| m.name.0 == "local").unwrap();
+        assert_eq!(m.commands, Some(1));
+        assert_eq!(m.accept, Some(vec!["watch".into()]));
+    }
     save(
         &config,
         "[[project]]\nid = \"watch\"\ntracker = \"github\"\nname = \"ankh-morpork/watch\"\n",
     );
     let view = view_saying(&mut follower, "before temet-work#271");
+    assert!(view.machines.iter().any(|m| m.slots == Some(4)));
     let said: Vec<&String> = view.problems.values().collect();
     assert!(
         said.iter()

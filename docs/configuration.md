@@ -465,7 +465,9 @@ machine = "mac"  # the machine an agent runs on: any with a checkout for an auth
 [[machine]]
 id = "mac"  # a machine: local for this one, or the machine of a [[project.checkout]]
 disk_free_min = 50  # gigabytes that must stay free on the disk of its work folders; below it no new agent starts there; no limit when left out
-slots = 2  # the most issues whose author or reviewer builds there at once; the others wait; no limit when left out
+sessions = 2  # agent sessions at once across all projects
+commands = 1  # project commands at once
+accept = ["rota", "rota-api"]  # projects accepted here, all when omitted
 
 [[agent]]
 id = "deep"  # a short name the groups' roles use
@@ -512,14 +514,10 @@ A project's `[project.settings]` holds this machine's settings for it, the same 
 
 ### Machines
 
-A `[[machine]]` sets a limit on the free space of one machine's work disk, and on how many
-issues build there at once. `id` is `local` for the daemon's own machine, or the `machine` of
-a `[[project.checkout]]`; any other name is refused, naming the machines the file knows, and
-so is a machine listed twice. `disk_free_min` is the number of gigabytes (10^9 bytes) that
-must stay free, at least 1. `slots` is the most issues whose author or reviewer builds there
-at once, a whole number of at least 1. A machine with no `[[machine]]`, or without one of the
-two keys, has no limit of that kind. "Keeping a disk from filling" and "Build slots", below,
-say what each limit does.
+A `[[machine]]` describes one machine. Give its `id` once, using `local` for the daemon's
+machine or the name of a machine with a checkout. The daemon reads a checkout under
+either its project or its machine. List a project on a machine only once. See
+[Session and command slots](#session-and-command-slots) for a complete example.
 
 ### Accounts
 
@@ -2492,59 +2490,89 @@ record_writes_per_hour = 120
 loop_busy_percent = 30
 ```
 
-## Build slots
+## Session and command slots
 
-Each author and each reviewer runs the project's build and tests, so four at once can load a
-machine fully, and every test then runs slower for reasons that have nothing to do with the
-change. `slots` caps how many issues build on one machine at once:
+Suppose two projects share a machine. A refiner for one and an author for the other
+can fill its two sessions. A reviewer then waits. One command can still run.
 
 ```toml
-# ~/.config/temet-work/config.toml
 [[project]]
-id = "rota"  # a short name, used in issue ids such as rota#12
-repo = "github:ankh-morpork/rota"  # the code host and its name for the repository, as host:owner/name
-path = "/home/vimes/src/rota"  # the person's own checkout of the repository on this machine
-authors = 3  # how many authors work at once, each in a git worktree temet-work makes of path; "main" for one author in path itself
+id = "rota"
+repo = "github:ankh-morpork/rota"
+path = "/home/vimes/src/rota"
+
+[project.settings]
+worktree_cap = 1
+
+[[project]]
+id = "watch"
+repo = "github:ankh-morpork/watch"
+path = "/home/vimes/src/watch"
+
+[[project.checkout]]
+machine = "pseudopolis"
+path = "/srv/watch"
+authors = 2
 
 [[machine]]
-id = "local"  # a machine: local for this one, or the machine of a [[project.checkout]]
-slots = 2  # the most issues whose author or reviewer builds there at once; the others wait; no limit when left out
+id = "pseudopolis"
+sessions = 2
+commands = 1
+accept = ["rota", "watch"]
+disk_free_min = 20
+
+[[machine.checkout]]
+project = "rota"
+folders_in = "/srv"
+authors = 2
 ```
 
-Authors and code reviewers count. Plan reviewers, refiners, arbiters and
-investigators only read, and take no slot. An issue holds one slot, on the machine where the
-agent that builds for it runs:
+The two checkout forms work alike. Use `path` for an existing checkout or `folders_in`
+for a parent directory where the daemon can clone it. A local checkout can also go
+under `[[machine]]` with `id = "local"`. Leave the checkout fields off its project then.
 
-| The issue is | It holds a slot on |
-|---|---|
-| working, or being fixed | the machine of its work folder, where its author runs |
-| in review, not yet approved | the machine its reviewer runs on, this one unless the `machine` setting names another |
-| at any other stage, approved and waiting for its checks or a person, or with an agent a person stopped | none |
+Each limit is a positive whole number. Omit a limit to leave that resource unlimited.
+The daemon reads `slots = 3` as `sessions = 3`. Giving both names is an error. Omit
+`accept` to take every project or give `accept = []` to take none. Below the disk
+floor in decimal gigabytes, new sessions and project commands wait. A command
+triggered by `low_disk` can still run to report or resolve the problem. It takes a
+command slot like any other scheduled command.
 
-An issue whose reviewer runs on the machine its author built on keeps its one slot through
-every review round and fix. One whose reviewer runs elsewhere gives up its author's slot when
-it enters review, and waits for one where its reviewer runs; it holds no slot while it waits,
-so two machines reviewing each other's issues never wait on each other.
+Every live agent uses a session, including a group investigator, an analyst and a
+resumed agent. An idle agent counts until its terminal ends. When the only session
+is in use the daemon can stop an idle automatic author to admit the reviewer, and
+later the reviewer to let the author fix the change. Under Waiting, an issue names
+the machine and the holders. Machines shows both counts and the accepted projects.
 
-With `rota` at three authors and `slots = 2`, two authors start and the third issue stays
-ready, with its folder free. When one of the first two issues gives its slot up, as when it is
-approved or closed in its tracker, the third starts. A review round or a fix that waits for a
-slot gets one before any new author, in the order the group takes issues. What waits is the
-start of an author or reviewer, or the message that tells a running one its round or its
-fixes; nothing that runs is stopped, and nothing waits on an idle agent whose issue waits for
-a slot, so it is neither reminded nor replaced. `temet-work status` lists each wait under
-Waiting, `rota#44 waiting for a build slot on local (review round 2)`, and each machine's slots
-in use under Machines, `local  41.2 GB free, no limit; 2 of 2 build slots in use`.
+Run stages, checks, setup commands, bug tests, cases, schedules and after-merge commands
+share the command limit. A command keeps its place until the runner answers.
+Reading a disk or checking a sign-in takes no place.
 
-Raising `slots` lets the next waiting issues start at once. Lowering it stops nothing: no slot
-is given out there until enough are given back. A machine without `slots` has no limit, and
-every issue builds as soon as it has a folder.
+`worktree_cap` counts issues holding a worktree of that repository across machines.
+The issue keeps its place through review until it releases the folder. A change to
+several repositories needs room in each. Main checkouts, clones and shared readers'
+folders use no place. Omit the setting to let the available folders decide.
 
-The slots are in the event log (`MachineSet`), because a slot decides which ready issue gets a
-folder, and a replay must place it alike. The daemon logs them before any other change the
-file makes, so a value changed while the daemon was stopped holds from its first placement.
-An older `temet-workd` cannot read a log that holds them; none is logged while no machine has
-`slots`.
+Save the file or use a command. Each command reads the machine's version first.
+A stale edit leaves the file untouched. Reducing a limit leaves running work alone.
+
+```sh
+temet-work machine set pseudopolis sessions 4
+temet-work machine set pseudopolis commands 1
+temet-work machine set pseudopolis accept rota,watch
+temet-work machine set pseudopolis disk_free_min 20
+temet-work machine set pseudopolis checkout.rota.authors 3
+temet-work machine set pseudopolis checkout.watch.path /srv/watch
+temet-work machine set pseudopolis accept unset
+```
+
+Use `unset` to remove a limit or accept all projects. To refuse all projects pass
+`'[]'`. A checkout edit takes `path`, `folders_in` or `authors`.
+
+A stage that names plugins waits until the sign-in probe for its runtime and account
+on the chosen machine lists each one. This also applies to the default account.
+A reply from an older runtime that omits the list works for stages with no required
+plugins. The daemon checks again every ten minutes.
 
 ## Agents in tmux
 

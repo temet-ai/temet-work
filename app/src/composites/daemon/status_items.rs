@@ -261,27 +261,29 @@ fn account_item(a: &AccountLine, index: usize, cx: &App) -> AnyElement {
 }
 
 fn machine_row(m: &MachineLine, index: usize, cx: &App) -> AnyElement {
-    let used = m.holders.len();
-    let full = m.slots.is_some_and(|n| used >= n);
-    let slots = m
-        .slots
-        .map_or_else(|| format!("{used} in use"), |n| format!("{used} of {n}"));
-    let slots = if full {
-        format!("{slots} · full")
-    } else {
-        slots
+    let full = m.slots.is_some_and(|n| m.holders.len() >= n)
+        || m.commands.is_some_and(|n| m.command_holders.len() >= n);
+    let count = |used: usize, limit: Option<usize>| {
+        limit.map_or_else(|| used.to_string(), |n| format!("{used}/{n}"))
     };
-    let holders = m
-        .holders
-        .iter()
-        .map(|id| id.rfind('#').map_or(id.as_str(), |i| &id[i..]))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let slots_tip = if holders.is_empty() {
-        "No slots in use".into()
-    } else {
-        holders
+    let slots = format!(
+        "{} sessions · {} commands",
+        count(m.holders.len(), m.slots),
+        count(m.command_holders.len(), m.commands)
+    );
+    let names = |names: &[String]| {
+        if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        }
     };
+    let slots_tip = format!(
+        "Sessions {}\nCommands {}\nAccepts {}",
+        names(&m.holders),
+        names(&m.command_holders),
+        m.accept.as_deref().map_or_else(|| "all".into(), names)
+    );
     let reached = match (m.reached, m.answered_ms) {
         (true, _) => "reached".into(),
         (false, Some(at)) => format!("not reached since {}", time(at)),

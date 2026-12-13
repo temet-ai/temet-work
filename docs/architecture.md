@@ -206,25 +206,21 @@ review. A command failure counts towards escalation. A conflict keeps the
 round and sends a single point to the author. An older ready event carries
 no jobs, so replay cannot introduce a rebase on a historical submission.
 
-A machine's build slots (`slots` in the machine file's `[[machine]]`) cap how many issues
-have an author or a code reviewer building there at once. They are in the log
-(`Event::MachineSet`), because a slot decides which issue is placed. An issue holds one slot,
-on the machine where its author or its unapproved reviewer runs, and gives it up when its
-step moves elsewhere or ends. `World::settle_slots` (`crates/core/src/placement.rs`) gives
-them up and out after each event, first to fixes and review rounds that wait, in their
-group's order, then `World::place_agents` places a new author only on a machine with one free.
-`World::waits_for_slot` drops a start, review round or fix for an issue that wants a slot and
-holds none, in the effects of the event and in `World::missing`, which asks again once the
-issue has one; nothing waits on its idle agent meanwhile. A machine without `slots` has no
-limit.
+The host admits sessions and project commands separately (`crates/core/src/capacity.rs`).
+Each live agent occupies a session until it ends. The host retains a place for a deferred
+start or command until the part settles. In a shared store the work's claimant requests
+a place and the global claimant grants it. Only a matching request and grant authorize
+a limited start. A grant ceases to count when the owner releases the request. Both
+are stored as facts. `MachineSet` records the limits and accepted projects.
+The project setting `worktree_cap` counts distinct issues holding worktrees of each
+repository at folder assignment, independently of the lifetime of their sessions.
+
 A review round of an issue whose plan names a bug test waits on the bug test
 (`World::bug_test_due`, `crates/core/src/tests_changed.rs`): the ready or the pushed head that
 starts the round asks for `RunBugTest`, `World::waits_for_bug_test` drops the round's start
 in the same two places as `waits_for_slot`, and `World::missing` asks for the run again
 until `BugTestRan` for that round arrives. The round starts whatever it found, once CI has
-passed too: `BugTestRan` starts it when CI already has, and otherwise CI's pass does. While
-it is due, the issue wants its build slot on its first work folder's machine, where the
-test builds and runs.
+passed too: `BugTestRan` starts it when CI already has, and otherwise CI's pass does. The test runs in a command slot on the first work folder's machine.
 The ready check also reads each repository's added and removed lines and changed files
 with `git diff --numstat -z -M`, counting binary files without line counts. The reviewer's
 brief and `ReviewFinished` carry those sizes. At the verdict, the socket requests

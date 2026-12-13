@@ -34,6 +34,9 @@ pub fn status(view: &mut View, now: u64, full: bool) {
     let ankh = MachineId::new("ankh");
     view.machines = vec![
         MachineLine {
+            commands: Some(2),
+            command_holders: vec![],
+            accept: None,
             name: ankh.clone(),
             slots: Some(if full { 2 } else { 4 }),
             holders: vec![
@@ -46,6 +49,9 @@ pub fn status(view: &mut View, now: u64, full: bool) {
             reached: true,
         },
         MachineLine {
+            commands: Some(2),
+            command_holders: vec![],
+            accept: None,
             name: MachineId::new("morpork"),
             slots: Some(2),
             holders: vec![],

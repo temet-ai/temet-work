@@ -52,20 +52,8 @@ impl World {
                 format!("bug test due for review round {round}"),
             );
         }
-        if !self.slots.is_empty()
-            && let Some(machine) = self.waiting_for_build_slot(issue)
-        {
-            let holders: Vec<_> = self
-                .slot_holders
-                .iter()
-                .filter(|(_, on)| **on == machine)
-                .map(|(id, _)| id.to_string())
-                .collect();
-            let mut why = format!("no free build slot on {machine}");
-            if !holders.is_empty() {
-                why.push_str(&format!(" (held by {})", holders.join(", ")));
-            }
-            add(WaitKind::Slot, why);
+        for reason in self.capacity_waits(issue) {
+            add(WaitKind::Slot, reason);
         }
         if self
             .disk_limits
@@ -113,27 +101,77 @@ impl World {
         waits
     }
 
-    fn waiting_for_build_slot(&self, issue: &Issue) -> Option<MachineId> {
-        if issue.stage != Stage::Ready {
-            return self.slot_short(issue).filter(|m| !self.slot_free(m));
+    pub(crate) fn capacity_waits(&self, issue: &Issue) -> Vec<String> {
+        let mut waits = Vec::new();
+        if issue.stage == Stage::Ready && self.author_folders(issue).is_none() {
+            for repo in self.repos_of(issue) {
+                if let Some(cap) = self.worktree_full(&repo) {
+                    waits.push(format!("{repo} worktree_cap of {cap} reached"));
+                }
+            }
         }
-        let repos = self.repos_of(issue);
-        let pinned = self.machine_for(&issue.id, Role::Author);
-        let allowed = |m: &MachineId| pinned.as_ref().is_none_or(|p| p == m);
-        let folders = self.free_folders(&repos, |f| allowed(&f.machine))?;
-        let on = &self.folders.get(folders.first()?)?.machine;
-        if self.slot_free(on)
-            || (pinned.is_none()
-                && self
-                    .free_folders(&repos, |f| self.slot_free(&f.machine))
-                    .is_some())
-        {
-            return None;
+        if self.slots.is_empty() {
+            return waits;
         }
-        Some(on.clone())
+        let command = issue
+            .command_effect()
+            .or_else(|| issue.prepare_effect())
+            .or_else(|| {
+                self.bug_test_due(issue)
+                    .map(|round| crate::Effect::RunBugTest {
+                        issue: issue.id.clone(),
+                        round,
+                    })
+            })
+            .or_else(|| {
+                self.projects.values().find_map(|p| {
+                    if p.merge_check
+                        .as_ref()
+                        .is_some_and(|c| c.issue == issue.id && c.main.is_none())
+                    {
+                        Some(crate::Effect::RunMergeCheck {
+                            issue: issue.id.clone(),
+                            repo: p.id.clone(),
+                        })
+                    } else if p
+                        .after_merge
+                        .running
+                        .as_ref()
+                        .is_some_and(|r| r.issues.contains(&issue.id))
+                    {
+                        Some(crate::Effect::RunAfterMerge {
+                            project: p.id.clone(),
+                        })
+                    } else {
+                        None
+                    }
+                })
+            });
+        let slot = command.as_ref().and_then(|e| self.slot_for(e));
+        let machine = slot
+            .as_ref()
+            .map(|s| s.machine.clone())
+            .or_else(|| self.next_start_machine(issue));
+        if let Some(m) = machine {
+            let project = self.folders_of(issue);
+            if !self.accepts(&m, &project) {
+                waits.push(format!("{m} does not accept {project}"));
+            } else if slot.as_ref().map_or_else(
+                || !self.slot_free(&m),
+                |s| !self.active_slots.contains(s) && !self.room_for(s),
+            ) {
+                let pool = if slot.is_some() { "command" } else { "session" };
+                let holders = self.holders(&m, slot.is_some());
+                waits.push(format!(
+                    "no free {pool} slot on {m} (held by {})",
+                    holders.join(", ")
+                ));
+            }
+        }
+        waits
     }
 
-    fn next_start_machine(&self, issue: &Issue) -> Option<MachineId> {
+    pub(crate) fn next_start_machine(&self, issue: &Issue) -> Option<MachineId> {
         let folder = || {
             self.folders
                 .get(issue.folder.as_ref()?)
@@ -155,14 +193,6 @@ impl World {
                 let repos = self.repos_of(issue);
                 let pinned = self.machine_for(&issue.id, Role::Author);
                 let allowed = |m: &MachineId| pinned.as_ref().is_none_or(|p| p == m);
-                if self
-                    .free_folders(&repos, |f| {
-                        allowed(&f.machine) && self.disk_short(&f.machine).is_none()
-                    })
-                    .is_some()
-                {
-                    return None;
-                }
                 let chosen = self.free_folders(&repos, |f| allowed(&f.machine))?;
                 return Some(self.folders.get(chosen.first()?)?.machine.clone());
             }

@@ -229,7 +229,7 @@ fn logs() -> Vec<Vec<Event>> {
 }
 
 /// An issue in review beside project watch's eval cases: one kept with its canary, one
-/// not run once, and one found whose run holds a build slot.
+/// not run once, and one found whose run holds a command slot.
 fn cased() -> Vec<Event> {
     use crate::cases::{Found, Listed, TextFrom};
     use crate::tests_changed::{BugRun, RunOutcome, TestRun};
@@ -302,6 +302,20 @@ fn cased() -> Vec<Event> {
         ran("2", RunOutcome::NotRun, RunOutcome::NotRun),
         found("3"),
     ]);
+    let (w, _) = World::replay(&log);
+    let effect = crate::Effect::RunCase {
+        project: watch,
+        key: "3".into(),
+    };
+    let slot = w.slot_for(&effect).unwrap();
+    log.push(Event::SlotRequested {
+        slot: slot.clone(),
+        ticket: 1,
+    });
+    log.push(Event::SlotGranted {
+        slot,
+        ticket: Some(1),
+    });
     log
 }
 
@@ -658,10 +672,18 @@ fn the_cases_log_holds_a_canary_a_try_and_a_held_slot() {
         cases.iter().any(|c| c.key == "2" && c.tried.is_some()),
         "{cases:?}"
     );
+    let effect = crate::Effect::RunCase {
+        project: crate::ids::ProjectId::new("watch"),
+        key: "3".into(),
+    };
+    let slot = w.slot_for(&effect).unwrap();
     assert!(
-        cases.iter().any(|c| c.key == "3" && c.slot.is_some()),
+        cases.iter().any(|c| c.key == "3" && c.slot.is_none()),
         "{cases:?}"
     );
+    assert_eq!(w.holders(&slot.machine, true), [effect.describe()]);
+    let loaded = World::from_loaded(w.objects(), BTreeMap::new());
+    assert_eq!(loaded.holders(&slot.machine, true), [effect.describe()]);
 }
 
 fn a_world_started_from_its_objects_is_the_replayed_one() {

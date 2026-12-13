@@ -36,6 +36,22 @@ pub(super) struct StageForm {
 }
 
 impl Stage {
+    pub fn plugins(&self) -> Vec<String> {
+        let mut names = self.form.tools.get("plugins").cloned().unwrap_or_default();
+        if let Some(list) = self
+            .session
+            .as_ref()
+            .and_then(|v| v.get("plugins"))
+            .and_then(|v| v.as_array())
+        {
+            names.extend(list.iter().filter_map(|s| s.as_str().map(str::to_owned)));
+        }
+        names.retain(|n| n != "*");
+        names.sort();
+        names.dedup();
+        names
+    }
+
     pub(crate) fn editable(&self) -> bool {
         !self.form.uneditable
     }

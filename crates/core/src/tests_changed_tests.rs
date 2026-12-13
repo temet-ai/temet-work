@@ -249,27 +249,39 @@ fn the_bug_test_runs_again_for_a_commit_awaiting_a_person_and_holds_the_first_wo
     w.apply(&ready(vec![]));
     let i = w.issues[&watch_12()].clone();
     assert_eq!(i.folder, Some(FolderId::new("w1")));
-    assert_eq!(w.slot_wanted(&i), Some(MachineId::new("morpork")));
     assert_eq!(
-        w.slot_holders.get(&watch_12()),
-        Some(&MachineId::new("morpork"))
+        w.start_machine(&run_bug_test(1)),
+        Some(MachineId::new("morpork"))
     );
-    w.slot_holders.remove(&watch_12());
-    w.slots.insert(MachineId::new("morpork"), 0);
+    w.slots.insert(
+        MachineId::new("morpork"),
+        crate::machine::Limits {
+            commands: Some(0),
+            ..Default::default()
+        },
+    );
     assert!(w.waits_for_slot(&run_bug_test(1)));
     w.slots.clear();
     assert!(!w.waits_for_slot(&run_bug_test(1)));
     w.issues.get_mut(&watch_12()).expect("issue").folder = None;
-    w.slots.insert(MachineId::new("morpork"), 0);
-    let i = w.issues[&watch_12()].clone();
-    assert_eq!(w.slot_wanted(&i), None);
+    w.slots.insert(
+        MachineId::new("morpork"),
+        crate::machine::Limits {
+            commands: Some(0),
+            ..Default::default()
+        },
+    );
+    assert_eq!(w.start_machine(&run_bug_test(1)), None);
     assert!(!w.waits_for_slot(&run_bug_test(1)));
     w.slots.clear();
     w.issues.get_mut(&watch_12()).expect("issue").folder = Some(FolderId::new("w1"));
     w.apply(&ran(1, run(RunOutcome::Failed, RunOutcome::Passed)));
     let i = w.issues[&watch_12()].clone();
     assert_eq!(
-        w.slot_wanted(&i),
+        w.start_machine(&Effect::StartReview {
+            issue: watch_12(),
+            round: 1
+        }),
         Some(w.reader_place(&i, Role::Reviewer).0)
     );
 }

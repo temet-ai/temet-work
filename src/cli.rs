@@ -140,6 +140,7 @@ temet-work resume                           a person's: lift the hold, so work s
 temet-work project add SOURCE [--flag value]...
 temet-work project remove ID
 temet-work project set ID authors=N|main path=PATH
+temet-work machine set NAME KEY VALUE [--expect VERSION | --force]
 temet-work group add ID projects=A,B does=refine,author agent=ID [milestones=M,N] [name=TEXT]
 temet-work group remove ID
 temet-work group set ID [projects=A,B] [milestones=M,N] [does=...] [agent=ID] [name=TEXT]
@@ -1098,7 +1099,7 @@ pub fn request_in_session(
     }
     let (args, guard, client_id) = if matches!(
         args.first().map(String::as_str),
-        Some("set" | "unset" | "move" | "milestone")
+        Some("set" | "unset" | "move" | "milestone" | "machine")
     ) {
         let (mut args, expect) = take(args, "--expect")?;
         let force = args.iter().position(|arg| arg == "--force");
@@ -1448,7 +1449,7 @@ pub fn request_in_session(
         },
         "hold" => Command::Hold,
         "resume" => Command::Resume,
-        "project" | "group" | "agent" => machine_command(name, args)?,
+        "project" | "group" | "agent" | "machine" => machine_command(name, args)?,
         "milestone" => milestone_command(args, crate::now_ms(), local_offset_secs)?,
         "stop" | "start" | "resume-agent" if args.len() != 2 => {
             let what = if name != "start" { "AGENT" } else { "ISSUE" };

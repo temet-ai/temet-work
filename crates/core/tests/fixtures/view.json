@@ -2233,7 +2233,7 @@
   "machines": [
     {
       "name": "local",
-      "slots": null,
+      "sessions": null,
       "holders": [],
       "disk_limit_gb": null,
       "disk_free_bytes": null,
@@ -2242,9 +2242,13 @@
     },
     {
       "name": "pseudopolis",
-      "slots": null,
+      "sessions": null,
       "holders": [
-        "watch#3"
+        "watch#3 author (author-2)",
+        "watch#5 author (author-4)",
+        "watch#12 author (author-6)",
+        "watch#2 refiner (refiner-1)",
+        "watch#4 reviewer (reviewer-3)"
       ],
       "disk_limit_gb": null,
       "disk_free_bytes": null,

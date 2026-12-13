@@ -278,6 +278,32 @@ const BELL: &str = "[[schedule]]\nname='bells'\nevery='day'\nat='06:30'\nrun='ri
 
 fn a_run_stays_with_the_uncommitted_batch() {
     let runs = Runs::default();
+    let mut limited = world(&format!(
+        "{BELL}\n[[schedule]]\nname='chimes'\nevery='day'\nat='06:30'\nrun='chime'"
+    ));
+    let machine = crate::ids::MachineId::new(crate::world::LOCAL);
+    limited.apply(&Event::MachineSet {
+        machine: machine.clone(),
+        limits: crate::machine::Limits {
+            commands: Some(1),
+            ..Default::default()
+        },
+    });
+    let mut h = runs.host(limited).defer();
+    let due = h.flush(0).unwrap().next_ms.unwrap();
+    let mut batch = h.flush(due).unwrap();
+    assert_eq!(batch.jobs.len(), 1);
+    assert_eq!(h.world().holders(&machine, true).len(), 1);
+    let idle = h.flush(due + 1).unwrap();
+    assert!(idle.jobs.is_empty() && idle.batch.events.is_empty());
+    assert!(idle.next_ms.is_none_or(|ms| ms > due + 1));
+    h.settle(due + 2, batch.jobs.pop().unwrap().run()).unwrap();
+    assert_eq!(runs.take().len(), 1);
+    let mut second = h.flush(due + 2).unwrap();
+    assert_eq!(second.jobs.len(), 1);
+    h.settle(due + 3, second.jobs.pop().unwrap().run()).unwrap();
+    assert_eq!(runs.take().len(), 1);
+    assert!(h.world().holders(&machine, true).is_empty());
     let mut h = runs.host(world(BELL)).defer();
     let first = h.flush(0).unwrap().next_ms.unwrap();
     let saved = h.world().objects();

@@ -223,6 +223,9 @@ impl Sandbox {
     Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
 pub struct SignIn {
+    /// Installed plugin names for this account, when the runtime reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<Vec<String>>,
     /// Whether it is signed in.
     pub signed_in: bool,
     /// Why not, in the runtime's words, when it is not.
@@ -231,10 +234,18 @@ pub struct SignIn {
 }
 
 impl SignIn {
+    pub fn with_plugins(mut self, mut names: Vec<String>) -> Self {
+        names.sort();
+        names.dedup();
+        self.plugins = Some(names);
+        self
+    }
+
     /// Signed in.
     pub fn yes() -> Self {
         Self {
             signed_in: true,
+            plugins: None,
             why: None,
         }
     }
@@ -243,6 +254,7 @@ impl SignIn {
     pub fn no(why: impl Into<String>) -> Self {
         Self {
             signed_in: false,
+            plugins: None,
             why: Some(why.into()),
         }
     }

@@ -162,14 +162,20 @@ fn every_wait_kind_appears_and_clears_when_its_cause_goes() {
         (
             "slot",
             Slot,
-            "no free build slot on morpork (held by ankh-morpork/watch#9)",
+            "no free session slot on morpork (held by ankh-morpork/watch#9 author)",
             |w, on| {
                 let machine = MachineId::new("morpork");
-                w.slots.insert(machine.clone(), 1);
+                w.slots
+                    .insert(machine.clone(), crate::machine::Limits::sessions(Some(1)));
                 if on {
-                    w.slot_holders.insert(wi("9"), machine);
+                    w.active_slots.insert(crate::capacity::Slot {
+                        machine,
+                        owner: crate::Stream::Issue(wi("9")),
+                        job: format!("{} author", wi("9")),
+                        command: false,
+                    });
                 } else {
-                    w.slot_holders.clear();
+                    w.active_slots.clear();
                 }
             },
         ),

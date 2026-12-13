@@ -417,15 +417,33 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
         }
     }
     let _ = writeln!(out, "Machines");
-    let mut machines = world.disk_machines();
-    machines.extend(world.slots.keys().cloned());
-    machines.sort();
-    machines.dedup();
-    for m in machines {
-        let slots = world.slots.get(&m).map_or_else(String::new, |n| {
-            format!("; {} of {n} build slots in use", world.slots_in_use(&m))
-        });
-        let _ = writeln!(out, "  {m}  {}{slots}", world.disk_line(&m));
+    for m in crate::view::machines(world) {
+        let mut line = world.disk_line(&m.name);
+        for (pool, n, holders) in [
+            ("session", m.slots, m.holders),
+            ("command", m.commands, m.command_holders),
+        ] {
+            if n.is_none() && holders.is_empty() {
+                continue;
+            }
+            let limit = n.map_or_else(String::new, |n| format!(" of {n}"));
+            let _ = write!(line, "; {}{limit} {pool} slots in use", holders.len());
+            if !holders.is_empty() {
+                let _ = write!(line, " ({})", holders.join(", "));
+            }
+        }
+        if let Some(ps) = m.accept {
+            let _ = write!(
+                line,
+                "; accepts {}",
+                if ps.is_empty() {
+                    "none".into()
+                } else {
+                    ps.join(", ")
+                }
+            );
+        }
+        let _ = writeln!(out, "  {}  {line}", m.name);
     }
     let _ = writeln!(out, "Groups");
     for g in world.groups.values() {
@@ -770,16 +788,11 @@ fn waiting(out: &mut String, world: &World) {
         .filter_map(|i| Some((world.groups.get(i.group.as_ref()?)?, i)))
         .flat_map(|(group, i)| world.start_waits(group, i))
         .collect();
-    let slots: Vec<(&Issue, crate::ids::MachineId)> = world
+    let slots: Vec<_> = world
         .issues
         .values()
-        .filter(|i| !world.paused(i))
-        .filter_map(|i| {
-            Some((
-                i,
-                world.slot_short(i).or_else(|| world.author_slot_wait(i))?,
-            ))
-        })
+        .filter(|i| i.stage != Stage::Done && !world.paused(i))
+        .flat_map(|i| world.capacity_waits(i).into_iter().map(move |why| (i, why)))
         .collect();
     let listed: Vec<&crate::ids::IssueId> = machines
         .iter()
@@ -802,17 +815,8 @@ fn waiting(out: &mut String, world: &World) {
             w.issue, w.machine
         );
     }
-    for (i, machine) in slots {
-        let step = match i.stage {
-            Stage::InReview { round } => format!("review round {round}"),
-            Stage::Fixing { .. } => "fix".to_string(),
-            _ => "author".to_string(),
-        };
-        let _ = writeln!(
-            out,
-            "  {} waiting for a build slot on {machine} ({step})",
-            i.id
-        );
+    for (i, reason) in slots {
+        let _ = writeln!(out, "  {} {reason}", i.id);
     }
     for w in starts {
         let _ = writeln!(out, "  {} {}", w.issue, start_wait(&w));

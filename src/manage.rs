@@ -29,6 +29,47 @@ pub fn edit(text: &str, change: &MachineChange) -> Result<Edited, String> {
     let missing = |kind: &str, id: &str| format!("the machine file has no [[{kind}]] {id}");
     let listed = |kind: &str, id: &str| entries(&table, kind).any(|e| string(e, "id") == Some(id));
     let done = match change {
+        MachineChange::MachineSet { id, key, value, .. } => {
+            if !listed("machine", id) {
+                if id != LOCAL
+                    && !entries(&table, "project")
+                        .flat_map(|p| entries(p, "checkout"))
+                        .any(|c| string(c, "machine") == Some(id))
+                {
+                    return Err(missing("machine", id));
+                }
+                doc.append("machine", &[("id", files::quote(id))]);
+            }
+            if let Some(path) = key.strip_prefix("checkout.") {
+                let (project, field) = path
+                    .rsplit_once('.')
+                    .ok_or("use checkout.PROJECT.path, folders_in or authors")?;
+                doc.checkout(id, project, field, value)?;
+            } else {
+                let replacement = match (key.as_str(),value.as_str()) {
+                    ("sessions" | "commands" | "disk_free_min" | "accept", "unset") => None,
+                    ("sessions" | "commands" | "disk_free_min", v) => {
+                        let n=v.parse::<u64>().map_err(|_|format!("{key} takes a positive number or unset"))?;
+                        Some(n.to_string())
+                    }
+                    ("accept", "" | "[]") => Some("[]".into()),
+                    ("accept", v) => {
+                        let names: Vec<_> = v.split(',').map(|s|s.trim().to_string()).collect();
+                        Some(list(&names))
+                    }
+                    _ => return Err("machine set takes sessions, commands, accept, disk_free_min or checkout.PROJECT.FIELD".into()),
+                };
+                if key == "sessions" {
+                    doc.remove_key("machine", id, "slots");
+                }
+                if let Some(value) = replacement {
+                    doc.set("machine", id, key, &value);
+                } else {
+                    doc.remove_key("machine", id, key);
+                }
+            }
+            format!("changed machine {id} {key}")
+        }
         MachineChange::ProjectRemove { id } => {
             if !listed("project", id) {
                 return Err(missing("project", id));
@@ -40,15 +81,10 @@ pub fn edit(text: &str, change: &MachineChange) -> Result<Edited, String> {
                 return Err(missing("project", id));
             }
             if let Some(a) = authors {
-                let value = match Authors::parse(a)? {
-                    Authors::Main => files::quote("main"),
-                    Authors::Worktrees(n) => n.to_string(),
-                };
-                doc.set("project", id, "authors", &value);
+                doc.checkout(LOCAL, id, "authors", a)?;
             }
             if let Some(p) = path {
-                doc.remove_key("project", id, "folders_in");
-                doc.set("project", id, "path", &files::quote(p));
+                doc.checkout(LOCAL, id, "path", p)?;
             }
             format!("changed project {id}")
         }
@@ -224,9 +260,38 @@ fn naming(table: &toml::Table, id: &str) -> Vec<String> {
 fn remove_project(doc: &mut Doc, table: &toml::Table, id: &str) -> String {
     doc.remove("project", id);
     let mut also = Vec::new();
-    for kind in ["group", "area"] {
+    for machine in entries(table, "machine") {
+        let name = string(machine, "id").unwrap_or_default();
+        let mut remaining = false;
+        let mut removed = false;
+        for checkout in entries(machine, "checkout") {
+            if string(checkout, "project") == Some(id) {
+                doc.remove_where("machine.checkout", "project", id);
+                removed = true;
+            } else {
+                remaining = true;
+            }
+        }
+        for project in entries(table, "project") {
+            if entries(project, "checkout").any(|c| string(c, "machine") == Some(name)) {
+                if string(project, "id") == Some(id) {
+                    removed = true;
+                } else {
+                    remaining = true;
+                }
+            }
+        }
+        if name != LOCAL && removed && !remaining {
+            doc.remove("machine", name);
+        }
+    }
+    for (kind, field) in [
+        ("group", "projects"),
+        ("area", "projects"),
+        ("machine", "accept"),
+    ] {
         for entry in entries(table, kind) {
-            let Some(projects) = entry.get("projects").and_then(toml::Value::as_array) else {
+            let Some(projects) = entry.get(field).and_then(toml::Value::as_array) else {
                 continue;
             };
             if projects.iter().any(|p| p.as_str() == Some(id)) {
@@ -237,7 +302,9 @@ fn remove_project(doc: &mut Doc, table: &toml::Table, id: &str) -> String {
                     .filter(|p| *p != id)
                     .map(str::to_string)
                     .collect();
-                doc.set(kind, own, "projects", &list(&rest));
+                if doc.span(kind, "id", own).is_some() {
+                    doc.set(kind, own, field, &list(&rest));
+                }
                 also.push(format!("{kind} {own}"));
             }
         }
@@ -409,7 +476,11 @@ impl Doc {
         let Some(span) = self.span(kind, "id", id) else {
             return;
         };
-        match self.key_line(&span, key) {
+        self.set_at(kind, &span, key, value);
+    }
+
+    fn set_at(&mut self, kind: &str, span: &Span, key: &str, value: &str) {
+        match self.key_line(span, key) {
             Some(at) => {
                 let old = self.value(at);
                 let indent =
@@ -429,6 +500,57 @@ impl Doc {
                 self.lines.insert(after + 1, entry_line(kind, key, value));
             }
         }
+    }
+
+    fn checkout(
+        &mut self,
+        machine: &str,
+        project: &str,
+        field: &str,
+        value: &str,
+    ) -> Result<(), String> {
+        let encoded = match field {
+            "authors" => match Authors::parse(value)? {
+                Authors::Main => files::quote("main"),
+                Authors::Worktrees(n) => n.to_string(),
+            },
+            "path" | "folders_in" => files::quote(value),
+            _ => return Err("checkout takes path, folders_in or authors".into()),
+        };
+        for (parent, id, kind, key, name) in [
+            ("machine", machine, "machine.checkout", "project", project),
+            ("project", project, "project.checkout", "machine", machine),
+        ] {
+            let Some(span) = self.span(parent, "id", id) else {
+                continue;
+            };
+            let mut sub = Self {
+                lines: self.lines[span.start..span.end].to_vec(),
+            };
+            let local = parent == "project" && machine == LOCAL;
+            let (kind, key, name) = if local {
+                ("project", "id", project)
+            } else {
+                (kind, key, name)
+            };
+            if let Some(at) = sub.span(kind, key, name) {
+                let other = match field {
+                    "path" => Some("folders_in"),
+                    "folders_in" => Some("path"),
+                    _ => None,
+                };
+                if let Some(other) = other
+                    && let Some(i) = sub.key_line(&at, other)
+                {
+                    sub.lines.drain(i..=sub.value(i).end);
+                }
+                let at = sub.span(kind, key, name).ok_or("missing checkout")?;
+                sub.set_at(kind, &at, field, &encoded);
+                self.lines.splice(span.start..span.end, sub.lines);
+                return Ok(());
+            }
+        }
+        Err(format!("no checkout for {project} on {machine}"))
     }
 
     fn remove_key(&mut self, kind: &str, id: &str, key: &str) {

@@ -7,7 +7,9 @@ use crate::ids::{IssueId, ProjectId};
 use crate::world::World;
 
 /// What an event, or a claim, is about.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Stream {
     /// What is under no project: settings, rules, groups, folders, outside
     /// clients' writes, and whether the daemon is held.
@@ -179,6 +181,8 @@ impl World {
                 .get(decision)
                 .filter(|d| !matches!(d.kind, crate::model::DecisionKind::Experiment { .. }))
                 .map_or(Stream::Global, |d| issue(&d.issue)),
+            E::SlotRequested { slot, .. } | E::SlotReleased { slot, .. } => slot.owner.clone(),
+            E::SlotGranted { .. } => Stream::Global,
             E::AgentStarted { issue: i, .. } => i.as_ref().map_or(Stream::Global, issue),
             E::AgentChanged { agent: a, .. }
             | E::AgentRefusal { agent: a }

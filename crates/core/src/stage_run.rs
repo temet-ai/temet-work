@@ -453,6 +453,44 @@ mod tests {
         an_edit_changes_a_waiting_command_and_leaves_a_dispatched_command_alone();
         let (mut w, id) = watch(RUN, "", false);
         let n = started(&ready(&mut w, &id, "cafe"));
+        {
+            let mut limited = w.clone();
+            let first = Effect::RunStage {
+                issue: id.clone(),
+                step: n,
+            };
+            let slot = limited.slot_for(&first).unwrap();
+            let machine = slot.machine.clone();
+            limited.slots.insert(
+                machine.clone(),
+                crate::machine::Limits {
+                    commands: Some(1),
+                    sessions: Some(1),
+                    ..Default::default()
+                },
+            );
+            let second = IssueId::new("guild", "14");
+            let mut other = limited.issues[&id].clone();
+            other.id = second.clone();
+            limited.issues.insert(second.clone(), other);
+            let next = Effect::RunStage {
+                issue: second.clone(),
+                step: n,
+            };
+            assert!(!limited.waits_for_slot(&next));
+            limited.active_slots.insert(slot.clone());
+            assert!(limited.waits_for_slot(&next));
+            assert!(limited.slot_free(&machine));
+            assert!(!limited.missing().start.contains(&next));
+            assert!(
+                limited
+                    .capacity_waits(&limited.issues[&second])
+                    .iter()
+                    .any(|why| why.contains(&id.to_string()) && why.contains("command"))
+            );
+            limited.active_slots.remove(&slot);
+            assert!(limited.missing().start.contains(&next));
+        }
         let step = &w.steps[&(id.clone(), n)];
         assert!(step.is_open() && step.by_loop.is_some());
         assert_eq!(step.stage, "integration");

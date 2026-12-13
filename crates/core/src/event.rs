@@ -1105,14 +1105,23 @@ pub enum Event {
         /// The issue.
         issue: IssueId,
     },
-    /// The machine file gives `machine` build slots, the most issues whose
-    /// author or reviewer builds there at once, or none when `slots` is `None`
-    /// ([`crate::World::slots`]).
+    SlotRequested {
+        slot: crate::capacity::Slot,
+        ticket: u64,
+    },
+    SlotGranted {
+        slot: crate::capacity::Slot,
+        ticket: Option<u64>,
+    },
+    SlotReleased {
+        slot: crate::capacity::Slot,
+        ticket: u64,
+    },
+    /// The limits and project list of a machine.
     MachineSet {
-        /// The machine: `local` for the daemon's own, or a checkout's machine.
         machine: MachineId,
-        /// Its build slots; `None` for no limit.
-        slots: Option<usize>,
+        #[serde(flatten)]
+        limits: crate::machine::Limits,
     },
     /// A person moved a running refiner, reviewer or arbiter onto `issue` with
     /// `temet-work assign`, from the issue `from`.
@@ -1758,6 +1767,9 @@ kinds!(
     Moved,
     AgentStoppedByPerson,
     IssueStartedByPerson,
+    SlotRequested,
+    SlotGranted,
+    SlotReleased,
     MachineSet,
     Assigned,
     Unassigned,

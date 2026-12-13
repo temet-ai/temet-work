@@ -1009,6 +1009,23 @@ mod tests {
         };
         recover(w.clone(), false, 0);
         recover(w.clone(), true, 6);
+        let mut limited = w.clone();
+        let build = Effect::RunAfterMerge { project: p.clone() };
+        let deploy = Effect::RunAfterMerge {
+            project: other.clone(),
+        };
+        let place = limited.slot_for(&build).unwrap();
+        limited.slots.insert(
+            place.machine.clone(),
+            crate::machine::Limits {
+                commands: Some(1),
+                ..Default::default()
+            },
+        );
+        limited.active_slots.insert(place.clone());
+        assert!(!limited.missing().start.contains(&deploy));
+        limited.active_slots.remove(&place);
+        assert!(limited.missing().start.contains(&deploy));
         for (n, repo) in [&p, &other].into_iter().enumerate() {
             let build = outcome(&w, repo, true);
             assert_eq!(
