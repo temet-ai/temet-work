@@ -16,6 +16,7 @@ pub struct ClosedIssue {
 /// What a `repo` answer says that the list draws.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RepoFacts {
+    pub labels: Vec<temet_work_core::pane::Label>,
     /// Each milestone's number and title.
     pub milestones: Vec<(u64, String)>,
     /// The issues closed in the last week.
@@ -65,7 +66,18 @@ impl RepoFacts {
                 ))
             })
             .collect();
+        let labels = list("labels")
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|l| {
+                Some(temet_work_core::pane::Label {
+                    name: l["name"].as_str()?.to_string(),
+                    colour: l["color"].as_str().unwrap_or_default().to_string(),
+                })
+            })
+            .collect();
         Some(Self {
+            labels,
             milestones,
             done,
             versions,

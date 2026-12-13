@@ -2861,7 +2861,7 @@ fn depended(
     }
 }
 
-/// Files an issue for an investigator through the tracker, links it as blocked
+/// Files an issue through the tracker, links it as blocked
 /// by each issue it depends on, and answers with the new issue's id, the links
 /// the tracker did not make, and how a later issue that waits for it is filed.
 fn file(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, String> {
@@ -2894,16 +2894,19 @@ fn filed(result: Result<Vec<temet_work_core::Event>, String>) -> Reply {
             };
         }
     };
-    let Some((issue, milestone, unlinked, part_of)) = events.iter().find_map(|e| match e {
-        temet_work_core::Event::IssueFiled {
-            issue,
-            milestone,
-            unlinked,
-            part_of,
-            ..
-        } => Some((issue, milestone, unlinked, part_of)),
-        _ => None,
-    }) else {
+    let Some((issue, milestone, unlinked, unlabelled, part_of)) =
+        events.iter().find_map(|e| match e {
+            temet_work_core::Event::IssueFiled {
+                issue,
+                milestone,
+                unlinked,
+                unlabelled,
+                part_of,
+                ..
+            } => Some((issue, milestone, unlinked, unlabelled, part_of)),
+            _ => None,
+        })
+    else {
         return Reply::Refused {
             conflict: None,
             why: "the tracker filed nothing".into(),
@@ -2941,12 +2944,20 @@ fn filed(result: Result<Vec<temet_work_core::Event>, String>) -> Reply {
             each.join("; ")
         )
     };
+    let omitted = if unlabelled.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; filed without labels ({}) because the tracker sets none",
+            unlabelled.join(", ")
+        )
+    };
     let piece = part_of
         .as_ref()
         .map_or_else(String::new, |parent| format!(", part of {parent}"));
     Reply::Done {
         text: format!(
-            "filed {issue}{milestone}{piece}{waits}{unlinked}; an issue that waits for it is filed with \
+            "filed {issue}{milestone}{piece}{waits}{unlinked}{omitted}; an issue that waits for it is filed with \
              --depends-on {issue}"
         ),
     }

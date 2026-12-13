@@ -40,6 +40,8 @@ pub struct InputGroup {
     on_change: Option<OnChange>,
     on_enter: Option<OnChange>,
     on_escape: Option<OnEscape>,
+    autofocus: bool,
+    title: bool,
 }
 
 impl InputGroup {
@@ -59,6 +61,8 @@ impl InputGroup {
             on_change: None,
             on_enter: None,
             on_escape: None,
+            autofocus: false,
+            title: false,
         }
     }
 
@@ -72,6 +76,16 @@ impl InputGroup {
     /// The text the field starts with, when the caller does not keep it.
     pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
         self.default_value = value.into();
+        self
+    }
+
+    pub fn autofocus(mut self) -> Self {
+        self.autofocus = true;
+        self
+    }
+
+    pub fn pane_title(mut self) -> Self {
+        self.title = true;
         self
     }
 
@@ -153,6 +167,17 @@ impl RenderOnce for InputGroup {
                 }
             },
         );
+        if self.autofocus {
+            let focus = input.read(cx).focus_handle(cx);
+            window.use_keyed_state(
+                SharedString::from(format!("{}-focus", self.id)),
+                cx,
+                move |window, cx| {
+                    window.defer(cx, move |w, cx| w.focus(&focus, cx));
+                    true
+                },
+            );
+        }
         let focused = input.read(cx).focus_handle(cx).is_focused(window);
         let state = if self.disabled {
             State::Disabled
@@ -170,6 +195,10 @@ impl RenderOnce for InputGroup {
             (Size::Medium, _, state) => look::get(cx, "InputGroup", "default", state),
         };
         let mut look = look;
+        if self.title {
+            look.height = gpui::px(42.);
+            look.font_size = text::pane(cx);
+        }
         look.padding.left = match (self.left_icon.is_some(), self.size) {
             (false, _) => look.padding.right,
             (true, Size::Small) => look.padding.left,
@@ -206,6 +235,32 @@ impl RenderOnce for InputGroup {
             .min_w_0()
             .children(icon)
             .child(field);
+        if self.title {
+            let accent = colour::hue(cx, crate::theme::Hue::Accent);
+            let invalid = self.intent == Intent::Danger;
+            el = el
+                .border_1()
+                .border_color(if invalid {
+                    colour::intent_text(cx, Intent::Danger)
+                } else {
+                    accent
+                })
+                .child(
+                    crate::components::look::code(div(), cx)
+                        .flex_none()
+                        .text_size(text::small(cx))
+                        .text_color(if invalid {
+                            colour::intent_text(cx, Intent::Danger)
+                        } else {
+                            look.text
+                        })
+                        .child(if invalid {
+                            "Title required"
+                        } else {
+                            "Enter → description"
+                        }),
+                );
+        }
         if self.fill {
             el = el.w_full();
         }

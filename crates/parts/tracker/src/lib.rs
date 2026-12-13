@@ -270,6 +270,23 @@ pub trait Tracker: Send + Sync {
         milestone: Option<&'a str>,
     ) -> Call<'a, TrackedIssue>;
 
+    /// Whether a new issue can be given labels.
+    fn sets_labels(&self) -> bool {
+        false
+    }
+
+    /// Creates an issue with the requested labels where supported.
+    fn create_labelled<'a>(
+        &'a self,
+        project: &'a str,
+        title: &'a str,
+        body: &'a str,
+        milestone: Option<&'a str>,
+        _labels: &'a [String],
+    ) -> Call<'a, TrackedIssue> {
+        self.create(project, title, body, milestone)
+    }
+
     /// Where the service hears, without asking, that a project's issues or
     /// milestones changed ([`channel`]); none for a service that has no such
     /// channel. The part asks for it once, when the service is added.
@@ -372,6 +389,21 @@ pub trait BlockingTracker: Send {
         Err(no_links(self.id()))
     }
 
+    fn sets_labels(&self) -> bool {
+        false
+    }
+
+    fn create_labelled(
+        &mut self,
+        project: &str,
+        title: &str,
+        body: &str,
+        milestone: Option<&str>,
+        _labels: &[String],
+    ) -> Result<TrackedIssue, TrackerError> {
+        self.create(project, title, body, milestone)
+    }
+
     /// As [`Tracker::links`].
     fn links(&self) -> bool {
         false
@@ -447,6 +479,19 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for Box<T> {
     ) -> Result<TrackedIssue, TrackerError> {
         (**self).create(project, title, body, milestone)
     }
+    fn sets_labels(&self) -> bool {
+        (**self).sets_labels()
+    }
+    fn create_labelled(
+        &mut self,
+        project: &str,
+        title: &str,
+        body: &str,
+        milestone: Option<&str>,
+        labels: &[String],
+    ) -> Result<TrackedIssue, TrackerError> {
+        (**self).create_labelled(project, title, body, milestone, labels)
+    }
     fn address(&self, project: &str) -> Option<String> {
         (**self).address(project)
     }
@@ -510,6 +555,19 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for &mut T {
     ) -> Result<TrackedIssue, TrackerError> {
         (**self).create(project, title, body, milestone)
     }
+    fn sets_labels(&self) -> bool {
+        (**self).sets_labels()
+    }
+    fn create_labelled(
+        &mut self,
+        project: &str,
+        title: &str,
+        body: &str,
+        milestone: Option<&str>,
+        labels: &[String],
+    ) -> Result<TrackedIssue, TrackerError> {
+        (**self).create_labelled(project, title, body, milestone, labels)
+    }
     fn address(&self, project: &str) -> Option<String> {
         (**self).address(project)
     }
@@ -529,6 +587,7 @@ pub struct Blocked<T> {
     tracker: Mutex<T>,
     id: &'static str,
     links: bool,
+    sets_labels: bool,
     channel: Option<Arc<dyn Channel>>,
 }
 
@@ -539,6 +598,7 @@ impl<T: BlockingTracker> Blocked<T> {
             id: tracker.id(),
             changes: tracker.changes(),
             links: tracker.links(),
+            sets_labels: tracker.sets_labels(),
             channel: tracker.channel(),
             tracker: Mutex::new(tracker),
         }
@@ -616,6 +676,23 @@ impl<T: BlockingTracker> Tracker for Blocked<T> {
         milestone: Option<&'a str>,
     ) -> Call<'a, TrackedIssue> {
         Box::pin(async move { self.now(|t| t.create(project, title, body, milestone)) })
+    }
+
+    fn sets_labels(&self) -> bool {
+        self.sets_labels
+    }
+
+    fn create_labelled<'a>(
+        &'a self,
+        project: &'a str,
+        title: &'a str,
+        body: &'a str,
+        milestone: Option<&'a str>,
+        labels: &'a [String],
+    ) -> Call<'a, TrackedIssue> {
+        Box::pin(
+            async move { self.now(|t| t.create_labelled(project, title, body, milestone, labels)) },
+        )
     }
 
     fn channel(&self) -> Option<Arc<dyn Channel>> {
@@ -1157,6 +1234,7 @@ enum Called {
         group: temet_work_core::ids::GroupId,
         agent: temet_work_core::ids::AgentId,
         part_of: Option<IssueId>,
+        unlabelled: Vec<String>,
         created: Result<TrackedIssue, TrackerError>,
         /// The issues it was linked as blocked by, each with the tracker's key.
         linked: Vec<(IssueId, String)>,
@@ -2130,6 +2208,7 @@ impl Part for Trackers {
                 agent,
                 title,
                 body,
+                labels,
                 milestone,
                 depends_on,
                 part_of,
@@ -2156,14 +2235,20 @@ impl Part for Trackers {
                 work(
                     blocks,
                     async move {
-                        let created = tracker
-                            .create(
-                                &name,
-                                &title,
-                                &body,
-                                milestone.as_ref().map(|m| m.0.as_str()),
+                        let milestone = milestone.as_ref().map(|m| m.0.as_str());
+                        let (created, unlabelled) = if !labels.is_empty() && tracker.sets_labels() {
+                            (
+                                tracker
+                                    .create_labelled(&name, &title, &body, milestone, &labels)
+                                    .await,
+                                Vec::new(),
                             )
-                            .await;
+                        } else {
+                            (
+                                tracker.create(&name, &title, &body, milestone).await,
+                                labels,
+                            )
+                        };
                         let (mut linked, mut unlinked) = (Vec::new(), Vec::new());
                         if let Ok(new) = &created {
                             for (on, key) in links {
@@ -2180,6 +2265,7 @@ impl Part for Trackers {
                             agent,
                             part_of,
                             created,
+                            unlabelled,
                             linked,
                             unlinked,
                         }
@@ -2192,6 +2278,7 @@ impl Part for Trackers {
                             group,
                             agent,
                             part_of: lost_parent,
+                            unlabelled: Vec::new(),
                             created: Err(TrackerError::Other(why)),
                             linked: Vec::new(),
                             unlinked: Vec::new(),
@@ -2289,6 +2376,9 @@ impl Part for Trackers {
                         result: Err(TrackerError::Other(why)),
                     },
                 )
+            }
+            Effect::ReadIssue { issue } if world.issues.contains_key(&issue) => {
+                return Outcome::done();
             }
             Effect::ReadIssue { issue } => {
                 let lost = issue.clone();
@@ -2639,6 +2729,7 @@ impl Trackers {
                 agent,
                 part_of,
                 created,
+                unlabelled,
                 linked,
                 unlinked,
             } => match created {
@@ -2670,6 +2761,7 @@ impl Trackers {
                         milestone: created.milestone.map(MilestoneId::new),
                         part_of: part_of.clone(),
                         unlinked,
+                        unlabelled,
                     };
                     if part_of.is_some() {
                         events.push(filed.clone());
@@ -3680,7 +3772,11 @@ mod tests {
         let mut tracker = fake();
         tracker.issues[1].1.closed = true;
         let mut part = Trackers::default();
-        part.add(Box::new(tracker));
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        part.add(Box::new(Counting {
+            tracker,
+            reads: reads.clone(),
+        }));
         let read = |key: &str| Effect::ReadIssue {
             issue: IssueId::new("ankh", key),
         };
@@ -3711,6 +3807,7 @@ mod tests {
             carry_out_here(&mut part, &read("2"), &known, 0),
             Outcome::done()
         );
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 
     /// Asks for case `key` of ankh's issue text at a merge time.
@@ -3881,6 +3978,7 @@ mod tests {
         let read: Vec<_> = due.work.into_iter().map(Work::wait).collect();
         assert_eq!(read.len(), 1);
         let file = Effect::File {
+            labels: Vec::new(),
             part_of: None,
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
@@ -3935,6 +4033,7 @@ mod tests {
         let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         let file = Effect::File {
+            labels: Vec::new(),
             part_of: None,
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
@@ -3967,6 +4066,7 @@ mod tests {
                     at_ms: 0,
                 },
                 Event::IssueFiled {
+                    unlabelled: Vec::new(),
                     part_of: None,
                     group: GroupId::new("watch"),
                     agent: AgentId::new("investigator-1"),
@@ -3985,7 +4085,32 @@ mod tests {
         );
         apply(&mut w, &next);
         assert!(due_here(&mut part, &w, 2).events.is_empty());
+        let mut labelled = file.clone();
+        if let Effect::File {
+            labels, depends_on, ..
+        } = &mut labelled
+        {
+            labels.push("boots".into());
+            depends_on.clear();
+        }
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut capable = Trackers::default();
+        capable.add(Box::new(Counting {
+            tracker: fake(),
+            reads: calls.clone(),
+        }));
+        for (target, omitted) in [(&mut capable, vec![]), (&mut part, vec!["boots"])] {
+            let Outcome::Done { events, .. } = carry_out_here(target, &labelled, &w, 3) else {
+                panic!("filing failed")
+            };
+            assert!(
+                matches!(events.last(),Some(Event::IssueFiled {unlabelled,..}) if *unlabelled==omitted),
+                "{events:?}"
+            );
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let elsewhere = Effect::File {
+            labels: Vec::new(),
             part_of: None,
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
@@ -4009,6 +4134,7 @@ mod tests {
         let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         let file = Effect::File {
+            labels: Vec::new(),
             part_of: None,
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
@@ -4046,6 +4172,7 @@ mod tests {
         let first = due_here(&mut part, &w, 0).events;
         apply(&mut w, &first);
         let file = Effect::File {
+            labels: Vec::new(),
             part_of: None,
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
@@ -4313,6 +4440,22 @@ mod tests {
             _: Option<&str>,
         ) -> Result<TrackedIssue, TrackerError> {
             panic!("unexpected write")
+        }
+
+        fn sets_labels(&self) -> bool {
+            true
+        }
+        fn create_labelled(
+            &mut self,
+            project: &str,
+            title: &str,
+            body: &str,
+            milestone: Option<&str>,
+            labels: &[String],
+        ) -> Result<TrackedIssue, TrackerError> {
+            assert_eq!(labels, ["boots"]);
+            self.read();
+            self.tracker.create(project, title, body, milestone)
         }
     }
 

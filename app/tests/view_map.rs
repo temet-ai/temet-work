@@ -1368,3 +1368,59 @@ fn an_older_view_maps_its_agents_with_empty_cells() {
         }
     }
 }
+
+#[test]
+fn creations_join_their_milestone_until_the_issue_arrives() {
+    use temet_work_core::ids::MilestoneId;
+    use temet_work_core::view::{WriteLine, WriteState};
+    let mut v = parse(CURRENT);
+    let row = |id: &str, state| WriteLine {
+        id: id.into(),
+        kind: "issue".into(),
+        project: ProjectId::new("watch"),
+        title: id.into(),
+        milestone: Some(MilestoneId::new("The Clacks")),
+        state,
+    };
+    v.writes = vec![
+        row("oil", WriteState::Pending),
+        row(
+            "boots",
+            WriteState::Failed {
+                why: "denied".into(),
+            },
+        ),
+        row("lamp", WriteState::Done { made: 81 }),
+        row("already", WriteState::Done { made: 4 }),
+    ];
+    let mapped = watch(&v);
+    assert_eq!(mapped.open_milestones, ["Snuff", "The Clacks"]);
+    assert!(matches!(&mapped.writes[1].state,WriteState::Failed{why} if why=="denied"));
+    let cards = view_map::with_creations(mapped.milestones, mapped.writes.iter());
+    let clacks = cards.iter().find(|m| m.name == "The Clacks").unwrap();
+    for key in ["write:oil", "write:boots", "watch#81"] {
+        assert_eq!(
+            clacks
+                .issues
+                .iter()
+                .filter(|i| i.key.as_ref() == key)
+                .count(),
+            1,
+            "{key}"
+        );
+    }
+    assert_eq!(
+        cards
+            .iter()
+            .flat_map(|m| &m.issues)
+            .filter(|i| i.key == "watch#4")
+            .count(),
+        1
+    );
+    assert!(
+        !cards
+            .iter()
+            .flat_map(|m| &m.issues)
+            .any(|i| i.title == "already")
+    );
+}

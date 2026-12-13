@@ -1137,7 +1137,7 @@ pub enum Event {
         /// When, in milliseconds since the Unix epoch.
         at_ms: u64,
     },
-    /// An investigator or refiner filed an issue in a tracker.
+    /// A person, investigator or refiner filed an issue in a tracker.
     IssueFiled {
         /// Its group.
         group: GroupId,
@@ -1153,6 +1153,9 @@ pub enum Event {
         /// why; the issue stays filed without the link.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unlinked: Vec<(IssueId, String)>,
+        /// Requested labels the tracker could not set.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unlabelled: Vec<String>,
         /// The issue this piece implements.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         part_of: Option<IssueId>,

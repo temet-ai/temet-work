@@ -2719,6 +2719,7 @@ fn a_filed_issue_whose_variant_was_withdrawn_while_nobody_held_it_is_closed_by_i
             closed: false,
         },
         Event::IssueFiled {
+            unlabelled: Vec::new(),
             part_of: None,
             group: GroupId::new("watch"),
             agent: AgentId::new("analyst-1"),

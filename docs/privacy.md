@@ -2,6 +2,19 @@
 
 <!-- Reference, not reassurance: one plain sentence per fact, no stacked "never"/"only". -->
 
+When a person creates an issue or milestone, the daemon sends the text to the
+tracker on their behalf. An issue includes its title, body, milestone and supported
+labels. GitHub receives a milestone’s title, description and optional due date in
+`POST milestones`. The daemon uses `GET milestones?state=all` to resolve a name or
+find a creation after a lost reply. It reads a newly made issue with `GET issues/N`
+when the project has yet to see it.
+
+The event log keeps the mirror request and its result. A filing event records any
+labels the tracker omitted. The view and project summary include the tracker id,
+milestone availability and the titles, milestone names, ids, status, result numbers
+or failure reasons of pending creations and those finished in the last hour. The
+window keeps unsent issue drafts in memory by project until it closes.
+
 A refiner's `file --part-of` records the parent issue id in the filing event and the piece's
 id on the parent in the database. It sends the piece's title, body, milestone and dependency
 links to the project's tracker. When all pieces are done, the daemon posts a comment on the

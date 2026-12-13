@@ -1338,6 +1338,7 @@ fn an_ended_investigator_ends_the_investigation() {
     let mut w = short(None);
     tick(&mut w, 0);
     w.apply(&Event::IssueFiled {
+        unlabelled: Vec::new(),
         part_of: None,
         group: watch(),
         agent: AgentId::new("investigator-1"),
@@ -1530,6 +1531,7 @@ fn investigating() -> World {
 
 fn file(project: &str, title: &str, milestone: Option<&str>) -> Command {
     Command::File {
+        labels: Vec::new(),
         part_of: None,
         project: ProjectId::new(project),
         title: title.into(),
@@ -1552,6 +1554,7 @@ fn file_takes_the_groups_last_milestone_by_default() {
     assert_eq!(
         w.filing(Some(&me), &file("ankh", "Wind the clock", None)),
         Ok(Effect::File {
+            labels: Vec::new(),
             part_of: None,
             group: watch(),
             agent: me.clone(),
@@ -1596,6 +1599,7 @@ fn the_investigator_may_link_an_issue_its_running_investigation_filed_and_no_oth
             closed: false,
         },
         Event::IssueFiled {
+            unlabelled: Vec::new(),
             part_of: None,
             group: watch(),
             agent: me.clone(),
@@ -1650,6 +1654,7 @@ fn file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name()
     let w = investigating();
     let me = AgentId::new("investigator-1");
     let twice = Command::File {
+        labels: Vec::new(),
         part_of: None,
         project: ankh(),
         title: "Wind the clock".into(),
@@ -1662,6 +1667,7 @@ fn file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name()
         Ok(Effect::File { depends_on, .. }) if depends_on == [IssueId::new("ankh", "1")]
     ));
     let elsewhere = Command::File {
+        labels: Vec::new(),
         part_of: None,
         project: ankh(),
         title: "Wind the clock".into(),
@@ -1676,19 +1682,51 @@ fn file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name()
 }
 
 #[test]
-fn file_and_investigate_are_refused_to_people_other_agents_and_what_the_group_does_not_take() {
-    file_is_refused_for_a_person_and_for_another_agent();
+fn filing_checks_the_sender_project_and_milestone() {
+    a_person_can_file_but_another_agent_cannot();
     file_is_refused_for_a_project_the_group_does_not_take();
     file_is_refused_for_a_milestone_the_group_does_not_take();
     file_is_refused_for_an_open_issue_with_the_same_title();
     an_agent_may_not_set_investigate();
 }
 
-fn file_is_refused_for_a_person_and_for_another_agent() {
+fn a_person_can_file_but_another_agent_cannot() {
     let w = investigating();
     let command = file("ankh", "Wind the clock", None);
-    let person = w.filing(None, &command).expect_err("a person");
-    assert!(person.contains("a person may not run it"), "{person}");
+    let mut configured = w.clone();
+    configured.apply(&project("watch", "ankh-morpork/watch"));
+    configured.apply(&Event::MilestoneSynced {
+        project: ProjectId::new("watch"),
+        milestone: MilestoneId::new("First"),
+        due: None,
+        open: true,
+    });
+    let mut labelled = file("watch", "Wind the clock", Some("First"));
+    if let Command::File { labels, .. } = &mut labelled {
+        labels.push("boots".into());
+    }
+    assert!(
+        matches!(configured.filing(None, &labelled), Ok(Effect::File { group, labels, milestone: Some(m), .. }) if group.0.is_empty() && labels == ["boots"] && m.0 == "First")
+    );
+    assert!(matches!(
+        w.filing(None, &command),
+        Ok(Effect::File {
+            milestone: None,
+            ..
+        })
+    ));
+    assert!(w.filing(None, &file("klatch", "Wind it", None)).is_ok());
+    for bad in [
+        file("ankh", " ", None),
+        file("ankh", "Wind it", Some("Unknown")),
+        file("pseudopolis", "Wind it", None),
+    ] {
+        assert!(w.filing(None, &bad).is_err(), "{bad:?}");
+    }
+    if let Command::File { depends_on, .. } = &mut labelled {
+        depends_on.push(IssueId::new("pseudopolis", "2"));
+    }
+    assert!(configured.filing(None, &labelled).is_err());
     let refiner = w
         .filing(Some(&AgentId::new("refiner-9")), &command)
         .expect_err("a refiner");
@@ -1744,6 +1782,7 @@ fn file_is_refused_for_a_milestone_the_group_does_not_take() {
     });
     let refiner = AgentId::new("refiner-9");
     let piece = |milestone| Command::File {
+        labels: Vec::new(),
         project: ankh(),
         title: "Wind the clock".into(),
         body: "Wind it".into(),
@@ -2176,6 +2215,7 @@ fn a_filed_issue_counts_toward_the_queue_and_reaches_the_group() {
     );
     assert_eq!(w.queue(&g), 2, "it counts at once");
     w.apply(&Event::IssueFiled {
+        unlabelled: Vec::new(),
         part_of: None,
         group: watch(),
         agent: AgentId::new("investigator-1"),

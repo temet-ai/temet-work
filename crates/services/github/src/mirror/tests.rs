@@ -561,6 +561,12 @@ fn route(
                 json!({"default_branch": "main", "html_url": format!("https://example.com/{REPO}")}),
             ),
         ),
+        ("POST", ["milestones"]) => {
+            let n = state.milestones.len() + 1;
+            let made = json!({"number":n,"title":body["title"],"description":body["description"],"due_on":body["due_on"],"state":"open","open_issues":0,"closed_issues":0,"html_url":format!("https://example.com/{REPO}/milestone/{n}")});
+            state.milestones.push(made.clone());
+            (201, ReplyBody::Json(made))
+        }
         ("GET", ["milestones"]) => {
             let list = state
                 .lagging
@@ -1089,7 +1095,47 @@ impl Harness for Stand {
 fn passes_the_mirror_contract_on_a_stand_in() {
     let mut stand = Stand::new();
     let github = Arc::new(stand.github());
-    assert_eq!(contract::check(github, &mut stand), Ok(()));
+    assert_eq!(contract::check(github.clone(), &mut stand), Ok(()));
+    assert_eq!(
+        stand
+            .writes()
+            .iter()
+            .filter(|s| s.method == "POST" && s.path.ends_with("/milestones"))
+            .count(),
+        2
+    );
+    let ctx = WriteContext {
+        id: "parade-issue".into(),
+        image_branch: None,
+    };
+    let ask = |name: &str| Write::Issue {
+        title: "Polish boots".into(),
+        body: String::new(),
+        labels: vec![],
+        milestone: None,
+        milestone_name: Some(name.into()),
+    };
+    let before = stand.seen().len();
+    wait(github.write(REPO, &ask("Watch parade ok"), &ctx)).unwrap();
+    let seen = stand.seen();
+    assert_eq!(seen.len() - before, 2);
+    assert!(seen[before].path.contains("/milestones?state=all"));
+    assert_eq!(seen[before + 1].method, "POST");
+    {
+        let state = stand.state.lock().unwrap();
+        let parade = state
+            .milestones
+            .iter()
+            .find(|m| m["title"] == "Watch parade ok")
+            .unwrap();
+        assert_eq!(
+            state.issues.last().unwrap()["milestone"]["number"],
+            parade["number"]
+        );
+    }
+    let failure = wait(github.write(REPO, &ask("Missing"), &ctx)).unwrap_err();
+    assert_eq!(failure.after, After::Refused);
+    assert_eq!(stand.seen().len(), seen.len() + 1);
 }
 
 #[test]
@@ -1504,6 +1550,7 @@ fn an_issue_made_by_another_user_or_before_the_write_is_not_found() {
     let github = stand.github();
     let ctx = WriteContext::default();
     let old = Write::Issue {
+        milestone_name: None,
         title: "Sam Vimes's boots let the rain in".into(),
         body: "Depends on #2\nRelated: #3".into(),
         labels: Vec::new(),
@@ -1614,6 +1661,7 @@ fn a_write_that_is_done_is_in_the_state_while_the_lists_lag() {
     let made = wait(github.write(
         REPO,
         &Write::Issue {
+            milestone_name: None,
             title: "Nobby's ferret".into(),
             body: "It bit the Patrician.".into(),
             labels: vec!["area: boots".into()],
@@ -2491,6 +2539,7 @@ fn compact_writes_while_the_lists_lag() {
     let write =
         |change: Write| wait(service.write(REPO, &change, &WriteContext::default())).unwrap();
     let create = Write::Issue {
+        milestone_name: None,
         title: "New kettle".into(),
         body: "private notes".into(),
         labels: vec![],
@@ -2581,6 +2630,7 @@ fn compact_writes_while_the_lists_lag() {
     );
     stand.catch_up();
     let recovered = Write::Issue {
+        milestone_name: None,
         title: "Lost reply".into(),
         body: "private note".into(),
         labels: vec![],

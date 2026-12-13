@@ -146,7 +146,10 @@ impl MirrorObject {
                 }
                 LabelAction::Make => None,
             },
-            Write::Issue { .. } | Write::Merge { .. } | Write::Image { .. } => None,
+            Write::Milestone { .. }
+            | Write::Issue { .. }
+            | Write::Merge { .. }
+            | Write::Image { .. } => None,
         }
     }
 }

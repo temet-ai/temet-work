@@ -1073,6 +1073,77 @@ fn milestones(view: &View, project: &ProjectId, now_ms: u64, counts: &Counts) ->
     out
 }
 
+/// Adds creations to the list until the tracker supplies the issue itself.
+pub fn with_creations<'a>(
+    mut cards: Vec<Milestone>,
+    writes: impl Iterator<Item = &'a temet_work_core::view::WriteLine>,
+) -> Vec<Milestone> {
+    use temet_work_core::view::WriteState;
+    for w in writes {
+        let done = if let WriteState::Done { made } = &w.state {
+            Some(*made)
+        } else {
+            None
+        };
+        let is_issue = w.kind == "issue";
+        if matches!(w.state, WriteState::Unknown)
+            || (!is_issue && (w.kind != "milestone" || done.is_none()))
+        {
+            continue;
+        }
+        let name = if is_issue {
+            w.milestone
+                .as_ref()
+                .map_or("No milestone", |m| m.0.as_str())
+        } else {
+            &w.title
+        };
+        let key = done.map_or_else(
+            || format!("write:{}", w.id),
+            |n| format!("{}#{n}", w.project),
+        );
+        if is_issue
+            && cards
+                .iter()
+                .any(|m| m.issues.iter().any(|i| i.key.as_ref() == key))
+        {
+            continue;
+        }
+        let idx = cards
+            .iter()
+            .position(|m| m.name.as_ref() == name)
+            .unwrap_or_else(|| {
+                cards.push(Milestone {
+                    name: s(name.to_string()),
+                    done: 0,
+                    total: 0,
+                    due: None,
+                    note: None,
+                    taken: false,
+                    issues: vec![],
+                    work: vec![],
+                    run: MilestoneRun::default(),
+                });
+                cards.len() - 1
+            });
+        if is_issue {
+            cards[idx].issues.push(IssueSummary {
+                key: s(key),
+                title: s(w.title.clone()),
+                stage: Stage::New,
+                squares: vec![],
+                group: None,
+                milestone: w.milestone.as_ref().map(|m| s(m.0.clone())),
+                agents: vec![],
+                updated: s(""),
+                decisions: 0,
+                status: IssueStatus::NotStarted,
+            });
+        }
+    }
+    cards
+}
+
 /// The board's lanes: one per milestone the List shows, in the same order, closed at first when
 /// no group of the project takes it; each card with its open decisions.
 fn lanes(
@@ -1213,6 +1284,20 @@ pub fn project_view_with(
         areas,
         projects,
         project: s(id.0.clone()),
+        tracker_id: shown.tracker_id.clone(),
+        tracker_name: shown.tracker_name.clone(),
+        open_milestones: view
+            .milestones
+            .iter()
+            .filter(|m| &m.project == id && m.listed)
+            .map(|m| m.id.0.clone())
+            .collect(),
+        writes: view
+            .writes
+            .iter()
+            .filter(|w| &w.project == id)
+            .cloned()
+            .collect(),
         stages: stage_counts(view, &own),
         title: s(id.0.clone()),
         facts,

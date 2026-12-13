@@ -83,7 +83,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work start ISSUE` | a person only: agents start on the issue again; the agent a person stopped stays stopped | any, while a person has stopped an agent of it and not started it since |
 | `temet-work assign ISSUE AGENT` | a person only: moves AGENT, a running refiner, reviewer or arbiter of the issue's group now on another issue of the same project, onto ISSUE; the agent of that role ISSUE had is unassigned and stopped, and the issue AGENT left gets a fresh one (see "Assigning an agent") | refining for a refiner, in review with no approval in for a reviewer, with the arbiter with no ruling in for an arbiter; not while paused |
 | `temet-work unassign ISSUE AGENT` | a person only: takes AGENT, of any role but the investigator, off ISSUE and stops its session at once; ISSUE gets a fresh agent of that role once it has ended, if its stage still needs one (see "Assigning an agent") | any, paused too |
-| `temet-work file PROJECT TITLE BODY [--milestone M] [--depends-on ISSUE]... [--part-of ISSUE]` | the running investigator of a group, or the refiner of the issue named by `--part-of`, for a project or area its group takes issues from; `BODY` `-` reads it from standard input. When `CLAUDE_CODE_SESSION_ID` is set in the shell that runs it (a Claude Code session filing), the command refuses a BODY without the headings `What it is for`, `What changes`, `Done when` and `Out of scope` (level 2 or 3, a trailing colon allowed, none counted inside a fenced code block), naming those missing and pointing at `.github/ISSUE_TEMPLATE/work.md`, and starts the filed text with the line `Filed by session ID.` unless BODY already says `Filed by session`; with it unset (a person at a terminal) nothing is refused or added. Each `--depends-on ISSUE` (as `project#key`, in a configured project or area) links the new issue in its tracker as blocked by that one once it is filed. A tracker that does not link issues (GitLab, Jira) gets them instead on a line `Depends on #1, owner/repo#4` at the end of BODY, which it reads them from. A link the tracker does not make is said in the reply with why and the `temet-work depend` that retries it, and the issue stays filed. The reply names the new issue, the issues it is blocked by, and the `--depends-on` a later issue that waits for it is filed with | while the group's investigation runs, or while the parent named by `--part-of` is refining. A piece inherits its parent's milestone unless one is named. For an investigator, the milestone is the last in the group's list when none is named; one the group does not take is refused, and a group with no milestones files with none. A title an open issue of that project already has is refused, and so is the title of an issue a person closed in that project (one the loop did not close after its merge, with none of its pull requests merged); the reply names the issue |
+| `temet-work file PROJECT TITLE BODY [--milestone M] [--depends-on ISSUE]... [--part-of ISSUE]` | a person on any configured project or area, the running investigator of a group, or the refiner of the issue named by `--part-of`, for a project or area its group takes issues from; `BODY` `-` reads it from standard input. When `CLAUDE_CODE_SESSION_ID` is set in the shell that runs it (a Claude Code session filing), the command refuses a BODY without the headings `What it is for`, `What changes`, `Done when` and `Out of scope` (level 2 or 3, a trailing colon allowed, none counted inside a fenced code block), naming those missing and pointing at `.github/ISSUE_TEMPLATE/work.md`, and starts the filed text with the line `Filed by session ID.` unless BODY already says `Filed by session`; with it unset (a person at a terminal) nothing is refused or added. Each `--depends-on ISSUE` (as `project#key`, in a configured project or area) links the new issue in its tracker as blocked by that one once it is filed. A tracker that does not link issues (GitLab, Jira) gets them instead on a line `Depends on #1, owner/repo#4` at the end of BODY, which it reads them from. A link the tracker does not make is said in the reply with why and the `temet-work depend` that retries it, and the issue stays filed. The reply names the new issue, the issues it is blocked by, and the `--depends-on` a later issue that waits for it is filed with | at any time for a person, while the group's investigation runs for an investigator, or while the parent named by `--part-of` is refining. A piece inherits its parent's milestone unless one is named. For an investigator, the milestone is the last in the group's list when none is named; one the group does not take is refused, and a group with no milestones files with none. A title an open issue of that project already has is refused, and so is the title of an issue a person closed in that project (one the loop did not close after its merge, with none of its pull requests merged); the reply names the issue |
 | `temet-work investigated GROUP` | only the investigator of GROUP whose investigation is running: the investigation ends and the investigator's session is stopped | no issue: while GROUP's investigation runs |
 | `temet-work depend ISSUE ON [ON...]` | a person, the refiner or author working on ISSUE, or the running investigator whose investigation filed ISSUE (to retry a link its filing could not make): links ISSUE in its tracker as blocked by each ON (`project#key`, in a configured project or area), one after the other. A link holds ISSUE's author start until the issues it waits for are done, and changes nothing once its author has started. The world has each link as soon as the tracker has made it, not at the next sync, and a sync whose list lacks it keeps it until a list includes it or ten minutes have passed, so a list read before the link cannot drop it. An ON it waits for already is left as it is, and a depend that adds none answers that nothing changed. ISSUE itself as ON is refused. The reply names the links made and, for each the tracker did not make, why; a depend whose links all failed is refused. GitHub makes the link, and one it has already counts as made; GitLab and Jira say they cannot | any stage but done |
 | `temet-work set TARGET [--role ROLE] KEY VALUE` | a person; a refiner for the task level of the issue it refines, except `runtime`, `runner`, `permission`, `ci`, `investigate`, `setup`, `brief`, `webhook_channel` and `notify`, which only a person sets; a refiner's `model` and `effort` are recorded for the author, and refused for another role. `runtime`, `model` and `effort` are taken for one issue only, since otherwise they come from the groups' agents. `--role` is for the settings that take a role (`docs/settings.md`, Roles) | any for a person; refining for a refiner |
@@ -121,9 +121,12 @@ issue's stage, so a wrong sender is told whose step it is, not what stage the is
   agent working on another issue is refused with the issue it works on, and so is an id
   the daemon did not start. A person is refused too: a choice recorded as a person's would
   have that person overturn themselves.
-- `file` and `investigated` belong to a group's running investigator, which works for its
-  group and on no issue. A person, another agent, or an investigator whose investigation
-  has ended is refused with the reason; a person files issues in the tracker itself.
+- A person may send `file` on a configured project or area. A named milestone must be
+  open or named by an issue there. Omit it to file without a milestone. The optional
+  `labels` array gives names. GitHub sets them at creation. Other trackers file without
+  them and the reply lists the omitted labels. The same title and dependency checks apply
+  to everyone. A running investigator files for its group. Only the parent’s refiner
+  may file a piece with `part_of`. Only the running investigator may send `investigated`.
 - `offer` and `analysed` belong to a group's running analyst, which works for its group and
   on no issue. A person, another agent, or an analyst whose analysis has ended or that has
   said it is done is refused with the reason. `offering overturn` is a person's.
@@ -507,6 +510,14 @@ columns. Its at-work lines include their status and board column. The first answ
 the summary keys. It omits `issue`, `detail` and `list`. The daemon builds the view at most once a second and
 sends each connection the changes to the items it holds.
 
+The project carries `tracker_id` alongside its `tracker_name`. Each milestone's `listed`
+says whether the tracker lists it as open. The project's `writes` array contains pending
+issue and milestone creations and those finished in the last hour. Each entry gives
+`id`, `project`, `kind`, `title`, the milestone name or null, and `state`. A `done`
+entry adds the number in `made`. A `failed` entry adds the reason in `why`. The summary
+omits bodies, descriptions, labels and issue writes with only a numeric milestone.
+An empty array may be absent.
+
 On the same connection, `{"command":"follow","what":{"project":"watch"}}` also sends the
 `issue` items of that project, and `{"command":"follow","what":{"issue":{"project":"watch","key":"12"}}}`
 the `detail` item of that issue; each is answered with a `changed` reply holding them, and
@@ -886,6 +897,15 @@ once. `repo`, `pull` and `write` accept a repository even when no project names 
 {"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"omit-1796201000000-4211","write":{"kind":"issue","title":"The Watch needs a new kettle","body":"","labels":["area: watch"],"milestone":3}}}
 ```
 
+A person can file directly or use a client id for a GitHub creation. After the
+milestone write finishes, an issue can name that milestone.
+
+```json
+{"by":null,"command":{"command":"file","project":"watch","title":"Polish the boots","labels":["parade"]}}
+{"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"watch-parade","write":{"kind":"milestone","title":"Parade","description":"Night Watch","due":"2028-02-29"}}}
+{"by":null,"command":{"command":"write","repo":"ankh-morpork/watch","id":"watch-lamps","write":{"kind":"issue","title":"Light the lamps","body":"Before dusk","milestone_name":"Parade","labels":["patrol"]}}}
+```
+
 - `repo` answers `{"reply":"repo","state":{...}}`. The state is what TemeT's cache file
   holds (`~/.cache/temet/github/OWNER/NAME.json`), with a `version` on each editable object: `milestones`,
   `issues` (each with `depends`, `related` and `linked_branches`), `closed` (every issue
@@ -994,7 +1014,11 @@ once. `repo`, `pull` and `write` accept a repository even when no project names 
 - `write` answers at once, before anything is sent: `{"reply":"write","id":ID,"state":"pending"}`.
   The write is logged as `WriteAsked` first, so a restart or global-claim takeover carries it
   on. Its `kind` is one of:
-  - `issue`: `title` (non-blank), `body`, `labels`, `milestone`.
+  - `issue` takes a non-blank `title`, optional `body`, `labels` and either a milestone
+    number in `milestone` or a non-blank `milestone_name`. A missing name fails the write.
+  - `milestone` takes a non-blank `title`, optional `description` and optional calendar date
+    `due` in `YYYY-MM-DD`. The result carries `milestone` (number) and `url`. When an answer
+    is lost, the daemon checks for the title before sending again.
   - `labels`: `issue` and `labels` (the whole label set it goes to).
   - `move`: `issue` and `milestone` (`null` to take it out of its milestone).
   - `merge`: `pull`, `method` (`squash`, the default, `merge` or `rebase`), and `sha` (the

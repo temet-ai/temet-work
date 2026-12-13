@@ -807,6 +807,8 @@
     "kept",
     "seed",
     "links",
+    "sets_labels",
+    "create_labelled",
     "issue_text_at"
   ],
   "reply": {
@@ -816,5 +818,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work tracker contract",
-  "version": "1.8"
+  "version": "1.9"
 }

@@ -42,6 +42,7 @@ fn kettle() -> Command {
         repo: REPO.into(),
         id: "omit-1796201000000-4211".into(),
         write: Write::Issue {
+            milestone_name: None,
             title: "The Watch needs a new kettle".into(),
             body: "Nobby broke it.".into(),
             labels: Vec::new(),

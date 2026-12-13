@@ -1551,6 +1551,7 @@ pub fn request_in_session(
                     .ok_or_else(|| format!("missing {what}\n\n{USAGE}"))
             };
             Command::File {
+                labels: Vec::new(),
                 project: ProjectId::new(arg(1, "PROJECT")?),
                 title: arg(2, "TITLE")?.to_string(),
                 body: body_filed_by(
@@ -2834,6 +2835,7 @@ pub(crate) mod tests {
         assert_eq!(
             r.command,
             Command::File {
+                labels: Vec::new(),
                 part_of: None,
                 project: ProjectId::new("ankh"),
                 title: "Wind the clock".into(),

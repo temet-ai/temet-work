@@ -845,7 +845,7 @@ pub enum Command {
     /// The running and finished experiments, with their results, and the
     /// rule trials among them. Anyone may ask; it changes nothing.
     Experiments,
-    /// An investigator files an issue, or a refiner files a piece of its issue.
+    /// A person or investigator files an issue, or a refiner files a piece of its issue.
     /// The reply names the new issue.
     File {
         /// The project or area.
@@ -855,6 +855,9 @@ pub enum Command {
         /// Its text.
         #[serde(default)]
         body: String,
+        /// The requested labels.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        labels: Vec<String>,
         /// Its milestone; the last of the group's when none is named.
         #[serde(default)]
         milestone: Option<String>,
@@ -2176,8 +2179,7 @@ impl World {
     ) -> Result<&crate::model::Group, String> {
         let Some(by) = by else {
             return Err(format!(
-                "{step} is a group's investigator's: a person may not run it; a person files \
-                 issues in the tracker itself"
+                "{step} is a group's investigator's: a person may not run it"
             ));
         };
         let agent = self.agents.get(by).ok_or_else(|| {
@@ -2205,7 +2207,7 @@ impl World {
         }
     }
 
-    /// The filing requested by an investigator or by the refiner of its parent issue.
+    /// The filing requested by a person, investigator or refiner.
     /// A piece stays in its parent's project and group.
     pub fn filing(&self, by: Option<&AgentId>, command: &Command) -> Result<Effect, String> {
         let Command::File {
@@ -2213,6 +2215,7 @@ impl World {
             title,
             body,
             milestone,
+            labels,
             depends_on,
             part_of,
         } = command
@@ -2238,12 +2241,19 @@ impl World {
         } else {
             None
         };
-        let group = if let Some(parent) = parent {
-            parent
-                .group
-                .as_ref()
-                .and_then(|id| self.groups.get(id))
-                .ok_or_else(|| format!("{} has no group", parent.id))?
+        let group = if by.is_none() {
+            if !self.projects.contains_key(project) && !self.areas.contains_key(project) {
+                return Err(format!("{project} is no configured project or area"));
+            }
+            None
+        } else if let Some(parent) = parent {
+            Some(
+                parent
+                    .group
+                    .as_ref()
+                    .and_then(|id| self.groups.get(id))
+                    .ok_or_else(|| format!("{} has no group", parent.id))?,
+            )
         } else {
             if by
                 .and_then(|id| self.agents.get(id))
@@ -2251,14 +2261,16 @@ impl World {
             {
                 return Err("a refiner files pieces with --part-of ISSUE".into());
             }
-            self.investigator(by, "file")?
+            Some(self.investigator(by, "file")?)
         };
         let title = title.trim();
         if title.is_empty() {
             return Err("an issue needs a title".into());
         }
-        let sources = self.group_sources(group);
-        if !sources.contains(project) {
+        if let Some(group) = group
+            && let sources = self.group_sources(group)
+            && !sources.contains(project)
+        {
             let list: Vec<String> = sources.iter().map(ToString::to_string).collect();
             return Err(format!(
                 "{} takes no issues from {project}; it files in: {}",
@@ -2277,9 +2289,23 @@ impl World {
             .map(MilestoneId::new)
             .or_else(|| match parent {
                 Some(issue) => issue.milestone.clone(),
-                None => self.filing_milestone(group),
+                None => group.and_then(|g| self.filing_milestone(g)),
             });
-        if !group.milestones.is_empty()
+        if group.is_none()
+            && let Some(m) = &milestone
+            && !self
+                .milestones
+                .get(project)
+                .is_some_and(|open| open.contains_key(m))
+            && !self
+                .issues
+                .values()
+                .any(|i| &i.id.project == project && i.milestone.as_ref() == Some(m))
+        {
+            return Err(format!("{project} has no milestone {m}"));
+        }
+        if let Some(group) = group
+            && !group.milestones.is_empty()
             && milestone
                 .as_ref()
                 .is_none_or(|m| !group.milestones.contains(m))
@@ -2324,7 +2350,8 @@ impl World {
             }
         }
         Ok(Effect::File {
-            group: group.id.clone(),
+            labels: labels.clone(),
+            group: group.map_or_else(|| GroupId::new(""), |g| g.id.clone()),
             agent: by.cloned().unwrap_or_else(|| AgentId::new(PERSON)),
             source: project.clone(),
             title: title.to_string(),

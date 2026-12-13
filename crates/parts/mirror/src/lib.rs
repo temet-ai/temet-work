@@ -454,7 +454,7 @@ pub const RETRY_MS: u64 = 10_000;
 pub const LIMIT_MS: u64 = 60_000;
 
 /// How long a finished write stays in a repository's `pending`.
-pub const KEPT_MS: u64 = 3_600_000;
+pub const KEPT_MS: u64 = temet_work_core::write::SHOWN_MS;
 
 /// How long a finished write is passed to [`Mirror::state_with`] for follower projection.
 pub const RECENT_MS: u64 = 600_000;
@@ -817,6 +817,7 @@ pub fn pending_entry(id: &str, record: &WriteRecord) -> Value {
             body,
             labels,
             milestone,
+            milestone_name,
         } => {
             if let Progress::Done {
                 done: Written::Issue { issue, url },
@@ -829,6 +830,25 @@ pub fn pending_entry(id: &str, record: &WriteRecord) -> Value {
             entry["body"] = json!(body);
             entry["labels"] = json!(labels);
             entry["milestone"] = json!(milestone);
+            if let Some(name) = milestone_name {
+                entry["milestone_name"] = json!(name);
+            }
+        }
+        Write::Milestone {
+            title,
+            description,
+            due,
+        } => {
+            entry["title"] = json!(title);
+            entry["description"] = json!(description);
+            entry["due"] = json!(due);
+            if let Progress::Done {
+                done: Written::Milestone { milestone, url },
+            } = &record.progress
+            {
+                entry["milestone"] = json!(milestone);
+                entry["url"] = json!(url);
+            }
         }
         Write::Labels { issue, labels } => {
             entry["issue"] = json!(issue);

@@ -8,6 +8,7 @@ fn filed(key: &str) -> Event {
         issue: issue(key),
         title: format!("Piece {key}"),
         milestone: Some(MilestoneId::new("m1")),
+        unlabelled: Vec::new(),
         unlinked: Vec::new(),
         part_of: Some(issue("1")),
     }

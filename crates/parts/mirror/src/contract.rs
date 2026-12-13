@@ -267,6 +267,7 @@ pub fn check(mirror: Arc<dyn Mirror>, harness: &mut dyn Harness) -> Result<(), S
     )?;
 
     let first = Write::Issue {
+        milestone_name: None,
         title: "The Watch needs a new kettle".into(),
         body: "Nobby broke it.".into(),
         labels: Vec::new(),
@@ -295,6 +296,7 @@ pub fn check(mirror: Arc<dyn Mirror>, harness: &mut dyn Harness) -> Result<(), S
     )?;
 
     let second = Write::Issue {
+        milestone_name: None,
         title: "Who took the Watch's kettle".into(),
         body: "Not Nobby, this time.".into(),
         labels: Vec::new(),
@@ -387,6 +389,35 @@ pub fn check(mirror: Arc<dyn Mirror>, harness: &mut dyn Harness) -> Result<(), S
     for lose_answer in [false, true] {
         let tag = if lose_answer { "lost" } else { "ok" };
 
+        let title = format!("Watch parade {tag}");
+        let made = driver.drive_write(
+            &format!("parade-{tag}"),
+            Write::Milestone {
+                title: title.clone(),
+                description: "Report to Vimes".into(),
+                due: Some("2028-02-29".into()),
+            },
+            lose_answer,
+            1,
+        )?;
+        let Written::Milestone {
+            milestone: parade, ..
+        } = made
+        else {
+            return Err(format!("unexpected milestone result {made:?}"));
+        };
+        let state = driver.state()?;
+        ensure(
+            state["milestones"].as_array().is_some_and(|ms| {
+                ms.iter().any(|m| {
+                    m["number"] == parade
+                        && m["title"] == title
+                        && m["due_on"] == "2028-02-29T00:00:00Z"
+                        && m["description"] == "Report to Vimes"
+                })
+            }),
+            "repo missing new milestone",
+        )?;
         let make_name = format!("area: kettle-{tag}");
         let make_written = driver.drive_write(
             &format!("c-label-make-{tag}"),

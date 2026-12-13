@@ -28,3 +28,5 @@ pub use toggle_group::ToggleGroup;
 pub use workflow_switch::WorkflowSwitch;
 
 pub mod select_field;
+
+pub mod select;

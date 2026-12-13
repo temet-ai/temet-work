@@ -514,7 +514,10 @@ impl Inputs {
                     label.deleted.set(&edit, true);
                 }
             }
-            Write::IssueEdit { title: None, .. } | Write::Image { .. } | Write::Merge { .. } => {}
+            Write::Milestone { .. }
+            | Write::IssueEdit { title: None, .. }
+            | Write::Image { .. }
+            | Write::Merge { .. } => {}
         }
     }
 
@@ -1110,6 +1113,7 @@ mod tests {
             &mut world,
             "new",
             Write::Issue {
+                milestone_name: None,
                 title: "Kettle".into(),
                 body: "secret".into(),
                 labels: vec![],

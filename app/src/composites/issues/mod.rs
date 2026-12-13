@@ -23,3 +23,5 @@ pub mod agent_pane;
 pub mod agents_card;
 
 pub mod pane_parts;
+
+pub mod new_issue_form;

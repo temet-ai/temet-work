@@ -20,6 +20,9 @@ use crate::world::World;
 pub struct View {
     /// The projects, by id.
     pub projects: Vec<Project>,
+    /// Recent issue and milestone creations, in submission order per project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writes: Vec<WriteLine>,
     /// The milestones of each project and area, by project or area and name.
     #[serde(default)]
     pub milestones: Vec<Milestone>,
@@ -223,6 +226,84 @@ fn accounts(world: &World) -> Vec<AccountLine> {
     lines.into_values().collect()
 }
 
+/// A creation shown beside its project's milestones.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteLine {
+    pub id: String,
+    pub project: ProjectId,
+    pub kind: String,
+    pub title: String,
+    pub milestone: Option<MilestoneId>,
+    #[serde(flatten)]
+    pub state: WriteState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum WriteState {
+    Pending,
+    Done {
+        made: u64,
+    },
+    Failed {
+        why: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+fn write_lines(world: &World) -> Vec<WriteLine> {
+    use crate::write::{Progress, SHOWN_MS, Write, Written, tracks};
+    let now = world.activity.as_of_ms().unwrap_or(world.clock.now_ms);
+    let mut rows = Vec::new();
+    for (id, w) in &world.writes {
+        if w.finished_ms
+            .is_some_and(|at| now.saturating_sub(at) >= SHOWN_MS)
+        {
+            continue;
+        }
+        let (title, milestone) = match &w.write {
+            Write::Issue {
+                title,
+                milestone: None,
+                milestone_name,
+                ..
+            } => (title, milestone_name.as_deref().map(MilestoneId::new)),
+            Write::Milestone { title, .. } => (title, None),
+            _ => continue,
+        };
+        let state = match &w.progress {
+            Progress::Pending => WriteState::Pending,
+            Progress::Done {
+                done:
+                    Written::Issue { issue: made, .. }
+                    | Written::Milestone {
+                        milestone: made, ..
+                    },
+            } => WriteState::Done { made: *made },
+            Progress::Done { .. } => continue,
+            Progress::Failed { why, .. } => WriteState::Failed {
+                why: without_paths(world, &crate::redact::text(why)),
+            },
+        };
+        for p in world.projects.values().filter(|p| tracks(p, &w.repo)) {
+            rows.push((
+                w.accepted,
+                WriteLine {
+                    id: id.clone(),
+                    project: p.id.clone(),
+                    kind: w.write.kind().into(),
+                    title: title.clone(),
+                    milestone: milestone.clone(),
+                    state: state.clone(),
+                },
+            ));
+        }
+    }
+    rows.sort_by(|(a, x), (b, y)| (&x.project, a).cmp(&(&y.project, b)));
+    rows.into_iter().map(|(_, line)| line).collect()
+}
+
 /// A project.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
@@ -230,6 +311,9 @@ pub struct Project {
     pub id: ProjectId,
     /// Its tracker's name for it; none when its issues come from its area.
     pub tracker_name: Option<String>,
+    /// The configured tracker service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracker_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tracker: Option<TrackerState>,
     /// The web address of its issues, from its tracker; none when its issues
@@ -311,6 +395,9 @@ pub struct Milestone {
     pub project: ProjectId,
     /// Its name.
     pub id: MilestoneId,
+    /// Whether the tracker lists it as open.
+    #[serde(default)]
+    pub listed: bool,
     /// How many of its issues are done.
     pub done: usize,
     /// How many issues it has, done ones too. An issue closed in the tracker
@@ -1134,6 +1221,7 @@ impl View {
                 .values()
                 .map(|p| project(world, p, &flows[&p.id], reads.get(&p.id)))
                 .collect(),
+            writes: write_lines(world),
             milestones: milestones(world),
             groups: world.groups.values().map(group).collect(),
             issues: world
@@ -1196,6 +1284,10 @@ fn milestones(world: &World) -> Vec<Milestone> {
     counts
         .into_iter()
         .map(|((project, id), (done, total))| Milestone {
+            listed: world
+                .milestones
+                .get(project)
+                .is_some_and(|ms| ms.contains_key(id)),
             due: world
                 .milestones
                 .get(project)
@@ -1287,6 +1379,7 @@ fn project(
             }
             state
         }),
+        tracker_id: (!p.tracker.is_empty()).then(|| p.tracker.clone()),
         tracker_name: (!p.tracker.is_empty()).then(|| p.name.clone()),
         issues_url: own.issues.filter(|_| !p.tracker.is_empty()),
         code_url: own.code,

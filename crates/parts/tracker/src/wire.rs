@@ -13,7 +13,7 @@ pub const MAJOR: u32 = 1;
 
 /// The contract's minor version, raised for any change that is not major, such as an added
 /// method or optional field or a changed description.
-pub const MINOR: u32 = 8;
+pub const MINOR: u32 = 9;
 
 /// The trait methods no request names, which stay in this process: the id, the channel, change offers, whether
 /// calls block, the kept answers and their seed, whether it links issues, and an issue's text at
@@ -27,6 +27,8 @@ pub const IN_PROCESS: &[&str] = &[
     "kept",
     "seed",
     "links",
+    "sets_labels",
+    "create_labelled",
     "issue_text_at",
 ];
 

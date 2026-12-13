@@ -3,6 +3,7 @@
     {
       "id": "unseen",
       "tracker_name": "unseen/university",
+      "tracker_id": "fake",
       "issues_url": null,
       "code_url": null,
       "area": null,
@@ -50,6 +51,7 @@
     {
       "id": "watch",
       "tracker_name": "ankh-morpork/watch",
+      "tracker_id": "fake",
       "issues_url": "https://tracker.example.com/ankh-morpork/watch/issues",
       "code_url": "https://git.example.com/ankh-morpork/watch",
       "area": {
@@ -103,6 +105,7 @@
     {
       "project": "unseen",
       "id": "The Clacks",
+      "listed": false,
       "done": 0,
       "total": 1,
       "due": null,
@@ -117,6 +120,7 @@
     {
       "project": "watch",
       "id": "Snuff",
+      "listed": true,
       "done": 0,
       "total": 0,
       "due": null,
@@ -131,6 +135,7 @@
     {
       "project": "watch",
       "id": "The Clacks",
+      "listed": true,
       "done": 2,
       "total": 7,
       "due": "2026-12-12",

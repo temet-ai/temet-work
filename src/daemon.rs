@@ -2353,6 +2353,7 @@ agent = "clerk"
                     body: "private oil".into(),
                     labels: Vec::new(),
                     milestone: None,
+                    milestone_name: None,
                 },
             },
             Event::WriteDone {

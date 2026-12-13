@@ -12,6 +12,9 @@ use sha2::{Digest, Sha256};
 use crate::settings::{DEFAULT_IMAGE_BRANCH, Level, Scope};
 use crate::world::World;
 
+/// How long a finished write remains visible, in milliseconds.
+pub const SHOWN_MS: u64 = 3_600_000;
+
 /// The most characters a write's id may have.
 pub const MOST_ID: usize = 100;
 
@@ -121,6 +124,17 @@ pub enum Write {
         /// The milestone it goes in, by number.
         #[serde(default)]
         milestone: Option<u64>,
+        /// Its milestone by name, when no number was given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        milestone_name: Option<String>,
+    },
+    /// Make a milestone.
+    Milestone {
+        title: String,
+        #[serde(default)]
+        description: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        due: Option<String>,
     },
     /// Set an issue's labels to this whole set.
     Labels {
@@ -205,6 +219,7 @@ impl Write {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Issue { .. } => "issue",
+            Self::Milestone { .. } => "milestone",
             Self::Labels { .. } => "labels",
             Self::Move { .. } => "move",
             Self::Merge { .. } => "merge",
@@ -220,6 +235,28 @@ impl Write {
         match self {
             Self::Issue { title, .. } if title.trim().is_empty() => {
                 Some("an issue needs a title".into())
+            }
+            Self::Issue {
+                milestone_name: Some(name),
+                milestone,
+                ..
+            } => {
+                if milestone.is_some() {
+                    Some("give either milestone or milestone_name".into())
+                } else if name.trim().is_empty() {
+                    Some("a milestone name cannot be blank".into())
+                } else {
+                    None
+                }
+            }
+            Self::Milestone { title, due, .. } => {
+                if title.trim().is_empty() {
+                    Some("a milestone needs a title".into())
+                } else if due.as_deref().is_some_and(|d| !is_iso_date(d)) {
+                    Some("due takes a date YYYY-MM-DD".into())
+                } else {
+                    None
+                }
             }
             Self::Merge {
                 method: Some(m), ..
@@ -444,6 +481,8 @@ pub fn escape_markdown_alt(alt: Option<&str>) -> String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Written {
+    /// The milestone it made.
+    Milestone { milestone: u64, url: String },
     /// The issue it made.
     Issue {
         /// Its number.
@@ -575,6 +614,16 @@ pub struct WriteRecord {
     pub finished_ms: Option<u64>,
 }
 
+pub(crate) fn tracks(p: &crate::model::Project, repo: &str) -> bool {
+    let (service, name) = repo
+        .split_once(':')
+        .map_or((None, repo), |(s, n)| (Some(s), n));
+    !p.leaving
+        && !p.tracker.is_empty()
+        && service.is_none_or(|s| p.tracker.eq_ignore_ascii_case(s))
+        && p.name.eq_ignore_ascii_case(name)
+}
+
 impl World {
     /// The image branch for `repo`, matching active projects case-insensitively
     /// and respecting an explicit `SERVICE:` prefix. Refuses conflicting overrides.
@@ -666,6 +715,7 @@ mod tests {
         for (write, line) in [
             (
                 Write::Issue {
+                    milestone_name: None,
                     title: "Nobby's ferret".into(),
                     body: "It bit the Patrician.".into(),
                     labels: vec!["area: watch".into()],
@@ -771,6 +821,7 @@ mod tests {
         assert_eq!(
             w,
             Write::Issue {
+                milestone_name: None,
                 title: "Vimes".into(),
                 body: String::new(),
                 labels: Vec::new(),
@@ -903,8 +954,45 @@ mod tests {
 
         let refused_cases = [
             (
+                "blank milestone",
+                Write::Milestone {
+                    title: " ".into(),
+                    description: String::new(),
+                    due: None,
+                },
+            ),
+            (
+                "bad date",
+                Write::Milestone {
+                    title: "Parade".into(),
+                    description: String::new(),
+                    due: Some("2027-02-29".into()),
+                },
+            ),
+            (
+                "ambiguous milestone",
+                Write::Issue {
+                    title: "Boots".into(),
+                    body: String::new(),
+                    labels: vec![],
+                    milestone: Some(1),
+                    milestone_name: Some("Parade".into()),
+                },
+            ),
+            (
+                "blank name",
+                Write::Issue {
+                    title: "Boots".into(),
+                    body: String::new(),
+                    labels: vec![],
+                    milestone: None,
+                    milestone_name: Some(" ".into()),
+                },
+            ),
+            (
                 "blank issue title",
                 Write::Issue {
+                    milestone_name: None,
                     title: " ".into(),
                     body: String::new(),
                     labels: Vec::new(),

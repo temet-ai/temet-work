@@ -4447,6 +4447,7 @@ agent = "clerk"
 
     fn file(title: &str) -> Command {
         Command::File {
+            labels: Vec::new(),
             part_of: None,
             project: temet_work_core::ids::ProjectId::new("ankh"),
             title: title.into(),
@@ -4477,6 +4478,7 @@ agent = "clerk"
         let piece =
             |title: &str, parent: Option<IssueId>, project: &str, deps: Vec<IssueId>| {
                 Command::File {
+            labels: Vec::new(),
             project: temet_work_core::ids::ProjectId::new(project),
             title: title.into(),
             body: "## What it is for\nThe watch needs a clock.\n\n## What changes\nWind it.\n\n\
@@ -4745,6 +4747,7 @@ agent = "clerk"
             "it counts toward the queue at once"
         );
         assert!(kept(&host).contains(&Event::IssueFiled {
+            unlabelled: Vec::new(),
             part_of: None,
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
@@ -4770,8 +4773,15 @@ agent = "clerk"
             matches!(&again, Reply::Refused { why, .. } if why.contains("ankh#2 is open with the title")),
             "{again:?}"
         );
-        let person = ask(&mut host, Request::new(None, file("Ring the bell")));
-        assert!(matches!(person, Reply::Refused { .. }), "{person:?}");
+        let mut ringing = file("Ring the bell");
+        if let Command::File { labels, .. } = &mut ringing {
+            labels.push("boots".into());
+        }
+        let person = ask(&mut host, Request::new(None, ringing));
+        assert!(
+            matches!(&person, Reply::Done { text } if text.contains("filed ankh#3 with no milestone") && text.contains("without labels (boots)")),
+            "{person:?}"
+        );
 
         let done = ask(
             &mut host,

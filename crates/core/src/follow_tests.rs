@@ -865,6 +865,7 @@ fn list_followers_reconstruct_the_project_list() {
                 body: "private-tea".into(),
                 labels: vec![],
                 milestone: None,
+                milestone_name: None,
             },
         ),
         &mut lists,
@@ -907,4 +908,118 @@ fn list_followers_reconstruct_the_project_list() {
     again.apply(&changes);
     assert_eq!(again.items, followers[1].items);
     assert!(lists.drain().is_empty());
+}
+
+#[test]
+fn creations_change_only_their_project_and_replay_without_a_sync() {
+    use crate::write::{Progress, SHOWN_MS, Write, Written};
+    use crate::{Command, Effect};
+    let repo = "fake:Ankh-Morpork/Watch".to_string();
+    let mut log = events();
+    let mut world = World::replay(&log).0;
+    let snapshot = |w: &World| Snapshot::of(&View::new(w, &BTreeMap::new()), 0);
+    let mut before = snapshot(&world);
+    let issue = Write::Issue {
+        title: "Boots".into(),
+        body: NOTE.into(),
+        milestone: None,
+        milestone_name: Some("Night".into()),
+        labels: vec![NOTE.into()],
+    };
+    for (id, write, done) in [
+        (
+            "night",
+            Write::Milestone {
+                title: "Night".into(),
+                description: NOTE.into(),
+                due: Some("2028-02-29".into()),
+            },
+            Some(Written::Milestone {
+                milestone: 7,
+                url: String::new(),
+            }),
+        ),
+        (
+            "boots",
+            issue.clone(),
+            Some(Written::Issue {
+                issue: 23,
+                url: String::new(),
+            }),
+        ),
+        ("refused", issue, None),
+    ] {
+        let command = Command::Write {
+            guard: Default::default(),
+            repo: repo.clone(),
+            id: id.into(),
+            write,
+        };
+        let asked = world.events(None, &command).unwrap();
+        assert!(matches!(&asked[..], [Event::WriteAsked { .. }]));
+        let result = match done {
+            Some(done) => Event::WriteDone {
+                id: id.into(),
+                repo: repo.clone(),
+                done,
+            },
+            None => Event::WriteFailed {
+                id: id.into(),
+                repo: repo.clone(),
+                kind: "issue".into(),
+                why: "closed".into(),
+                status: None,
+            },
+        };
+        for event in asked.into_iter().chain([result]) {
+            let effects = world.apply_at(1000, &event);
+            if matches!(
+                event,
+                Event::WriteDone {
+                    done: Written::Issue { .. },
+                    ..
+                }
+            ) {
+                assert_eq!(
+                    effects,
+                    [Effect::ReadIssue {
+                        issue: IssueId::new("watch", "23")
+                    }]
+                );
+            }
+            log.push(event);
+            assert!(world.events(None, &command).unwrap().is_empty());
+            let after = snapshot(&world);
+            let changes = before.diff(&after);
+            let projects: Vec<_> = changes
+                .iter()
+                .filter_map(|c| match c {
+                    Change::Put(Item::Project(p)) => Some(&p.project.id.0),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(projects, ["watch"]);
+            assert!(!text(&changes).contains(NOTE));
+            before = after;
+        }
+    }
+    assert!(matches!(
+        world.writes["night"].progress,
+        Progress::Done { .. }
+    ));
+    let v = before.view();
+    assert!(
+        v.milestones
+            .iter()
+            .any(|m| m.id.0 == "Night" && m.due.as_deref() == Some("2028-02-29"))
+    );
+    assert_eq!(v.writes.len(), 3);
+    let mut replay = World::default();
+    for e in &log {
+        replay.apply_at(1000, e);
+    }
+    assert_eq!(world.milestones, replay.milestones);
+    assert_eq!(world.writes, replay.writes);
+    world.apply_at(1000 + SHOWN_MS, &Event::Held);
+    assert!(snapshot(&world).view().writes.is_empty());
 }
