@@ -111,10 +111,24 @@ pub(crate) fn deliver_one(
                 log,
             });
         }
+        InputBox::Working => return Err(RunnerError::Busy),
         InputBox::Empty => log.push("empty, sent".into()),
         InputBox::Unrecognised => log.push("not recognised, sent as it is".into()),
     }
-    if runner.send(terminal, text, true)? == Delivery::Started {
+    submit(runner, terminal, text, check, pauses, log, false)
+}
+
+pub(super) fn submit(
+    runner: &dyn Runner,
+    terminal: &TerminalId,
+    text: &str,
+    check: InputCheck,
+    pauses: &Pauses,
+    mut log: Vec<String>,
+    first: bool,
+) -> Result<Delivered, RunnerError> {
+    let delivery = runner.send(terminal, text, true)?;
+    if delivery == Delivery::Started {
         return Ok(Delivered {
             how: How::Went,
             log,
@@ -126,7 +140,26 @@ pub(crate) fn deliver_one(
     let mut presses = 0;
     loop {
         let stuck = match runner.screen(terminal) {
-            Ok(screen) => stuck(&check.read(&screen), &piece),
+            Ok(screen) => {
+                let shown = check.read(&screen);
+                let remains = stuck(&shown, &piece);
+                if first
+                    && !remains
+                    && (matches!(shown, InputBox::Draft { .. } | InputBox::Dialog(_))
+                        || (delivery == Delivery::NotStarted
+                            && !seen_stuck
+                            && shown != InputBox::Working)
+                        || (shown == InputBox::Unrecognised
+                            && !runner
+                                .feed()
+                                .latest(terminal)
+                                .is_some_and(|s| s == crate::Status::Working)))
+                {
+                    return Err(RunnerError::Other("first prompt was not confirmed".into()));
+                }
+                remains
+            }
+            Err(e) if first => return Err(e),
             Err(e) => {
                 let counted = if seen_stuck { "stuck" } else { "sent" };
                 log.push(format!(

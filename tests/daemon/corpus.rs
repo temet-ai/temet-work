@@ -161,7 +161,9 @@ pub(super) fn an_agents_manifest_lists_the_files_its_fixture_holds() {
     )
     .expect("the project file");
     host.advance(0).expect("sync");
+    host.advance(0).expect("submit the refiner's first prompt");
     plan_one_check(&mut host, &starts);
+    host.advance(1).expect("submit the author's first prompt");
 
     let author = &host.world().agents[&AgentId::new("author-1")];
     assert_eq!(author.base.as_deref(), Some(head.as_str()));

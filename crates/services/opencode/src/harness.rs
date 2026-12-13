@@ -38,6 +38,27 @@ impl Opencode {
             .find(|(p, ..)| *p == permission)
             .map_or((&[], None), |(_, flags, config)| (*flags, *config))
     }
+
+    fn fresh(brief: &Brief) -> Program {
+        let (flags, config) = Self::permission(&brief.permission);
+        let mut argv = vec!["opencode".to_string(), "mini".into(), "--standalone".into()];
+        argv.extend(flags.iter().map(|f| f.to_string()));
+        if let Some(model) = &brief.model {
+            argv.push("--model".into());
+            argv.push(match &brief.effort {
+                Some(effort) => format!("{model}#{effort}"),
+                None => model.clone(),
+            });
+        }
+        let mut env = ::harness::passed_on_env();
+        env.extend(provider_key(brief.model.as_deref(), |k| {
+            std::env::var(k).ok()
+        }));
+        if let Some(config) = config {
+            env.push((CONFIG_VAR.into(), config.into()));
+        }
+        Program { argv, env }
+    }
 }
 
 impl Harness for Opencode {
@@ -53,27 +74,19 @@ impl Harness for Opencode {
         }
     }
 
+    fn input_check(&self) -> Option<::harness::InputCheck> {
+        Some(::harness::InputCheck(input_box))
+    }
+
+    fn interactive(&self, brief: &Brief) -> Option<Program> {
+        Some(Self::fresh(brief))
+    }
+
     fn program(&self, brief: &Brief) -> Program {
-        let (flags, config) = Self::permission(&brief.permission);
-        let mut argv = vec!["opencode".to_string(), "mini".into(), "--standalone".into()];
-        argv.extend(flags.iter().map(|f| f.to_string()));
-        if let Some(model) = &brief.model {
-            argv.push("--model".into());
-            argv.push(match &brief.effort {
-                Some(effort) => format!("{model}#{effort}"),
-                None => model.clone(),
-            });
-        }
-        argv.push("--prompt".into());
-        argv.push(brief.task.clone());
-        let mut env = ::harness::passed_on_env();
-        env.extend(provider_key(brief.model.as_deref(), |k| {
-            std::env::var(k).ok()
-        }));
-        if let Some(config) = config {
-            env.push((CONFIG_VAR.into(), config.into()));
-        }
-        Program { argv, env }
+        let mut program = Self::fresh(brief);
+        program.argv.push("--prompt".into());
+        program.argv.push(brief.task.clone());
+        program
     }
 }
 
@@ -93,8 +106,65 @@ pub fn provider_key(
     Some((var, value))
 }
 
+fn input_box(screen: &str) -> ::harness::InputBox {
+    use ::harness::input::{InputBox, bottom, lines, shows_any};
+    let all = lines(screen);
+    let bottom = bottom(&all);
+    if shows_any(bottom, &["esc interrupt"]) {
+        return InputBox::Working;
+    }
+    if shows_any(
+        bottom,
+        &[
+            "do you trust",
+            "allow once",
+            "enter to select",
+            "esc to cancel",
+            "permission required",
+            "enter to confirm",
+        ],
+    ) {
+        return InputBox::Dialog("a dialog is open".into());
+    }
+    let Some(at) = bottom.iter().rposition(|line| line.starts_with(['┃', '|'])) else {
+        return InputBox::Unrecognised;
+    };
+    let text = bottom[at].trim_start_matches(['┃', '|']).trim();
+    match text {
+        "Ask anything, / for commands, @ for context…"
+        | "Ask anything, / for commands, @ for context..." => InputBox::Empty,
+        "" => InputBox::Unrecognised,
+        _ => InputBox::Draft {
+            pasted: text.contains("[Pasted"),
+            text: text.into(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn first_input_requires_the_composer() {
+        use ::harness::InputBox;
+        let ready = "┃ Ask anything, / for commands, @ for context…";
+        assert_eq!(super::input_box(ready), InputBox::Empty);
+        assert_eq!(
+            super::input_box(&format!("{ready}\nesc interrupt")),
+            InputBox::Working
+        );
+        assert!(matches!(
+            super::input_box(
+                &ready.replace("Ask anything, / for commands, @ for context…", "Vimes")
+            ),
+            InputBox::Draft { .. }
+        ));
+        assert!(matches!(
+            super::input_box(&format!("{ready}\nEnter to confirm")),
+            InputBox::Dialog(_)
+        ));
+        assert_eq!(super::input_box("watch$"), InputBox::Unrecognised);
+    }
+
     use super::*;
     use ::harness::{IssueId, Role};
 

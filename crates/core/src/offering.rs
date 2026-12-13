@@ -1282,6 +1282,7 @@ impl World {
             .and_then(|t| t.group(&analysis.score_group))
             .cloned();
         Some(Launch {
+            initial: None,
             agent: analysis.agent.clone(),
             group: group.clone(),
             machine,
