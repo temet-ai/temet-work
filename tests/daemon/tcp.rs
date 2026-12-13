@@ -657,6 +657,8 @@ fn variant(command: &Command) -> usize {
         Command::Closed { .. } => 6,
         Command::Screen { .. } => 7,
         Command::Change { .. } => 8,
+        Command::Docs { .. } => 111,
+        Command::Sessions { .. } => 112,
         Command::Show { .. } => 9,
         Command::Search { .. } => 10,
         Command::Ci { .. } => 11,
@@ -763,7 +765,7 @@ fn variant(command: &Command) -> usize {
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 111;
+const VARIANTS: usize = 113;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -808,6 +810,7 @@ fn one_of_each() -> Vec<Command> {
             hide: Vec::new(),
         },
         Command::Show {
+            on: None,
             project: ankh.clone(),
             path: "README.md".into(),
             at: None,
@@ -1327,6 +1330,12 @@ fn one_of_each() -> Vec<Command> {
         Command::Tidy {
             project: None,
             dry_run: true,
+        },
+        Command::Docs {
+            project: ProjectId::new("ankh"),
+        },
+        Command::Sessions {
+            project: ProjectId::new("ankh"),
         },
     ];
     assert_eq!(

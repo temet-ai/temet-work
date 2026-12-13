@@ -261,6 +261,82 @@ fn show_paths(command: &str) -> Vec<String> {
         .collect()
 }
 
+pub(super) fn project_sessions(
+    home: &Path,
+    roots: &::harness::history::Roots,
+    state: Option<&Path>,
+) -> Result<::harness::history::History, String> {
+    let mut history = ::harness::history::scan(&home.join("projects"), 1, "", |session, v| {
+        if v["isSidechain"] == true
+            || v["isMeta"] == true
+            || v["isCompactSummary"] == true
+            || v["isReplay"] == true
+        {
+            return true;
+        }
+        if let Some(id) = v["sessionId"].as_str() {
+            if !session.row.session_id.is_empty() && session.row.session_id != id {
+                return false;
+            }
+            session.row.session_id = id.into();
+        }
+        if session.row.folder.is_empty()
+            && let Some(cwd) = v["cwd"].as_str()
+        {
+            if !roots.matches(cwd) {
+                return false;
+            }
+            session.row.folder = cwd.into();
+        }
+        if let Some(time) = v["timestamp"]
+            .as_str()
+            .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+        {
+            session.latest = session.latest.max(Some(time.as_millisecond()));
+        }
+        if let Some(usd) = v["total_cost_usd"]
+            .as_f64()
+            .or_else(|| v["totalCostUSD"].as_f64())
+            .filter(|n| *n >= 0.0)
+        {
+            session.row.cost_cents = Some((usd * 100.0).round() as u64);
+        }
+        let content = &v["message"]["content"];
+        let blocks = content.as_array().into_iter().flatten();
+        if v["type"] == "user"
+            && v["toolUseResult"].is_null()
+            && v["sourceToolAssistantUUID"].is_null()
+            && !blocks.clone().any(|b| b["type"] == "tool_result")
+        {
+            let mut text = content.as_str().unwrap_or_default().to_owned();
+            for block in blocks.filter(|b| b["type"] == "text") {
+                text.push_str(block["text"].as_str().unwrap_or_default());
+            }
+            if ![
+                "<system-reminder>",
+                "<local-command-",
+                "<command-name>",
+                "<task-notification>",
+            ]
+            .iter()
+            .any(|s| text.trim_start().starts_with(s))
+            {
+                session.prompt(&text);
+            }
+        }
+        session.links(&content.to_string());
+        true
+    })?;
+    if let Some(state) = state {
+        for row in &mut history.sessions {
+            row.cost_cents = row
+                .cost_cents
+                .or_else(|| super::statusline::cost_cents(state, &row.session_id));
+        }
+    }
+    Ok(history)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +352,42 @@ mod tests {
 {"type":"assistant","message":{"id":"msg_03","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error"}],"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}}
 {"type":"cost-state","sessionId":"1b4e28ba-2fa1-41d2-883f-0016d3cca427","totalCostUSD":0.5}
 {"type":"assistant","message":{"id":"msg_04vi"#;
+
+    #[test]
+    fn project_sessions_read_claude_fixture() {
+        let dir = super::super::tests::temp_home("project");
+        let folder = project_dir(&dir, Path::new("/srv/watch"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let lines = r#"{"type":"user","isSidechain":true,"message":{"content":"Side"}}
+{"type":"user","isMeta":true,"message":{"content":"Meta"}}
+{"type":"user","message":{"content":[{"type":"tool_result","text":"Result"}]}}
+{"type":"user","cwd":"/srv/watch/yard","sessionId":"abc","message":{"content":[{"type":"text","text":"Find the lamp"}]}}
+{"timestamp":"2026-11-30T05:29:02Z","type":"assistant","message":{"content":"https://example.com/ankh/watch/pull/7"}}
+{"timestamp":"2026-11-30T05:29:01Z","type":"user","message":{"content":"Later"}}
+{"#;
+        std::fs::write(folder.join("abc.jsonl"), lines).unwrap();
+        std::fs::write(
+            folder.join("bad.jsonl"),
+            lines.replace("/watch/", "/watchmen/").replace("abc", "bad"),
+        )
+        .unwrap();
+        super::super::statusline::keep_cost(
+            &serde_json::json!({"session_id":"abc","cost":{"total_cost_usd":1.23}}),
+            &dir,
+        )
+        .unwrap();
+        let roots = ::harness::history::Roots::new(&["/srv/watch".into()].into());
+        let rows = project_sessions(&dir, &roots, Some(&dir)).unwrap().sessions;
+        assert_eq!(rows.len(), 1);
+        let s = &rows[0];
+        assert_eq!(s.session_id, "abc");
+        assert_eq!(s.folder, "/srv/watch/yard");
+        assert_eq!(s.first_prompt, "Find the lamp");
+        assert_eq!(s.last_active_ms, 1_796_016_542_000);
+        assert_eq!(s.cost_cents, Some(123));
+        assert_eq!(s.pull_requests, ["https://example.com/ankh/watch/pull/7"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn opened_files_filter_the_round_deduplicate_and_cap_paths() {

@@ -3038,3 +3038,78 @@ exec git "$@"
     assert!(tidy_run(&mut part, &mut w, false, true).is_empty());
     assert_eq!(git(&r.watch, &["rev-parse", reference]), head);
 }
+
+#[test]
+fn local_docs_are_ignored_untracked_and_contained() {
+    use serde_json::json;
+    use std::os::unix::fs::symlink;
+    let r = repos("local-docs");
+    put(
+        &r.watch,
+        ".git/info/exclude",
+        "CLAUDE.md\n!CLAUDE.local.md\n.claude/rules/\n.claude/settings.json\n",
+    );
+    put(&r.watch, "CLAUDE.md", "Night watch\n");
+    put(&r.watch, "CLAUDE.local.md", "unignored");
+    put(&r.watch, ".claude/rules/night/oath.md", "Oath");
+    put(&r.watch, ".claude/rules/tracked.md", "tracked");
+    git(&r.watch, &["add", "-f", ".claude/rules/tracked.md"]);
+    put(&r.watch, ".claude/settings.json", "{}");
+    put(&r.watch, ".claude/rules/binary", b"\0");
+    put(&r.watch, ".claude/rules/large", vec![b'a'; 128 * 1024 + 1]);
+    symlink(&r.seed, r.watch.join(".claude/rules/link")).unwrap();
+    symlink(r.seed.join("README"), r.watch.join(".claude/rules/file")).unwrap();
+    let run = |root: &Path, path: Option<&str>| {
+        let input = json!({"Files":{"root":root,"path":path}});
+        let answer = runner::project_reads::helper(&input.to_string(), |_, _| panic!()).unwrap();
+        serde_json::from_str::<Result<serde_json::Value, String>>(&answer)
+            .unwrap()
+            .map(|v| v["Files"].clone())
+    };
+    assert_eq!(
+        run(&r.watch, None).unwrap()["paths"],
+        json!([".claude/rules/night/oath.md", "CLAUDE.md"])
+    );
+    assert_eq!(
+        run(&r.root.join("missing"), None).unwrap()["paths"],
+        json!([])
+    );
+    assert_eq!(
+        run(&r.watch, Some("CLAUDE.md")).unwrap()["content"],
+        "Night watch\n"
+    );
+    for path in [
+        "CLAUDE.local.md",
+        "README",
+        "/CLAUDE.md",
+        "../CLAUDE.md",
+        ".claude/settings.json",
+        ".claude/rules/../../CLAUDE.md",
+        ".claude/rules/tracked.md",
+        ".claude/rules/file",
+        ".claude/rules/link/README",
+        ".claude/rules/binary",
+        ".claude/rules/large",
+        ".claude/rules/night",
+    ] {
+        assert!(run(&r.watch, Some(path)).is_err(), "{path}");
+    }
+    let oath = r.watch.join(".claude/rules/night/oath.md");
+    std::fs::remove_file(&oath).unwrap();
+    symlink(r.seed.join("README"), &oath).unwrap();
+    assert!(run(&r.watch, Some(".claude/rules/night/oath.md")).is_err());
+    git(&r.watch, &["add", "-f", "CLAUDE.md"]);
+    assert!(run(&r.watch, Some("CLAUDE.md")).is_err());
+    let linked = r.root.join("other");
+    git(
+        &r.watch,
+        &["worktree", "add", "--detach", linked.to_str().unwrap()],
+    );
+    let input = json!({"Sessions":{"machine":"ankh","checkouts":[r.watch],"roots":[r.watch]}});
+    runner::project_reads::helper(&input.to_string(), |machine, roots| {
+        assert_eq!(machine, "ankh");
+        assert!(roots.contains(&linked.canonicalize().unwrap()));
+        Ok(Default::default())
+    })
+    .unwrap();
+}

@@ -225,6 +225,17 @@ impl Harness for Codex {
         })
     }
 
+    fn project_sessions(
+        &self,
+        roots: &::harness::history::Roots,
+    ) -> Option<Result<::harness::history::History, String>> {
+        Some(
+            usage::home()
+                .ok_or_else(|| "runtime home unavailable".to_owned())
+                .and_then(|home| usage::project_sessions(&home, roots)),
+        )
+    }
+
     fn transcript(&self) -> Option<::harness::transcript::Adapter> {
         Some(transcript::adapter())
     }

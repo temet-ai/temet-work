@@ -28,6 +28,9 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work change ISSUE [PROJECT] [--by-commit]` | anyone: each open pull request of the issue whole, read from the code host without a checkout (see "Reading code and CI") | any |
 | `temet-work project-of MACHINE PATH` | anyone can look up the project of an absolute folder path on one machine | any |
 | `temet-work offers PROJECT` | anyone, the available models, efforts and agent files as JSON | any |
+| `temet-work docs PROJECT` | a person can list tracked documents and local instructions | any project |
+| `temet-work show PROJECT PATH --on MACHINE` | a person can read a listed local instruction | a machine with a checkout |
+| `temet-work sessions PROJECT` | a person can list Claude Code and Codex sessions in project folders | any project |
 | `temet-work show PROJECT PATH [--at ISSUE\|COMMIT]` | anyone: a file of the project's repository, or a folder's entries, at the default branch's head, at the issue's pull request head, or at a commit | any |
 | `temet-work search PROJECT PATTERN [--at ISSUE\|COMMIT]` | anyone: each line of the repository's files at that point that matches PATTERN, as `path:line:text` | any |
 | `temet-work code PROJECT NAME\|FILE:LINE [--callers] [--at COMMIT]` | Anyone can read a Rust or JavaScript function or find calls to it. | any |
@@ -604,7 +607,7 @@ closes the stream. Reconnect and send both opening requests again.
 `temet-work mcp [--allow read|act]` serves the same views and commands as MCP tools over
 standard input and output, for an agent's MCP client. At `read`, the default, it offers
 `status`, `issue`, `closed`, `screen`, `settings`, `timeline`, `thread`, `decisions`, `questions`, `notes`,
-`scores`, `experiments`, `offerings`, `steps`, `text`, `runs`, `change`, `show`, `search`,
+`scores`, `experiments`, `offerings`, `steps`, `text`, `runs`, `change`, `docs`, `sessions`, `show`, `search`,
 `code` and `ci`, each answering with its
 command's text; `act` adds `note`, `tell`, `ask`, `answer`, `plan`, `ready`, `review`, `rule`, `choose`,
 `overturn`, `proposal`, `hold`, `resume`, `move`, `refine`, `depend`, `stop`, `start`,
@@ -649,6 +652,54 @@ unknown repository. It refuses a failed probe or a match to multiple projects.
 
 ## Reading code and CI
 
+### Project documents and session history
+
+These reads require a person token, including at the MCP `read` level. The CLI
+can read the person's token file. The MCP server takes the token only from
+`TEMET_WORK_PERSON_TOKEN` in its environment. The daemon refuses an agent
+or a missing or invalid token before contacting a source.
+
+| CLI | MCP tool | Arguments |
+| --- | --- | --- |
+| `temet-work docs watch` | `docs` | `{"project":"watch"}` |
+| `temet-work show watch CLAUDE.md --on ankh` | `show` | `{"project":"watch","path":"CLAUDE.md","on":"ankh"}` |
+| `temet-work sessions watch` | `sessions` | `{"project":"watch"}` |
+
+On the socket add `"command"` with the tool name to those arguments.
+Both lists return JSON with the project id in `project` and an `errors`
+array. Check it even when the read succeeds. It names failed sources,
+timeouts and incomplete lists. A successful source can return an empty list.
+If all sources fail, the daemon refuses the request.
+
+`docs` returns `documents` in path order. A row with `"machine":null` comes
+from the default head in the shared bare copy. This includes a root README,
+root Markdown files such as AGENTS.md and CLAUDE.md, and regular files
+anywhere under `docs/`. Read its `path` with ordinary `show`.
+
+A row with a machine name comes from that machine's main or parent checkout,
+falling back to a listed standalone clone. A missing checkout adds nothing.
+The same path can appear in both sources. Pass the row's `machine` as `on`
+to read the local text. This excludes `at`. Git must still ignore the path
+and leave it untracked. Only CLAUDE.md, CLAUDE.local.md and files under
+`.claude/rules/` qualify. Each must be a regular UTF-8 file of at most
+128 KiB without NUL bytes. Symlinks and paths that leave the checkout are
+refused. The helper examines up to 256 candidate paths per machine.
+
+`sessions` returns a `sessions` array, newest activity first. A session can
+belong to a person or a daemon agent. Its recorded folder must be a project
+checkout, listed folder, issue or readers' worktree, registered Git worktree,
+or a descendant. Each row has `machine`, `runtime`, `session_id`, `folder`,
+`first_prompt`, `pull_requests` (distinct explicit links), `cost_cents`
+(null when unknown) and `last_active_ms` (Unix milliseconds, falling back to
+the file's modification time). The helper skips malformed records and
+subagents. It reads recent files first, up to 32 MiB per transcript and
+256 MiB per runtime, and returns up to 16 KiB of the first prompt.
+
+Each request runs off the daemon loop. The repository snapshot has 20 seconds.
+The runner makes at most one call per eligible machine, up to four at a time,
+with 20 seconds per call and 30 seconds across machines. It skips machines
+that exclude the project. These reads take no session or command slot.
+
 ### Choosing models and agent files
 
 `temet-work offers watch` and the read-only MCP tool `offers` with `{"project":"watch"}`
@@ -675,7 +726,7 @@ and failed Git reads return a refusal.
 
 ### Reading code and checks
 
-`change`, `show`, `search`, `code` and `ci` give anyone, a person, any agent or the window, the
+`change`, `show` without `--on`, `search`, `code` and `ci` give anyone, a person, any agent or the window, the
 context of an issue without a checkout or a build: each is one request on the daemon's
 socket, and it changes nothing. As JSON, with an issue written
 `{"project":"watch","key":"12"}`:
@@ -739,7 +790,7 @@ the command line exits 1 on it.
   check the code host keeps no log of, such as one an outside app reports, prints its
   summary and web address instead.
 
-`change`, `show`, code `search` and `code` read the code-host part's one copy of the repository,
+`change`, `show` without `--on`, code `search` and `code` read the code-host part's one copy of the repository,
 kept beside the event log (`docs/privacy.md`), so readers of one repository share it and
 none makes a checkout. A read at a head fetches that head first, so it shows a commit
 pushed just before it. A read at a commit the copy already holds fetches nothing. These

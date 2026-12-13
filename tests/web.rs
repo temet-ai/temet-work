@@ -330,6 +330,8 @@ fn index(c: &Command) -> usize {
         Command::Closed { .. } => 6,
         Command::Screen { .. } => 7,
         Command::Change { .. } => 8,
+        Command::Docs { .. } => 112,
+        Command::Sessions { .. } => 113,
         Command::Show { .. } => 9,
         Command::Search { .. } => 10,
         Command::Ci { .. } => 11,
@@ -491,7 +493,10 @@ fn commands() -> Vec<Command> {
         Command::Pulls {
             project: ProjectId::new("watch"),
         },
+        Command::Docs { project: watch() },
+        Command::Sessions { project: watch() },
         Command::Show {
+            on: None,
             project: watch(),
             path: "README.md".into(),
             at: None,

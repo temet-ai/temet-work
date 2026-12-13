@@ -1247,6 +1247,7 @@
     "agent_args",
     "reports_cost",
     "opened",
+    "project_sessions",
     "transcript"
   ],
   "reply": {
@@ -1256,5 +1257,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work harness contract",
-  "version": "1.14"
+  "version": "1.15"
 }

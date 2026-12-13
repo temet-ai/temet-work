@@ -69,6 +69,9 @@ temet-work change ISSUE [PROJECT] [--by-commit|--json]
 temet-work project-of MACHINE PATH
 temet-work pulls PROJECT                    open pulls and those merged or closed in the last seven days, as JSON
 temet-work offers PROJECT                   models, efforts and agent paths at the default head
+temet-work docs PROJECT                     repository documents and machine instructions (person)
+temet-work sessions PROJECT                 session history in project folders (person)
+temet-work show PROJECT PATH --on MACHINE   a local instruction listed by docs (person)
 temet-work show PROJECT PATH [--at ISSUE|COMMIT]
                                             a file of the repository, or a folder's entries, at
                                             the default branch's head, the issue's pull request
@@ -805,7 +808,16 @@ fn reads_code(args: &[String]) -> Option<Result<Command, String>> {
     let name = args.first()?.as_str();
     if !matches!(
         name,
-        "change" | "ci" | "show" | "search" | "code" | "project-of" | "offers" | "pulls"
+        "change"
+            | "ci"
+            | "show"
+            | "search"
+            | "code"
+            | "project-of"
+            | "offers"
+            | "pulls"
+            | "docs"
+            | "sessions"
     ) {
         return None;
     }
@@ -836,7 +848,7 @@ fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
             }),
             _ => Err(format!("project-of takes MACHINE PATH\n\n{USAGE}")),
         },
-        "offers" | "pulls" => {
+        "offers" | "pulls" | "docs" | "sessions" => {
             let [project] = rest else {
                 return Err(format!("{name} takes one PROJECT\n\n{USAGE}"));
             };
@@ -844,7 +856,11 @@ fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
                 return Err(format!("{name} needs a project"));
             }
             let project = ProjectId::new(project.as_str());
-            Ok(if name == "pulls" {
+            Ok(if name == "docs" {
+                Command::Docs { project }
+            } else if name == "sessions" {
+                Command::Sessions { project }
+            } else if name == "pulls" {
                 Command::Pulls { project }
             } else {
                 Command::Offers {
@@ -925,6 +941,14 @@ fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
         }
         _ => {
             let (rest, at) = take(rest, "--at")?;
+            let (rest, on) = if name == "show" {
+                if rest.iter().filter(|s| *s == "--on").count() > 1 {
+                    return Err("show takes --on once".into());
+                }
+                take(&rest, "--on")?
+            } else {
+                (rest, None)
+            };
             let project = rest
                 .first()
                 .ok_or_else(|| format!("missing PROJECT\n\n{USAGE}"))?;
@@ -932,7 +956,17 @@ fn read_code(name: &str, args: &[String]) -> Result<Command, String> {
             let text = rest.get(1..).unwrap_or_default().join(" ");
             let at = at.as_deref().map(At::parse);
             if name == "show" {
+                if on.is_some() && at.is_some() {
+                    return Err("show takes either --on or --at".into());
+                }
+                if on
+                    .as_ref()
+                    .is_some_and(|m| m.trim().is_empty() || text.is_empty())
+                {
+                    return Err("show --on needs a machine and a path".into());
+                }
                 Ok(Command::Show {
+                    on: on.map(MachineId::new),
                     project,
                     path: text,
                     at,
@@ -2294,6 +2328,7 @@ pub(crate) mod tests {
         assert_eq!(
             read(&["show", "watch", "src/rota.rs"]),
             Ok(Command::Show {
+                on: None,
                 project: ProjectId::new("watch"),
                 path: "src/rota.rs".into(),
                 at: None,
@@ -2302,6 +2337,7 @@ pub(crate) mod tests {
         assert_eq!(
             read(&["show", "watch", "src/", "--at", "watch#12"]),
             Ok(Command::Show {
+                on: None,
                 project: ProjectId::new("watch"),
                 path: "src/".into(),
                 at: Some(At::Issue(IssueId::new("watch", "12"))),

@@ -31,6 +31,7 @@ pub use temet_work_core::launch::{
     ScheduleProgram,
 };
 
+pub mod history;
 pub mod input;
 mod probe;
 pub mod session;
@@ -76,6 +77,13 @@ pub trait Harness: Send + Sync {
 
     fn one_shot(&self, _model: &str, _prompt: &str, _run: &dyn Execute) -> Result<String, Failure> {
         Err(Failure::NotOffered)
+    }
+
+    fn project_sessions(
+        &self,
+        _roots: &history::Roots,
+    ) -> Option<Result<history::History, String>> {
+        None
     }
 
     fn transcript(&self) -> Option<transcript::Adapter> {
@@ -358,6 +366,9 @@ impl Harness for Shared {
     }
     fn corpus(&self, ask: &temet_work_core::corpus::Ask) -> temet_work_core::corpus::Spec {
         self.0.corpus(ask)
+    }
+    fn project_sessions(&self, roots: &history::Roots) -> Option<Result<history::History, String>> {
+        self.0.project_sessions(roots)
     }
     fn opened(&self, session: &Session, since_ms: u64) -> Option<Vec<String>> {
         self.0.opened(session, since_ms)

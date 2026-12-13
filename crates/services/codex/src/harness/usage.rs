@@ -190,6 +190,10 @@ fn first_prompt(line: &str) -> Option<String> {
         return None;
     }
     let v: Value = serde_json::from_str(line).ok()?;
+    user_message(&v)
+}
+
+fn user_message(v: &Value) -> Option<String> {
     if v.get("type").and_then(Value::as_str) != Some("event_msg") {
         return None;
     }
@@ -272,6 +276,46 @@ fn at(
     last
 }
 
+pub(super) fn project_sessions(
+    home: &Path,
+    roots: &::harness::history::Roots,
+) -> Result<::harness::history::History, String> {
+    ::harness::history::scan(&home.join("sessions"), 3, "rollout-", |session, v| {
+        let p = &v["payload"];
+        if v["type"] == "session_meta" {
+            let (Some(cwd), Some(id)) = (p["cwd"].as_str(), p["id"].as_str()) else {
+                return false;
+            };
+            if !p["source"]["subagent"].is_null()
+                || !roots.matches(cwd)
+                || (!session.row.session_id.is_empty() && session.row.session_id != id)
+            {
+                return false;
+            }
+            session.row.folder = cwd.into();
+            session.row.session_id = id.into();
+        }
+        if session.row.session_id.is_empty() {
+            return true;
+        }
+        if let Some(text) = user_message(v) {
+            session.prompt(&text);
+        }
+        if let Some(time) = v["timestamp"]
+            .as_str()
+            .or_else(|| p["timestamp"].as_str())
+            .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+        {
+            session.latest = session.latest.max(Some(time.as_millisecond()));
+        }
+        if let Some(cost) = p["cost_cents"].as_u64() {
+            session.row.cost_cents = Some(cost);
+        }
+        session.links(&p.to_string());
+        true
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,6 +361,57 @@ mod tests {
             lines.join("\n") + "\n",
         )
         .expect("write");
+    }
+
+    #[test]
+    fn project_sessions_read_codex_fixture() {
+        let dir = home("project");
+        let meta = meta("2026-11-30T05:29:02Z", r#""cli""#);
+        let url = "https://example.com/ankh/watch/pull/12";
+        let event = format!(
+            r#"{{"timestamp":"2026-11-30T05:29:03Z","type":"event_msg","payload":{{"type":"user_message","message":"Read {url}"}}}}"#
+        );
+        write(
+            &dir,
+            "rollout-watch.jsonl",
+            &[
+                meta.clone(),
+                prompt("Find the lamp"),
+                event.clone(),
+                event.clone(),
+                "{".into(),
+            ],
+        );
+        write(
+            &dir,
+            "rollout-other.jsonl",
+            &[
+                meta.replace(FOLDER, &format!("{FOLDER}men"))
+                    .replace("01a22aed", "02"),
+                event.clone(),
+            ],
+        );
+        write(
+            &dir,
+            "rollout-child.jsonl",
+            &[
+                meta.replace(r#""cli""#, r#"{"subagent":{}}"#)
+                    .replace("01a22aed", "03"),
+                event.clone(),
+            ],
+        );
+        let roots = ::harness::history::Roots::new(&[FOLDER.into()].into());
+        let rows = project_sessions(&dir, &roots).unwrap().sessions;
+        assert_eq!(rows.len(), 1);
+        let s = &rows[0];
+        assert_eq!(s.session_id, "01a22aed");
+        assert_eq!(s.folder, FOLDER);
+        assert_eq!(s.first_prompt, "Find the lamp");
+        assert_eq!(s.pull_requests, [url]);
+        assert_eq!(s.last_active_ms, STARTED as i64 + 1000);
+        assert_eq!(s.cost_cents, None);
+        assert_eq!(first_prompt(&event), Some(format!("Read {url}")));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn session(task: Option<&str>) -> Session {

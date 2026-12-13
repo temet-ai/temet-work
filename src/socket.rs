@@ -5516,6 +5516,165 @@ mod tests {
     }
 
     #[test]
+    fn project_reads_require_person_and_defer_io() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        };
+        use temet_work_core::ids::{AgentId, MachineId, ProjectId};
+        use temet_work_core::project_reads::{Documents, LocalDocuments};
+        use temet_work_core::{Answer, Command, Event, Part, World};
+        struct Project {
+            snapshots: Arc<AtomicUsize>,
+            helpers: Arc<AtomicUsize>,
+            hold: Option<mpsc::Receiver<()>>,
+            started: mpsc::Sender<()>,
+        }
+        impl Part for Project {
+            fn id(&self) -> &'static str {
+                "watch"
+            }
+            fn read(&mut self, _: &World, cmd: &Command) -> Option<Result<Answer, String>> {
+                if let Command::Docs { project } = cmd {
+                    let (count, project) = (self.snapshots.clone(), project.clone());
+                    return Some(Ok(Answer::Later(Box::new(move || {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        Documents {
+                            project,
+                            documents: vec![],
+                            errors: vec![],
+                        }
+                        .encode()
+                    }))));
+                }
+                if matches!(cmd, Command::Show { on: None, .. }) {
+                    return Some(Ok(Answer::Now("repository".into())));
+                }
+                let count = self.helpers.clone();
+                let hold = self.hold.take();
+                let started = self.started.clone();
+                Some(Ok(Answer::Later(Box::new(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    if let Some(rx) = hold {
+                        started.send(()).unwrap();
+                        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+                    }
+                    Ok("watch".into())
+                }))))
+            }
+            fn local_documents(&self, _: &World, _: &ProjectId) -> Option<LocalDocuments> {
+                let count = self.helpers.clone();
+                Some(Box::new(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    Err("quirm: timed out".into())
+                }))
+            }
+        }
+        let project = ProjectId::new("watch");
+        let mut world = World::default();
+        world.apply(&Event::ProjectAdded {
+            project: project.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        });
+        let snapshots = Arc::new(AtomicUsize::new(0));
+        let helpers = Arc::new(AtomicUsize::new(0));
+        let (release, hold) = mpsc::channel();
+        let (started, waiting) = mpsc::channel();
+        let mut host = Host::new(
+            world,
+            vec![Box::new(Project {
+                snapshots: snapshots.clone(),
+                helpers: helpers.clone(),
+                hold: Some(hold),
+                started,
+            })],
+        );
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/tmp/project-peer-{}", std::process::id()));
+        let file = dir.join("person-token");
+        crate::token::make_person(&file, false).unwrap();
+        let token = crate::token::read_as(&file, crate::token::Kind::Person).unwrap();
+        let show = |on, at| Command::Show {
+            project: project.clone(),
+            path: "CLAUDE.md".into(),
+            on,
+            at,
+        };
+        let machine = Some(MachineId::new("ankh"));
+        let ordinary = carrying(None, show(None, None));
+        assert!(matches!(
+            super::answer(&mut host, 0, &ordinary, &Peer::NONE),
+            Ok(Reply::Done { .. })
+        ));
+        let invalid = carrying(
+            Some(&token),
+            show(
+                machine.clone(),
+                Some(temet_work_core::At::Commit("abc".into())),
+            ),
+        );
+        assert!(matches!(
+            super::answer(&mut host, 0, &invalid, &Peer::Person),
+            Ok(Reply::Refused { .. })
+        ));
+        for (index, cmd) in [
+            Command::Sessions {
+                project: project.clone(),
+            },
+            show(machine, None),
+            Command::Docs {
+                project: project.clone(),
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (proof, agent) in [
+                (None, false),
+                (Some("wrong"), false),
+                (Some(token.as_str()), true),
+            ] {
+                let mut r = carrying(proof, cmd.clone());
+                r.by = agent.then(|| AgentId::new("carrot"));
+                assert!(matches!(
+                    super::answer(&mut host, 0, &r, &peer_of(&r, &file)),
+                    Ok(Reply::Refused { .. })
+                ));
+            }
+            let r = carrying(Some(&token), cmd);
+            let Answered::Later(run) =
+                answer_or_defer(&mut host, 1, &r, &peer_of(&r, &file)).unwrap()
+            else {
+                panic!("deferred read")
+            };
+            assert_eq!(helpers.load(Ordering::SeqCst), index);
+            assert_eq!(snapshots.load(Ordering::SeqCst), 0);
+            let reply = if index == 0 {
+                let task = std::thread::spawn(run);
+                waiting
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .unwrap();
+                assert!(matches!(
+                    answer_or_defer(&mut host, 2, &carrying(None, Command::Status), &Peer::NONE),
+                    Ok(Answered::Now(_))
+                ));
+                release.send(()).unwrap();
+                task.join().unwrap()
+            } else {
+                run()
+            };
+            assert!(matches!(reply,Reply::Done{ref text} if index!=2 || text.contains("quirm")));
+        }
+        assert_eq!(helpers.load(Ordering::SeqCst), 3);
+        assert_eq!(snapshots.load(Ordering::SeqCst), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn project_of_cli_and_mcp_share_the_daemon_read() {
         use temet_work_core::ids::{FolderId, MachineId, ProjectId};
         use temet_work_core::{Command, Event, World};

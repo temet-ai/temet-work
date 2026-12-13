@@ -483,6 +483,28 @@ pub fn has_session(runtime: &str, folder: &Path, id: &str) -> Result<(), String>
     }
 }
 
+pub fn project_read(request: &str) -> Result<String, String> {
+    #[cfg(feature = "runner")]
+    {
+        runner::project_reads::helper(request, |machine, roots| {
+            #[cfg(feature = "harness")]
+            {
+                harnesses().project_sessions(machine, roots)
+            }
+            #[cfg(not(feature = "harness"))]
+            {
+                let _ = (machine, roots);
+                Err("no session readers in this build".into())
+            }
+        })
+    }
+    #[cfg(not(feature = "runner"))]
+    {
+        let _ = request;
+        Err("no project helper in this build".into())
+    }
+}
+
 pub fn step_session(request: &str) -> Result<String, String> {
     #[cfg(feature = "harness")]
     {

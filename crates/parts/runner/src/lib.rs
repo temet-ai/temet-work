@@ -39,6 +39,7 @@ pub mod fake;
 mod merge_check;
 pub mod prepare;
 mod project_of;
+pub mod project_reads;
 mod prompt;
 mod readiness;
 pub mod rebase;
@@ -4851,15 +4852,31 @@ impl Part for Runners {
         )
     }
 
+    fn local_documents(
+        &self,
+        world: &World,
+        project: &ProjectId,
+    ) -> Option<temet_work_core::project_reads::LocalDocuments> {
+        self.documents(world, project)
+    }
+
     fn read(
         &mut self,
         world: &World,
         command: &temet_work_core::Command,
     ) -> Option<Result<Answer, String>> {
-        let temet_work_core::Command::ProjectOf { machine, path } = command else {
-            return None;
-        };
-        Some(self.project_of(world, machine, path))
+        use temet_work_core::Command;
+        match command {
+            Command::ProjectOf { machine, path } => Some(self.project_of(world, machine, path)),
+            Command::Sessions { project } => Some(self.sessions(world, project)),
+            Command::Show {
+                project,
+                path,
+                on: Some(machine),
+                at: None,
+            } => Some(self.show_local(world, project, machine, path)),
+            _ => None,
+        }
     }
 
     /// Read away from the loop: the read asks the agent's runner.
