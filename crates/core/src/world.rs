@@ -608,6 +608,9 @@ fn mark(i: &Issue) -> u64 {
         r.states.hash(&mut h);
     }
     i.moved.hash(&mut h);
+    if let Some(write) = &i.selection.issued {
+        write.serial.hash(&mut h);
+    }
     i.person_checks.hash(&mut h);
     (i.send_backs, &i.escalations).hash(&mut h);
     h.finish()
@@ -2296,7 +2299,8 @@ impl World {
             }
             Event::ChecksFinished { issue, .. }
                 if self.issues.get(issue).is_some_and(|i| {
-                    i.in_pre_worktree_review()
+                    i.move_serial().is_some() && i.pulls.is_empty()
+                        || i.in_pre_worktree_review()
                         || i.pending_command().is_some_and(|job| job.pre)
                         || i.preparing().is_some()
                         || i.preparation.awaiting_push()
@@ -3365,6 +3369,25 @@ impl World {
                         why: why.clone(),
                         status: *status,
                     };
+                }
+            }
+            Event::StageMoved { issue, change } => {
+                self.apply_stage_move(issue, change, at, &mut out)
+            }
+            Event::MergeIssued { issue, attempt } => {
+                if let Some(i) = self.issues.get_mut(issue)
+                    && i.selection.issued.is_none()
+                    && i.selection.merge_execution == attempt.execution
+                    && i.pulls.get(&attempt.repo) == Some(&attempt.number)
+                {
+                    i.selection.issued = Some(attempt.clone());
+                }
+            }
+            Event::MergeSettled { issue, attempt } => {
+                if let Some(i) = self.issues.get_mut(issue)
+                    && i.selection.issued.as_ref() == Some(attempt)
+                {
+                    i.selection.issued = None;
                 }
             }
             Event::Moved { issue, stage } => {
@@ -4615,7 +4638,7 @@ impl World {
         workflows: &mut crate::workflow::Pass,
         out: &mut Missing,
     ) {
-        for i in issues.filter(|i| !self.paused(i)) {
+        for i in issues.filter(|i| !self.paused(i) && !self.move_blocked(i)) {
             if i.selection.deferred.is_some()
                 || previous.is_some_and(|old| {
                     !old.blocks_next(i) && i.active_reviews().all(|r| old.control.allows(&r.stage))

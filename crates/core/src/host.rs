@@ -365,6 +365,7 @@ pub struct Host {
     unheld: crate::unheld::Unheld,
     refused_prompts: BTreeMap<String, u64>,
     requested_work: BTreeSet<RequestedWork>,
+    move_stops: BTreeMap<crate::ids::AgentId, u64>,
     tracker_reads: BTreeMap<crate::ids::ProjectId, crate::view::TrackerState>,
     /// Whether work waits for [`Host::flush`] instead of running in place.
     deferred: bool,
@@ -564,6 +565,7 @@ impl Host {
             unheld: Default::default(),
             refused_prompts: BTreeMap::new(),
             requested_work: BTreeSet::new(),
+            move_stops: BTreeMap::new(),
             tracker_reads: BTreeMap::new(),
             deferred: false,
             queued: Vec::new(),
@@ -2163,6 +2165,18 @@ impl Host {
                     }
                 }
                 Step::Carry(effect, resumed) => {
+                    if let Effect::StopAgent { agent } = &effect
+                        && let Some(a) = self.world.agents.get(agent)
+                        && self.world.before_move(a)
+                    {
+                        if a.state == AgentState::Ended
+                            || self.move_stops.get(agent).is_some_and(|at| now_ms < *at)
+                        {
+                            continue;
+                        }
+                        self.move_stops
+                            .insert(agent.clone(), now_ms.saturating_add(60_000));
+                    }
                     if let Effect::KeepPrompt {
                         issue,
                         agent,
@@ -2671,6 +2685,8 @@ impl Host {
     /// ended it.
     fn drop_stops_of_ended(&mut self) {
         let agents = &self.world.agents;
+        self.move_stops
+            .retain(|id, _| agents.get(id).is_some_and(|a| a.state != AgentState::Ended));
         let of_ended = |key: &str| {
             let id = key.rsplit(' ').next()?;
             let a = agents.get(&crate::ids::AgentId::new(id))?;
@@ -3201,6 +3217,8 @@ impl Host {
         if let Some(watch) = self.tidy_watch.take() {
             watch.permit.revoke();
         }
+        self.move_stops
+            .retain(|id, _| world.agents.get(id).is_some_and(|a| world.before_move(a)));
         self.creation_reads.clear();
         self.workflow_checks.clear();
         self.refused_prompts.clear();

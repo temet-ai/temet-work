@@ -23,6 +23,8 @@ pub struct Selection {
     pub merges: BTreeMap<ProjectId, Merge>,
     pub merge_execution: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issued: Option<crate::model::MergeAttempt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) deferred: Option<Box<Deferred>>,
 }
 
@@ -146,6 +148,21 @@ impl Selection {
 
     fn overlay(&self, flow: &mut Flow, named: bool) -> bool {
         if self.stages.is_empty() {
+            return false;
+        }
+        if self.merges.is_empty()
+            && self.stages.iter().all(|node| {
+                node.current == node.stage.name
+                    && flow
+                        .stage_by_name(&node.stage.name)
+                        .is_some_and(|s| s.after == node.stage.after)
+            })
+        {
+            for stage in &mut flow.stages {
+                if let Some(node) = self.get(&stage.name) {
+                    stage.clone_from(&node.stage);
+                }
+            }
             return false;
         }
         if !self.merges.is_empty() {
@@ -434,6 +451,9 @@ impl World {
             }
             if let Some(s) = flow.merge_stage() {
                 wanted.insert(&s.name);
+                if i.move_serial().is_some() {
+                    wanted.extend(flow.ancestors(&s.name));
+                }
                 if !self.after_merge_stages_enabled() {
                     wanted.extend(flow.descendants(&s.name));
                 }
@@ -509,6 +529,11 @@ impl World {
         }
         let i = self.issues.get_mut(id).unwrap();
         i.selection.stages.extend(added);
+        if i.move_serial().is_some() {
+            i.selection
+                .stages
+                .sort_by_key(|s| flow.stage_index(&s.stage.name));
+        }
         if merging {
             i.selection.merges = merges;
             i.selection.merge_execution = i.selection.merge_execution.saturating_add(1);

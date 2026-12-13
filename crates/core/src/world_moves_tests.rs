@@ -1,6 +1,4 @@
-//! A person's move of an issue to another stage: back to new is refined
-//! again, back to ready means a new author, every other move is refused with
-//! its reason, and no agent started before a move works on the issue again.
+//! Moving through an effective flow and replaying previous moves.
 
 use super::*;
 use crate::command::Command;
@@ -421,7 +419,7 @@ fn moves_back_to_new(case: &str, mut l: Logged, running: &[&str], held: &[&str])
         i.pulls.is_empty() && i.branches.is_empty() && i.closed.is_empty(),
         "{case}"
     );
-    assert!(i.fix.is_empty() && i.reviews.is_empty(), "{case}");
+    assert!(i.fix.is_empty(), "{case}");
     assert_eq!(
         (i.round, i.review_ok, i.checks_ok, i.review_waived, i.told),
         (0, false, None, false, false),
@@ -503,7 +501,7 @@ fn moves_back_to_ready(case: &str, mut l: Logged, running: &[&str]) {
         i.pulls.is_empty() && i.branches.is_empty() && i.closed.is_empty(),
         "{case}"
     );
-    assert!(i.fix.is_empty() && i.reviews.is_empty(), "{case}");
+    assert!(i.fix.is_empty(), "{case}");
     assert_eq!(
         (i.round, i.review_ok, i.checks_ok, i.review_waived),
         (0, false, None, false),
@@ -674,110 +672,60 @@ fn guild_half_merged() -> Logged {
     l
 }
 
+fn named(stage: &str) -> Command {
+    Command::Move {
+        issue: twelve(),
+        stage: stage.into(),
+        guard: crate::version::Guard::FORCE,
+    }
+}
+
 #[test]
-fn every_other_move_is_refused_with_its_reason_and_becomes_no_event() {
-    let cases: Vec<(Logged, IssueId, StageWord, &[&str])> = vec![
-        (
-            working(&["w1"]),
-            twelve(),
-            StageWord::Working,
-            &["watch#12 is already working"],
-        ),
-        (
-            refining(),
-            watch("13"),
-            StageWord::Ready,
-            &["watch#13 is new and has no plan yet"],
-        ),
-        (
-            refining(),
-            twelve(),
-            StageWord::Ready,
-            &["watch#12 is refining and has no plan yet"],
-        ),
-        (
-            working(&["w1"]),
-            twelve(),
-            StageWord::Refining,
-            &[
-                "the loop takes an issue at new for refining",
-                "move it to new",
-            ],
-        ),
-        (
-            ready(),
-            twelve(),
-            StageWord::Working,
-            &[
-                "the loop starts an author on a ready issue",
-                "move it to ready",
-            ],
-        ),
-        (
-            working(&["w1"]),
-            twelve(),
-            StageWord::InReview,
-            &["its author's ready puts it in review"],
-        ),
-        (
-            in_review(),
-            twelve(),
-            StageWord::Fixing,
-            &["sends it back to its author"],
-        ),
-        (
-            in_review(),
-            twelve(),
-            StageWord::Arbitration,
-            &["the loop hands it to an arbiter"],
-        ),
-        (
-            in_review(),
-            twelve(),
-            StageWord::Merging,
-            &["the loop merges it once its review and its checks have passed"],
-        ),
-        (
-            merging(),
-            twelve(),
-            StageWord::New,
-            &["watch#12 is merging", "the loop cannot undo a merge"],
-        ),
+fn world_moves_tests_refusals_leave_every_execution_unchanged() {
+    let mut issued = merging();
+    let attempt = crate::model::MergeAttempt {
+        execution: 0,
+        serial: 7,
+        repo: pid("watch"),
+        number: "57".into(),
+        head: "cafe".into(),
+    };
+    issued.apply(Event::MergeIssued {
+        issue: twelve(),
+        attempt: attempt.clone(),
+    });
+    let mut stale = attempt;
+    stale.serial += 1;
+    issued.apply(Event::MergeSettled {
+        issue: twelve(),
+        attempt: stale,
+    });
+    let mut wrong = named("merge");
+    if let Command::Move { guard, .. } = &mut wrong {
+        guard.force = false;
+        guard.expect = Some(crate::version::Version::Revision(999));
+    }
+    for (l, command, why) in [
+        (working(&["w1"]), named("implement"), "already"),
+        (refining(), named("plan"), "already"),
+        (in_review(), named("review"), "already"),
+        (merging(), named("merge"), "already"),
+        (ready(), named("ready"), "already"),
+        (working(&["w1"]), named("unknown"), "no stage"),
+        (working(&["w1"]), wrong, "changed"),
+        (done(), named("plan"), "is done"),
+        (issued, named("plan"), "merge in flight"),
         (
             guild_half_merged(),
-            gld(),
-            StageWord::New,
-            &[
-                "has its pull request in ui merged",
-                "the loop cannot undo a merge",
-            ],
+            move_to(gld(), StageWord::New),
+            "cannot undo a merge",
         ),
-        (
-            working(&["w1"]),
-            twelve(),
-            StageWord::Done,
-            &["close it in its tracker"],
-        ),
-        (
-            done(),
-            twelve(),
-            StageWord::New,
-            &["watch#12 is done", "reopen it in its tracker"],
-        ),
-        (
-            working(&["w1"]),
-            twelve(),
-            StageWord::Unknown,
-            &["no stage unknown for move on watch#12; use plan, implement"],
-        ),
-    ];
-    for (l, issue, to, words) in cases {
+    ] {
         let before = l.w.clone();
-        let why = l.refused(None, &move_to(issue.clone(), to));
-        for w in words {
-            assert!(why.contains(w), "{issue} to {}: {why}", to.name());
-        }
-        assert_eq!(l.w, before);
+        let refused = l.refused(None, &command);
+        assert!(refused.contains(why), "{command:?}: {refused}");
+        assert_eq!(before, l.w);
+        l.replayed();
     }
 }
 
@@ -796,102 +744,217 @@ fn an_unknown_issue_is_refused_and_an_agent_may_not_move_an_issue() {
 }
 
 #[test]
-fn the_view_lists_exactly_the_moves_the_command_takes() {
-    let worlds = [
-        refining(),
-        ready(),
-        working(&["w1"]),
-        in_review(),
-        fixing(),
-        arbitration(),
-        merging(),
-        done(),
-        guild_half_merged(),
-    ];
-    let words: Vec<StageWord> = StageWord::ALL
-        .into_iter()
-        .chain([StageWord::Unknown])
-        .collect();
-    for l in &worlds {
-        let view = View::new(&l.w, &Default::default());
-        for i in l.w.issues.values() {
-            let listed = l.w.moves_of(i);
-            for to in &words {
-                let by_word = l.w.check(None, &move_to(i.id.clone(), *to));
-                let name = match to {
-                    StageWord::New => "plan",
-                    StageWord::Ready => "implement",
-                    _ => to.name(),
-                };
-                assert_eq!(
-                    listed.iter().any(|s| s == name),
-                    by_word.is_ok(),
-                    "{} to {}",
-                    i.id,
-                    to.name()
-                );
-                let named = Command::Move {
-                    guard: crate::version::Guard::FORCE,
-                    issue: i.id.clone(),
-                    stage: name.into(),
-                };
-                assert_eq!(l.w.check(None, &named), by_word, "{} to {name}", i.id);
-            }
-            if let Some(shown) = view.issues.iter().find(|v| v.id == i.id.to_string()) {
-                assert_eq!(shown.moves, listed, "{}", i.id);
-                let allowed = words
-                    .iter()
-                    .copied()
-                    .filter(|to| l.w.may_move(i, *to).is_ok());
-                assert!(shown.loop_moves().eq(allowed), "{}", i.id);
-            }
+fn world_moves_tests_the_view_lists_exactly_the_moves_the_command_takes() {
+    let mut renamed = working(&["w1"]);
+    renamed.apply(super::tests::flow_with_loop_words(
+        twelve().project,
+        "flow:ready",
+    ));
+    let mut custom = watch_project(&[]);
+    custom.apply_all([
+        Event::IssueFlowsEnabled,
+        Event::Held,
+        synced(twelve(), 1),
+        crate::flow::tests::saved(
+            &twelve(),
+            serde_json::json!([
+                {"name":"design"}, {"name":"build","checkout":"worktree"},
+                {"name":"inspect","reviewers":["angua"]}, {"name":"land","merge":true}
+            ]),
+            1,
+        ),
+    ]);
+    for (l, wanted) in [
+        (
+            refining(),
+            vec!["plan-review", "implement", "review", "merge"],
+        ),
+        (ready(), vec!["plan", "plan-review", "review", "merge"]),
+        (
+            working(&["w1"]),
+            vec!["plan", "plan-review", "review", "merge"],
+        ),
+        (
+            in_review(),
+            vec!["plan", "plan-review", "implement", "merge"],
+        ),
+        (
+            merging(),
+            vec!["plan", "plan-review", "implement", "review"],
+        ),
+        (done(), vec![]),
+        (renamed, vec!["flow:ready", "check", "flow:in_review"]),
+        (custom, vec!["build", "inspect", "land"]),
+    ] {
+        let w = &l.w;
+        let i = &w.issues[&twelve()];
+        let listed = w.moves_of(i);
+        assert_eq!(listed, wanted);
+        let view = View::new(w, &Default::default());
+        if let Some(shown) = view.issues.iter().find(|v| v.id == "watch#12") {
+            assert_eq!(shown.moves, listed);
         }
-    }
-    let moves = |l: &Logged, id: &IssueId| l.w.moves_of(&l.w.issues[id]);
-    assert_eq!(
-        moves(&refining(), &watch("13")),
-        Vec::<String>::new(),
-        "new, with nothing to undo"
-    );
-    assert_eq!(moves(&refining(), &twelve()), ["plan"]);
-    assert_eq!(moves(&ready(), &twelve()), ["plan"]);
-    assert_eq!(moves(&working(&["w1"]), &twelve()), ["plan", "implement"]);
-    assert_eq!(moves(&in_review(), &twelve()), ["plan", "implement"]);
-    assert_eq!(moves(&fixing(), &twelve()), ["plan", "implement"]);
-    assert_eq!(moves(&arbitration(), &twelve()), ["plan", "implement"]);
-    for l in [merging(), done()] {
-        assert_eq!(moves(&l, &twelve()), Vec::<String>::new());
-    }
-    assert_eq!(moves(&guild_half_merged(), &gld()), Vec::<String>::new());
-
-    for (author, input) in [("build", "build"), ("flow:ready", "flow:flow:ready")] {
-        let mut l = working(&["w1"]);
-        l.apply(super::tests::flow_with_loop_words(twelve().project, author));
-        let view = View::new(&l.w, &Default::default());
-        let shown = view.issues.iter().find(|i| i.id == "watch#12").unwrap();
-        assert_eq!(shown.moves, ["flow:ready", input], "{author}");
-        assert_eq!(shown.moves, moves(&l, &twelve()));
-        assert_eq!(
-            l.refused(None, &move_to(twelve(), StageWord::Unknown)),
-            format!("no stage unknown for move on watch#12; use flow:ready, {input}")
-        );
-        for (name, stage) in shown.moves.iter().zip([Stage::New, Stage::Ready]) {
-            let command = Command::Move {
-                guard: crate::version::Guard::FORCE,
-                issue: twelve(),
-                stage: name.clone(),
-            };
-            assert_eq!(
-                l.w.check(None, &command),
-                Ok(Some(Event::Moved {
-                    issue: twelve(),
-                    stage
-                })),
-                "{name}"
+        for name in listed {
+            assert!(w.may_move(i, &name).is_ok());
+            let events = w.events(None, &named(&name)).unwrap();
+            assert!(
+                matches!(&events[..],[Event::StageMoved{change,..}] if change.target == name.strip_prefix("flow:").unwrap_or(&name))
             );
         }
-        moves_back_to_ready(author, l, &["author-1"]);
     }
+    assert!(
+        guild_half_merged()
+            .w
+            .moves_of(&guild_half_merged().w.issues[&gld()])
+            .is_empty()
+    );
+}
+
+fn assert_loaded(l: &Logged) {
+    let w = l.replayed();
+    let loaded = World::from_loaded(w.objects(), w.catalog.clone());
+    assert_eq!(loaded.issues, w.issues);
+    assert_eq!(loaded.steps, w.steps);
+    assert_eq!(loaded.missing().start, w.missing().start);
+}
+
+#[test]
+fn world_moves_tests_skips_and_rounds_survive_replay_and_reload() {
+    let mut l = watch_project(&["w1"]);
+    l.apply_all([
+        Event::IssueFlowsEnabled,
+        synced(twelve(), 1),
+        started("refiner-1", Role::Refiner, twelve(), None),
+    ]);
+    let launch =
+        l.w.launch(&group(), Role::Refiner, &twelve(), None)
+            .unwrap();
+    let mut pre = Logged {
+        w: l.w.clone(),
+        log: l.log.clone(),
+    };
+    assert_eq!(pre.person(&named("plan-review")), [stop("refiner-1")]);
+    assert_eq!(
+        pre.w.issues[&twelve()].move_wait(),
+        Some("waiting for a plan")
+    );
+    assert_loaded(&pre);
+    let effects = l.person(&named("review"));
+    assert_eq!(effects, [stop("refiner-1")]);
+    assert!(l.w.launch_refused(&launch).is_some());
+    let event = l.log.last().unwrap();
+    let encoded = serde_json::to_vec(event).unwrap();
+    assert_eq!(serde_json::from_slice::<Event>(&encoded).unwrap(), *event);
+    let view = View::new(&l.w, &Default::default());
+    let shown = &view.issues[0];
+    assert_eq!(shown.stage, "review");
+    let detail = crate::text::issue(&l.w, &twelve(), &Err("offline".into())).unwrap();
+    assert!(detail.contains("Skipped: plan-review, round 1"), "{detail}");
+    assert!(shown.stage_text.contains("waiting for a pull request"));
+    for name in ["plan", "plan-review", "implement"] {
+        assert_eq!(shown.skipped[name], [1]);
+        assert!(
+            shown
+                .stages
+                .iter()
+                .any(|s| s.stage == name && s.state == crate::view::StageRowState::Skipped)
+        );
+    }
+    assert_loaded(&l);
+    assert!(l.apply(ci_passed()).is_empty());
+    let i = &l.w.issues[&twelve()];
+    assert!(i.pulls.is_empty() && !i.review_ok && i.checks_ok.is_none());
+    let mut merge = Logged {
+        w: l.w.clone(),
+        log: l.log.clone(),
+    };
+    assert!(merge.person(&named("merge")).is_empty());
+    let i = &merge.w.issues[&twelve()];
+    assert_eq!(i.move_wait(), Some("waiting for a pull request"));
+    assert!(merge.w.merge_action(i).is_none());
+    assert!(merge.w.may_move(i, "plan").is_ok());
+    assert_loaded(&merge);
+    l.apply(ended("refiner-1"));
+    assert_eq!(l.person(&named("plan")), [refiner_of(twelve())]);
+    let state = || l.w.issues[&twelve()].flow.as_ref().unwrap();
+    assert_eq!(state().stage_rounds["plan"], 2);
+    assert_eq!(state().stage_rounds["implement"], 1);
+    assert!(state().completed.is_empty());
+    l.apply(plan_of(twelve()));
+    let f = l.w.issues[&twelve()].flow.as_ref().unwrap();
+    assert_eq!(f.stage_rounds["plan-review"], 2);
+    let generation = f.review.as_ref().unwrap().generation;
+    for seat in ["plan-architect", "plan-specialist"] {
+        l.apply(approved("plan-review", generation, seat));
+    }
+    assert_eq!(
+        l.w.issues[&twelve()].flow.as_ref().unwrap().stage_rounds["implement"],
+        2
+    );
+    l.apply(pull_ready(&[("watch", "57")], &[]));
+    assert_eq!(
+        l.w.issues[&twelve()].flow.as_ref().unwrap().stage_rounds["review"],
+        2
+    );
+    assert_loaded(&l);
+}
+
+fn approved(stage: &str, generation: u32, seat: &str) -> Event {
+    Event::SeatReviewRecorded {
+        issue: twelve(),
+        stage: stage.into(),
+        generation,
+        round: 1,
+        seat: seat.into(),
+        agent: None,
+        verdict: Verdict::Approve,
+        failed: vec![],
+        open: vec![],
+        dispute: false,
+        report: None,
+    }
+}
+
+#[test]
+fn world_moves_tests_a_return_keeps_the_other_review_and_its_results() {
+    let mut l = watch_project(&["w1"]);
+    l.apply_all([
+        Event::IssueFlowsEnabled,
+        Event::Held,
+        synced(twelve(), 1),
+        crate::flow::tests::saved(
+            &twelve(),
+            serde_json::json!([
+                {"name":"plan"}, {"name":"build","checkout":"worktree"},
+                {"name":"inspect","after":["build"],"reviewers":["angua"]},
+                {"name":"read","after":["build"],"reviewers":["carrot"]},
+                {"name":"land","after":["inspect","read"],"merge":true}
+            ]),
+            1,
+        ),
+        Event::Resumed,
+        plan_of(twelve()),
+        pull_ready(&[("watch", "57")], &[]),
+        ci_passed(),
+        started("reviewer-1", Role::Reviewer, twelve(), None),
+        started("reviewer-2", Role::Reviewer, twelve(), None),
+    ]);
+    let i = &l.w.issues[&twelve()];
+    let other = i.review_for(Some("read")).unwrap().clone();
+    let generation = i.review_for(Some("inspect")).unwrap().generation;
+    let vote = approved("inspect", generation, "angua");
+    l.apply(vote.clone());
+    let history = l.w.issues[&twelve()].reviews.clone();
+    let effects = l.person(&named("inspect"));
+    assert!(!effects.contains(&stop("reviewer-2")) && !effects.contains(&release("w1")));
+    assert!(!l.w.before_move(&l.w.agents[&agent("reviewer-2")]));
+    assert!(l.apply(vote).is_empty());
+    let i = &l.w.issues[&twelve()];
+    assert_eq!(i.pulls[&pid("watch")], "57");
+    assert_eq!(i.review_for(Some("read")), Some(&other));
+    assert_eq!(i.reviews, history);
+    assert_eq!(i.flow.as_ref().unwrap().stage_rounds["inspect"], 2);
+    assert_loaded(&l);
 }
 
 #[test]
@@ -903,23 +966,23 @@ fn the_reply_says_the_new_stage_and_names_each_pull_request_left_open() {
     };
     assert_eq!(
         reply(working(&["w1"]), twelve(), StageWord::Ready),
-        "watch#12 is at implement, round 1, waiting to start"
+        "watch#12 is at implement, round 2, waiting to start"
     );
     assert_eq!(
         reply(in_review(), twelve(), StageWord::New),
-        "watch#12 is new; the move dropped its pull request 57, which is left open on the code \
+        "watch#12 is at plan, round 2, waiting to start; the move dropped its pull request 57, which is left open on the code \
          host for you to close or reuse"
     );
     assert_eq!(
         reply(guild_in_review(), gld(), StageWord::Ready),
-        "guild#GLD-12 is at implement, round 1, waiting to start; the move dropped its pull requests 3 in ui and 4 in api, which \
+        "guild#GLD-12 is at implement, round 2, waiting to start; the move dropped its pull requests 3 in ui and 4 in api, which \
          are left open on the code host for you to close or reuse"
     );
     let mut l = watch_project(&["w1"]);
     l.apply(synced(twelve(), 5));
     assert_eq!(
         reply(l, twelve(), StageWord::New),
-        "watch#12 is at plan, round 1"
+        "watch#12 is at plan, round 2"
     );
 }
 
@@ -995,7 +1058,7 @@ fn an_old_refiner_whose_stop_fails_is_asked_again_while_a_fresh_one_refines() {
     };
     let why = l.refused(Some("refiner-1"), &planned);
     assert!(
-        why.contains("a person moved watch#12 to new after refiner-1 started")
+        why.contains("a person moved watch#12 to plan after refiner-1 started")
             && why.contains("refiner-2 is working on it now"),
         "{why}"
     );
@@ -1008,7 +1071,7 @@ fn an_old_refiner_whose_stop_fails_is_asked_again_while_a_fresh_one_refines() {
         cost: Some("low".into()),
     };
     let why = l.refused(Some("refiner-1"), &chose);
-    assert!(why.contains("a person moved watch#12 to new"), "{why}");
+    assert!(why.contains("a person moved watch#12 to plan"), "{why}");
     let set = Command::Set {
         guard: crate::version::Guard::FORCE,
         target: crate::settings::Target::Issue(twelve()),
@@ -1017,8 +1080,25 @@ fn an_old_refiner_whose_stop_fails_is_asked_again_while_a_fresh_one_refines() {
         value: "opus".into(),
     };
     let why = l.refused(Some("refiner-1"), &set);
-    assert!(why.contains("a person moved watch#12 to new"), "{why}");
+    assert!(why.contains("a person moved watch#12 to plan"), "{why}");
+    l.run(
+        "refiner-2",
+        &Command::Note {
+            issue: twelve(),
+            id: "0193a1b2-7c3d-4e4f-8a5b-000000000123".into(),
+            kind: "result".into(),
+            text: "Name the tower in the header".into(),
+            replaces: None,
+            step: None,
+        },
+    );
     l.run("refiner-2", &planned);
+    let review = l.w.issues[&twelve()].active_review().unwrap();
+    assert_eq!(review.stage, "plan-review");
+    let generation = review.generation;
+    for seat in ["plan-architect", "plan-specialist"] {
+        l.apply(approved("plan-review", generation, seat));
+    }
     assert_eq!(l.w.issues[&twelve()].stage, Stage::Working);
 }
 
@@ -1038,7 +1118,7 @@ fn an_old_author_is_refused_and_stopped_again_while_a_new_one_works_in_another_f
     };
     let why = l.refused(Some("author-1"), &ready);
     assert!(
-        why.contains("a person moved watch#12 to ready after author-1 started")
+        why.contains("a person moved watch#12 to implement after author-1 started")
             && why.contains("author-2 is working on it now"),
         "{why}"
     );
@@ -1074,16 +1154,25 @@ fn an_old_reviewer_hears_no_round_and_an_old_arbiter_no_dispute() {
         open: vec![],
     };
     let why = l.refused(Some("reviewer-1"), &review);
-    assert!(why.contains("a person moved watch#12 to ready"), "{why}");
+    assert!(
+        why.contains("a person moved watch#12 to implement"),
+        "{why}"
+    );
     l.apply(started("reviewer-2", Role::Reviewer, twelve(), None));
-    l.apply(verdict(1, block("no tower"), vec![1]));
-    l.apply(pull_ready(&[], &["there is now"]));
-    l.apply(ci_passed());
-    l.apply(Event::Told {
+    let rev = l.w.issues[&twelve()].active_review().unwrap().clone();
+    let effects = l.apply_all(rev.seats.iter().map(|seat| Event::SeatReviewRecorded {
         issue: twelve(),
-        upto: 0,
-    });
-    let effects = l.apply(verdict(2, block("still none"), vec![1]));
+        stage: rev.stage.clone(),
+        generation: rev.generation,
+        round: rev.round,
+        seat: seat.clone(),
+        agent: Some(agent("reviewer-2")),
+        verdict: block("no tower"),
+        failed: vec![1],
+        open: vec![],
+        dispute: true,
+        report: None,
+    }));
     let arbiter = Effect::StartAgent {
         group: group(),
         role: Role::Arbiter,
@@ -1098,7 +1187,10 @@ fn an_old_reviewer_hears_no_round_and_an_old_arbiter_no_dispute() {
         question: None,
     };
     let why = l.refused(Some("arbiter-1"), &rule);
-    assert!(why.contains("a person moved watch#12 to ready"), "{why}");
+    assert!(
+        why.contains("a person moved watch#12 to implement"),
+        "{why}"
+    );
     let start = l.w.missing().start;
     for old in ["reviewer-1", "arbiter-1"] {
         assert!(start.contains(&stop(old)), "{old}: {start:?}");
@@ -1143,13 +1235,16 @@ fn a_move_is_taken_while_held_and_starts_nothing_until_resumed() {
 fn the_move_is_in_the_log_and_a_replay_gives_the_same_world() {
     let mut l = in_review();
     l.person(&move_to(twelve(), StageWord::New));
-    assert!(l.log.contains(&Event::Moved {
+    assert!(matches!(l.log.last(),Some(Event::StageMoved{change,..}) if change.target=="plan"));
+    let mut legacy = in_review();
+    legacy.apply(Event::Moved {
         issue: twelve(),
         stage: Stage::New,
-    }));
+    });
+    assert!(legacy.replayed().issues[&twelve()].moved.is_some());
     let w = l.replayed();
     assert_eq!(w.issues[&twelve()].stage, Stage::New);
-    assert!(w.issues[&twelve()].moved.is_some());
+    assert!(w.issues[&twelve()].move_serial().is_some());
     let timed: Vec<(u64, &Event)> = (1_000..).zip(&l.log).collect();
     let (at, _) = World::default().replay_at(timed.iter().copied());
     let mut live = World::default();

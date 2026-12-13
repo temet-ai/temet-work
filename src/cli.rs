@@ -178,8 +178,8 @@ temet-work milestone PROJECT MILESTONE --cancel run|pause|resume|stop
 temet-work workflow ISSUE run|wait [--until STAGE|end] [--chain] [--dry-run] [--force]
                                             keep the saved stop unless --until is given
 temet-work move ISSUE STAGE [--expect VERSION|--force]
-                                            a person's: move back to the planning or author stage
-                                            by its flow name (plan or implement by default).
+                                            person only. Use an exact stage from the issue's moves.
+                                            Unfinished predecessors are recorded as skipped.
                                             The words new and ready also work.
 temet-work stop AGENT                       a person's: stop one agent's terminal; no agent starts
                                             on its issue until temet-work start ISSUE
@@ -2424,6 +2424,17 @@ pub(crate) mod tests {
                 "{stage}"
             );
         }
+        assert_eq!(
+            read("move radar#1 flow:ready --expect 4"),
+            Ok(Command::Move {
+                guard: temet_work_core::version::Guard {
+                    expect: Some(temet_work_core::version::Version::Revision(4)),
+                    force: false
+                },
+                issue: IssueId::new("radar", "1"),
+                stage: "flow:ready".into()
+            })
+        );
         assert!(read("move radar#1").is_err_and(|e| e.starts_with("missing STAGE")));
         assert!(read("move radar ready").is_err_and(|e| e.contains("not an issue")));
         assert!(

@@ -708,6 +708,8 @@ fn thin(at: &AtWork) -> Issue {
         work_health: None,
         reviews: Vec::new(),
         moves: Vec::new(),
+        move_lanes: Vec::new(),
+        skipped: Default::default(),
         stopped: at.stopped.clone(),
         stopped_since: None,
         assignable: Vec::new(),

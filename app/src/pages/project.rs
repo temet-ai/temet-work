@@ -243,6 +243,7 @@ pub struct IssueDetail {
     pub id: Option<IssueId>,
     /// The stages a person may move it to, as the daemon lists them; Move to offers these.
     pub moves: Vec<SharedString>,
+    pub board_moves: Vec<(SharedString, SharedString)>,
     /// The agents a person may assign to it now, each with the issue it is on now.
     pub assignable: Vec<IssueActionsAgent>,
     /// The agents on it now, which a person may unassign or stop.
@@ -2944,7 +2945,13 @@ fn board_build(
                 moving
                     .update(cx, |p, cx| {
                         let target = if p.view.columns.is_none() {
-                            Some(stage.clone())
+                            p.view.details.get(key).and_then(|detail| {
+                                detail
+                                    .board_moves
+                                    .iter()
+                                    .find(|(lane, _)| lane == stage)
+                                    .map(|(_, name)| name.clone())
+                            })
                         } else {
                             p.view.details.get(key).and_then(|detail| {
                                 detail

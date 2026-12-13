@@ -1117,9 +1117,19 @@ pub enum Event {
         /// The channel's state now.
         channel: Channel,
     },
-    /// A person moved an issue to another stage with `temet-work move`: back to
-    /// new, to be refined again, or back to ready, for a new author
-    /// ([`crate::World::may_move`] says which moves are taken).
+    /// A move to a named stage and the executions it supersedes.
+    StageMoved {
+        issue: IssueId,
+        change: Box<crate::model::StageMove>,
+    },
+    MergeIssued {
+        issue: IssueId,
+        attempt: crate::model::MergeAttempt,
+    },
+    MergeSettled {
+        issue: IssueId,
+        attempt: crate::model::MergeAttempt,
+    },
     Moved {
         /// The issue.
         issue: IssueId,
@@ -1830,6 +1840,9 @@ kinds!(
     MilestoneActionCancelled,
     MilestoneActionDue,
     ChannelChanged,
+    StageMoved,
+    MergeIssued,
+    MergeSettled,
     Moved,
     AgentStoppedByPerson,
     IssueStartedByPerson,

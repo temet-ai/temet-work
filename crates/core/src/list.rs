@@ -948,7 +948,7 @@ mod tests {
         for event in world.events(None, &back).unwrap() {
             world.apply_at(11, &event);
         }
-        assert_eq!(read(&world, &rows, 11)["issues"][0]["stage"], "new");
+        assert_eq!(read(&world, &rows, 11)["issues"][0]["stage"], "plan");
         assert!(world.check_version(None, &back).is_err());
         done(
             &mut world,

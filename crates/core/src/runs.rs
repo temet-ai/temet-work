@@ -112,6 +112,7 @@ pub const KINDS: &[&str] = &[
     "ChecksFinished",
     "DecisionMade",
     "Merged",
+    "StageMoved",
     "Moved",
     "PullHead",
 ];
@@ -429,6 +430,7 @@ impl Fold {
                 self.leave_merging(at);
                 self.set(Stage::Done);
             }
+            Event::StageMoved { change, .. } => self.moved(at, change.phase),
             Event::Moved { stage, .. } => self.moved(at, *stage),
             Event::PullHead { repo, head, .. } => {
                 let before = self.heads.insert(repo.clone(), head.clone());

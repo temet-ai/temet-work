@@ -1067,6 +1067,20 @@ impl Flow {
 
     /// The stage and round an issue is at, from the start of planning through merge.
     pub fn place(&self, issue: &Issue) -> Option<Place> {
+        if matches!(issue.stage, LoopStage::New | LoopStage::Merging)
+            && let Some(f) = &issue.flow
+            && f.last_move.as_ref().is_some_and(|m| m.1 == f.stage)
+            && let Some(node) = self.stage_by_name(&f.stage)
+            && (issue.stage == LoopStage::New || node.kind == Kind::Merge)
+        {
+            return Some(Place {
+                stage: f.stage.clone(),
+                kind: node.kind,
+                round: f.current_round(),
+                waiting: issue.stage == LoopStage::New,
+                with_arbiter: false,
+            });
+        }
         if matches!(issue.stage, LoopStage::New | LoopStage::Done) {
             return None;
         }

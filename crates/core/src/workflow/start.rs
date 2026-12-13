@@ -612,7 +612,7 @@ impl World {
                     || i.flow.as_ref().map_or(0, |f| f.generation) != r.execution
                     || self.stopped_by(&id).is_some()
                     || i.stage == Stage::Done
-                    || matches!(event, Event::Moved { .. })
+                    || matches!(event, Event::Moved { .. } | Event::StageMoved { .. })
                     || !i.command_matches(command, &r.stage);
             }
             let Some(role) = r.role else { return true };
@@ -624,7 +624,7 @@ impl World {
                     i.stage,
                     Stage::Done | Stage::New | Stage::Ready | Stage::Merging
                 )
-                || matches!(event, Event::Moved { .. })
+                || matches!(event, Event::Moved { .. } | Event::StageMoved { .. })
                 || match &r.recipient {
                     Some(a) => {
                         i.told

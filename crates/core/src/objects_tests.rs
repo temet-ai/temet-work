@@ -393,7 +393,7 @@ fn each_batch_reports_what_changed_and_a_world_started_from_its_objects_is_the_r
 fn a_merge_and_a_move_back_to_new_report_the_objects_they_settle_or_remove() {
     a_merge_reports_the_issue_and_the_rounds_it_settled_but_not_its_plan();
     confirmed_pulls_survive_reload();
-    a_move_back_to_new_reports_its_plan_and_rounds_removed();
+    a_move_to_plan_keeps_rounds_unless_replaying_a_legacy_move();
 }
 
 #[test]
@@ -587,11 +587,24 @@ fn confirmed_pulls_survive_reload() {
     assert!(closed_by_a_person().w.history.is_empty());
 }
 
-fn a_move_back_to_new_reports_its_plan_and_rounds_removed() {
+fn a_move_to_plan_keeps_rounds_unless_replaying_a_legacy_move() {
     let mut l = fixing();
+    let mut legacy = l.w.clone();
     let mut snapshot = Snapshot::of(&l.w);
+    let rounds = l.w.issues[&twelve()].reviews.clone();
     l.person(&move_to(twelve(), StageWord::New));
     let changes = snapshot.diff(&l.w);
+    assert!(changes.removed.contains(&ObjectKey::Plan(twelve())));
+    assert!(!changes.removed.contains(&ObjectKey::Round(twelve(), 0)));
+    assert_eq!(l.w.issues[&twelve()].reviews, rounds);
+    assert_loaded(&l);
+
+    let mut snapshot = Snapshot::of(&legacy);
+    legacy.apply(&Event::Moved {
+        issue: twelve(),
+        stage: Stage::New,
+    });
+    let changes = snapshot.diff(&legacy);
     assert!(changes.removed.contains(&ObjectKey::Plan(twelve())));
     assert!(changes.removed.contains(&ObjectKey::Round(twelve(), 0)));
 }

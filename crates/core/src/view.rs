@@ -480,6 +480,7 @@ pub enum WaitKind {
     BranchInUse,
     BugTest,
     MainRed,
+    MissingInput,
     PersonMerge,
     PersonIntake,
     WorkflowManual,
@@ -604,6 +605,10 @@ pub struct Issue {
     /// daemon has no `move`.
     #[serde(default)]
     pub moves: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub move_lanes: Vec<StageWord>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub skipped: std::collections::BTreeMap<String, Vec<u8>>,
     /// The first agent a person stopped on it since it last started, while no
     /// agent starts on it until a person starts it again. Null when it is not
     /// stopped, and when the daemon has no stop.
@@ -695,6 +700,7 @@ pub enum StageLook {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StageRowState {
+    Skipped,
     Done,
     Next,
     Working,
@@ -987,18 +993,25 @@ pub enum StageWord {
 }
 
 impl Issue {
-    /// Move targets in loop order. A move to ready is offered only alongside a move to new.
-    pub fn loop_moves(&self) -> impl Iterator<Item = StageWord> {
-        self.moves
-            .iter()
-            .zip(crate::moves::TARGETS)
-            .filter_map(|(name, target)| {
-                if self.loop_word == StageWord::Unknown {
-                    StageWord::parse(name).ok()
-                } else {
-                    Some(target)
+    pub fn board_moves(&self) -> impl Iterator<Item = (StageWord, &str)> {
+        self.moves.iter().enumerate().filter_map(|(n, name)| {
+            let word = if self.move_lanes.is_empty() {
+                match name.as_str() {
+                    "plan" => StageWord::New,
+                    "implement" => StageWord::Ready,
+                    _ => StageWord::parse(name).ok()?,
                 }
-            })
+            } else {
+                *self.move_lanes.get(n)?
+            };
+            (word != StageWord::Unknown
+                && self.move_lanes.iter().filter(|w| **w == word).count() <= 1)
+                .then_some((word, name.as_str()))
+        })
+    }
+
+    pub fn loop_moves(&self) -> impl Iterator<Item = StageWord> + '_ {
+        self.board_moves().map(|(word, _)| word)
     }
 
     /// The loop state, including the word in `stage` on older views.
@@ -1550,6 +1563,7 @@ fn issue(
     let (status, close_kind) = status_of(world, i, &live);
     let waits = world.wait_reasons(i, flow);
     let (open_blockers, dependency_chain) = world.dependencies(i);
+    let (moves, move_lanes) = world.move_names(i, flow);
     Issue {
         summary: world
             .summaries
@@ -1597,7 +1611,13 @@ fn issue(
         checks_ok: i.checks_ok,
         agents: agents.iter().map(|a| a.id.clone()).collect(),
         updated_ms: world.updated.at(&i.id),
-        moves: world.move_names(i, flow),
+        moves,
+        move_lanes,
+        skipped: i
+            .flow
+            .as_ref()
+            .map(|f| f.skipped.clone())
+            .unwrap_or_default(),
         assignable: world.assignable(&i.id),
         checks: i
             .plan
@@ -1784,8 +1804,18 @@ pub(crate) fn stage_rows(
                         a.assigned_at.unwrap_or(a.started),
                     )
                 });
-            let (state, look) = if active {
+            let (state, look) = if active && i.move_wait().is_some() {
+                (StageRowState::Waiting, StageLook::Waiting)
+            } else if active {
                 stage_state(world, i, agent)
+            } else if i.flow.as_ref().is_some_and(|f| {
+                f.completed.contains(&stage.name)
+                    && f.skipped
+                        .get(&stage.name)
+                        .and_then(|v| v.last())
+                        .is_some_and(|r| Some(r) == f.stage_rounds.get(&stage.name))
+            }) {
+                (StageRowState::Skipped, StageLook::Done)
             } else if done {
                 (StageRowState::Done, StageLook::Done)
             } else if stage.after.is_empty() && i.stage == Stage::New {

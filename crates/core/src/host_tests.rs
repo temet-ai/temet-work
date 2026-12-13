@@ -4201,6 +4201,35 @@ fn requested_work_is_offered_once() {
         .events(None, &named(&w, &id, "implement"))
         .unwrap()
         .remove(0);
+    let (mut moved, offered) = recorded(w.clone(), None);
+    moved.handle(1, request.clone()).unwrap();
+    assert!(moved.world().issues[&id].selection.start.is_some());
+    let movement = moved
+        .world()
+        .check(
+            None,
+            &crate::Command::Move {
+                issue: id.clone(),
+                stage: "review".into(),
+                guard: crate::version::Guard::FORCE,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    moved.handle(2, movement).unwrap();
+    moved.handle(3, prepared_watch()).unwrap();
+    moved.recover(4).unwrap();
+    let item = &moved.world().issues[&id];
+    assert!(item.selection.start.is_none());
+    assert_eq!(item.move_wait(), Some("waiting for a pull request"));
+    assert!(matches!(
+        Recorder::offered(&offered, workflow_action).as_slice(),
+        [Effect::Prepare { .. }]
+    ));
+    assert_eq!(
+        Recorder::offered(&offered, |e| matches!(e, Effect::ReleaseFolder { .. })).len(),
+        1
+    );
     let (mut follower, elsewhere) = recorded(w.clone(), Some(claims_of("clacks", true, &[])));
     follower.follow(1, &request).unwrap();
     follower.recover(2).unwrap();
@@ -5200,4 +5229,196 @@ fn unheld_pull_follows_issue_and_pull_state() {
     .unwrap();
     pass(&mut h, vec![], 0);
     assert!(!h.problems().contains_key(work));
+}
+
+#[test]
+fn host_tests_moves_stop_once_release_once_and_wait_for_placement() {
+    use crate::milestone_run::Action;
+    let id = ankh_one();
+    let author = AgentId::new("author-1");
+    let mut history = setup(1);
+    history.extend([
+        synced("1"),
+        planned(&id),
+        start_on(&id, author.clone(), Role::Author),
+    ]);
+    let (world, _) = World::replay(&history);
+    let movement = |world: &World| {
+        world
+            .check(
+                None,
+                &crate::Command::Move {
+                    issue: id.clone(),
+                    stage: "ready".into(),
+                    guard: crate::version::Guard::FORCE,
+                },
+            )
+            .unwrap()
+            .unwrap()
+    };
+    let event = movement(&world);
+    let (mut follower, seen) = recorded(world.clone(), Some(Default::default()));
+    follower.follow(1, &event).unwrap();
+    follower.recover(2).unwrap();
+    assert!(
+        Recorder::offered(&seen, |e| matches!(
+            e,
+            Effect::StopAgent { .. } | Effect::ReleaseFolder { .. } | Effect::StartAgent { .. }
+        ))
+        .is_empty()
+    );
+    let stop = Unstoppable::default();
+    let stops = stop.stops.clone();
+    let recorder = Recorder::default();
+    let seen = recorder.seen.clone();
+    let mut h = Host::new(
+        world.clone(),
+        vec![
+            Box::new(stop),
+            Box::new(Brains),
+            Box::new(Terms::default()),
+            Box::new(recorder),
+        ],
+    );
+    h.handle(10, event.clone()).unwrap();
+    let milestone = |action| Event::MilestoneRunSet {
+        project: id.project.clone(),
+        milestone: MilestoneId::new("m1"),
+        action,
+        until: None,
+        until_stage: None,
+    };
+    for time in [11, 59_999, 60_009] {
+        h.recover(time).unwrap();
+        assert_eq!(
+            stops.lock().unwrap().as_slice(),
+            std::slice::from_ref(&author)
+        );
+        assert!(h.problems().contains_key("stop author-1"));
+    }
+    h.recover(60_010).unwrap();
+    assert_eq!(stops.lock().unwrap().len(), 2);
+    let mut blocked = synced("1");
+    if let Event::IssueSynced { depends_on, .. } = &mut blocked {
+        depends_on.push(IssueId::new("ankh", "2"));
+    }
+    let starts = |h: &Host| {
+        h.logged()
+            .iter()
+            .filter(|(_, e)| {
+                matches!(
+                    e,
+                    Event::AgentStarted {
+                        role: Role::Author,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    for e in [
+        Event::Held,
+        blocked,
+        milestone(Action::Stop),
+        Event::AgentStoppedByPerson {
+            agent: author.clone(),
+        },
+        Event::AgentChanged {
+            agent: author.clone(),
+            state: AgentState::Ended,
+            lost: false,
+        },
+        Event::Resumed,
+        milestone(Action::Run),
+        Event::IssueStartedByPerson { issue: id.clone() },
+    ] {
+        h.handle(60_020, e).unwrap();
+        h.recover(60_021).unwrap();
+        assert_eq!(starts(&h), 0);
+    }
+    h.handle(60_030, synced("1")).unwrap();
+    h.recover(120_040).unwrap();
+    assert_eq!(starts(&h), 1);
+    assert_eq!(stops.lock().unwrap().len(), 2);
+    assert!(!h.problems().contains_key("stop author-1"));
+    assert_eq!(
+        Recorder::offered(&seen, |e| matches!(e, Effect::ReleaseFolder { .. })).len(),
+        1
+    );
+    assert!(
+        Recorder::offered(&seen, |e| matches!(
+            e,
+            Effect::Prepare { .. } | Effect::Merge { .. }
+        ))
+        .is_empty()
+    );
+
+    struct DeferredStop(Arc<Mutex<usize>>);
+    impl Part for DeferredStop {
+        fn id(&self) -> &'static str {
+            "stop"
+        }
+        fn carry_out(&mut self, e: &Effect, _: &World, _: u64) -> Outcome {
+            if !matches!(e, Effect::StopAgent { .. }) {
+                return Outcome::NotMine;
+            }
+            let calls = self.0.clone();
+            Outcome::later(Work::blocking(move || *calls.lock().unwrap() += 1))
+        }
+    }
+    let calls = Arc::new(Mutex::new(0));
+    let mut h = Host::new(world.clone(), vec![Box::new(DeferredStop(calls.clone()))]).defer();
+    h.handle(1, event).unwrap();
+    assert_eq!(h.reload(world.clone()).len(), 1);
+    assert_eq!(h.world().issues, world.issues);
+    assert_eq!(*calls.lock().unwrap(), 0);
+
+    struct Write(Arc<Mutex<usize>>);
+    impl Part for Write {
+        fn id(&self) -> &'static str {
+            "write"
+        }
+        fn carry_out(&mut self, e: &Effect, w: &World, _: u64) -> Outcome {
+            let Effect::Merge { issue } = e else {
+                return Outcome::NotMine;
+            };
+            let i = &w.issues[issue];
+            let calls = self.0.clone();
+            Outcome::Later {
+                events: vec![Event::MergeIssued {
+                    issue: issue.clone(),
+                    attempt: crate::model::MergeAttempt {
+                        execution: i.selection.merge_execution,
+                        serial: w.applied,
+                        repo: issue.project.clone(),
+                        number: i.pulls[&issue.project].clone(),
+                        head: i.heads[&issue.project].clone(),
+                    },
+                }],
+                work: Work::blocking(move || *calls.lock().unwrap() += 1),
+            }
+        }
+    }
+    let mut merging = world;
+    let i = merging.issues.get_mut(&id).unwrap();
+    i.stage = crate::model::Stage::Merging;
+    i.review_ok = true;
+    i.checks_ok = Some(true);
+    i.pulls.insert(id.project.clone(), "57".into());
+    i.heads.insert(id.project.clone(), "cafe".into());
+    let mut h = Host::new(merging.clone(), vec![Box::new(Write(calls.clone()))]).defer();
+    assert!(h.world().may_move(&h.world().issues[&id], "plan").is_ok());
+    h.run_effects(2, vec![Effect::Merge { issue: id.clone() }])
+        .unwrap();
+    let batch = h.take_batch();
+    assert!(matches!(
+        &batch.events[..],
+        [(_, Event::MergeIssued { .. })]
+    ));
+    assert!(h.world().moves_of(&h.world().issues[&id]).is_empty());
+    let loaded = World::from_loaded(h.world().objects(), h.world().catalog.clone());
+    assert!(loaded.may_move(&loaded.issues[&id], "plan").is_err());
+    assert_eq!(h.reload(merging).len(), 1);
+    assert!(h.world().may_move(&h.world().issues[&id], "plan").is_ok());
+    assert_eq!(*calls.lock().unwrap(), 0);
 }

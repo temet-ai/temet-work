@@ -129,6 +129,9 @@ impl World {
             | E::Deployed { issue: i }
             | E::Verified { issue: i, .. }
             | E::Retried { issue: i }
+            | E::StageMoved { issue: i, .. }
+            | E::MergeIssued { issue: i, .. }
+            | E::MergeSettled { issue: i, .. }
             | E::Moved { issue: i, .. }
             | E::DiscussionFailed { issue: i, .. }
             | E::StageStartRequested { issue: i, .. }

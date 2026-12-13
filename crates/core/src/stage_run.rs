@@ -183,6 +183,7 @@ impl World {
                         !i.command_matches(c, &r.stage) || !self.command_dependencies_met(i)
                     })
                 })
+                || self.move_blocked(i)
                 || i.preparation.pending()
                 || self.paused(i)
                 || self.stopped_issues.contains_key(&i.id)
@@ -582,6 +583,26 @@ mod tests {
         inherited.issues.remove(&peer);
         assert!(inherited.apply(&Event::Resumed).is_empty());
         compare_start(&inherited, &id, "integration", "not due");
+        let person_moves = |w: &World, stage: &str| {
+            let command = crate::Command::Move {
+                issue: id.clone(),
+                stage: stage.into(),
+                guard: crate::version::Guard::FORCE,
+            };
+            w.check(None, &command).unwrap().unwrap()
+        };
+        let request = inherited.events(None, &named(&inherited, &id, "build"));
+        let mut rewound = inherited.clone();
+        rewound.apply(&Event::Held);
+        rewound.apply(&request.unwrap()[0]);
+        assert!(rewound.issues[&id].selection.start.is_some());
+        rewound.apply(&person_moves(&rewound, "plan"));
+        assert_eq!(rewound.issues[&id].stage, Stage::New);
+        assert!(rewound.issues[&id].selection.start.is_none());
+        let mut ahead = inherited.clone();
+        assert!(ahead.apply(&person_moves(&ahead, "integration")).is_empty());
+        compare_start(&ahead, &id, "build", "not due");
+        started(&start(&mut ahead, "integration"));
         let build = started(&start(&mut inherited, "build"));
         assert_eq!(
             inherited.issues[&id].pending_command().unwrap().stage,

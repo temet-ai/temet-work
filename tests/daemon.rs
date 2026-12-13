@@ -5832,7 +5832,7 @@ mod moves {
         };
         assert_eq!(
             ask(&mut host, None, back(StageWord::Ready)),
-            "ankh#1 is at implement, round 1; the move dropped its pull request 57, which is left open on \
+            "ankh#1 is at implement, round 2; the move dropped its pull request 57, which is left open on \
              the code host for you to close or reuse"
         );
         assert_eq!(
@@ -5842,7 +5842,7 @@ mod moves {
         assert!(host.world().agents.contains_key(&AgentId::new("author-2")));
         assert_eq!(
             ask(&mut host, None, back(StageWord::New)),
-            "ankh#1 is at plan, round 1"
+            "ankh#1 is at plan, round 2"
         );
         assert!(host.world().agents.contains_key(&AgentId::new("refiner-2")));
         let refused = answer(
@@ -5853,7 +5853,7 @@ mod moves {
         )
         .expect("answer");
         assert!(
-            matches!(&refused, Reply::Refused { why, .. } if why.contains("a step the loop or an agent owns")),
+            matches!(&refused, Reply::Refused { why, .. } if why.contains("no stage merging")),
             "{refused:?}"
         );
         let refused = answer(
@@ -5866,6 +5866,28 @@ mod moves {
         assert!(
             matches!(&refused, Reply::Refused { why, .. } if why.starts_with("move is a person's: refiner-2 is an agent")),
             "{refused:?}"
+        );
+        let review = |version| Command::Move {
+            issue: issue.clone(),
+            stage: "review".into(),
+            guard: temet_work_core::version::Guard {
+                expect: Some(temet_work_core::version::Version::Revision(version)),
+                force: false,
+            },
+        };
+        let version = host.world().updated.revision(&issue);
+        let stale = answer(
+            &mut host,
+            1,
+            &from(&starts, None, review(version + 1)),
+            &Peer::Person,
+        )
+        .unwrap();
+        assert!(matches!(stale, Reply::Refused { .. }));
+        let reply = ask(&mut host, None, review(version));
+        assert_eq!(
+            reply,
+            "ankh#1 is at review, round 2, waiting for a pull request"
         );
     }
 
@@ -6079,15 +6101,15 @@ mod moves {
         assert!(moved.status.success(), "{moved:?}");
         assert_eq!(
             String::from_utf8_lossy(&moved.stdout).trim_end(),
-            "ankh#1 is new"
+            "ankh#1 is at plan, round 2, waiting to start"
         );
         assert!(!refused.status.success());
         assert!(
             String::from_utf8_lossy(&refused.stderr)
-                .contains("no stage sideways for move on ankh#1; use plan, implement"),
+                .contains("no stage sideways for move on ankh#1; use plan, plan-review, implement"),
             "{refused:?}"
         );
-        assert_eq!(db.events_of("Moved"), 1);
+        assert_eq!(db.events_of("StageMoved"), 1);
         {
             use store::Store;
             let rt = tokio::runtime::Builder::new_current_thread()

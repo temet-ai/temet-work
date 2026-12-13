@@ -942,6 +942,10 @@ fn detail(view: &View, issue: &Issue, counts: &Counts) -> IssueDetail {
         offers: issue.offers.clone(),
         id: temet_work_core::ids::IssueId::parse(&issue.id),
         moves: issue.moves.iter().cloned().map(s).collect(),
+        board_moves: issue
+            .board_moves()
+            .map(|(word, name)| (s(word.name()), s(name)))
+            .collect(),
         assignable: assignable(view, issue),
         assigned: assigned(view, issue),
         stopped: issue.stopped.as_ref().map(|a| s(a.0.clone())),

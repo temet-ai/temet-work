@@ -16,7 +16,10 @@ use codehost::{
 };
 use common::{Origin, REMOVED, Scratch, cases, git, scratch};
 use temet_work_core::files::parse_project;
-use temet_work_core::host::{carry_out_here, due_here};
+#[path = "common/merge.rs"]
+mod merge_fixture;
+use merge_fixture::carry_out_here;
+use temet_work_core::host::due_here;
 use temet_work_core::ids::{IssueId, ProjectId};
 use temet_work_core::model::{LandedCommit, Plan, Stage};
 use temet_work_core::settings::{Scope, Value};
@@ -1994,42 +1997,116 @@ fn a_hold_or_a_move_back_while_the_merge_reads_the_change_merges_nothing_until_i
     let i = w.issues.get_mut(&watch_12()).expect("issue");
     i.stage = Stage::Merging;
     i.pulls.insert(watch_project(), "59".into());
-    for change in [
-        (|w: &mut World| w.held = true) as fn(&mut World),
-        |w: &mut World| {
-            w.issues.get_mut(&watch_12()).expect("issue").stage = Stage::Fixing { round: 1 };
-        },
-    ] {
-        let Outcome::Later { work, .. } =
-            part.carry_out(&Effect::Merge { issue: watch_12() }, &w, 0)
-        else {
-            panic!("the change is read first, away from the loop")
+    let change = Command::Move {
+        issue: watch_12(),
+        stage: "plan".into(),
+        guard: temet_work_core::version::Guard::FORCE,
+    };
+    let effect = Effect::Merge { issue: watch_12() };
+    for hold in [true, false] {
+        let Outcome::Later { work, .. } = part.carry_out(&effect, &w, 0) else {
+            panic!("copy read")
         };
         let read = work.wait();
         let mut then = w.clone();
-        change(&mut then);
-        assert_eq!(part.settled(read, &then, 0), Outcome::done());
-        assert!(merged.lock().expect("merged").is_empty(), "nothing merged");
-    }
-    assert_eq!(
-        carry_out_here(&mut part, &Effect::Merge { issue: watch_12() }, &w, 0),
-        Outcome::Done {
-            events: vec![Event::Merged {
-                snapshot: Some(Box::new(w.snapshot_merge(
-                    &w.issues[&watch_12()],
-                    &watch_project(),
-                    "59",
-                    "",
-                    Some(vec!["src/rota.rs".into()])
-                ))),
-                commit: None,
-                issue: watch_12(),
-                repo: Some(watch_project()),
-            }],
-            effects: Vec::new()
+        if hold {
+            then.held = true;
+        } else {
+            let event = then.check(None, &change).unwrap().unwrap();
+            then.apply(&event);
         }
-    );
-    assert_eq!(*merged.lock().expect("merged"), ["59"]);
+        assert_eq!(part.settled(read, &then, 0), Outcome::done());
+        assert!(merged.lock().unwrap().is_empty());
+    }
+    for copies in [true, false] {
+        let mut live = w.clone();
+        if !copies {
+            let mut fake = FakeCodeHost::default();
+            fake.pulls
+                .push(("ankh-morpork/watch".into(), open_at("59", "")));
+            fake.merged_numbers = merged.clone();
+            part = CodeHosts::default();
+            part.add(Box::new(fake));
+        }
+        let before = merged.lock().unwrap().len();
+        for revoke in [true, false] {
+            let mut outcome = part.carry_out(&effect, &live, 0);
+            if copies {
+                let Outcome::Later { work, .. } = outcome else {
+                    panic!("copy read")
+                };
+                outcome = part.settled(work.wait(), &live, 0);
+            }
+            let Outcome::Later { work, events } = outcome else {
+                panic!("pull read")
+            };
+            assert!(events.is_empty());
+            let read = work.wait();
+            if revoke {
+                let mut changed = live.clone();
+                changed.apply(&live.check(None, &change).unwrap().unwrap());
+                assert_eq!(part.settled(read, &changed, 0), Outcome::done());
+                assert_eq!(merged.lock().unwrap().len(), before);
+                continue;
+            }
+            let Outcome::Later { events, work } = part.settled(read, &live, 1) else {
+                panic!("write")
+            };
+            assert!(matches!(&events[..],[Event::MergeIssued{attempt,..}] if attempt.number=="59"));
+            live.apply(&events[0]);
+            assert!(live.check(None, &change).is_err());
+            let mut loaded = World::from_loaded(live.objects(), live.catalog.clone());
+            assert!(loaded.check(None, &change).is_err());
+            assert_eq!(merged.lock().unwrap().len(), before);
+            let mut other = CodeHosts::default();
+            let mut fake = FakeCodeHost::default();
+            fake.pulls
+                .push(("ankh-morpork/watch".into(), open_at("59", "")));
+            fake.merged_numbers = merged.clone();
+            other.add(Box::new(fake));
+            assert!(matches!(
+                carry_out_here(&mut other, &effect, &loaded, 2),
+                Outcome::Failed(_)
+            ));
+            assert_eq!(merged.lock().unwrap().len(), before);
+            let result = work.wait();
+            assert_eq!(merged.lock().unwrap().len(), before + 1);
+            let Outcome::Done { events, .. } = part.settled(result, &loaded, 3) else {
+                panic!("write result")
+            };
+            assert!(matches!(
+                &events[..],
+                [
+                    Event::MergeSettled { .. },
+                    Event::Merged {
+                        snapshot: Some(_),
+                        ..
+                    }
+                ]
+            ));
+            assert_eq!(
+                events[1],
+                Event::Merged {
+                    snapshot: Some(Box::new(loaded.snapshot_merge(
+                        &loaded.issues[&watch_12()],
+                        &watch_project(),
+                        "59",
+                        "",
+                        copies.then(|| vec!["src/rota.rs".into()])
+                    ))),
+                    commit: None,
+                    issue: watch_12(),
+                    repo: Some(watch_project())
+                }
+            );
+            for e in events {
+                loaded.apply(&e);
+            }
+            assert!(loaded.issues[&watch_12()].selection.issued.is_none());
+            assert!(loaded.check(None, &change).is_err());
+        }
+    }
+    assert_eq!(*merged.lock().unwrap(), ["59", "59"]);
 }
 
 /// The watch repository whose default branch is P, then M, `Watch rota

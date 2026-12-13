@@ -237,7 +237,9 @@ pub fn moved(
     dropped: &[(crate::ids::ProjectId, String)],
 ) -> String {
     let head = match world.issues.get(issue) {
-        Some(i) if matches!(i.stage, Stage::New | Stage::Done) => {
+        Some(i)
+            if i.stage == Stage::Done || (i.stage == Stage::New && i.move_serial().is_none()) =>
+        {
             format!("{issue} is {}", issue_stage(world, i))
         }
         Some(i) => format!("{issue} is at {}", issue_stage(world, i)),
@@ -298,6 +300,9 @@ pub(crate) fn stage_line(world: &World, issue: &Issue, flow: &Flow) -> (String, 
             (name.clone(), name)
         }
     };
+    if let Some(why) = issue.move_wait() {
+        let _ = write!(at, ", {why}");
+    }
     if world.out_of_scope(issue) {
         at.push_str(", out of scope");
     } else if let Some(why) = world.milestone_wait(issue, flow) {
@@ -1208,6 +1213,13 @@ pub fn issue(
     let _ = writeln!(out, "{}  {}", i.id, i.title);
     let _ = writeln!(out, "Version: {}", world.updated.revision(id));
     let _ = writeln!(out, "Stage: {}", issue_stage(world, i));
+    if let Some(state) = &i.flow {
+        for (stage, rounds) in &state.skipped {
+            for round in rounds {
+                let _ = writeln!(out, "Skipped: {stage}, round {round}");
+            }
+        }
+    }
     if let Some(why) = world.waits(i) {
         let _ = writeln!(out, "Waits: {why}");
     }

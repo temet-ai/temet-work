@@ -359,7 +359,16 @@
       "person_checks": [],
       "reviews": [],
       "moves": [
-        "plan"
+        "plan",
+        "plan-review",
+        "review",
+        "merge"
+      ],
+      "move_lanes": [
+        "new",
+        "in_review",
+        "in_review",
+        "merging"
       ],
       "stopped": null,
       "stopped_since": null,
@@ -569,7 +578,18 @@
       "checks": [],
       "person_checks": [],
       "reviews": [],
-      "moves": [],
+      "moves": [
+        "plan-review",
+        "implement",
+        "review",
+        "merge"
+      ],
+      "move_lanes": [
+        "in_review",
+        "ready",
+        "in_review",
+        "merging"
+      ],
       "stopped": null,
       "stopped_since": null,
       "assignable": [],
@@ -809,7 +829,15 @@
       ],
       "moves": [
         "plan",
-        "implement"
+        "plan-review",
+        "review",
+        "merge"
+      ],
+      "move_lanes": [
+        "new",
+        "in_review",
+        "in_review",
+        "merging"
       ],
       "stopped": null,
       "stopped_since": null,
@@ -1045,7 +1073,16 @@
       "person_checks": [],
       "reviews": [],
       "moves": [
-        "plan"
+        "plan-review",
+        "implement",
+        "review",
+        "merge"
+      ],
+      "move_lanes": [
+        "in_review",
+        "ready",
+        "in_review",
+        "merging"
       ],
       "stopped": "refiner-1",
       "stopped_since": 1795001860000,
@@ -1294,7 +1331,15 @@
       "reviews": [],
       "moves": [
         "plan",
-        "implement"
+        "plan-review",
+        "review",
+        "merge"
+      ],
+      "move_lanes": [
+        "new",
+        "in_review",
+        "in_review",
+        "merging"
       ],
       "stopped": null,
       "stopped_since": null,
@@ -1579,7 +1624,17 @@
       ],
       "moves": [
         "plan",
-        "implement"
+        "plan-review",
+        "implement",
+        "review",
+        "merge"
+      ],
+      "move_lanes": [
+        "new",
+        "in_review",
+        "ready",
+        "in_review",
+        "merging"
       ],
       "stopped": null,
       "stopped_since": null,
@@ -1847,7 +1902,15 @@
       "reviews": [],
       "moves": [
         "plan",
-        "implement"
+        "plan-review",
+        "review",
+        "merge"
+      ],
+      "move_lanes": [
+        "new",
+        "in_review",
+        "in_review",
+        "merging"
       ],
       "stopped": null,
       "stopped_since": null,
