@@ -6,13 +6,13 @@ One workspace SemVer version. The first release is `0.1.0-alpha.1` (`Cargo.toml`
 `0.0.1` until then), and the last number goes up for each alpha. Commit the version and
 the lockfile together. An annotated `v<version>` tag on `main` of `temet-ai/temet-work`
 runs `.github/workflows/release.yml`: it refuses a tag that disagrees with Cargo, tests,
-builds each target, checks `temet-work --version`, and publishes a GitHub release (a
-prerelease while the version has `-alpha`) with SHA-256 checksums. Never move a released
-tag or replace its assets; publish the next version.
+builds each target, checks both `temet-work --version` and `temet-workd --version`, and
+publishes a GitHub release with SHA-256 checksums. Alpha releases are prereleases.
+Never move a released tag or replace its assets. Publish the next version instead.
 
 Targets: macOS Apple Silicon and Intel, Linux arm64 and x64 (glibc, built on Ubuntu
-22.04, so glibc 2.35 or later). Each archive holds `temet-work`, LICENSE and
-THIRD-PARTY-NOTICES.md. Not built: Windows (WSL2 meanwhile), older glibc, other
+22.04, so glibc 2.35 or later). Each archive holds `temet-work`, `temet-workd`,
+`LICENSE` and `THIRD-PARTY-NOTICES.md`. Not built: Windows (WSL2 meanwhile), older glibc, other
 architectures. macOS binaries are unsigned; Homebrew and mise are the supported routes.
 
 ## Distribution
@@ -40,16 +40,21 @@ mise otherwise holds a new GitHub release for 24 hours.
 
 ## Publishing checklist
 
-1. On `main`: bump the version, run `scripts/notices`, the tests, clippy with
-   `-D warnings` and `cargo deny check`. Commit and push.
+1. On `main`, bump the version and regenerate `THIRD-PARTY-NOTICES.md` with
+   `scripts/notices`. Update [the changelog](../CHANGELOG.md) with the user-visible changes
+   from pull requests merged since the last tag. Give the unreleased section the new
+   version and release date. Run `scripts/test-release`, the tests, clippy with
+   `-D warnings` and `cargo deny check`. Commit the version, lockfile, notices and changelog
+   together and push.
 2. Create and push an annotated tag `v<version>` on that commit.
 3. Wait for the build jobs and the publish job to succeed; four archives and `checksums.txt`.
 4. With `HOMEBREW_TAP_TOKEN` set on `temet-ai/temet-work` (a fine-grained token that can write
    only to `temet-ai/homebrew-temet-work`) the publish job commits the formula. Without it:
    download `checksums.txt`, run `scripts/render-homebrew-formula <version> temet-ai/temet-work
    checksums.txt > Formula/temet-work.rb` in a clone of the tap, commit and push.
-5. Upgrade through brew on the Mac and mise on Linux, from a shell with a clean `PATH`, and
-   run it: `temet-work --version` shows the new version, LICENSE and the notices are in the prefix.
+5. Upgrade through brew on the Mac and mise on Linux from a shell with a clean `PATH`.
+   Check that `temet-work --version` and `temet-workd --version` both show the new version.
+   Check that Homebrew installed the licence and notices in the prefix.
 
 The release workflow needs only `contents: write` on its own repository;
 `HOMEBREW_TAP_TOKEN` is the one other credential.

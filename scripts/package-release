@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Build one native release archive and show its contents.
+set -euo pipefail
+
+if [[ $# != 4 ]]; then
+    echo "usage: scripts/package-release VERSION TARGET BIN_DIR OUT_DIR" >&2
+    exit 2
+fi
+
+version=$1
+target=$2
+bin=$3
+out=$4
+root=$(cd "$(dirname "$0")/.." && pwd)
+
+for name in temet-work temet-workd; do
+    reported=$("$bin/$name" --version)
+    case "$reported" in
+        "$name $version"|"$name $version ("*")") ;;
+        *) echo "expected $name $version, got $reported" >&2; exit 1 ;;
+    esac
+done
+
+mkdir -p "$out"
+archive="$out/temet-work-v${version}-$target.tar.gz"
+COPYFILE_DISABLE=1 tar -czf "$archive" -C "$bin" temet-work temet-workd \
+    -C "$root" LICENSE THIRD-PARTY-NOTICES.md
+tar -tzf "$archive"
