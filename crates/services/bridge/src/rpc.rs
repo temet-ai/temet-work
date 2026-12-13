@@ -557,11 +557,7 @@ struct Reader {
 impl Reader {
     fn read(self, stdout: std::process::ChildStdout) {
         let mut stdout = BufReader::new(stdout);
-        loop {
-            let frame = match read_frame(&mut stdout, 65_536) {
-                Ok(Some(frame)) => frame,
-                Ok(None) | Err(_) => break,
-            };
+        while let Ok(Some(frame)) = read_frame(&mut stdout, 65_536) {
             if frame.1 {
                 eprintln!("extension {}: skipped an oversized JSON-RPC frame", self.id);
                 continue;

@@ -3843,7 +3843,14 @@ fn summary_fingerprints_call_once() {
     assert!(host.flush(11).unwrap().jobs.is_empty());
     assert_eq!(calls.count(), 5);
     let mut steps = World::default();
-    steps.open_loop(&id, None, Stage::Merging, StepStart::Merge, 11);
+    steps.open_loop(
+        &id,
+        None,
+        Stage::Merging,
+        StepStart::Merge,
+        11,
+        &mut crate::workflow::Pass::default(),
+    );
     let mut step = steps.steps_on(&id).next().unwrap().clone();
     step.by_loop = None;
     step.result = Some(StepResult::Failed("The key broke".into()));
