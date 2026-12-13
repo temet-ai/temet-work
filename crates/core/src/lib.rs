@@ -230,6 +230,17 @@ pub trait Part: Send {
         None
     }
 
+    /// The local project listing or its generation, without contacting the tracker.
+    fn listing_source(
+        &mut self,
+        world: &World,
+        project: &ids::ProjectId,
+        rows: bool,
+    ) -> Option<Result<list::Source, String>> {
+        let _ = (world, project, rows);
+        None
+    }
+
     /// The canonical repository and latest observation of its editable object.
     fn mirror_mark(
         &self,

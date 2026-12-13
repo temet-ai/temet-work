@@ -68,6 +68,14 @@ impl Rows {
         self.change(repo, |list| super::record_made(&mut list.made, now, effect));
     }
 
+    pub(super) fn generation(&self, repo: &str) -> Option<u64> {
+        let repos = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let list = repos.get(&repo.to_lowercase())?;
+        list.issues.as_ref()?;
+        list.milestones.as_ref()?;
+        Some(list.generation)
+    }
+
     pub(super) fn open(&self, repo: &str, now: u64) -> Result<OpenRows, Failure> {
         let unavailable = |what| {
             Failure::new(

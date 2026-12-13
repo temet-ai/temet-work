@@ -657,3 +657,254 @@ fn both_followers_hear_pending_and_the_actual_result_of_each_setting_edit() {
         ));
     }
 }
+
+#[test]
+fn list_followers_reconstruct_the_project_list() {
+    use crate::Reply;
+    use crate::list::{
+        Inputs, IssueRow, MilestoneRow, OpenRows, Reconciliation, RowId, RowLabel, Source, Watches,
+    };
+    use crate::write::{Write, Written};
+
+    const REPO: &str = "fake:ankh-morpork/watch";
+    let project = ProjectId::new("watch");
+    let following = Followed::List(project.clone());
+    let (mut world, _) = World::replay(&events());
+    let mut lists = Watches::default();
+    let issue = |number| IssueRow {
+        number,
+        title: "Lamp".into(),
+        milestone: Some(12),
+        labels: vec![RowLabel {
+            name: "night".into(),
+            color: "#113355".into(),
+        }],
+        state: "open".into(),
+        updated_at: None,
+        closed_at: None,
+        mark: "private-source".into(),
+    };
+    let mut rows = OpenRows {
+        generation: 1,
+        issues: vec![issue(12), issue(17)],
+        milestones: vec![MilestoneRow {
+            number: 12,
+            title: "Rota".into(),
+            state: "open".into(),
+            due_on: None,
+            open: 2,
+            closed: 0,
+            updated_at: None,
+            mark: "private-source".into(),
+        }],
+    };
+    let refresh = |lists: &mut Watches, world: &World, rows: &OpenRows| {
+        lists
+            .prime(
+                &project,
+                Source {
+                    repository: REPO.into(),
+                    default_service: true,
+                    history: None,
+                    generation: rows.generation,
+                    recent_ms: 1_000,
+                    rows: Some(rows.clone()),
+                },
+                world,
+                30,
+            )
+            .unwrap();
+    };
+    refresh(&mut lists, &world, &rows);
+    let mut followers = [Snapshot::default(), Snapshot::default()];
+    let mut subscriptions = Following::default();
+    subscriptions.follow(&following);
+    for follower in &mut followers {
+        let Reply::Changed { changes, .. } = lists.baseline(&project).unwrap() else {
+            panic!()
+        };
+        assert_eq!(changes.len(), 3);
+        assert_eq!(follower.apply(&changes).len(), 3);
+        assert_eq!(follower.list(&project).count(), 3);
+        assert_eq!(follower.list(&ProjectId::new("guild")).count(), 0);
+        assert_eq!(follower.heard_by(&subscriptions).items, follower.items);
+        assert!(follower.summary_diff(&Snapshot::default()).is_empty());
+    }
+    assert!(lists.drain().is_empty());
+    let mut history = Reconciliation::default();
+    let mut check = |lists: &mut Watches, world: &World, rows: &OpenRows, keys: &[RowId]| {
+        let frames = lists.drain();
+        assert_eq!(
+            frames.len(),
+            usize::from(!keys.is_empty()),
+            "keys {keys:?} generation {}",
+            rows.generation
+        );
+        let revisions = world
+            .mirror_revisions
+            .iter()
+            .filter_map(|((repo, object), v)| (repo == REPO).then_some((*object, *v)))
+            .collect();
+        let expected = Inputs::capture(world, &project, |repo| repo == REPO, 30, 1_000)
+            .followed(&project, rows.clone(), &mut history, REPO, &revisions)
+            .unwrap();
+        if frames.is_empty() {
+            for follower in &followers {
+                assert_eq!(follower.items, expected.items);
+            }
+        }
+        for frame in frames {
+            let changes = frame.changes.unwrap();
+            let wire = serde_json::to_string(&*changes).unwrap();
+            assert!(!wire.contains("private"), "{wire}");
+            let changes: Vec<Change> = serde_json::from_str(&wire).unwrap();
+            let wanted: Vec<_> = keys
+                .iter()
+                .cloned()
+                .map(|id| Key::List(project.clone(), id))
+                .collect();
+            assert_eq!(changes.len(), wanted.len());
+            for follower in &mut followers {
+                assert!(frame.version > follower.version);
+                follower.version = frame.version;
+                assert_eq!(follower.apply(&changes), wanted);
+                assert_eq!(follower.items, expected.items);
+            }
+        }
+    };
+    let ask = |id: &str, repo: &str, write| Event::WriteAsked {
+        id: id.into(),
+        repo: repo.into(),
+        write,
+    };
+    let done = |id: &str, done| Event::WriteDone {
+        id: id.into(),
+        repo: REPO.into(),
+        done,
+    };
+    let title = || Write::IssueEdit {
+        issue: 12,
+        title: Some("Lamp oil".into()),
+        body: Some("private-note".into()),
+    };
+    let apply = |event: Event, lists: &mut Watches, world: &mut World| {
+        world.apply_at(20, &event);
+        lists.applied(world, &event, 20);
+    };
+    apply(
+        ask("nobby", "fake:ankh-morpork/guild", title()),
+        &mut lists,
+        &mut world,
+    );
+    check(&mut lists, &world, &rows, &[]);
+    apply(ask("vimes", REPO, title()), &mut lists, &mut world);
+    check(&mut lists, &world, &rows, &[RowId::Issue(12)]);
+    apply(
+        done(
+            "vimes",
+            Written::IssueEdit {
+                issue: 12,
+                title: Some("New lamp".into()),
+                body: Some("private-body".into()),
+                updated_at: None,
+            },
+        ),
+        &mut lists,
+        &mut world,
+    );
+    check(&mut lists, &world, &rows, &[RowId::Issue(12)]);
+    refresh(&mut lists, &world, &rows);
+    check(&mut lists, &world, &rows, &[]);
+    rows.generation += 1;
+    rows.issues[0].labels[0].color = "#aabbcc".into();
+    refresh(&mut lists, &world, &rows);
+    check(&mut lists, &world, &rows, &[RowId::Issue(12)]);
+    world.issues.get_mut(&watch_12()).unwrap().stage = model::Stage::Working;
+    world.apply_at(20, &Event::Held);
+    refresh(&mut lists, &world, &rows);
+    check(&mut lists, &world, &rows, &[RowId::Issue(12)]);
+    rows.milestones[0].title = "Night shift".into();
+    rows.generation += 1;
+    refresh(&mut lists, &world, &rows);
+    check(&mut lists, &world, &rows, &[RowId::Milestone(12)]);
+    let rename = Write::Label {
+        action: crate::write::LabelAction::Rename,
+        name: "night".into(),
+        label_id: Some(7),
+        new_name: Some("dusk".into()),
+        color: None,
+    };
+    for event in [
+        ask("carrot", REPO, rename),
+        Event::WriteFailed {
+            id: "carrot".into(),
+            repo: REPO.into(),
+            kind: "label".into(),
+            why: "private refusal".into(),
+            status: Some(403),
+        },
+    ] {
+        apply(event, &mut lists, &mut world);
+        check(
+            &mut lists,
+            &world,
+            &rows,
+            &[RowId::Issue(12), RowId::Issue(17)],
+        );
+    }
+    rows.issues[1].state = "closed".into();
+    rows.generation += 1;
+    refresh(&mut lists, &world, &rows);
+    check(&mut lists, &world, &rows, &[RowId::Issue(17)]);
+    apply(
+        ask(
+            "angua",
+            REPO,
+            Write::Issue {
+                title: "Kettle".into(),
+                body: "private-tea".into(),
+                labels: vec![],
+                milestone: None,
+            },
+        ),
+        &mut lists,
+        &mut world,
+    );
+    check(
+        &mut lists,
+        &world,
+        &rows,
+        &[RowId::Creating("angua".into())],
+    );
+    apply(
+        done(
+            "angua",
+            Written::Issue {
+                issue: 21,
+                url: "private-url".into(),
+            },
+        ),
+        &mut lists,
+        &mut world,
+    );
+    check(
+        &mut lists,
+        &world,
+        &rows,
+        &[RowId::Issue(21), RowId::Creating("angua".into())],
+    );
+    subscriptions.follow(&Followed::Project(project.clone()));
+    subscriptions.unfollow(&following);
+    assert!(subscriptions.hears(&Key::Issue(watch_12().to_string())));
+    assert!(followers[0].heard_by(&subscriptions).items.is_empty());
+    lists.retain(|_| false);
+    assert!(lists.baseline(&project).is_none());
+    refresh(&mut lists, &world, &rows);
+    let Reply::Changed { changes, .. } = lists.baseline(&project).unwrap() else {
+        panic!()
+    };
+    let mut again = Snapshot::default();
+    again.apply(&changes);
+    assert_eq!(again.items, followers[1].items);
+    assert!(lists.drain().is_empty());
+}

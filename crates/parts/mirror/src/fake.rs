@@ -58,6 +58,7 @@ struct State {
     listings: BTreeMap<String, OpenRows>,
     closed: BTreeMap<(String, u64, u64), Result<Vec<IssueRow>, Failure>>,
     open_reads: usize,
+    generation_reads: usize,
     closed_reads: usize,
     closed_calls: Vec<(String, u64, u64)>,
     issues: BTreeMap<String, BTreeMap<u64, FakeIssue>>,
@@ -258,6 +259,10 @@ impl FakeMirror {
         (state.open_reads, state.closed_reads)
     }
 
+    pub fn generation_reads(&self) -> usize {
+        self.state().generation_reads
+    }
+
     /// Every `(repo, milestone, cutoff_ms)` passed to [`Mirror::closed_rows`], in order.
     pub fn closed_calls(&self) -> Vec<(String, u64, u64)> {
         self.state().closed_calls.clone()
@@ -365,22 +370,29 @@ impl FakeMirror {
 }
 
 impl Mirror for FakeMirror {
-    fn open_rows<'a>(&'a self, repo: &'a str) -> Call<'a, OpenRows> {
-        Box::pin(async move {
-            let mut state = self.state();
-            state.open_reads += 1;
-            state
-                .listings
-                .get(&repo.to_lowercase())
-                .cloned()
-                .ok_or_else(|| {
-                    Failure::new(
-                        After::Refused,
-                        format!("no complete open listings for {repo}"),
-                        None,
-                    )
-                })
-        })
+    fn open_generation(&self, repo: &str) -> Option<u64> {
+        let mut state = self.state();
+        state.generation_reads += 1;
+        state
+            .listings
+            .get(&repo.to_lowercase())
+            .map(|rows| rows.generation)
+    }
+
+    fn local_rows(&self, repo: &str) -> Result<OpenRows, Failure> {
+        let mut state = self.state();
+        state.open_reads += 1;
+        state
+            .listings
+            .get(&repo.to_lowercase())
+            .cloned()
+            .ok_or_else(|| {
+                Failure::new(
+                    After::Refused,
+                    format!("no complete open listings for {repo}"),
+                    None,
+                )
+            })
     }
 
     fn closed_rows<'a>(

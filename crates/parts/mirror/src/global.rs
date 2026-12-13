@@ -150,6 +150,15 @@ impl Part for GlobalWrites {
         self.inner.issue_text(world, issue)
     }
 
+    fn listing_source(
+        &mut self,
+        world: &World,
+        project: &temet_work_core::ids::ProjectId,
+        rows: bool,
+    ) -> Option<Result<temet_work_core::list::Source, String>> {
+        self.inner.listing_source(world, project, rows)
+    }
+
     fn mirror_mark(
         &self,
         world: &World,

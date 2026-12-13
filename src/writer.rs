@@ -563,6 +563,8 @@ pub struct Sent {
     pub jobs: Vec<Job>,
     /// The view to publish once it is kept, when it changed.
     pub view: Option<Arc<str>>,
+    /// Project rows to deliver in the order of the kept writes that changed them.
+    pub lists: Vec<temet_work_core::list::Frame>,
     /// The snapshot of the state to publish once it is kept, when it changed.
     pub snapshot: Option<Arc<temet_work_core::follow::Snapshot>>,
 }
@@ -575,6 +577,7 @@ impl Sent {
             && self.jobs.is_empty()
             && self.view.is_none()
             && self.snapshot.is_none()
+            && self.lists.is_empty()
     }
 }
 
@@ -772,6 +775,9 @@ impl Writer {
 
     /// Publishes a kept batch's view, sends its replies and starts its work.
     fn deliver(&self, s: Sent) {
+        for frame in s.lists {
+            self.news.lists.publish(frame);
+        }
         if let Some(line) = s.view {
             self.views.send_replace(Some(line));
         }

@@ -87,7 +87,7 @@ pub struct RecentWrite {
     pub done: Written,
 }
 
-use temet_work_core::list::{Inputs, Reconciliation};
+use temet_work_core::list::{Inputs, Listing};
 pub use temet_work_core::list::{IssueRow, MilestoneRow, OpenRows, RowLabel};
 
 /// Where an issue lives: its tracker service id (`github`, `jira`, ...) and repository or tracker project.
@@ -323,9 +323,19 @@ pub trait Mirror: Send + Sync {
     fn id(&self) -> &'static str;
 
     /// Reads the last complete sync from memory.
-    fn open_rows<'a>(&'a self, _repo: &'a str) -> Call<'a, OpenRows> {
+    fn open_rows<'a>(&'a self, repo: &'a str) -> Call<'a, OpenRows> {
+        Box::pin(async move { self.local_rows(repo) })
+    }
+
+    /// The generation of the complete listing, excluding the rows.
+    fn open_generation(&self, _repo: &str) -> Option<u64> {
+        None
+    }
+
+    /// The latest rows and generation observed together in memory.
+    fn local_rows(&self, _repo: &str) -> Result<OpenRows, Failure> {
         let why = format!("the {} service does not support open listings", self.id());
-        Box::pin(async move { Err(Failure::new(After::Refused, why, None)) })
+        Err(Failure::new(After::Refused, why, None))
     }
 
     /// Lists this milestone's issues closed at or after the cutoff in Unix milliseconds.
@@ -487,16 +497,45 @@ pub struct Mirrors {
 }
 
 #[derive(Default)]
-struct Listing {
-    sequence: u64,
-    history: Reconciliation,
-}
-
-#[derive(Default)]
 struct Observation {
     sequence: u64,
     marks: BTreeMap<MirrorObject, String>,
     revisions: BTreeMap<MirrorObject, u64>,
+}
+
+fn open_marks(rows: &OpenRows) -> BTreeMap<MirrorObject, String> {
+    rows.issues
+        .iter()
+        .map(|i| (MirrorObject::Issue(i.number), i.mark.clone()))
+        .chain(
+            rows.milestones
+                .iter()
+                .map(|m| (MirrorObject::Milestone(m.number), m.mark.clone())),
+        )
+        .collect::<BTreeMap<_, _>>()
+}
+
+impl Observation {
+    fn record_open(
+        &mut self,
+        sequence: u64,
+        revisions: BTreeMap<MirrorObject, u64>,
+        marks: BTreeMap<MirrorObject, String>,
+    ) {
+        if sequence > self.sequence {
+            self.sequence = sequence;
+            self.marks
+                .retain(|key, _| matches!(key, MirrorObject::Label(_)));
+            self.revisions
+                .retain(|key, _| matches!(key, MirrorObject::Label(_)));
+            self.marks.extend(marks);
+            self.revisions.extend(
+                revisions
+                    .into_iter()
+                    .filter(|(key, _)| !matches!(key, MirrorObject::Label(_))),
+            );
+        }
+    }
 }
 
 fn version_repository(
@@ -615,12 +654,11 @@ impl Mirrors {
             .collect()
     }
 
-    fn list(
-        &mut self,
+    fn listing_target(
+        &self,
         world: &World,
         project: &temet_work_core::ids::ProjectId,
-        now_ms: u64,
-    ) -> Result<Answer, String> {
+    ) -> Result<(usize, String, String), String> {
         let p = world
             .projects
             .get(project)
@@ -638,6 +676,16 @@ impl Mirrors {
                 p.tracker
             )
         })?;
+        Ok((index, name, repo))
+    }
+
+    fn list(
+        &mut self,
+        world: &World,
+        project: &temet_work_core::ids::ProjectId,
+        now_ms: u64,
+    ) -> Result<Answer, String> {
+        let (index, name, repo) = self.listing_target(world, project)?;
         let service = Arc::clone(&self.services[index]);
         let inputs = Inputs::capture(
             world,
@@ -660,37 +708,16 @@ impl Mirrors {
             if listing.sequence > sequence {
                 return Err("a newer project listing has already completed".into());
             }
-            let marks = rows
-                .issues
-                .iter()
-                .map(|i| (MirrorObject::Issue(i.number), i.mark.clone()))
-                .chain(
-                    rows.milestones
-                        .iter()
-                        .map(|m| (MirrorObject::Milestone(m.number), m.mark.clone())),
-                )
-                .collect::<BTreeMap<_, _>>();
+            let marks = open_marks(&rows);
             let snapshot = inputs.project(rows, &mut listing.history, &repo, &revisions)?;
             listing.sequence = sequence;
             drop(listing);
             {
                 let mut cache = observations.lock().unwrap_or_else(|e| e.into_inner());
-                let found = cache.entry(repo).or_default();
-                if sequence > found.sequence {
-                    found.sequence = sequence;
-                    found
-                        .marks
-                        .retain(|key, _| matches!(key, MirrorObject::Label(_)));
-                    found
-                        .revisions
-                        .retain(|key, _| matches!(key, MirrorObject::Label(_)));
-                    found.marks.extend(marks);
-                    found.revisions.extend(
-                        revisions
-                            .into_iter()
-                            .filter(|(key, _)| !matches!(key, MirrorObject::Label(_))),
-                    );
-                }
+                cache
+                    .entry(repo)
+                    .or_default()
+                    .record_open(sequence, revisions, marks);
             }
             serde_json::to_string(&snapshot).map_err(|e| e.to_string())
         })))
@@ -1402,6 +1429,48 @@ impl Part for Mirrors {
                 }
             },
         }
+    }
+
+    fn listing_source(
+        &mut self,
+        world: &World,
+        project: &temet_work_core::ids::ProjectId,
+        rows: bool,
+    ) -> Option<Result<temet_work_core::list::Source, String>> {
+        Some((|| {
+            let (index, name, repository) = self.listing_target(world, project)?;
+            let service = &self.services[index];
+            let rows = if rows {
+                Some(service.local_rows(&name).map_err(|e| e.why)?)
+            } else {
+                None
+            };
+            let generation = rows
+                .as_ref()
+                .map(|r| r.generation)
+                .or_else(|| service.open_generation(&name))
+                .ok_or_else(|| format!("no complete local listing for {project}"))?;
+            let history = rows.as_ref().map(|rows| {
+                let listing = self.listings.entry(repository.clone()).or_default().clone();
+                self.read_sequence += 1;
+                listing.lock().unwrap_or_else(|e| e.into_inner()).sequence = self.read_sequence;
+                let mut cache = self.observations.lock().unwrap_or_else(|e| e.into_inner());
+                cache.entry(repository.clone()).or_default().record_open(
+                    self.read_sequence,
+                    Self::revisions(world, &repository),
+                    open_marks(rows),
+                );
+                listing
+            });
+            Ok(temet_work_core::list::Source {
+                history,
+                repository,
+                default_service: index == 0,
+                generation,
+                recent_ms: RECENT_MS,
+                rows,
+            })
+        })())
     }
 
     fn mirror_mark(

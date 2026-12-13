@@ -35,6 +35,7 @@ pub mod ext;
 mod follow;
 pub mod health;
 pub mod history;
+mod listeners;
 pub mod manage;
 pub mod mcp;
 pub mod offering_replay;

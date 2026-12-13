@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use temet_work_core::follow::{Change, Following, Key, Snapshot};
+use temet_work_core::follow::{Change, Followed, Following, Key, Snapshot};
 use temet_work_core::host::{Performed, Ticket};
 use temet_work_core::{Host, Peer, Request};
 
@@ -506,12 +506,34 @@ fn ask(mut request: Request, relayed: bool, person: &Path, tx: &Sender<Pending>)
     }))
 }
 
+trait Connection: Write {
+    fn disconnect_handle(&self) -> std::io::Result<crate::listeners::Disconnect>;
+}
+
+impl Connection for UnixStream {
+    fn disconnect_handle(&self) -> std::io::Result<crate::listeners::Disconnect> {
+        let stream = self.try_clone()?;
+        Ok(Arc::new(move || {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }))
+    }
+}
+
+impl Connection for TcpStream {
+    fn disconnect_handle(&self) -> std::io::Result<crate::listeners::Disconnect> {
+        let stream = self.try_clone()?;
+        Ok(Arc::new(move || {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }))
+    }
+}
+
 /// Answers each request line `lines` sends on `writer`, each judged by its own
 /// person token against the file at `person` ([`peer_of`]); `relayed` marks
 /// every request as relayed, whatever it says.
 fn serve(
     lines: impl BufRead + Send + 'static,
-    mut writer: impl Write,
+    writer: &mut impl Connection,
     person: &Path,
     relayed: bool,
     build: &str,
@@ -536,9 +558,16 @@ fn serve(
                     following = views.as_ref().map(|v| (v.follow(), v.news(), v.progress()));
                 }
                 if request.command == temet_work_core::Command::WatchSummary {
-                    summary = views
-                        .as_ref()
-                        .map(|v| (v.summary(), v.progress(), v.repository_changes()));
+                    let Ok(disconnect) = writer.disconnect_handle() else {
+                        return;
+                    };
+                    summary = views.as_ref().map(|v| {
+                        (
+                            v.summary(),
+                            v.progress(),
+                            (v.repository_changes(), v.lists(disconnect)),
+                        )
+                    });
                 }
                 let Some(reply) = ask(request, relayed, person, tx) else {
                     return;
@@ -549,11 +578,11 @@ fn serve(
         let Ok(text) = serde_json::to_string(&reply) else {
             return;
         };
-        if writeln!(&mut writer, "{text}").is_err() {
+        if writeln!(writer, "{text}").is_err() {
             return;
         }
         if let (Some((views, news, progress)), Reply::View { .. }) = (following, &reply) {
-            follow(&mut writer, views, news, progress, text);
+            follow(writer, views, news, progress, text);
             return;
         }
         if let (Some((snapshots, progress, projects)), Reply::Changed { changes, .. }) =
@@ -563,13 +592,7 @@ fn serve(
             sent.apply(changes);
             let mut asker = |request: Request| ask(request, relayed, person, tx);
             follow_summary(
-                &mut writer,
-                lines,
-                snapshots,
-                progress,
-                projects,
-                sent,
-                &mut asker,
+                writer, lines, snapshots, progress, projects, sent, &mut asker,
             );
             return;
         }
@@ -592,6 +615,7 @@ fn write_changed(
 enum Heard {
     Progress(Arc<str>),
     Project(crate::daemon::ProjectLine),
+    List(temet_work_core::list::Frame),
     /// The daemon built a newer snapshot.
     Snapshot(Arc<Snapshot>),
     /// A request line.
@@ -608,7 +632,10 @@ fn follow_summary(
     lines: impl Iterator<Item = std::io::Result<String>> + Send + 'static,
     mut snapshots: tokio::sync::watch::Receiver<Option<Arc<Snapshot>>>,
     mut progress: tokio::sync::broadcast::Receiver<Option<Arc<str>>>,
-    mut projects: tokio::sync::broadcast::Receiver<crate::daemon::ProjectLine>,
+    (mut projects, mut lists): (
+        tokio::sync::broadcast::Receiver<crate::daemon::ProjectLine>,
+        crate::listeners::Listener,
+    ),
     mut sent: Snapshot,
     ask: &mut dyn FnMut(Request) -> Option<Reply>,
 ) {
@@ -634,6 +661,7 @@ fn follow_summary(
                     Ok(change) => Heard::Project(change),
                     Err(_) => Heard::Gone,
                 },
+                item = lists.recv() => item.map_or(Heard::Gone, Heard::List),
                 line = read.recv() => line.map_or(Heard::Gone, Heard::Line),
                 changed = snapshots.changed() => match changed {
                     Ok(()) => snapshots
@@ -646,6 +674,19 @@ fn follow_summary(
         });
         match heard {
             Heard::Gone => return,
+            Heard::List(frame) => {
+                let Some(changes) = frame.changes else {
+                    return;
+                };
+                if !write_changed(
+                    writer,
+                    &mut sent,
+                    Arc::unwrap_or_clone(changes),
+                    frame.version,
+                ) {
+                    return;
+                }
+            }
             Heard::Project((project, line)) => {
                 if following.follows_project(&project) && writeln!(writer, "{line}").is_err() {
                     return;
@@ -657,7 +698,7 @@ fn follow_summary(
                 }
             }
             Heard::Snapshot(snapshot) => {
-                let changes = sent.diff(&snapshot.heard_by(&following));
+                let changes = sent.summary_diff(&snapshot.heard_by(&following));
                 if !changes.is_empty()
                     && !write_changed(writer, &mut sent, changes, snapshot.version)
                 {
@@ -672,10 +713,24 @@ fn follow_summary(
                 let reply = match serde_json::from_str::<Request>(&line) {
                     Ok(request) => match request.command.clone() {
                         temet_work_core::Command::Follow { what } => {
+                            let registration = if let Followed::List(project) = &what {
+                                if let Some(version) = lists.version(project) {
+                                    if !write_changed(writer, &mut sent, Vec::new(), version) {
+                                        return;
+                                    }
+                                    continue;
+                                }
+                                Some((project.clone(), lists.register(project)))
+                            } else {
+                                None
+                            };
                             let mut now = following.clone();
                             now.follow(&what);
                             match ask(request) {
                                 Some(Reply::Changed { version, changes }) => {
+                                    if let Some((project, slot)) = registration {
+                                        lists.accept(project, slot, version);
+                                    }
                                     following = now;
                                     let changes = changes
                                         .into_iter()
@@ -691,6 +746,9 @@ fn follow_summary(
                             }
                         }
                         temet_work_core::Command::Unfollow { what } => {
+                            if let Followed::List(project) = &what {
+                                lists.remove(project);
+                            }
                             following.unfollow(&what);
                             let gone = sent
                                 .items
@@ -1835,6 +1893,14 @@ fn answer_here(
                 Reply::View { view: host.view() }
             }
             temet_work_core::Command::WatchSummary => initial_summary(&host.view()),
+            temet_work_core::Command::Follow {
+                what: temet_work_core::follow::Followed::List(project),
+            } => host
+                .follow_listing(project, now_ms)
+                .unwrap_or_else(|why| Reply::Refused {
+                    conflict: None,
+                    why,
+                }),
             temet_work_core::Command::Follow { what } => {
                 let view = host.view();
                 let mut following = Following::default();
