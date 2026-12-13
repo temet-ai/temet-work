@@ -8,7 +8,7 @@ fn first_prompt_delivery_is_bounded() {
     let terminal = TerminalId("t1".into());
     let id = AgentId::new("author-1");
     for case in [
-        "ready", "timeout", "refused", "stuck", "cancel", "late", "gone", "missing", "restart",
+        "ready", "quota", "timeout", "refused", "stuck", "cancel", "late", "gone", "missing", "restart",
         "failed", "fallback", "resumed", "message",
     ] {
         let mut w = world();
@@ -92,7 +92,37 @@ fn first_prompt_delivery_is_bounded() {
         assert_eq!(files(), ["write"], "{case}");
         let path = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
         let before = watched.count();
-        if case == "ready" {
+        if case == "quota" {
+            fake.show_input(&terminal, Some(""));
+            fake.keep_working(&terminal);
+            let mut due = part.due(&w, 4);
+            assert_eq!(due.work.len(), 1);
+            let delivery_note = due.work.pop().unwrap().wait();
+            fake.end_in_error(&terminal, "Usage limit reached");
+            let pending = part.due(&w, 5);
+            assert!(pending.events.iter().any(|event| matches!(
+                event,
+                Event::AgentChanged { agent, state: AgentState::Working { .. }, .. }
+                    if agent == &id
+            )));
+            apply(&mut w, &pending.events);
+            assert_eq!(w.agents[&id].state, AgentState::Working { doing: "reading: Mend the clock\n".into() });
+            let mut events = match part.settled(delivery_note, &w, 6) {
+                Outcome::Done { events, .. } => events,
+                Outcome::Later { events, work } => {
+                    let mut events = events;
+                    events.extend(settle_all(&mut part, &w, 6, work));
+                    events
+                }
+                other => panic!("quota delivery: {other:?}"),
+            };
+            events.extend(settle_all(&mut part, &w, 6, pending.work.into_iter().next().unwrap()));
+            apply(&mut w, &events);
+            assert!(matches!(w.agents[&id].state, AgentState::Errored { limit: true, ref line, .. } if line == "Usage limit reached"));
+            assert!(!w.launch_pending(&id));
+            assert_eq!(fake.typed().lock().unwrap().iter().filter(|key| matches!(key, Keyed::Send(..))).count(), 1);
+            assert_eq!(watched.count(), before + 3);
+        } else if case == "ready" {
             still(&mut part, &mut w, 4);
             assert_eq!(watched.count(), before + 1);
             fake.reconnect();
@@ -179,7 +209,7 @@ fn first_prompt_delivery_is_bounded() {
             };
             assert_eq!(watched.count(), before + calls, "{case}");
         }
-        let success = matches!(case, "ready" | "fallback");
+        let success = matches!(case, "ready" | "quota" | "fallback");
         assert_eq!(
             fake.calls()
                 .lock()

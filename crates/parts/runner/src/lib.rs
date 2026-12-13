@@ -4444,8 +4444,9 @@ impl Part for Runners {
                         if first.observe(i, &u, identity) {
                             self.terminals
                                 .insert(agent.clone(), (i, u.terminal.clone()));
+                        } else {
+                            continue;
                         }
-                        continue;
                     }
                     if world.launch_pending(&id)
                         && !self.starting.contains_key(&agent)
