@@ -4384,3 +4384,275 @@ mod person_merge;
 
 #[path = "world_pieces_tests.rs"]
 mod pieces;
+
+#[test]
+fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
+    use crate::view::{StopState, View, WaitKind};
+    let id = issue("12");
+    let change = |runs, until: Option<&str>, at_ms| {
+        let Event::WorkflowSet { mut workflow } = crate::flow::tests::saved(
+            &id,
+            serde_json::json!([
+                {"name":"plan"},
+                {"name":"plan-review","reviewers":["vimes"],"rounds":2,"on_revise":"plan"},
+                {"name":"parallel","reviewers":["angua"],"after":"plan"},
+                {"name":"implement","checkout":"worktree","after":["plan-review","parallel"]},
+                {"name":"merge","merge":true}
+            ]),
+            at_ms,
+        ) else {
+            unreachable!()
+        };
+        workflow.runs = runs;
+        workflow.until = until.map(str::to_owned);
+        Event::WorkflowSet { workflow }
+    };
+    let mut log = vec![
+        Event::ProjectAdded {
+            project: id.project.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        },
+        Event::IssueFlowsEnabled,
+        group(&["m1"], 2),
+        folder("f1"),
+        Event::Held,
+        sync("12", "m1", 1, &[]),
+        change(true, Some("plan-review"), 1),
+        Event::Resumed,
+    ];
+    let (mut w, _) = World::replay(&log);
+    let machine = MachineId::new("morpork");
+    w.slots.insert(
+        machine.clone(),
+        crate::machine::Limits {
+            sessions: Some(1),
+            ..Default::default()
+        },
+    );
+    let state = |world: &World| {
+        let view = View::new(world, &Default::default());
+        let followed = crate::follow::Snapshot::of(&view, 1);
+        assert_eq!(followed.view(), view);
+        view.issues
+            .into_iter()
+            .find(|row| row.id == id.to_string())
+            .unwrap()
+    };
+    assert_eq!(state(&w).workflow_stop_state, StopState::Going);
+    assert_eq!(
+        serde_json::to_value(state(&w)).unwrap()["workflow_stop_state"],
+        "going"
+    );
+    let plan = planned("12");
+    let first = w.apply(&plan);
+    log.push(plan);
+    assert_eq!(
+        first
+            .iter()
+            .filter(|e| matches!(
+                e,
+                Effect::StartAgent {
+                    role: Role::Reviewer,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    let mut parallel = w.clone();
+    let changed = change(true, None, 2);
+    assert!(matches!(
+        parallel.apply(&changed).as_slice(),
+        [Effect::StartAgent {
+            role: Role::Reviewer,
+            ..
+        }]
+    ));
+    assert_eq!(parallel.issues[&id].active_reviews().count(), 2);
+    assert!(parallel.apply(&changed).is_empty());
+    parallel.apply(&change(true, Some("parallel"), 3));
+    assert_eq!(
+        parallel.next_unstarted_seat(&id, &[]).unwrap().0,
+        "parallel"
+    );
+    assert!(matches!(
+        parallel.missing().start.as_slice(),
+        [Effect::StartAgent {
+            role: Role::Reviewer,
+            ..
+        }]
+    ));
+    assert_eq!(state(&parallel).workflow_stop_state, StopState::Past);
+    assert_eq!(
+        serde_json::to_value(state(&parallel)).unwrap()["workflow_stop_state"],
+        "past"
+    );
+    let mut client = w.clone();
+    let step = client
+        .start_step(
+            None,
+            &crate::steps::tests::start(&id, "implement", "quirm", false),
+        )
+        .unwrap();
+    client.apply(&Event::StepStarted { step });
+    assert_eq!(state(&client).workflow_stop_state, StopState::Past);
+    assert!(!client.issue_flow(&id).control.allows("merge"));
+    let vote = |world: &World, stage: &str, verdict| {
+        let review = world.issues[&id].active_review().unwrap();
+        assert_eq!(review.stage, stage);
+        assert_eq!(world.issues[&id].active_reviews().count(), 1);
+        Event::SeatReviewRecorded {
+            issue: id.clone(),
+            stage: review.stage.clone(),
+            generation: review.generation,
+            round: review.round,
+            seat: review.seats[0].clone(),
+            agent: None,
+            verdict,
+            failed: vec![],
+            open: vec![],
+            dispute: false,
+            report: None,
+        }
+    };
+    let block = vote(
+        &w,
+        "plan-review",
+        Verdict::Block {
+            points: vec!["Include the second lamp".into()],
+        },
+    );
+    let mut manual = w.clone();
+    manual.apply(&change(false, Some("plan-review"), 2));
+    let effects = manual.apply(&block);
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::StartAgent { .. } | Effect::RequestFix { .. }))
+    );
+    assert!(manual.missing().start.is_empty());
+    assert!(
+        state(&manual)
+            .waits
+            .iter()
+            .any(|w| w.words == "waits for a person to start plan")
+    );
+    let mut manual = World::from_loaded(manual.objects(), Default::default());
+    assert_eq!(
+        manual.apply(&change(true, Some("plan-review"), 3)),
+        [refiner("12")]
+    );
+    assert_eq!(manual.issues[&id].stage, Stage::Refining);
+    w.apply(&block);
+    log.push(block);
+    assert_eq!(w.issues[&id].stage, Stage::Refining);
+    assert_eq!(state(&w).workflow_stop_state, StopState::Going);
+    w.apply(&planned("12"));
+    log.push(planned("12"));
+    let approve = vote(&w, "plan-review", Verdict::Approve);
+    let effects = w.apply(&approve);
+    log.push(approve);
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Prepare { .. } | Effect::StartAgent { .. }))
+    );
+    for world in [
+        &w,
+        &World::replay(&log).0,
+        &World::from_loaded(w.objects(), Default::default()),
+    ] {
+        let row = state(world);
+        let wire = serde_json::to_value(&row).unwrap();
+        assert_eq!(wire["workflow_stop"], "plan-review");
+        assert_eq!(wire["workflow_stop_state"], "at");
+        assert!(
+            wire["waits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["kind"] == "workflow_stop" && w["words"] == "stopped at plan-review")
+        );
+        assert_eq!(row.workflow_stop.as_deref(), Some("plan-review"));
+        assert_eq!(row.workflow_stop_state, StopState::At);
+        assert!(
+            row.waits
+                .iter()
+                .any(|w| w.kind == WaitKind::WorkflowStop && w.words == "stopped at plan-review"),
+            "{:?}",
+            row.waits
+        );
+        assert!(row.waits.iter().all(|w| w.kind != WaitKind::Slot));
+        assert!(world.issues[&id].folder.is_none());
+        assert!(
+            world
+                .folders
+                .values()
+                .all(|f| f.holder.as_ref() != Some(&id))
+        );
+        assert_eq!(world.slots_in_use(&machine), 0);
+        assert!(world.author_room(&machine));
+        assert!(
+            world.missing().start.is_empty(),
+            "{:?}",
+            world.missing().start
+        );
+    }
+    let mut free = w.clone();
+    free.apply(&change(true, None, 2));
+    let approval = vote(&free, "parallel", Verdict::Approve);
+    let finish = free.apply(&approval);
+    assert_eq!(finish, [author("12", "f1")]);
+    assert_eq!(state(&free).workflow_stop_state, StopState::None);
+    assert!(free.apply(&change(true, None, 2)).is_empty());
+    w.apply(&sync("13", "m1", 2, &[]));
+    assert_eq!(w.apply(&planned("13")), [author("13", "f1")]);
+    assert_eq!(w.folders[&FolderId::new("f1")].holder, Some(issue("13")));
+    assert_eq!(
+        w.pending_authors(&machine).collect::<Vec<_>>(),
+        [&issue("13")]
+    );
+    assert!(!w.author_room(&machine));
+    for (version, name, until, expected) in [
+        (2, "unresolved", Some("gone"), StopState::None),
+        (3, "cleared", None, StopState::None),
+        (4, "outside", Some("plan"), StopState::Past),
+        (5, "at", Some("plan-review"), StopState::At),
+    ] {
+        w.apply(&change(false, until, version));
+        let row = state(&w);
+        assert_eq!(row.workflow_stop_state, expected, "{name}");
+        assert_eq!(w.workflows[&id].until.as_deref(), until);
+        if expected == StopState::None {
+            assert!(
+                row.waits
+                    .iter()
+                    .any(|w| w.words == "waits for a person to start parallel"),
+                "{name} {:?}",
+                row.waits
+            );
+        } else {
+            assert!(row.waits.iter().any(|w| w.kind == WaitKind::WorkflowStop));
+            assert!(!row.waits.iter().any(|w| w.kind == WaitKind::WorkflowManual));
+        }
+    }
+    let release = change(true, None, 6);
+    assert_eq!(
+        w.apply(&release)
+            .iter()
+            .filter(|e| matches!(
+                e,
+                Effect::StartAgent {
+                    role: Role::Reviewer,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    assert_eq!(w.issues[&id].active_review().unwrap().stage, "parallel");
+    assert!(w.apply(&release).is_empty());
+}

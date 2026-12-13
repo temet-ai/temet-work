@@ -2468,7 +2468,7 @@ pub struct IssueWorkflow {
     pub planned: bool,
     /// Whether the workflow runs by itself; false while it waits for a person
     /// to start each stage.
-    #[serde(default)]
+    #[serde(default = "crate::workflow::automatic")]
     pub runs: bool,
     /// The name of the last stage that runs by itself; none runs the workflow
     /// to its end. It is kept whether `runs` is true or false.

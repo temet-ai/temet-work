@@ -12,6 +12,26 @@ pub struct Selection {
     pub stages: Vec<Selected>,
     pub merges: BTreeMap<ProjectId, Merge>,
     pub merge_execution: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) deferred: Option<Box<Deferred>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Deferred {
+    Advance {
+        last: String,
+        phase: Phase,
+    },
+    Submit {
+        phase: Phase,
+        tests: Option<crate::tests_changed::ReadyTests>,
+    },
+    Revise {
+        from: String,
+        round: u8,
+        waive: bool,
+    },
+    Resume(Phase),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +59,7 @@ pub struct Merge {
 
 impl Selection {
     pub fn is_empty(&self) -> bool {
-        self.stages.is_empty() && self.merge_execution == 0
+        self.stages.is_empty() && self.merge_execution == 0 && self.deferred.is_none()
     }
 
     pub fn get(&self, name: &str) -> Option<&Selected> {
@@ -134,6 +154,11 @@ impl Selection {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl World {
     pub fn issue_flows_enabled(&self) -> bool {
         self.counters.issue_flows
@@ -158,11 +183,14 @@ impl World {
     }
 
     pub(crate) fn issue_flow(&self, id: &IssueId) -> Flow {
+        #[cfg(test)]
+        RESOLUTIONS.set(RESOLUTIONS.get() + 1);
         let mut flow = self.latest_flow(id, &id.project);
         if let Some(item) = self.issues.get(id) {
             item.selection
                 .overlay(&mut flow, self.after_merge_stages_enabled());
         }
+        flow.control = self.workflow_control(id, &flow);
         flow
     }
 
@@ -172,16 +200,20 @@ impl World {
         project: &'a Flow,
     ) -> std::borrow::Cow<'a, Flow> {
         if i.selection.is_empty()
+            && !self.controlled(&i.id)
             && (!self.issue_flows_enabled() || self.saved_stages(&i.id).is_none())
         {
             return std::borrow::Cow::Borrowed(project);
         }
         let mut flow = project.clone();
-        if let Some(stages) = self.saved_stages(&i.id) {
+        if self.issue_flows_enabled()
+            && let Some(stages) = self.saved_stages(&i.id)
+        {
             flow.use_stages(stages);
         }
         i.selection
             .overlay(&mut flow, self.after_merge_stages_enabled());
+        flow.control = self.workflow_control(&i.id, &flow);
         std::borrow::Cow::Owned(flow)
     }
 
@@ -196,7 +228,7 @@ impl World {
             .map(|i| i.id.clone())
             .collect();
         for id in &ids {
-            self.select_executions(id, true);
+            self.select_executions(id, true, &mut Default::default());
         }
         let failures: Vec<_> = self
             .projects
@@ -221,17 +253,22 @@ impl World {
         self.counters.issue_flows = true;
         for id in ids {
             if self.saved_stages(&id).is_some() {
-                self.refresh_pending(&id, out);
+                self.refresh_pending(&id, out, &mut Default::default());
             }
         }
     }
 
-    pub(crate) fn select_executions(&mut self, id: &IssueId, upgrade: bool) {
+    pub(crate) fn select_executions(
+        &mut self,
+        id: &IssueId,
+        upgrade: bool,
+        pass: &mut crate::workflow::Pass,
+    ) {
         if !upgrade && !self.issue_flows_enabled() {
             return;
         }
         let Some(i) = self.issues.get(id) else { return };
-        if matches!(i.stage, Phase::New | Phase::Done) {
+        if i.selection.deferred.is_some() || matches!(i.stage, Phase::New | Phase::Done) {
             return;
         }
         let merging = i.stage == Phase::Merging && i.selection.merges.is_empty();
@@ -276,7 +313,7 @@ impl World {
         {
             return;
         }
-        let flow = self.issue_flow(id);
+        let flow = pass.definition(self, id);
         if let Some(step) = session
             && let Some(stage) = flow.stage_of(step)
         {
@@ -458,12 +495,19 @@ impl World {
 }
 
 impl World {
-    pub(crate) fn start_session(&mut self, id: &IssueId, step: Step) {
+    pub(crate) fn start_session(
+        &mut self,
+        id: &IssueId,
+        step: Step,
+        pass: &mut crate::workflow::Pass,
+    ) {
         if !self.issue_flows_enabled() {
             return;
         }
-        if (self.saved_stages(id).is_some() || self.issues[id].flow.is_some())
-            && let Some(stage) = self.issue_flow(id).stage_of(step)
+        if (self.controlled(id)
+            || self.saved_stages(id).is_some()
+            || self.issues[id].flow.is_some())
+            && let Some(stage) = pass.definition(self, id).stage_of(step)
         {
             let state = self
                 .issues
@@ -475,10 +519,15 @@ impl World {
                 state.enter(&stage.name);
             }
         }
-        self.select_executions(id, false);
+        self.select_executions(id, false, pass);
     }
 
-    pub(crate) fn refresh_pending(&mut self, id: &IssueId, out: &mut Vec<crate::Effect>) {
+    pub(crate) fn refresh_pending(
+        &mut self,
+        id: &IssueId,
+        out: &mut Vec<crate::Effect>,
+        pass: &mut crate::workflow::Pass,
+    ) {
         if !self.issue_flows_enabled() {
             return;
         }
@@ -486,8 +535,8 @@ impl World {
         if matches!(i.stage, Phase::Merging | Phase::Done | Phase::New) {
             return;
         }
-        self.refresh_review_checks(id);
-        let def = self.issue_flow(id);
+        let def = pass.definition(self, id);
+        self.refresh_review_checks(id, def);
         let i = self.issues.get_mut(id).unwrap();
         if i.flow.is_none() && matches!(i.stage, Phase::Refining | Phase::Ready | Phase::Working) {
             let mut state = crate::model::FlowState::default();
@@ -525,7 +574,7 @@ impl World {
                 .rev()
                 .find(|s| state.completed.contains(&s.name))
             {
-                self.advance_stage(id, &prior.name, out);
+                self.advance_stage(id, &prior.name, out, def);
             } else {
                 def.activate_reviews(state, true);
                 if pre
@@ -543,6 +592,11 @@ impl World {
                     }
                 }
             }
+            return;
+        }
+        if state.review.is_some() && !i.review_waived {
+            def.activate_reviews(state, true);
+            i.sync_review();
             return;
         }
         if matches!(i.stage, Phase::InReview { .. }) && i.review_ok && !i.review_waived {
@@ -566,7 +620,7 @@ impl World {
                     && s.after.iter().all(|p| state.completed.contains(p))
             })
         {
-            self.advance_stage(id, &prior.name, out);
+            self.advance_stage(id, &prior.name, out, def);
         }
     }
 

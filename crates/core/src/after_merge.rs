@@ -50,6 +50,17 @@ impl Due {
     fn next(&self) -> Option<&Named> {
         self.remaining.first()
     }
+
+    /// Keeps the first permitted command in dependency order at the head through settlement.
+    fn select(&mut self, control: &crate::workflow::Control) {
+        if let Some(index) = self
+            .remaining
+            .iter()
+            .position(|(name, _)| control.allows(name))
+        {
+            self.remaining[..=index].rotate_right(1);
+        }
+    }
 }
 
 fn zero<T: Default + PartialEq>(n: &T) -> bool {
@@ -167,11 +178,46 @@ impl Queue {
         self.due.extend(recovered);
     }
 
-    fn admit(&mut self, project: &ProjectId, out: &mut Vec<Effect>) {
+    pub(crate) fn executions<'a>(
+        &'a self,
+        id: &'a IssueId,
+    ) -> impl Iterator<Item = (&'a str, bool)> {
+        let run = self.running.as_ref().is_some_and(|r| r.issues.contains(id));
+        self.due
+            .iter()
+            .filter(move |d| &d.issue == id)
+            .flat_map(move |d| {
+                d.completed.iter().map(|s| (s.as_str(), true)).chain(
+                    d.next()
+                        .filter(|_| run || d.problem.is_some())
+                        .map(|s| (s.0.as_str(), false)),
+                )
+            })
+    }
+
+    pub(crate) fn waiting_stage(&self, id: &IssueId) -> Option<&str> {
+        if self.running.as_ref().is_some_and(|r| r.issues.contains(id)) {
+            return None;
+        }
+        self.due
+            .iter()
+            .find(|d| &d.issue == id && d.problem.is_none())?
+            .next()
+            .map(|s| s.0.as_str())
+    }
+
+    fn admit(
+        &mut self,
+        project: &ProjectId,
+        out: &mut Vec<Effect>,
+        mut allowed: impl FnMut(&IssueId, &str) -> bool,
+    ) {
         let Some(next) = self
             .due
             .iter()
-            .find(|d| d.problem.is_none())
+            .find(|d| {
+                d.problem.is_none() && d.next().is_some_and(|(name, _)| allowed(&d.issue, name))
+            })
             .and_then(Due::next)
             .cloned()
         else {
@@ -191,7 +237,9 @@ impl Queue {
         for due in self.due.iter_mut().filter(|d| d.next() == Some(&next)) {
             due.covered_at = covered_at;
             due.commit.clone_from(&commit);
-            issues.insert(due.issue.clone());
+            if allowed(&due.issue, &next.0) {
+                issues.insert(due.issue.clone());
+            }
         }
         self.serial += 1;
         self.stage = Some(next.0);
@@ -245,14 +293,41 @@ impl World {
         }
     }
 
+    pub(crate) fn recover_after_merge(&mut self, project: &ProjectId) {
+        let q = &self.projects[project].after_merge;
+        if q.running.is_none() && q.due.iter().any(|d| d.problem.is_none()) {
+            self.admit_after_merge(project, &mut Vec::new());
+        }
+    }
+
+    pub(crate) fn release_after_merge(&mut self, id: &IssueId, out: &mut Vec<Effect>) {
+        let Some(i) = self.issues.get(id) else { return };
+        for project in i.after_merge.clone() {
+            if self
+                .projects
+                .get(&project)
+                .is_some_and(|p| p.after_merge.running.is_none() && !p.after_merge.due.is_empty())
+            {
+                self.admit_after_merge(&project, out);
+            }
+        }
+    }
+
     fn admit_after_merge(&mut self, project: &ProjectId, out: &mut Vec<Effect>) {
         let mut q = std::mem::take(&mut self.projects.get_mut(project).unwrap().after_merge);
         let mut finished = BTreeSet::new();
+        let mut policies = std::collections::BTreeMap::new();
         q.due.retain_mut(|due| {
             if !due.fixed && due.problem.is_none() {
-                due.remaining = self.latest_flow(&due.issue, project).named_after_merge();
+                let flow = self.latest_flow(&due.issue, project);
+                due.remaining = flow.named_after_merge();
                 due.remaining
                     .retain(|(name, _)| !due.completed.contains(name));
+                if self.controlled(&due.issue) {
+                    let control = self.workflow_control(&due.issue, &flow);
+                    due.select(&control);
+                    policies.insert(due.issue.clone(), control);
+                }
             }
             if due.remaining.is_empty() {
                 finished.insert(due.issue.clone());
@@ -266,7 +341,13 @@ impl World {
         }
         q.failures.retain(|failure| !failure.issues.is_empty());
         q.refresh_problems();
-        q.admit(project, out);
+        q.admit(project, out, |id, name| {
+            !self.controlled(id)
+                || policies
+                    .entry(id.clone())
+                    .or_insert_with(|| self.workflow_control(id, &self.latest_flow(id, project)))
+                    .allows(name)
+        });
         self.projects.get_mut(project).unwrap().after_merge = q;
         for id in finished {
             self.finish_after_merge(&id, project, out);
@@ -657,6 +738,154 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_workflow_stop_keeps_its_second_command_across_recovery_and_another_merge() {
+        let (mut w, p) = start_named();
+        let id = IssueId::new("watch", "12");
+        let other = IssueId::new("watch", "13");
+        let stages = serde_json::json!([
+            {"name":"land","merge":true},
+            {"name":"deploy","run":"make deploy","on":"morpork"},
+            {"name":"verify","run":"make verify","on":"morpork","after":"deploy"}
+        ]);
+        let dispatch = Effect::RunAfterMerge { project: p.clone() };
+        assert_eq!(
+            merge_with(&mut w, &p, "12", stages.clone(), "first"),
+            std::slice::from_ref(&dispatch)
+        );
+        let mut policy = w.workflows[&id].clone();
+        policy.until = Some("deploy".into());
+        policy.at_ms = 2;
+        assert!(
+            w.apply(&Event::WorkflowSet {
+                workflow: policy.clone()
+            })
+            .is_empty()
+        );
+        let deploy = outcome(&w, &p, true);
+        assert!(w.apply(&deploy).is_empty());
+        assert!(w.projects[&p].after_merge.running.is_none());
+        assert!(w.after_merge_again().is_empty());
+        let mut w = World::from_loaded(w.objects(), Default::default());
+        assert_eq!(
+            w.projects[&p].after_merge.waiting_stage(&id),
+            Some("verify")
+        );
+        assert!(w.after_merge_again().is_empty());
+        let view = crate::view::View::new(&w, &Default::default());
+        let row = view.issues.iter().find(|i| i.id == id.to_string()).unwrap();
+        assert_eq!(row.workflow_stop_state, crate::view::StopState::At);
+        assert!(row.waits.iter().any(|w| w.words == "stopped at deploy"));
+        assert_eq!(
+            merge_with(&mut w, &p, "13", stages, "second"),
+            std::slice::from_ref(&dispatch)
+        );
+        let peer = IssueId::new("watch", "14");
+        let siblings = serde_json::json!([
+            {"name":"land","merge":true},
+            {"name":"publish","run":"make publish","on":"morpork","after":"land"},
+            {"name":"verify","run":"make verify","on":"morpork","after":"land"}
+        ]);
+        assert!(merge_with(&mut w, &p, "14", siblings, "third").is_empty());
+        let mut sibling = w.workflows[&peer].clone();
+        sibling.until = Some("verify".into());
+        sibling.at_ms = 2;
+        assert!(
+            w.apply(&Event::WorkflowSet {
+                workflow: sibling.clone()
+            })
+            .is_empty()
+        );
+        let second = outcome(&w, &p, true);
+        assert_eq!(w.apply(&second), std::slice::from_ref(&dispatch));
+        let verify = outcome(&w, &p, true);
+        assert_eq!(
+            w.projects[&p].after_merge.running.as_ref().unwrap().issues,
+            BTreeSet::from([other.clone(), peer.clone()])
+        );
+        let mut w = World::from_loaded(w.objects(), Default::default());
+        let q = &w.projects[&p].after_merge;
+        assert_eq!(q.active_stage(), Some("verify"));
+        assert_eq!(q.executions(&peer).collect::<Vec<_>>(), [("verify", false)]);
+        assert_eq!(outcome(&w, &p, true), verify);
+        assert_eq!(w.apply(&verify), [Effect::Close { issue: other }]);
+        assert!(w.apply(&verify).is_empty());
+        let mut w = World::from_loaded(w.objects(), Default::default());
+        let q = &w.projects[&p].after_merge;
+        assert_eq!(q.executions(&peer).collect::<Vec<_>>(), [("verify", true)]);
+        assert_eq!(q.waiting_stage(&peer), Some("publish"));
+        assert!(q.running.is_none());
+        sibling.until = None;
+        sibling.at_ms = 3;
+        let publish = Event::WorkflowSet { workflow: sibling };
+        assert_eq!(w.apply(&publish), std::slice::from_ref(&dispatch));
+        assert!(w.apply(&publish).is_empty());
+        let q = &w.projects[&p].after_merge;
+        assert_eq!(q.active_stage(), Some("publish"));
+        assert_eq!(
+            q.running.as_ref().unwrap().commands[0].command,
+            "make publish"
+        );
+        let published = outcome(&w, &p, true);
+        assert_eq!(w.apply(&published), [Effect::Close { issue: peer }]);
+        assert!(w.apply(&published).is_empty());
+        assert_ne!(w.issues[&id].stage, Stage::Done);
+        policy.until = None;
+        policy.at_ms = 1;
+        assert!(
+            w.apply(&Event::WorkflowSet {
+                workflow: policy.clone()
+            })
+            .is_empty()
+        );
+        policy.at_ms = 3;
+        policy.runs = false;
+        assert!(
+            w.apply(&Event::WorkflowSet {
+                workflow: policy.clone()
+            })
+            .is_empty()
+        );
+        assert!(w.missing().start.is_empty());
+        policy.at_ms = 4;
+        policy.runs = true;
+        let mut missed = w.clone();
+        missed.workflows.insert(id.clone(), policy.clone());
+        let recovered = World::from_loaded(missed.objects(), Default::default());
+        let release = Event::WorkflowSet { workflow: policy };
+        let mut issue_owner = w.clone();
+        issue_owner.claims = Some(crate::Claims {
+            issues: [id.clone()].into(),
+            ..Default::default()
+        });
+        assert!(issue_owner.apply(&release).is_empty());
+        assert_eq!(w.apply(&release), std::slice::from_ref(&dispatch));
+        assert_eq!(
+            w.projects[&p].after_merge,
+            recovered.projects[&p].after_merge
+        );
+        assert_eq!(
+            w.start_machine(&dispatch),
+            Some(crate::ids::MachineId::new("morpork"))
+        );
+        assert_eq!(
+            w.projects[&p].after_merge.running.as_ref().unwrap().commit,
+            "third"
+        );
+        assert!(w.apply(&release).is_empty());
+        let last = outcome(&w, &p, true);
+        assert_ne!(verify, last);
+        assert!(w.apply(&verify).is_empty());
+        assert_eq!(
+            issue_owner.apply(&last),
+            [Effect::Close { issue: id.clone() }]
+        );
+        assert!(issue_owner.apply(&last).is_empty());
+        assert_eq!(w.apply(&last), [Effect::Close { issue: id.clone() }]);
+        assert_eq!(w.issues[&id].stage, Stage::Done);
+        assert!(w.projects[&p].after_merge.is_empty());
+    }
+
     fn named_failures() {
         use serde_json::json;
         let (mut w, p) = start_named();
@@ -936,7 +1165,7 @@ pub(crate) mod tests {
                 });
             }
             let mut out = Vec::new();
-            q.admit(&p, &mut out);
+            q.admit(&p, &mut out, |_, _| true);
             let run = q.running.unwrap();
             assert_eq!(out.len(), 1, "{change}");
             assert_eq!(

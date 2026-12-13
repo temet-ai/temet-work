@@ -818,6 +818,7 @@ impl World {
 
     /// Changes the state for one event and returns what the daemon must do.
     fn change(&mut self, at: u64, event: &Event) -> Vec<Effect> {
+        let mut workflows = crate::workflow::Pass::default();
         let stage = self.stage_before(event);
         self.applied += 1;
         let due_before = self.switch_backs_due();
@@ -1482,6 +1483,7 @@ impl World {
                     *dispute,
                     report.as_ref(),
                     &mut out,
+                    &mut workflows,
                 );
             }
             Event::StageTold {
@@ -1545,8 +1547,10 @@ impl World {
                 if self
                     .workflows
                     .get(&workflow.issue)
-                    .is_none_or(|kept| kept.at_ms <= workflow.at_ms)
+                    .is_none_or(|kept| kept.at_ms <= workflow.at_ms && kept != workflow)
                 {
+                    let id = &workflow.issue;
+                    let previous = self.controlled(id).then(|| self.issue_flow(id));
                     if let Event::WorkflowRenamed { renames, .. } = event
                         && let Some(i) = self.issues.get_mut(&workflow.issue)
                     {
@@ -1559,7 +1563,10 @@ impl World {
                     }
                     self.workflows
                         .insert(workflow.issue.clone(), workflow.clone());
-                    self.refresh_pending(&workflow.issue, &mut out);
+                    self.resume_workflow(id, &mut out, &mut workflows);
+                    if let Some(old) = previous {
+                        self.released_actions(id, &old, &mut workflows, &mut out);
+                    }
                 }
             }
             Event::CorpusRead {
@@ -1932,7 +1939,12 @@ impl World {
                     out.extend(done);
                     if let Some(flow) = &i.flow {
                         let stage = flow.stage.clone();
-                        self.advance_stage(issue, &stage, &mut out);
+                        self.advance_stage(
+                            issue,
+                            &stage,
+                            &mut out,
+                            workflows.definition(self, issue),
+                        );
                     }
                 }
             }
@@ -1961,7 +1973,7 @@ impl World {
                 replies,
                 tests,
             } => {
-                let flow_def = self.issue_flow(issue);
+                let flow_def = workflows.definition(self, issue);
                 let reviewed = !flow_def.has(Step::Author) || flow_def.has(Step::Review);
                 let first = self
                     .issues
@@ -2015,9 +2027,9 @@ impl World {
                             }
                         }
                         if !i.preparation.begin(tests, first.as_ref()) {
-                            Self::enter_ready(i, issue, &flow_def, reviewed, tests, &mut out);
+                            Self::enter_ready(i, issue, flow_def, reviewed, tests, &mut out);
                         }
-                        self.next_stage_job(issue, &mut out);
+                        self.next_stage_job(issue, &mut out, &mut workflows);
                     }
                 }
             }
@@ -2026,21 +2038,22 @@ impl World {
                 repo,
                 sequence,
                 result,
-            } => self.finish_stage_job(issue, repo, *sequence, result, &mut out),
+            } => self.finish_stage_job(issue, repo, *sequence, result, &mut out, &mut workflows),
             Event::StageRunFinished {
                 issue,
                 step,
                 result,
-            } => self.finish_command(issue, *step, result, at, &mut out),
+            } => self.finish_command(issue, *step, result, at, &mut out, &mut workflows),
             Event::BugTestRan { issue, round, run } => {
                 let due = self.issues.get(issue).and_then(|i| self.bug_test_due(i));
+                let def = workflows.flow(self, issue);
                 if due == Some(*round)
                     && let Some(i) = self.issues.get_mut(issue)
                     && let Some(tests) = i.tests.as_mut()
                 {
                     tests.bug = Some(run.clone());
                     if i.checks_ok == Some(true) {
-                        Self::offer_reviews(i, *round, &mut out);
+                        Self::offer_reviews(i, *round, def, &mut out);
                     }
                 }
             }
@@ -2171,6 +2184,19 @@ impl World {
                 failing,
                 on_main,
             } => 'checks: {
+                if let Some(i) = self.issues.get_mut(issue)
+                    && let Some(crate::selection::Deferred::Advance {
+                        phase: phase @ (Stage::InReview { .. } | Stage::Arbitration { .. }),
+                        ..
+                    }) = i.selection.deferred.as_deref()
+                {
+                    if *passed {
+                        i.checks_ok = Some(true);
+                        break 'checks;
+                    }
+                    i.stage = *phase;
+                    i.selection.deferred = None;
+                }
                 if !on_main.is_empty()
                     && !*passed
                     && self.issues.get(issue).is_some_and(|i| {
@@ -2184,6 +2210,7 @@ impl World {
                     }
                 }
                 let person = self.person_merges(issue);
+                let def = workflows.flow(self, issue);
                 if let Some(i) = self.issues.get_mut(issue) {
                     match i.stage {
                         Stage::InReview { .. } | Stage::Arbitration { .. } => {
@@ -2198,7 +2225,7 @@ impl World {
                                     && !i.in_pre_worktree_review()
                                     && !i.told
                                 {
-                                    Self::offer_reviews(i, round, &mut out);
+                                    Self::offer_reviews(i, round, def, &mut out);
                                 }
                             } else {
                                 let points = if failing.is_empty() {
@@ -2248,7 +2275,12 @@ impl World {
                     let round = rev.round;
                     let stage = rev.stage.clone();
                     if approve {
-                        self.advance_stage(&decision.issue, &stage, &mut out);
+                        self.advance_stage(
+                            &decision.issue,
+                            &stage,
+                            &mut out,
+                            workflows.definition(self, &decision.issue),
+                        );
                     } else {
                         let points = upheld_points(&i.for_review(Some(&stage)), &decision.reason);
                         self.rewind_to_target(
@@ -2258,6 +2290,7 @@ impl World {
                             points,
                             true,
                             &mut out,
+                            &mut workflows,
                         );
                     }
                 } else if let DecisionKind::Ruling { approve } = decision.kind
@@ -2856,7 +2889,7 @@ impl World {
                         }
                     }
                     if moved.is_some() {
-                        self.check_pushed_head(issue, repo, head, &mut out);
+                        self.check_pushed_head(issue, repo, head, &mut out, &mut workflows);
                     }
                 }
             }
@@ -3298,16 +3331,18 @@ impl World {
         {
             self.finish_pieces(&mut out);
         }
-        if self.issue_flows_enabled()
+        if (self.issue_flows_enabled() || !self.workflows.is_empty())
             && let crate::Stream::Issue(id) = self.stream(event)
         {
-            self.select_executions(&id, false);
+            self.defer_transition(&id, event, &out, &mut workflows);
+            self.select_executions(&id, false, &mut workflows);
         }
-        self.settle_merge_checks(&mut out);
+        self.settle_merge_checks_in(&mut out, &mut workflows);
         self.record_probe_start(event);
         self.bind_quota_probe(event);
         out.retain(|e| {
-            !self.waits_for_scope(e)
+            workflows.permits(self, e)
+                && !self.waits_for_scope(e)
                 && !self.waits_for_person(e)
                 && !self.waits_for_unassigned(e)
                 && !self.waits_for_disk(e)
@@ -3327,7 +3362,7 @@ impl World {
                 .filter_map(|f| self.folders.get(f))
                 .map(Self::switch_back),
         );
-        let placed = self.place_agents();
+        let placed = self.place_agents(&mut workflows);
         out.extend(
             placed
                 .into_iter()
@@ -3341,10 +3376,11 @@ impl World {
                 p.listed_ms = None;
             }
         }
-        self.loop_steps(at, event, stage);
-        self.run_commands(at, &mut out);
+        self.loop_steps(at, event, stage, &mut workflows);
+        self.run_commands_in(at, &mut out, &mut workflows);
         out.retain(|e| {
-            self.acts_on(e)
+            workflows.permits(self, e)
+                && self.acts_on(e)
                 && !self.waits_for_slot(e)
                 && !self.command_blocks(e)
                 && (!matches!(e, Effect::RunStage { .. })
@@ -3539,8 +3575,9 @@ impl World {
             .filter(|p| p.leaving)
             .filter(|p| {
                 !self.issues.values().any(|i| {
-                    i.id.project == p.id
-                        && !matches!(i.stage, Stage::New | Stage::Ready | Stage::Done)
+                    i.after_merge.contains(&p.id)
+                        || (i.id.project == p.id
+                            && !matches!(i.stage, Stage::New | Stage::Ready | Stage::Done))
                 })
             })
             .map(|p| p.id.clone())
@@ -4035,9 +4072,15 @@ impl World {
         available: impl Fn(&str, u32, &str) -> bool,
     ) -> Option<(String, u32, String)> {
         let i = self.issues.get(issue)?;
+        let mut pass = crate::workflow::Pass::default();
+        let def = pass.flow(self, issue);
         let plan_only = i.checks_ok != Some(true) && i.active_reviews().any(|r| r.pre_worktree);
         i.active_reviews()
-            .filter(|r| !r.arbitrating && (!plan_only || r.pre_worktree))
+            .filter(|r| {
+                !r.arbitrating
+                    && (!plan_only || r.pre_worktree)
+                    && def.is_none_or(|f| f.control.allows(&r.stage))
+            })
             .find_map(|rev| {
                 rev.seats
                     .iter()
@@ -4141,6 +4184,7 @@ impl World {
     }
 
     pub(crate) fn missing_without_outages(&self) -> Missing {
+        let mut workflows = crate::workflow::Pass::default();
         let mut out = Missing {
             start: self.stops_again(),
             ..Missing::default()
@@ -4154,7 +4198,70 @@ impl World {
         out.start.extend(self.missing_closes());
         out.start.extend(self.after_merge_again());
         out.start.extend(self.missing_cases());
-        for i in self.issues.values().filter(|i| !self.paused(i)) {
+        self.missing_for(self.issues.values(), None, &mut workflows, &mut out);
+        out.start.retain(|e| {
+            workflows.permits(self, e)
+                && !self.waits_for_person(e)
+                && !self.waits_for_unassigned(e)
+                && !self.waits_for_disk(e)
+                && !self.waits_for_slot(e)
+                && !self.waits_for_preparation(e)
+                && !self.waits_for_bug_test(e)
+        });
+        for stop in self.idle_for_capacity() {
+            if !out.start.contains(&stop) {
+                out.start.push(stop);
+            }
+        }
+        out.start = self.retarget(std::mem::take(&mut out.start));
+        out
+    }
+
+    fn released_actions(
+        &self,
+        id: &IssueId,
+        old: &crate::flow::Flow,
+        pass: &mut crate::workflow::Pass,
+        out: &mut Vec<Effect>,
+    ) {
+        let Some(i) = self.issues.get(id) else { return };
+        if i.selection.deferred.is_some()
+            || !i.after_merge.is_empty()
+            || matches!(i.stage, Stage::New | Stage::Done)
+            || out.iter().any(|e| {
+                matches!(
+                    e,
+                    Effect::StartAgent { .. }
+                        | Effect::StartReview { .. }
+                        | Effect::RequestFix { .. }
+                )
+            })
+        {
+            return;
+        }
+        let mut due = Missing::default();
+        self.missing_for(std::iter::once(i), Some(old), pass, &mut due);
+        due.start.retain(|e| {
+            !out.contains(e) && !matches!(e, Effect::RunStage { .. } | Effect::StopAgent { .. })
+        });
+        out.extend(due.start);
+    }
+
+    fn missing_for<'a>(
+        &self,
+        issues: impl Iterator<Item = &'a Issue>,
+        previous: Option<&crate::flow::Flow>,
+        workflows: &mut crate::workflow::Pass,
+        out: &mut Missing,
+    ) {
+        for i in issues.filter(|i| !self.paused(i)) {
+            if i.selection.deferred.is_some()
+                || previous.is_some_and(|old| {
+                    !old.blocks_next(i) && i.active_reviews().all(|r| old.control.allows(&r.stage))
+                })
+            {
+                continue;
+            }
             if let Some(prepare) = i.prepare_effect() {
                 out.start.push(prepare);
                 continue;
@@ -4192,7 +4299,7 @@ impl World {
                     continue;
                 }
                 Stage::Merging => {
-                    out.start.extend(self.merge_action(i));
+                    out.start.extend(self.merge_action_in(i, workflows));
                     continue;
                 }
                 _ => {}
@@ -4206,6 +4313,13 @@ impl World {
                 && i.active_review().is_some()
             {
                 for rev in i.active_reviews() {
+                    if previous.is_some_and(|old| old.control.allows(&rev.stage))
+                        || workflows
+                            .flow(self, &id)
+                            .is_some_and(|def| !def.control.allows(&rev.stage))
+                    {
+                        continue;
+                    }
                     let round = rev.round;
                     if rev.arbitrating {
                         if !self.stopped_issues.contains_key(&id)
@@ -4397,21 +4511,6 @@ impl World {
                 Ok(()) => out.start.push(effect),
             }
         }
-        out.start.retain(|e| {
-            !self.waits_for_person(e)
-                && !self.waits_for_unassigned(e)
-                && !self.waits_for_disk(e)
-                && !self.waits_for_slot(e)
-                && !self.waits_for_preparation(e)
-                && !self.waits_for_bug_test(e)
-        });
-        for stop in self.idle_for_capacity() {
-            if !out.start.contains(&stop) {
-                out.start.push(stop);
-            }
-        }
-        out.start = self.retarget(std::mem::take(&mut out.start));
-        out
     }
 
     /// A stop for each agent that runs although its step is over for good
@@ -4544,9 +4643,14 @@ impl World {
         {
             return Some(stage);
         }
+        let mut pass = crate::workflow::Pass::default();
         if role == Role::Arbiter
             && let Some(r) = i.active_reviews().find(|r| {
-                r.arbitrating && self.running_for(id, role, Some(&r.stage), None).is_none()
+                r.arbitrating
+                    && pass
+                        .flow(self, id)
+                        .is_none_or(|f| f.control.allows(&r.stage))
+                    && self.running_for(id, role, Some(&r.stage), None).is_none()
             })
         {
             return Some(r.stage.clone());
@@ -4979,6 +5083,19 @@ impl World {
         out: &mut Vec<Effect>,
     ) {
         if matches!(i.stage, Stage::Working | Stage::Fixing { .. }) {
+            if flow_def.blocked_after_author(i).is_some() {
+                if let Some(author) = flow_def.stage_of(Step::Author) {
+                    i.flow
+                        .get_or_insert_default()
+                        .completed
+                        .insert(author.name.clone());
+                }
+                i.defer(crate::selection::Deferred::Submit {
+                    phase: i.stage,
+                    tests: tests.clone(),
+                });
+                return;
+            }
             let mut round = i.next_round();
             if let Some(author) = flow_def.stage_of(Step::Author)
                 && !i.review_waived
@@ -5099,9 +5216,10 @@ impl World {
         dispute: bool,
         report: Option<&crate::event::ReviewReport>,
         out: &mut Vec<Effect>,
+        pass: &mut crate::workflow::Pass,
     ) {
         let one_round = self.one_round();
-        let flow_def = self.issue_flow(issue_id);
+        let flow_def = pass.definition(self, issue_id);
         let ran_as = agent.and_then(|r| self.ran_as(r));
         let arbiter_running = self
             .running_for(issue_id, Role::Arbiter, Some(stage), None)
@@ -5208,14 +5326,14 @@ impl World {
             i.reviews.push(record);
         }
         if passed {
-            self.advance_stage(issue_id, stage, out);
+            self.advance_stage(issue_id, stage, out, flow_def);
         }
         if let Some((stage_name, round, points)) = rewind_args {
-            self.rewind_to_target(issue_id, &stage_name, round, points, false, out);
+            self.rewind_to_target(issue_id, &stage_name, round, points, false, out, pass);
         }
     }
 
-    fn offer_reviews(i: &Issue, round: u8, out: &mut Vec<Effect>) {
+    fn offer_reviews(i: &Issue, round: u8, def: Option<&crate::flow::Flow>, out: &mut Vec<Effect>) {
         if i.active_review().is_none() {
             out.push(Effect::StartReview {
                 issue: i.id.clone(),
@@ -5223,7 +5341,10 @@ impl World {
             });
             return;
         }
-        for rev in i.active_reviews().filter(|r| !r.arbitrating) {
+        for rev in i
+            .active_reviews()
+            .filter(|r| !r.arbitrating && def.is_none_or(|f| f.control.allows(&r.stage)))
+        {
             for seat in &rev.seats {
                 if rev.seat_done(seat) || rev.seat_told(seat) {
                     continue;
@@ -5267,8 +5388,13 @@ impl World {
             .collect()
     }
 
-    pub(crate) fn advance_stage(&mut self, id: &IssueId, stage: &str, out: &mut Vec<Effect>) {
-        let def = self.issue_flow(id);
+    pub(crate) fn advance_stage(
+        &mut self,
+        id: &IssueId,
+        stage: &str,
+        out: &mut Vec<Effect>,
+        def: &crate::flow::Flow,
+    ) {
         let person = self.person_merges(id);
         out.extend(self.stop_reviews(id, |name| name == stage));
         let Some(i) = self.issues.get_mut(id) else {
@@ -5289,6 +5415,22 @@ impl World {
         flow.review_budgets.remove(stage);
         let previous = flow.generation;
         def.activate_reviews(flow, true);
+        if !alongside_session
+            && flow.review.is_none()
+            && flow.command.is_none()
+            && def
+                .due_after(&flow.completed)
+                .any(|s| !def.control.allows(&s.name))
+            && !def
+                .due_after(&flow.completed)
+                .any(|s| def.control.allows(&s.name))
+        {
+            i.defer(crate::selection::Deferred::Advance {
+                last: stage.to_owned(),
+                phase: i.stage,
+            });
+            return;
+        }
         if let Some(group) = &i.group {
             for rev in flow.reviews().filter(|r| {
                 r.generation > previous && (r.pre_worktree || i.checks_ok == Some(true))
@@ -5313,6 +5455,7 @@ impl World {
         i.told = false;
         if let Some(next) = def.stages.iter().find(|s| {
             s.kind == crate::flow::Kind::Session
+                && def.control.allows(&s.name)
                 && !flow.completed.contains(&s.name)
                 && s.after.iter().all(|p| flow.completed.contains(p))
         }) {
@@ -5340,6 +5483,7 @@ impl World {
         Self::try_merge(i, person, out);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn rewind_to_target(
         &mut self,
         issue_id: &IssueId,
@@ -5348,11 +5492,35 @@ impl World {
         points: Vec<String>,
         waive_review_stage: bool,
         out: &mut Vec<Effect>,
+        pass: &mut crate::workflow::Pass,
     ) {
-        let previous = self.issue_flow(issue_id);
+        let previous = pass.definition(self, issue_id);
         let Some(prior) = previous.revise_target(from_review_stage) else {
             return;
         };
+        if !previous.control.allows(&prior.name) {
+            let downstream = previous.descendants(&prior.name);
+            out.extend(self.stop_reviews(issue_id, |name| {
+                downstream.contains(name) || name == prior.name
+            }));
+            let i = self.issues.get_mut(issue_id).expect("revising issue");
+            if let Some(flow) = &mut i.flow {
+                flow.retain_reviews(|r| {
+                    r.stage != prior.name && !downstream.contains(r.stage.as_str())
+                });
+                flow.completed
+                    .retain(|s| s != &prior.name && !downstream.contains(s.as_str()));
+            }
+            i.review_ok = false;
+            i.fix = points;
+            i.told = false;
+            i.defer(crate::selection::Deferred::Revise {
+                from: from_review_stage.to_owned(),
+                round: review_round,
+                waive: waive_review_stage,
+            });
+            return;
+        }
         let previous_author = self.issues[issue_id]
             .selection
             .get(&prior.name)
@@ -5362,10 +5530,14 @@ impl World {
             .selection
             .get(from_review_stage)
             .map_or_else(|| from_review_stage.to_owned(), |s| s.current.clone());
-        let Some(name) = self.reopen_target(issue_id, &previous, &prior.name, out) else {
+        let selected = self.issues[issue_id].selection.stages.len();
+        let Some(name) = self.reopen_target(issue_id, previous, &prior.name, out) else {
             return;
         };
-        let flow_def = self.issue_flow(issue_id);
+        if self.issues[issue_id].selection.stages.len() != selected {
+            pass.reopened(issue_id);
+        }
+        let flow_def = pass.definition(self, issue_id);
         let Some(target) = flow_def.stage_by_name(&name).cloned() else {
             return;
         };
@@ -6141,7 +6313,7 @@ impl World {
     /// Takes new issues for refining and starts authors on ready ones; none
     /// while the daemon is held, and none on an issue a person stopped an agent
     /// of ([`World::stopped_by`]).
-    fn place_agents(&mut self) -> Vec<Effect> {
+    fn place_agents(&mut self, workflows: &mut crate::workflow::Pass) -> Vec<Effect> {
         let mut out = Vec::new();
         if self.held {
             return out;
@@ -6149,16 +6321,20 @@ impl World {
         let groups: Vec<Group> = self.groups.values().cloned().collect();
         for group in &groups {
             if group.does(Step::Refine) {
-                out.extend(self.take_for_refining(group));
+                out.extend(self.take_for_refining(group, workflows));
             }
             if group.does(Step::Author) {
-                out.extend(self.place_authors(group));
+                out.extend(self.place_authors(group, workflows));
             }
         }
         out
     }
 
-    pub(crate) fn next_refiners(&self, group: &Group) -> Vec<IssueId> {
+    pub(crate) fn next_refiners(
+        &self,
+        group: &Group,
+        workflows: &mut crate::workflow::Pass,
+    ) -> Vec<IssueId> {
         let refining = self
             .issues
             .values()
@@ -6172,6 +6348,7 @@ impl World {
             .values()
             .filter(|i| i.stage == Stage::New && i.group.is_none() && !i.from_outside)
             .filter(|i| self.takes(group, i))
+            .filter(|i| !workflows.blocked(self, i))
             .filter(|i| !self.stopped_issues.contains_key(&i.id))
             .filter(|i| !self.milestone_blocks(i))
             .collect();
@@ -6186,16 +6363,20 @@ impl World {
     /// Takes the new issues `group` covers for refining, as many as its
     /// `refining_at_once` leaves room for, and starts their refiners: in the
     /// group's order, each after the issues it depends on.
-    fn take_for_refining(&mut self, group: &Group) -> Vec<Effect> {
+    fn take_for_refining(
+        &mut self,
+        group: &Group,
+        workflows: &mut crate::workflow::Pass,
+    ) -> Vec<Effect> {
         let mut out = Vec::new();
-        for id in self.next_refiners(group) {
+        for id in self.next_refiners(group, workflows) {
             if let Some(i) = self.issues.get_mut(&id) {
                 i.group = Some(group.id.clone());
                 i.stage = Stage::Refining;
-                if self.initial_command(&id) {
+                if self.initial_command(&id, workflows) {
                     continue;
                 }
-                self.start_session(&id, Step::Refine);
+                self.start_session(&id, Step::Refine, workflows);
                 out.push(Effect::StartAgent {
                     group: group.id.clone(),
                     role: Role::Refiner,
@@ -6210,7 +6391,11 @@ impl World {
     /// Places an author on each ready issue `group` authors once a work folder is
     /// free in every repository it changes. The author starts only once its folder
     /// is prepared for the issue ([`Effect::Prepare`]).
-    fn place_authors(&mut self, group: &Group) -> Vec<Effect> {
+    fn place_authors(
+        &mut self,
+        group: &Group,
+        workflows: &mut crate::workflow::Pass,
+    ) -> Vec<Effect> {
         let mut out = Vec::new();
         {
             let mut ready: Vec<&Issue> = self
@@ -6218,6 +6403,7 @@ impl World {
                 .values()
                 .filter(|i| {
                     i.stage == Stage::Ready
+                        && workflows.author_allowed(self, i)
                         && i.pending_command().is_none()
                         && i.pieces.is_empty()
                         && self.stage_group(i, Step::Author).as_ref() == Some(&group.id)
@@ -6230,7 +6416,10 @@ impl World {
             ready.sort_by_key(|i| (order.get(&i.id).copied().unwrap_or(usize::MAX), &i.id));
             let ready: Vec<IssueId> = ready.iter().map(|i| i.id.clone()).collect();
             for id in ready {
-                let Some(mut picked) = self.issues.get(&id).and_then(|i| self.author_folders(i))
+                let Some(mut picked) = self
+                    .issues
+                    .get(&id)
+                    .and_then(|i| self.author_folders_in(i, workflows))
                 else {
                     continue;
                 };
@@ -6246,7 +6435,7 @@ impl World {
                     i.stage = Stage::Working;
                     i.group = Some(group.id.clone());
                 }
-                self.start_session(&id, Step::Author);
+                self.start_session(&id, Step::Author, workflows);
                 out.extend(self.author_start(&group.id, &id));
             }
         }

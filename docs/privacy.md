@@ -407,6 +407,19 @@ rows in the database or event log. Its payloads omit the sender's credentials, c
 arguments, record values, message text and raw service errors. The command's existing
 direct reply and mirror status remain available through their usual request paths.
 
+Readers of `status --json`, `watch` and `watch_summary` see the effective stop name
+(`workflow_stop`), its state (`workflow_stop_state`) and workflow waits on each
+issue line. A wait can name the stage blocked by `workflow_manual` or the stage
+where a `workflow_stop` applies. These fields come from the existing workflow and
+execution records. Waiting alone triggers no new request or write.
+
+When a workflow blocks a transition, the issue record keeps the pending stage,
+previous phase and any revision round or waiver. A deferred submission retains
+the submitted paths, change sizes, changed tests, base and head commits and
+preparation jobs. Review checks waiting for a parallel stage keep their stage,
+repository, head and command settings. These use the issue's existing storage
+and retention rules.
+
 The daemon keeps one row per issue in `temet_work.workflows` for each workflow set
 through `set_workflow` or a refiner's `plan_stages`. With `plan ISSUE --stages -`,
 the CLI sends the issue id to read the workflow version, then submits that version,

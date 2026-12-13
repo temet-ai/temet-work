@@ -966,6 +966,11 @@ fn each_arm_starts_with_its_setup_and_a_corpus_variant_reaches_its_arm_after_a_r
         "read before its first step"
     );
     assert_eq!(read(&run.w, &c), None);
+    for i in [&v[0], &c] {
+        assert!(!run.w.controlled(i));
+        let flow = run.w.issue_flow(i);
+        assert!(flow.control.allows(flow.first_name()));
+    }
     run.step(&v[0]);
     run.step(&c);
     run.pass();

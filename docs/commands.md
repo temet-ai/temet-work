@@ -435,12 +435,21 @@ to edit a machine with the version the command reads. For example,
 `temet-work machine set pseudopolis sessions 4` admits four agents at once.
 See [Session and command slots](configuration.md#session-and-command-slots).
 
+Each issue in `status --json`, `watch` and `watch_summary` includes `workflow_stop_state`.
+The value is `none` without a matching stop, `going` while work up to the stop is due
+or running, `at` when the named stage has finished, and `past` if a recorded execution
+lies outside the stop. Clients can treat an unfamiliar value as `unknown`. The optional
+`workflow_stop` names the matched stage. These fields and the waits travel on the issue
+line even before a client follows its detail.
+
 Each issue in the view has a `waits` list. Each entry has a `kind` and the `words` to show.
 An empty list means the daemon has no reason to report. A client can read older replies
 with a single string or `null`. Several reasons can apply at once.
 
 | Kind | What keeps the issue waiting |
 | --- | --- |
+| `workflow_stop` | “stopped at STAGE” means the next stage lies outside the saved stop and its prerequisites. |
+| `workflow_manual` | “waits for a person to start STAGE” names the stage that needs permission. |
 | `held`, `stopped`, `milestone` | The daemon is held, a person stopped the issue or the milestone run limits its progress. |
 | `out_of_scope`, `no_group` | The group no longer covers the issue or no group does its next stage. |
 | `person_intake`, `person_merge` | A person must take in an outside issue or merge a pull request. |
@@ -2604,14 +2613,21 @@ run. The affected issues wait until a later compatible stage covers them and
 passes. An issue closes once every pull has merged and the last required stage
 in every repository has passed.
 
-The daemon sets `planned` from who wrote the stages. `runs` is `true` while the workflow
-runs by itself, and `false` while it waits for a person to start each stage. `until`, which may
-be left out, is the name of the last stage that runs by itself, in 1 to 64 characters; without
-it the workflow runs to its end. The daemon does not check the name against the stages. `until`
-is kept whether `runs` is `true` or `false`, so switching the workflow off and on keeps the
-stop, and a set without it clears the stop, since every set replaces the whole workflow. A
-daemon built before `until` was kept takes a set that holds it, keeps the rest and drops the
-stop, so `workflow` answers without it. `at_ms` is when the client made the change, in
+The daemon sets `planned` from who wrote the stages. Work runs automatically when
+`runs` is omitted or true. Experiment stages alone leave this behavior unchanged.
+An explicit `"runs":false` waits for a person before each new stage. Work already
+admitted can finish. An accepted `set_workflow` with `"runs":true` releases eligible
+work, including commands waiting after a merge.
+
+Use `until` to name the last stage that may run, in 1 to 64 characters. The daemon
+allows that stage and all its direct and indirect `after` prerequisites, including
+revisions to them. A parallel stage outside that set waits even if it appears earlier
+in the list. A recorded execution outside that set makes the state `past`. The stop
+still applies to new work. If both controls apply, the stop explains the wait first.
+The daemon keeps an unmatched name but applies no stop until the name matches a
+stage. Send `until` again to retain it when changing `runs`. Omitting `until` clears it.
+
+`at_ms` is when the client made the change, in
 milliseconds since 1970. A successful set replies `applied` with the new `version`.
 It is refused, with the reason, when the sender is an agent or does not carry the
 person token, when the issue is not one the daemon holds, when the stages take more than 65,536

@@ -671,6 +671,8 @@ fn thin(at: &AtWork) -> Issue {
         stopped_since: None,
         assignable: Vec::new(),
         waits: Vec::new(),
+        workflow_stop: None,
+        workflow_stop_state: crate::view::StopState::None,
         open_blockers: Vec::new(),
         dependency_chain: Vec::new(),
         notes: Vec::new(),

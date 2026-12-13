@@ -2545,6 +2545,10 @@ fn recorded(world: World, claims: Option<crate::Claims>) -> (Host, Arc<Mutex<Vec
 }
 
 fn start_reviewer(issue: &IssueId, agent: AgentId) -> Event {
+    start_on(issue, agent, Role::Reviewer)
+}
+
+fn start_on(issue: &IssueId, agent: AgentId, role: Role) -> Event {
     Event::AgentStarted {
         effort: None,
         brief: None,
@@ -2552,7 +2556,7 @@ fn start_reviewer(issue: &IssueId, agent: AgentId) -> Event {
         issue_text: None,
         agent,
         group: GroupId::new("watch"),
-        role: Role::Reviewer,
+        role,
         issue: Some(issue.clone()),
         machine: MachineId::new(crate::world::LOCAL),
         folder: None,
@@ -3271,5 +3275,383 @@ fn idle_and_following_hosts_start_no_selected_session() {
             Effect::Brief { .. } | Effect::StartAgent { .. }
         ))
         .is_empty()
+    );
+}
+
+fn workflow_action(e: &Effect) -> bool {
+    matches!(
+        e,
+        Effect::StartAgent { .. }
+            | Effect::Prepare { .. }
+            | Effect::PrepareReview { .. }
+            | Effect::RunBugTest { .. }
+            | Effect::RequestFix { .. }
+            | Effect::StartReview { .. }
+            | Effect::RunStage { .. }
+            | Effect::Merge { .. }
+            | Effect::RunMergeCheck { .. }
+            | Effect::RunAfterMerge { .. }
+            | Effect::Run { .. }
+    )
+}
+
+#[test]
+fn workflow_manual_wait_does_no_work_on_busy_and_idle_passes() {
+    let id = ankh_one();
+    let Event::WorkflowSet { mut workflow } = crate::flow::tests::saved(
+        &id,
+        serde_json::json!([
+            {"name":"survey"}, {"name":"build","checkout":"worktree"}, {"name":"ship","merge":true}
+        ]),
+        1,
+    ) else {
+        unreachable!()
+    };
+    workflow.runs = false;
+    let mut log = setup(1);
+    log.extend([
+        Event::Held,
+        synced("1"),
+        Event::IssueFlowsEnabled,
+        Event::WorkflowSet {
+            workflow: workflow.clone(),
+        },
+        Event::Resumed,
+    ]);
+    let (w, effects) = World::replay(&log);
+    assert!(effects.is_empty(), "{effects:?}");
+    let (mut h, seen) = recorded(World::from_loaded(w.objects(), Default::default()), None);
+    for n in 1..=3 {
+        h.recover(n).unwrap();
+        h.advance(n).unwrap();
+        h.handle(n, synced("1")).unwrap();
+        h.flush(n).unwrap();
+    }
+    let offered = || Recorder::offered(&seen, workflow_action);
+    assert_eq!(offered(), []);
+    assert!(h.world.issues[&id].group.is_none());
+    assert_eq!(h.world.held_slots().count(), 0);
+    let view = crate::view::View::new(&h.world, &Default::default());
+    let row = &view.issues[0];
+    assert!(
+        row.waits
+            .iter()
+            .any(|w| w.words == "waits for a person to start survey")
+    );
+    assert_eq!(row.workflow_stop_state, crate::view::StopState::None);
+    let json = serde_json::to_value(row).unwrap();
+    assert!(json.get("workflow_stop").is_none());
+    assert_eq!(json["workflow_stop_state"], "none");
+    assert!(
+        json["waits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["kind"] == "workflow_manual")
+    );
+    workflow.runs = true;
+    workflow.at_ms = 4;
+    let release = Event::WorkflowSet {
+        workflow: workflow.clone(),
+    };
+    let (mut observer, calls) = recorded(h.world.clone(), Some(Default::default()));
+    observer.follow(4, &release).unwrap();
+    observer.recover(5).unwrap();
+    assert!(Recorder::offered(&calls, |_| true).is_empty());
+    h.handle(4, release.clone()).unwrap();
+    h.follow(5, &release).unwrap();
+    assert!(
+        matches!(offered().as_slice(),[Effect::StartAgent{issue,role:Role::Refiner,..}] if issue==&id)
+    );
+    seen.lock().unwrap().clear();
+    let set = |runs, at_ms| Event::WorkflowSet {
+        workflow: crate::model::IssueWorkflow {
+            runs,
+            at_ms,
+            ..workflow.clone()
+        },
+    };
+    h.handle(6, set(false, 6)).unwrap();
+    h.handle(7, planned(&id)).unwrap();
+    h.recover(8).unwrap();
+    h.follow(9, &release).unwrap();
+    assert!(offered().is_empty());
+    assert!(h.world.issues[&id].folder.is_none());
+    h.handle(10, set(true, 10)).unwrap();
+    assert!(matches!(
+        offered().as_slice(),
+        [Effect::StartAgent {
+            role: Role::Author,
+            ..
+        }]
+    ));
+    assert_eq!(
+        h.world.start_machine(&offered()[0]),
+        Some(MachineId::new("morpork"))
+    );
+    seen.lock().unwrap().clear();
+    h.handle(11, set(false, 11)).unwrap();
+    h.handle(12, ready_for_review()).unwrap();
+    h.recover(13).unwrap();
+    assert!(offered().is_empty());
+    assert!(
+        crate::view::issue_view(&h.world, &h.world.issues[&id])
+            .waits
+            .iter()
+            .any(|w| w.words == "waits for a person to start ship")
+    );
+    h.handle(14, set(true, 14)).unwrap();
+    h.handle(15, set(false, 15)).unwrap();
+    h.handle(
+        16,
+        Event::ChecksFinished {
+            issue: id.clone(),
+            passed: true,
+            failing: vec![],
+            on_main: vec![],
+        },
+    )
+    .unwrap();
+    h.recover(17).unwrap();
+    assert!(offered().is_empty());
+    h.handle(18, set(true, 18)).unwrap();
+    h.follow(19, &set(true, 18)).unwrap();
+    assert_eq!(offered(), [Effect::Merge { issue: id }]);
+    workflow_project_owner_follows_release_once();
+    workflow_release_after_submission();
+}
+
+fn workflow_release_after_submission() {
+    let id = ankh_one();
+    for stage in ["review", "bug test", "check", "run", "fix", "merge check"] {
+        let next = match stage {
+            "run" => serde_json::json!({"name":"inspect","run":"make lamps","on":"morpork"}),
+            "check" => {
+                serde_json::json!({"name":"inspect","reviewers":["vimes"],"check":"make lamps"})
+            }
+            "merge check" => {
+                serde_json::json!({"name":"land","merge":true,"check":"make lamps","on":"morpork"})
+            }
+            _ => serde_json::json!({"name":"inspect","reviewers":["vimes"]}),
+        };
+        let mut stages = vec![
+            serde_json::json!({"name":"plan"}),
+            serde_json::json!({"name":"implement","checkout":"worktree"}),
+            next,
+        ];
+        if stage != "merge check" {
+            stages.push(serde_json::json!({"name":"land","merge":true}));
+        }
+        let policy = |runs, at| {
+            let Event::WorkflowSet { mut workflow } =
+                crate::flow::tests::saved(&id, serde_json::json!(stages), at)
+            else {
+                unreachable!()
+            };
+            workflow.runs = runs;
+            Event::WorkflowSet { workflow }
+        };
+        let mut events = setup(1);
+        events.extend([
+            Event::IssueFlowsEnabled,
+            Event::Held,
+            synced("1"),
+            policy(true, 1),
+            Event::Resumed,
+            planned(&id),
+        ]);
+        let (mut world, _) = World::replay(&events);
+        if stage == "bug test" {
+            world
+                .issues
+                .get_mut(&id)
+                .unwrap()
+                .plan
+                .as_mut()
+                .unwrap()
+                .bug_test = Some("make lamps".into());
+        }
+        let mut ready = ready_for_review();
+        if let Event::PullRequestReady { pull, tests, .. } = &mut ready {
+            if stage != "review" {
+                *pull = Some("57".into());
+            }
+            *tests = world.before_review(&id, false);
+            if stage == "run" {
+                *tests = Some(crate::tests_changed::ReadyTests {
+                    paths: vec![],
+                    preparation: vec![],
+                    size: vec![],
+                    changes: vec![],
+                    base: "beef".into(),
+                    head: "cafe".into(),
+                });
+            }
+        }
+        let ci = Event::ChecksFinished {
+            issue: id.clone(),
+            passed: stage != "fix",
+            failing: vec![],
+            on_main: vec![],
+        };
+        if stage == "check" {
+            acknowledged_fix(world.clone(), &ready, policy(false, 4), policy(true, 7));
+        }
+        let busy = if matches!(stage, "review" | "fix" | "merge check") {
+            world.apply(&ready);
+            ci
+        } else {
+            ready
+        };
+        let (mut host, seen) = recorded(world, None);
+        host.handle(2, policy(false, 2)).unwrap();
+        host.handle(3, busy).unwrap();
+        host.advance(4).unwrap();
+        host.recover(5).unwrap();
+        let actions = || Recorder::offered(&seen, workflow_action);
+        assert!(actions().is_empty(), "{stage} {:?}", actions());
+        let release = policy(true, 6);
+        host.handle(6, release.clone()).unwrap();
+        host.follow(7, &release).unwrap();
+        if stage == "review" {
+            host.handle(8, start_reviewer(&id, AgentId::new("vimes")))
+                .unwrap();
+            host.flush(9).unwrap();
+        }
+        let offered = actions();
+        assert!(
+            matches!(
+                (stage, offered.as_slice()),
+                ("review", [Effect::StartReview { .. }])
+                    | ("bug test", [Effect::RunBugTest { .. }])
+                    | ("check", [Effect::PrepareReview { .. }])
+                    | ("run", [Effect::RunStage { .. }])
+                    | ("fix", [Effect::RequestFix { .. }])
+                    | ("merge check", [Effect::RunMergeCheck { .. }])
+            ),
+            "{stage} {offered:?}"
+        );
+    }
+}
+
+fn acknowledged_fix(mut world: World, ready: &Event, pause: Event, release: Event) {
+    let id = ankh_one();
+    let author = AgentId::new("carrot");
+    world.apply(&start_on(&id, author.clone(), Role::Author));
+    world.apply(ready);
+    let failed = Event::ReviewWorkFinished {
+        issue: id.clone(),
+        repo: id.project.clone(),
+        sequence: world.issues[&id].preparation.sequence,
+        result: Box::new(crate::stage_check::ResultOf::Dirty {
+            reason: "Uncommitted lamp repairs".into(),
+        }),
+    };
+    let (mut host, seen) = recorded(world, None);
+    host.handle(2, failed).unwrap();
+    let actions = || Recorder::offered(&seen, workflow_action);
+    assert!(matches!(actions().as_slice(), [Effect::RequestFix { .. }]));
+    let flow = host.world.issues[&id].flow.as_ref().unwrap();
+    let told = Event::StageTold {
+        issue: id.clone(),
+        stage: flow.stage.clone(),
+        generation: flow.generation,
+        seat: None,
+        upto: 0,
+    };
+    host.handle(3, told).unwrap();
+    assert!(host.world.issues[&id].told);
+    host.handle(4, pause).unwrap();
+    let note = crate::Command::Note {
+        issue: id.clone(),
+        id: "01950000-0000-7000-8000-000000000402".into(),
+        kind: "finding".into(),
+        text: "The third lamp is lit".into(),
+        replaces: None,
+        step: None,
+    };
+    let notes = host.world.events(None, &note).unwrap();
+    assert!(matches!(notes.as_slice(), [Event::NoteWritten { .. }]));
+    for event in notes {
+        host.handle(5, event).unwrap();
+    }
+    assert!(matches!(
+        host.world.issues[&id].stage,
+        crate::model::Stage::Fixing { .. }
+    ));
+    let command = crate::Command::Ready {
+        issue: id.clone(),
+        pull: None,
+        pulls: Default::default(),
+        replies: vec![],
+    };
+    for event in host
+        .world
+        .events(Some(&author), &command)
+        .expect("fix accepted")
+    {
+        host.handle(6, event).unwrap();
+    }
+    assert!(host.world.issues[&id].selection.deferred.is_some());
+    assert_eq!(actions().len(), 1);
+    host.handle(7, release.clone()).unwrap();
+    host.follow(8, &release).unwrap();
+    let offered = actions();
+    assert!(
+        matches!(
+            offered.as_slice(),
+            [Effect::RequestFix { .. }, Effect::PrepareReview { .. }]
+        ),
+        "{offered:?}"
+    );
+}
+
+fn workflow_project_owner_follows_release_once() {
+    use crate::after_merge::tests::{merge, outcome, start_named};
+    let (mut w, project) = start_named();
+    let id = IssueId::new("watch", "12");
+    let Event::WorkflowSet { mut workflow } = crate::flow::tests::saved(
+        &id,
+        serde_json::json!([
+            {"name":"land","merge":true},
+            {"name":"deploy","run":"make deploy","on":"morpork"}
+        ]),
+        1,
+    ) else {
+        unreachable!()
+    };
+    workflow.runs = false;
+    w.apply(&Event::WorkflowSet {
+        workflow: workflow.clone(),
+    });
+    assert!(merge(&mut w, &project, "12").is_empty());
+    let mut claims = claims_of("quirm", false, &[]);
+    claims.projects.insert(project.clone());
+    claims
+        .others
+        .insert(crate::Stream::Issue(id.clone()), "ankh".into());
+    let (mut owner, seen) = recorded(w.clone(), Some(claims));
+    let (mut issue, closes) =
+        recorded(w, Some(claims_of("ankh", false, std::slice::from_ref(&id))));
+    owner.recover(1).unwrap();
+    workflow.runs = true;
+    workflow.at_ms = 2;
+    let release = Event::WorkflowSet { workflow };
+    issue.handle(2, release.clone()).unwrap();
+    owner.follow(2, &release).unwrap();
+    owner.follow(3, &release).unwrap();
+    let finished = outcome(&owner.world, &project, true);
+    owner.handle(4, finished.clone()).unwrap();
+    issue.follow(4, &finished).unwrap();
+    issue.follow(5, &finished).unwrap();
+    owner.recover(6).unwrap();
+    let jobs = |e: &Effect| matches!(e, Effect::RunAfterMerge { .. } | Effect::Close { .. });
+    assert_eq!(
+        Recorder::offered(&seen, jobs),
+        [Effect::RunAfterMerge { project }]
+    );
+    assert_eq!(
+        Recorder::offered(&closes, jobs),
+        [Effect::Close { issue: id }]
     );
 }

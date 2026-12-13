@@ -354,6 +354,71 @@ fn a_removed_project_is_not_taken_from_and_goes_with_its_new_issues_once_its_wor
     w.apply(&ready("3"));
     let effects = apply_all(&mut w, &approved("3"));
     assert_eq!(effects, vec![Effect::Merge { issue: issue("3") }]);
+    for automatic in [true, false] {
+        let mut leaving = w.clone();
+        let id = issue("3");
+        leaving.apply(&Event::IssueFlowsEnabled);
+        leaving.apply(&Event::AfterMergeStagesEnabled);
+        let Event::WorkflowSet { mut workflow } = crate::flow::tests::saved(
+            &id,
+            serde_json::json!([
+                {"name":"land","merge":true},
+                {"name":"verify","run":"make verify","on":"morpork"}
+            ]),
+            1,
+        ) else {
+            unreachable!()
+        };
+        workflow.runs = automatic;
+        leaving.apply(&Event::WorkflowSet {
+            workflow: workflow.clone(),
+        });
+        let mut event = merged("3");
+        if let Event::Merged { commit, .. } = &mut event {
+            *commit = Some("cafe".into());
+        }
+        let mut effects = leaving.apply(&event);
+        let release = Effect::ReleaseFolder {
+            folder: FolderId::new("ankh-1"),
+        };
+        assert_eq!(
+            effects.iter().filter(|e| **e == release).count(),
+            1,
+            "automatic={automatic}"
+        );
+        effects.retain(|e| *e != release && !matches!(e, Effect::StopAgent { .. }));
+        assert!(leaving.projects[&ankh()].leaving, "automatic={automatic}");
+        assert_eq!(
+            leaving.issues[&id].stage,
+            Stage::Merging,
+            "automatic={automatic}"
+        );
+        if !automatic {
+            assert!(effects.is_empty(), "{effects:?}");
+            assert_eq!(
+                leaving.projects[&ankh()].after_merge.waiting_stage(&id),
+                Some("verify")
+            );
+            workflow.runs = true;
+            workflow.at_ms += 1;
+            effects = leaving.apply(&Event::WorkflowSet { workflow });
+        }
+        assert_eq!(
+            effects,
+            [Effect::RunAfterMerge { project: ankh() }],
+            "automatic={automatic}"
+        );
+        let result = crate::after_merge::tests::outcome(&leaving, &ankh(), true);
+        assert_eq!(
+            leaving.apply(&result),
+            [Effect::Close { issue: id.clone() }],
+            "automatic={automatic}"
+        );
+        assert_eq!(leaving.issues[&id].stage, Stage::Done);
+        assert!(leaving.gone[&ankh()].after_merge.is_empty());
+        assert!(!leaving.projects.contains_key(&ankh()));
+        assert!(leaving.apply(&result).is_empty());
+    }
     let effects = w.apply(&merged("3"));
     assert!(!starts_author(&effects), "{effects:?}");
     assert!(effects.contains(&Effect::Close { issue: issue("3") }));

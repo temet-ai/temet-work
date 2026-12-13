@@ -109,6 +109,7 @@ impl World {
         phase: Stage,
         start: StepStart,
         at: u64,
+        pass: &mut crate::workflow::Pass,
     ) {
         let a = agent.as_ref().and_then(|id| self.agents.get(id));
         let record = LoopStep {
@@ -125,7 +126,7 @@ impl World {
             not_started: false,
         };
         let n = self.next_step_number(issue);
-        let mut step = record.step(issue, &self.issue_flow(issue), n, at);
+        let mut step = record.step(issue, pass.definition(self, issue), n, at);
         if let Some(a) = a {
             step.machine = a.machine.clone();
             step.runtime.clone_from(&a.runtime);
@@ -150,6 +151,7 @@ impl World {
         role: Role,
         start: StepStart,
         at: u64,
+        pass: &mut crate::workflow::Pass,
     ) {
         let i = self.issues.get(issue);
         let fixing =
@@ -182,10 +184,17 @@ impl World {
                 }
             }
         }
-        self.open_loop(issue, Some(agent.clone()), phase, start, at);
+        self.open_loop(issue, Some(agent.clone()), phase, start, at, pass);
     }
 
-    fn continue_loop(&mut self, issue: &IssueId, role: Role, phase: Stage, at: u64) {
+    fn continue_loop(
+        &mut self,
+        issue: &IssueId,
+        role: Role,
+        phase: Stage,
+        at: u64,
+        pass: &mut crate::workflow::Pass,
+    ) {
         let Some(a) = self.running(issue, role).filter(|a| !self.replaced(a)) else {
             return;
         };
@@ -196,7 +205,7 @@ impl World {
             }
             step.finish_loop(at, None);
         }
-        self.open_loop(issue, Some(agent), phase, StepStart::Continued, at);
+        self.open_loop(issue, Some(agent), phase, StepStart::Continued, at, pass);
     }
 
     fn close_role(&mut self, issue: &IssueId, role: Option<Role>, at: u64) {
@@ -248,7 +257,13 @@ impl World {
         Some((issue, previous))
     }
 
-    pub(crate) fn loop_steps(&mut self, at: u64, event: &Event, before: Option<(IssueId, Stage)>) {
+    pub(crate) fn loop_steps(
+        &mut self,
+        at: u64,
+        event: &Event,
+        before: Option<(IssueId, Stage)>,
+        pass: &mut crate::workflow::Pass,
+    ) {
         match event {
             Event::AgentStarted {
                 issue: Some(issue),
@@ -263,6 +278,7 @@ impl World {
                     *role,
                     fresh.map_or(StepStart::Unknown, StepStart::Fresh),
                     at,
+                    pass,
                 );
             }
             Event::PromptRecorded {
@@ -405,6 +421,7 @@ impl World {
                     self.agents[agent].role,
                     StepStart::Continued,
                     at,
+                    pass,
                 );
             }
             _ => {}
@@ -450,7 +467,13 @@ impl World {
                 }
             }
             Event::ChecksFinished { passed: false, .. } if i.fixing_in_review() => {
-                self.continue_loop(&issue, Role::Author, Stage::Fixing { round: i.round }, at);
+                self.continue_loop(
+                    &issue,
+                    Role::Author,
+                    Stage::Fixing { round: i.round },
+                    at,
+                    pass,
+                );
             }
             Event::ChecksFinished { passed: true, .. }
                 if matches!(previous, Stage::InReview { .. }) =>
@@ -458,7 +481,7 @@ impl World {
                 let review = matches!(stage, Stage::InReview { .. }) && !i.review_ok;
                 self.close_role(&issue, Some(Role::Author), at);
                 if review {
-                    self.continue_loop(&issue, Role::Reviewer, stage, at);
+                    self.continue_loop(&issue, Role::Reviewer, stage, at, pass);
                 }
             }
             _ => {}
@@ -468,8 +491,8 @@ impl World {
                 self.close_role(&issue, None, at);
             }
             match stage {
-                Stage::Fixing { .. } => self.continue_loop(&issue, Role::Author, stage, at),
-                Stage::Merging => self.open_loop(&issue, None, stage, StepStart::Merge, at),
+                Stage::Fixing { .. } => self.continue_loop(&issue, Role::Author, stage, at, pass),
+                Stage::Merging => self.open_loop(&issue, None, stage, StepStart::Merge, at, pass),
                 _ => {}
             }
         }

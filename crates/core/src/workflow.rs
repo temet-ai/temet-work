@@ -1,5 +1,12 @@
 //! Reading and validating issue workflows.
 
+mod control;
+pub(crate) use control::{Control, Pass};
+
+pub(crate) fn automatic() -> bool {
+    true
+}
+
 use crate::command::Command;
 use crate::flow::workflow::{Input, check_workflow, decode_workflow_input};
 use crate::ids::{IssueId, ProjectId};
@@ -50,7 +57,7 @@ impl World {
                 agents: Default::default(),
                 agents_commit: None,
                 planned: !inherited && kept.is_some_and(|w| w.planned),
-                runs: kept.is_some_and(|w| w.runs),
+                runs: kept.is_none_or(|w| w.runs),
                 until: kept.and_then(|w| w.until.clone()),
                 at_ms: kept.map_or(0, |w| w.at_ms),
             },
@@ -245,7 +252,7 @@ impl World {
                 agents: Default::default(),
                 agents_commit: None,
                 planned: true,
-                runs: kept.is_some_and(|w| w.runs),
+                runs: kept.is_none_or(|w| w.runs),
                 until: kept.and_then(|w| w.until.clone()),
                 at_ms: self.clock.now_ms.max(next),
             },

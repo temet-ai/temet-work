@@ -49,7 +49,7 @@ fn body(v: Value) -> Map<String, Value> {
     v.as_object().cloned().expect("an object")
 }
 
-fn start(on: &IssueId, stage: &str, from: &str, again: bool) -> Command {
+pub(crate) fn start(on: &IssueId, stage: &str, from: &str, again: bool) -> Command {
     Command::StartStep {
         brief: None,
         runtime: None,

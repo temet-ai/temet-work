@@ -78,11 +78,15 @@ impl Issue {
 }
 
 impl World {
-    pub(crate) fn initial_command(&mut self, id: &IssueId) -> bool {
+    pub(crate) fn initial_command(
+        &mut self,
+        id: &IssueId,
+        pass: &mut crate::workflow::Pass,
+    ) -> bool {
         if self.issues.get(id).is_none_or(|i| i.flow.is_some()) {
             return false;
         }
-        let def = self.issue_flow(id);
+        let def = pass.definition(self, id);
         let Some(first) = def.stages.first().filter(|s| s.kind == Kind::Run) else {
             return false;
         };
@@ -115,7 +119,17 @@ impl World {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn run_commands(&mut self, at: u64, out: &mut Vec<Effect>) {
+        self.run_commands_in(at, out, &mut crate::workflow::Pass::default());
+    }
+
+    pub(crate) fn run_commands_in(
+        &mut self,
+        at: u64,
+        out: &mut Vec<Effect>,
+        pass: &mut crate::workflow::Pass,
+    ) {
         let mut busy = BTreeSet::new();
         let mut waiting = Vec::new();
         let mut skip = Vec::new();
@@ -139,7 +153,12 @@ impl World {
                 busy.insert(key);
                 continue;
             }
-            if i.preparation.pending() || self.paused(i) || self.stopped_issues.contains_key(&i.id)
+            if pass
+                .flow(self, &i.id)
+                .is_some_and(|def| !def.control.allows(&job.stage))
+                || i.preparation.pending()
+                || self.paused(i)
+                || self.stopped_issues.contains_key(&i.id)
             {
                 continue;
             }
@@ -178,11 +197,11 @@ impl World {
                 .as_mut()
                 .unwrap()
                 .command = None;
-            self.advance_stage(&id, &stage, out);
-            self.select_executions(&id, false);
+            self.advance_stage(&id, &stage, out, pass.definition(self, &id));
+            self.select_executions(&id, false, pass);
         }
         if advanced {
-            self.settle_merge_checks(out);
+            self.settle_merge_checks_in(out, pass);
         }
         waiting.sort_unstable();
         for (_, id, key, head) in waiting {
@@ -201,15 +220,15 @@ impl World {
             let stage = job.stage.clone();
             let on = job.run.on.clone();
             let phase = i.stage;
-            self.select_executions(&id, false);
-            self.open_loop(&id, None, phase, StepStart::Unknown, at);
+            self.select_executions(&id, false, pass);
+            self.open_loop(&id, None, phase, StepStart::Unknown, at, pass);
             let record = self.steps.get_mut(&(id.clone(), n)).expect("command step");
             record.stage = stage;
             record.machine = on;
             out.push(Effect::RunStage { issue: id, step: n });
         }
         if advanced {
-            self.run_commands(at, out);
+            self.run_commands_in(at, out, pass);
         }
     }
 
@@ -233,6 +252,7 @@ impl World {
         report: &Report,
         at: u64,
         out: &mut Vec<Effect>,
+        pass: &mut crate::workflow::Pass,
     ) {
         let Some(i) = self.issues.get(id) else { return };
         let Some(job) = i.pending_command() else {
@@ -290,7 +310,7 @@ impl World {
         let failure =
             (report.exit != 0).then(|| StepResult::Failed(format!("exit {}", report.exit)));
         step.finish_loop(at, failure);
-        let def = self.issue_flow(id);
+        let def = pass.definition(self, id);
         let i = self.issues.get_mut(id).expect("issue");
         let f = i.flow.as_mut().expect("flow");
         if report.exit == 0 {
@@ -307,7 +327,7 @@ impl World {
                     round,
                 },
             );
-            self.advance_stage(id, &name, out);
+            self.advance_stage(id, &name, out, def);
         } else {
             f.passed_commands.remove(&name);
             if def.revise_target(&name).is_none() {
@@ -318,7 +338,7 @@ impl World {
             let round = i.round.max(1);
             let sent = i.send_backs;
             let step = self.failed_again(id, round, "run stage", false);
-            self.rewind_to_target(id, &name, round, vec![text], false, out);
+            self.rewind_to_target(id, &name, round, vec![text], false, out, pass);
             let i = self.issues.get_mut(id).expect("issue");
             if i.send_backs == sent {
                 Self::step_up(i, step, out);
@@ -407,6 +427,85 @@ mod tests {
             head: head.into(),
         }
     }
+    #[test]
+    fn workflow_manual_admission_settles_a_run_without_starting_the_next_one() {
+        let (mut w, id) = watch(RUN, "", false);
+        w.apply(&Event::IssueFlowsEnabled);
+        let change = |runs, at| {
+            let Event::WorkflowSet { mut workflow } = crate::flow::tests::saved(
+                &id,
+                serde_json::json!([
+                    {"name":"plan"},
+                    {"name":"implement","checkout":"worktree"},
+                    {"name":"integration","run":"check the lamp","on":"morpork"},
+                    {"name":"publish","run":"publish report","on":"morpork"},
+                    {"name":"land","merge":true}
+                ]),
+                at,
+            ) else {
+                unreachable!()
+            };
+            workflow.runs = runs;
+            Event::WorkflowSet { workflow }
+        };
+        w.apply(&change(false, 1));
+        let before = w.steps.len();
+        let blocked = ready(&mut w, &id, "cafe");
+        assert!(blocked.is_empty(), "{blocked:?}");
+        let assert_still = |w: &World, name: &str| {
+            assert!(w.issues[&id].pending_command().is_none());
+            assert!(
+                w.held_slots()
+                    .all(|s| s.owner != crate::Stream::Issue(id.clone()))
+            );
+            assert!(w.missing().start.is_empty(), "{:?}", w.missing().start);
+            let view = crate::view::View::new(w, &Default::default());
+            assert!(
+                view.issues[0]
+                    .waits
+                    .iter()
+                    .any(|wait| wait.words == format!("waits for a person to start {name}")),
+                "{:?}",
+                view.issues[0].waits
+            );
+        };
+        assert_still(&w, "integration");
+        assert_eq!(w.steps.len(), before);
+        let mut w = World::from_loaded(w.objects(), Default::default());
+        let first = started(&w.apply(&change(true, 2)));
+        assert!(w.apply(&change(false, 3)).is_empty());
+        assert_eq!(started(&w.missing().start), first);
+        let finish = done(&id, first, "cafe", 0);
+        assert!(w.apply(&finish).is_empty());
+        assert_still(&w, "publish");
+        let mut w = World::from_loaded(w.objects(), Default::default());
+        let second = started(&w.apply(&change(true, 4)));
+        assert_ne!(first, second);
+        assert!(w.apply(&finish).is_empty());
+        assert_eq!(w.issues[&id].pending_command().unwrap().stage, "publish");
+        assert!(w.apply(&change(false, 5)).is_empty());
+        w.apply(&done(&id, second, "cafe", 0));
+        assert_still(&w, "land");
+        let mut red = w.clone();
+        let mut failed = checks(&id);
+        if let Event::ChecksFinished { passed, .. } = &mut failed {
+            *passed = false;
+        }
+        assert!(red.apply(&failed).is_empty());
+        assert_still(&red, "implement");
+        assert!(matches!(
+            red.apply(&change(true, 6)).as_slice(),
+            [Effect::RequestFix { .. }]
+        ));
+        assert!(w.apply(&checks(&id)).is_empty());
+        assert!(
+            !w.apply(&change(true, 6))
+                .iter()
+                .any(|e| matches!(e, Effect::RunStage { .. }))
+        );
+        assert_eq!(w.issues[&id].stage, Stage::Merging);
+    }
+
     fn an_edit_changes_a_waiting_command_and_leaves_a_dispatched_command_alone() {
         use crate::flow::tests::saved;
         use serde_json::json;
@@ -832,7 +931,7 @@ mod tests {
         i.stage = Stage::Refining;
         i.flow = None;
         i.depends_on = vec![IssueId::new("watch", "13")];
-        assert!(w.initial_command(&id));
+        assert!(w.initial_command(&id, &mut Default::default()));
         let mut out = vec![];
         w.run_commands(1, &mut out);
         let n = started(&out);

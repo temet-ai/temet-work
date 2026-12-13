@@ -453,6 +453,18 @@ pub struct Group {
     pub does: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopState {
+    #[default]
+    None,
+    Going,
+    At,
+    Past,
+    #[serde(other)]
+    Unknown,
+}
+
 /// A condition that keeps an issue from advancing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -470,6 +482,8 @@ pub enum WaitKind {
     MainRed,
     PersonMerge,
     PersonIntake,
+    WorkflowManual,
+    WorkflowStop,
     NoGroup,
     #[serde(other)]
     Unknown,
@@ -602,6 +616,10 @@ pub struct Issue {
     /// Each reason this issue waits for its next stage.
     #[serde(default, deserialize_with = "deserialize_waits")]
     pub waits: Vec<Wait>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_stop: Option<String>,
+    #[serde(default)]
+    pub workflow_stop_state: StopState,
     /// Direct open blockers, as `project#key`.
     #[serde(default)]
     pub open_blockers: Vec<String>,
@@ -1595,6 +1613,8 @@ fn issue(
             .and_then(|a| world.person_stopped(a))
             .flatten(),
         waits,
+        workflow_stop: flow.control.until().map(str::to_owned),
+        workflow_stop_state: world.stop_state(i, flow),
         open_blockers,
         dependency_chain,
         steps: world.recent_steps(&i.id, None, false),
@@ -3207,6 +3227,13 @@ checkout = "worktree"
                 .and_then(|view| view.remove("milestones"))
                 .expect("milestones");
             assert_eq!(parsed(json).milestones, []);
+            let legacy = without(SNAPSHOT, "workflow_stop_state");
+            assert!(
+                legacy
+                    .issues
+                    .iter()
+                    .all(|i| i.workflow_stop.is_none() && i.workflow_stop_state == StopState::None)
+            );
             let view = without(SNAPSHOT, "stages");
             assert!(view.projects.iter().all(|p| p.stages.is_empty()));
             assert!(view.issues.iter().all(|i| i.stages.is_empty()));
@@ -3237,7 +3264,9 @@ checkout = "worktree"
             old["issues"][1]["waits"] = serde_json::Value::Null;
             old["issues"][2]["waits"] =
                 serde_json::json!([{"kind": "curfew", "words": "nightfall"}]);
+            old["issues"][0]["workflow_stop_state"] = serde_json::json!("future");
             let mixed = parsed(old);
+            assert_eq!(mixed.issues[0].workflow_stop_state, StopState::Unknown);
             assert_eq!(
                 mixed.issues[0].waits,
                 [Wait {
