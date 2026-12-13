@@ -204,7 +204,16 @@ impl World {
         let mut recent = None;
         for step in self.steps_on(&i.id).filter(|s| s.ended_ms.is_some()) {
             let run = step.by_loop.as_ref();
-            let round = run.map_or_else(|| "unavailable".into(), |l| l.round.to_string());
+            let round = run
+                .and_then(|l| {
+                    l.prompts
+                        .iter()
+                        .rev()
+                        .find(|p| p.delivered)
+                        .map(|p| p.round)
+                        .or((l.round != 0).then_some(l.round))
+                })
+                .map_or_else(|| "unavailable".into(), |n| n.to_string());
             let verdict = match run.and_then(|l| l.verdict) {
                 Some(crate::runs::RunVerdict::Revise) => "block",
                 Some(crate::runs::RunVerdict::Fix) => "fix",

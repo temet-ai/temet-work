@@ -2114,6 +2114,10 @@ fn review_after_fix(failed_check: bool) {
     let approval = steps[steps.len() - 2].by_loop.as_ref().expect("review");
     assert_eq!(approval.phase, Stage::InReview { round });
     assert_eq!(approval.round, round);
+    assert!(
+        matches!(approval.prompts.as_slice(),[receipt] if receipt.delivered && receipt.round==round && !receipt.parts.is_empty()),
+        "{approval:?}"
+    );
     assert_eq!(
         approval.verdict,
         Some(temet_work_core::runs::RunVerdict::Approve)

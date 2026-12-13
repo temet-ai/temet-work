@@ -274,7 +274,6 @@ impl World {
                     && let Some(l) = step.by_loop.as_mut()
                     && !l.prompts.contains(receipt)
                 {
-                    l.round = receipt.round;
                     l.prompts.push(*receipt.clone());
                     step.version += 1;
                 }
