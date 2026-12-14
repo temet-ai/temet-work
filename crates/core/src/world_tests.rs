@@ -5056,7 +5056,7 @@ pub(crate) fn observed(id: &IssueId, head: &str) -> Event {
 pub(crate) fn seat_ack(w: &World, id: &IssueId, name: &str, seat: Option<&str>) -> [Event; 2] {
     let r = w.issues[id].review_request().unwrap();
     [
-        started(name, r.role, &id.key),
+        started(name, r.role.unwrap(), &id.key),
         Event::AgentStage {
             location: None,
             agent: AgentId::new(name),

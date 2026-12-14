@@ -70,7 +70,29 @@ impl Issue {
             step: job.step?,
         })
     }
-    fn command_head(&self) -> Option<&String> {
+    pub(crate) fn command_matches(
+        &self,
+        target: &crate::selection::CommandStart,
+        stage: &str,
+    ) -> bool {
+        use crate::selection::CommandInput;
+        let pre = match &target.input {
+            CommandInput::Merged(_) => return self.after_merge.contains(&target.project),
+            CommandInput::Head(head) if self.command_head() != Some(head) => return false,
+            CommandInput::Head(_) => false,
+            CommandInput::DefaultBranch => true,
+        };
+        self.merged.is_empty()
+            && (self.stage == Stage::New
+                || self.pending_command().is_some_and(|job| {
+                    job.stage == stage
+                        && job.run == target.run
+                        && job.pre == pre
+                        && job.step.is_none()
+                }))
+    }
+
+    pub(crate) fn command_head(&self) -> Option<&String> {
         self.heads
             .get(&self.id.project)
             .or_else(|| self.heads.values().next())
@@ -156,6 +178,11 @@ impl World {
             if pass
                 .flow(self, &i.id)
                 .is_some_and(|def| !def.control.allows(&job.stage))
+                || i.selection.start.as_ref().is_some_and(|r| {
+                    r.command.as_ref().is_some_and(|c| {
+                        !i.command_matches(c, &r.stage) || !self.command_dependencies_met(i)
+                    })
+                })
                 || i.preparation.pending()
                 || self.paused(i)
                 || self.stopped_issues.contains_key(&i.id)
@@ -217,6 +244,14 @@ impl World {
             };
             job.head = head;
             job.step = Some(n);
+            if i.selection
+                .start
+                .as_ref()
+                .is_some_and(|r| r.command.is_some())
+            {
+                i.selection.start = None;
+                pass.reopened(&id);
+            }
             let stage = job.stage.clone();
             let on = job.run.on.clone();
             let phase = i.stage;
@@ -427,7 +462,6 @@ mod tests {
             head: head.into(),
         }
     }
-    #[test]
     fn workflow_manual_admission_settles_a_run_without_starting_the_next_one() {
         let (mut w, id) = watch(RUN, "", false);
         w.apply(&Event::IssueFlowsEnabled);
@@ -471,6 +505,128 @@ mod tests {
         };
         assert_still(&w, "integration");
         assert_eq!(w.steps.len(), before);
+        use crate::follow::tests::compare_start;
+        use crate::world::tests::named;
+        let mut manual = w.clone();
+        let policy = manual.workflows.get_mut(&id).unwrap();
+        policy.until = Some("implement".into());
+        let policy = policy.clone();
+        compare_start(&manual, &id, "publish", "not due");
+        let mut missing = manual.clone();
+        missing.issues.get_mut(&id).unwrap().heads.clear();
+        compare_start(&missing, &id, "integration", "head");
+        let mut missing = manual.clone();
+        missing.folders.clear();
+        compare_start(&missing, &id, "integration", "unavailable");
+        let machine = crate::ids::MachineId::new("morpork");
+        manual.slots.insert(
+            machine.clone(),
+            crate::machine::Limits {
+                commands: Some(0),
+                ..Default::default()
+            },
+        );
+        compare_start(&manual, &id, "integration", "command slot");
+        manual.slots.clear();
+        compare_start(&manual, &id, "integration", "");
+        let request = manual
+            .events(None, &named(&manual, &id, "integration"))
+            .unwrap()
+            .remove(0);
+        let mut busy = manual.clone();
+        let step = started(&manual.apply(&request));
+        let job = manual.issues[&id].pending_command().unwrap();
+        assert_eq!(job.head.as_deref(), Some("cafe"));
+        assert_eq!(job.run.on, machine);
+        assert!(manual.issues[&id].selection.start.is_none());
+        compare_start(&manual, &id, "integration", "running");
+        let peer = IssueId::new("watch", "13");
+        let mut other = manual.issues[&id].clone();
+        other.id = peer.clone();
+        busy.issues.insert(peer.clone(), other);
+        assert!(busy.apply(&request).is_empty());
+        assert!(busy.issues[&id].selection.start.is_some());
+        let integration = format!("{RUN}on='morpork'\n");
+        let (mut inherited, _) = watch(&integration, "", false);
+        inherited.apply(&Event::IssueFlowsEnabled);
+        let mut waiting = change(false, 1);
+        if let Event::WorkflowSet { workflow } = &mut waiting {
+            workflow.stages = None;
+        }
+        inherited.apply(&waiting);
+        assert!(ready(&mut inherited, &id, "cafe").is_empty());
+        inherited
+            .issues
+            .insert(peer.clone(), busy.issues[&peer].clone());
+        let start = |w: &mut World, name: &str| {
+            compare_start(w, &id, name, "");
+            let events = w.events(None, &named(w, &id, name)).unwrap();
+            w.apply(&events[0])
+        };
+        assert!(start(&mut inherited, "integration").is_empty());
+        assert!(inherited.issues[&id].selection.start.is_some());
+        let text = format!(
+            "[[stage]]\nname='plan'\n[[stage]]\nname='implement'\ncheckout='worktree'\n[[stage]]\nname='build'\nrun='make build'\non='morpork'\n{integration}\n[[stage]]\nname='review'\nreviewers=['vimes']\n"
+        );
+        assert!(
+            inherited
+                .apply(&Event::ProjectFileRead {
+                    project: id.project.clone(),
+                    commit: "fade".into(),
+                    text: None,
+                    briefs: [(crate::flow::FILE.into(), text)].into(),
+                })
+                .is_empty()
+        );
+        assert!(inherited.issues[&id].selection.start.is_none());
+        inherited.issues.remove(&peer);
+        assert!(inherited.apply(&Event::Resumed).is_empty());
+        compare_start(&inherited, &id, "integration", "not due");
+        let build = started(&start(&mut inherited, "build"));
+        assert_eq!(
+            inherited.issues[&id].pending_command().unwrap().stage,
+            "build"
+        );
+        assert!(inherited.apply(&done(&id, build, "cafe", 0)).is_empty());
+        started(&start(&mut inherited, "integration"));
+        assert!(!inherited.workflows[&id].runs);
+        let mut edited = busy.clone();
+        let mut edit = change(false, 4);
+        if let Event::WorkflowSet { workflow } = &mut edit {
+            workflow.stages = None;
+        }
+        edited.apply(&edit);
+        assert!(edited.issues[&id].selection.start.is_none());
+        busy.apply(&moved(&id, "fade"));
+        busy.issues.remove(&peer);
+        assert!(busy.issues[&id].selection.start.is_none());
+        assert!(busy.apply(&Event::Resumed).is_empty());
+        compare_start(&busy, &id, "integration", "");
+        for (exit, check) in [(9, false), (7, true), (124, false)] {
+            let mut failed = manual.clone();
+            let mut event = done(&id, step, "cafe", exit);
+            if let Event::StageRunFinished { result, .. } = &mut event {
+                result.check = check;
+            }
+            assert!(failed.apply(&event).is_empty(), "{exit}");
+            assert!(failed.apply(&event).is_empty());
+            let notes: Vec<_> = failed
+                .notes
+                .values()
+                .filter(|n| n.kind == NoteKind::Result)
+                .collect();
+            assert_eq!(notes.len(), 1);
+            assert!(notes[0].text.contains(&format!("Exit: {exit}")));
+            assert!(notes[0].text.contains("lamp 44") && !notes[0].text.contains("lamp 1\n"));
+            assert!(
+                !failed.stage_run_problems().is_empty()
+                    || failed.issues[&id].selection.deferred.is_some()
+            );
+        }
+        assert!(manual.apply(&done(&id, step, "cafe", 0)).is_empty());
+        assert_eq!(manual.workflows[&id], policy);
+        assert!(manual.issues[&id].pending_command().is_none());
+        compare_start(&manual, &id, "publish", "");
         let mut w = World::from_loaded(w.objects(), Default::default());
         let release = crate::Command::ApplyWorkflow {
             edit: crate::workflow::Edit {
@@ -564,6 +720,7 @@ mod tests {
 
     #[test]
     fn pre_merge_run_stage_runs_once_per_head_routes_failures_and_supports_any_position() {
+        workflow_manual_admission_settles_a_run_without_starting_the_next_one();
         an_edit_changes_a_waiting_command_and_leaves_a_dispatched_command_alone();
         let (mut w, id) = watch(RUN, "", false);
         let n = started(&ready(&mut w, &id, "cafe"));
@@ -947,6 +1104,29 @@ mod tests {
         i.flow = None;
         i.depends_on = vec![IssueId::new("watch", "13")];
         assert!(w.initial_command(&id, &mut Default::default()));
+        let mut manual = w.clone();
+        manual.issues.get_mut(&id).unwrap().depends_on.clear();
+        let Event::WorkflowSet { mut workflow } =
+            crate::flow::tests::saved(&id, serde_json::Value::Null, 1)
+        else {
+            unreachable!()
+        };
+        workflow.runs = false;
+        manual.workflows.insert(id.clone(), workflow);
+        manual.apply(&Event::FolderAdded {
+            folder: crate::ids::FolderId::new("watch-local"),
+            project: id.project.clone(),
+            machine: crate::ids::MachineId::new(crate::world::LOCAL),
+            path: "/watch".into(),
+            kind: crate::model::FolderKind::Main,
+        });
+        let request = manual.events(
+            None,
+            &crate::world::tests::named(&manual, &id, "integration"),
+        );
+        assert!(manual.issues[&id].pending_command().unwrap().step.is_none());
+        started(&manual.apply(&request.unwrap()[0]));
+        assert!(manual.issues[&id].pending_command().unwrap().head.is_none());
         let mut out = vec![];
         w.run_commands(1, &mut out);
         let n = started(&out);

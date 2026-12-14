@@ -639,6 +639,7 @@ impl World {
             takes_stage_checks: _,
             offering_checks: _,
             gathered: _,
+            unheld_paths: _,
         } = self;
         let mut o = BTreeMap::new();
         o.insert(

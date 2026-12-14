@@ -1086,8 +1086,9 @@ The worktree shares the checkout's `.git`; temet-work adds its folder to the che
 `.git/info/exclude`, so the checkout's `git status` does not show it. `authors = 3` says how
 many authors run at once on the machine: the machine file's folders `worktrees/rota/1`..`3`
 beside the event log (`~/.local/state/temet-work/worktrees/rota/1` with the default log) are
-only the places that count them, and a worktree a build before this one left there is removed
-by the next preparation of its folder. temet-work makes, sets up and removes the
+the slots that count them. The next preparation removes an old pool worktree there
+if it is clean. A dirty one stays in place while preparation of the issue's own
+worktree continues. temet-work makes, sets up and removes the
 worktrees through herdr-core on the checkout's machine, never on the daemon's loop.
 
 Before an issue's author starts, temet-work makes the worktree ready:
@@ -1114,9 +1115,25 @@ The author starts only after `setup` exits 0, so no author works without the pro
 dependencies. A `setup` that fails starts no author, and `temet-work status` shows a problem
 naming the command, the worktree, the exit code and the last lines of its output.
 
-When the issue finishes and no agent of it still runs there, temet-work removes its worktree
-once and frees the folder for the next issue. Lowering `authors` removes the folders
-no issue holds. The branch stays in the checkout until a separate
+When the issue finishes and its last agent leaves, temet-work removes a clean
+worktree. If Git finds modified or untracked files, the worktree stays on disk
+for inspection and the slot is free for another issue. Ignored files alone
+do not keep a worktree. The same rule applies when you lower `authors`.
+
+Under Problems, `temet-work status` names the machine, folder and path of each
+dirty worktree seen during preparation or removal that no issue or running
+agent holds. A new holder hides it. The next observation of a clean, missing
+or removed worktree clears it. Editing files by hand does not trigger a scan.
+
+Problems also names the repository, pull number and branch of an open pull
+request an author submitted or opened on its assigned branch when no live
+issue holds it. Another issue taking the pull, or an observed close or merge,
+clears it. After review ends, updates depend on accepted pull request deliveries
+or a later read such as `temet-work ci ISSUE --json`. The daemon leaves the
+decision to close or merge a listed pull to you. Each daemon starts with
+empty observations and forgets a project when it leaves configuration.
+
+The branch stays in the checkout until a separate
 [`temet-work tidy` run](commands.md#cleaning-up-finished-work) can verify that
 the daemon made it here and merged the matching pull request. Tidy leaves
 your checked-out branch, worktree files, local-only commits and branches
@@ -2038,11 +2055,12 @@ leads to:
 | `push` to the default branch | each of the repository's pull requests in review, which may now conflict: at once, and again `ci_every` later, since GitHub works the conflict out after the push and sends no delivery when it has; and the main pipeline an issue that merges waits on |
 | `check_suite`, `check_run`, `workflow_run` or `status` on the default branch | the main pipeline an issue that merges waits on, which is not read on the timer while it runs and the channel is connected |
 
-A delivery only says what to read. The read goes to GitHub's REST API as it does on the timer,
-so nothing in a delivery's payload is stored or acted on. A delivery whose
+Review and merge decisions use GitHub's REST API. Accepted deliveries also
+feed repository changes. A `pull_request` delivery can update Problems with
+its state and same-repository branch without starting a read. A delivery whose
 `X-Hub-Signature-256` does not match the secret is dropped, logged on standard error and listed
 under Problems until one that matches comes. When the secret file is missing, deliveries are
-taken unsigned; a forged one then costs one conditional read.
+taken unsigned. A forged delivery can then affect the listing and trigger reads.
 
 The daemon connects to each channel once, however many parts follow it. While the connection is
 down, as when the daemon starts or the channel drops, the project is read every `sync_every`
@@ -2071,7 +2089,7 @@ posts one message:
 - each time one of its issues starts waiting on a person to merge a pull request (`[merge] by
   = "person"` in the project file, "CI and merging"), with that pull request's address: once
   when the issue enters merging, and again for the next repository's after one merged;
-- each time a problem line appears, with its key and its line cut to 300 characters, to every
+- each time a problem line appears, except for unheld pulls and worktrees, with its key and its line cut to 300 characters, to every
   distinct webhook any project names. A line that stays, or only changes its text, sends
   nothing more; one that is cleared and comes back sends again.
 
@@ -2185,9 +2203,10 @@ and main folders the projects' `authors` give, with ids such as `rota/1`, `rota/
 
 - A removed folder that an issue holds stays until that issue lets it go and no agent
   that held it still runs. No new author starts in it. Then a main folder goes, and
-  temet-work removes a worktree, which goes once its removal is reported done (`WorktreeRemoved`
-  in the log). A free one is removed at once. A removal that fails, as on a machine that
-  cannot be reached, is listed under Problems and tried again a minute later, and one lost to
+  temet-work removes a clean author worktree (`WorktreeRemoved`) or leaves a dirty
+  one on disk (`WorktreeLeft`). A free one is handled at once. Other failures, as on
+  a machine that cannot be reached, appear under Problems. Retries start after a
+  minute and double up to thirty minutes. A removal lost to
   a restart is asked for again. Until the removal is done no author is given the worktree or
   its path, even when the file lists it again, as after lowering `authors` and raising it
   back; then it is free, and the next author's preparation makes it anew. When what is at the

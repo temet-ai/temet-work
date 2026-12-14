@@ -1441,7 +1441,7 @@ impl World {
         self.stage_text_for(issue, project, role, None, None)
     }
 
-    fn stage_source(
+    pub(crate) fn stage_source(
         &self,
         issue: &IssueId,
         project: &ProjectId,

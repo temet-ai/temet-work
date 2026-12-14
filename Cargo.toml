@@ -204,3 +204,11 @@ debug = false
 
 [profile.dev]
 debug = "line-tables-only"
+
+# The daemon and core process the same workflows across many integration cases.
+# Keep debug assertions and overflow checks in their test builds.
+[profile.test.package.temet-work-core]
+opt-level = 1
+
+[profile.test.package.temet-work]
+opt-level = 1

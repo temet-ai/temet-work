@@ -1722,7 +1722,9 @@ pub(crate) fn stage_rows(
     agents: &[&model::Agent],
     live: &[&model::Agent],
 ) -> Vec<StageRow> {
-    let at = place.and_then(|p| flow.stages.iter().position(|s| s.name == p.stage));
+    let extra = world.repository_stages(i, flow);
+    let stages = flow.stages.iter().chain(&extra);
+    let at = place.and_then(|p| stages.clone().position(|s| s.name == p.stage));
     let refine = flow.stage_of(Step::Refine);
     let author = flow.stage_of(Step::Author);
     let review = flow.stage_of(Step::Review);
@@ -1746,8 +1748,7 @@ pub(crate) fn stage_rows(
             }
             .map(|stage| stage.name.as_str())
         });
-    flow.stages
-        .iter()
+    stages
         .enumerate()
         .map(|(n, stage)| {
             let review_state = i.review_for(Some(&stage.name));

@@ -127,22 +127,127 @@ fn a_connected_channel_stops_the_timer_and_a_delivery_reads_the_pull_request_it_
 
 #[test]
 fn a_delivery_for_a_pull_request_no_longer_in_review_reads_nothing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use temet_work_core::unheld::{Observation, PullId};
     let channel = Arc::new(FakeChannel::default());
-    let (mut part, reads) = part(&channel, &["57", "58", "59"]);
+    let mut host = FakeCodeHost {
+        pulls: ["57", "58", "59"].map(pull).to_vec(),
+        channel: Some(channel.clone()),
+        gives_runs: true,
+        ..Default::default()
+    };
+    for (_, p) in &mut host.pulls {
+        p.branch = format!("watch-{}", p.number);
+    }
+    let reads = host.reads.clone();
+    let ci = host.ci_asked.clone();
+    let logs = host.logs_asked.clone();
+    let merges = host.merges.clone();
+    let reruns = host.reran.clone();
+    let mut part = CodeHosts::default().every(30_000);
+    part.add(Box::new(host));
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let count = wakes.clone();
+    part.wake_with(Wake::new(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+    }));
     let mut w = world();
+    let seen = |n: &str, open: bool| Observation::Pull {
+        id: PullId {
+            host: "fake".into(),
+            repo: REPO.into(),
+            number: n.into(),
+        },
+        branch: open.then(|| format!("watch-{n}")),
+    };
     channel.connect(REPO);
-    read_at(&mut part, &reads, &mut w, 0);
-    let one = w.issues.get_mut(&IssueId::new("ankh", "1")).expect("issue");
-    one.merged.insert(ProjectId::new("ankh"));
-    one.stage = Stage::Done;
+    assert_eq!(read_at(&mut part, &reads, &mut w, 0), ["57", "58", "59"]);
+    assert_eq!(
+        part.observations(),
+        ["57", "58", "59"].map(|n| seen(n, true))
+    );
+    assert!(read_at(&mut part, &reads, &mut w, 3_600_000).is_empty());
+    assert!(part.observations().is_empty());
+    let sync = |key: &str, closed| Event::IssueSynced {
+        labels: None,
+        issue: IssueId::new("ankh", key),
+        title: "The Watch".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 1,
+        from_outside: false,
+        closed,
+    };
+    w.apply(&sync("1", true));
+    w.apply(&sync("2", true));
     w.issues
-        .get_mut(&IssueId::new("ankh", "2"))
-        .expect("issue")
-        .stage = Stage::Done;
-    channel.changed(REPO, Some("57"));
+        .get_mut(&IssueId::new("ankh", "1"))
+        .unwrap()
+        .merged
+        .insert(ProjectId::new("ankh"));
+    let command = Command::Ci {
+        issue: IssueId::new("ankh", "2"),
+        json: true,
+    };
+    part.read(&w, &command)
+        .unwrap()
+        .and_then(Answer::wait)
+        .unwrap();
+    assert_eq!(part.observations(), [seen("58", true)]);
+    assert_eq!(logs.lock().unwrap().len(), 1);
+    assert_eq!(reads.lock().unwrap().len(), 4);
+    let active = IssueId::new("ankh", "3");
+    assert!(reads_pulls(&w, &w.issues[&active]));
+    assert!(part.reading.is_empty());
+    for number in ["57", "58", "60"] {
+        channel.changed(REPO, Some(number));
+    }
+    assert!(read_at(&mut part, &reads, &mut w, 3_600_001).is_empty());
+    assert!(part.observations().is_empty());
+    channel.changed(REPO, Some("59"));
+    let mut late = part.due(&w, 3_600_002).work;
+    assert_eq!(late.len(), 1);
+    w.apply(&sync("2", false));
+    let again = w.issues.get_mut(&IssueId::new("ankh", "2")).unwrap();
+    again.stage = Stage::InReview { round: 1 };
+    again.pulls.insert(ProjectId::new("ankh"), "58".into());
     channel.changed(REPO, Some("58"));
-    channel.changed(REPO, Some("60"));
-    assert!(read_at(&mut part, &reads, &mut w, 1_000).is_empty());
+    let mut failed = part.due(&w, 3_600_003).work;
+    assert_eq!(failed.len(), 1);
+    w.apply(&sync("2", true));
+    w.apply(&sync("3", true));
+    let now = 3_600_004;
+    assert!(read_at(&mut part, &reads, &mut w, now).is_empty());
+    for number in ["57", "58", "60"] {
+        channel.changed(REPO, Some(number));
+    }
+    assert!(read_at(&mut part, &reads, &mut w, now + 1).is_empty());
+    assert!(part.observations().is_empty());
+    for _ in 0..2 {
+        channel.source(REPO, "59", PullState::Closed, "watch-59");
+    }
+    assert!(read_at(&mut part, &reads, &mut w, now + 2).is_empty());
+    assert_eq!(part.observations(), [seen("59", false)]);
+    for note in [late.remove(0).wait(), failed.remove(0).lose("lost".into())] {
+        assert_eq!(part.settled(note, &w, now + 3), Outcome::done());
+        assert!(part.observations().is_empty());
+    }
+    for state in [PullState::Open, PullState::Merged] {
+        channel.source(REPO, "59", state, "watch-59");
+        assert!(read_at(&mut part, &reads, &mut w, now + 4).is_empty());
+        assert_eq!(part.observations(), [seen("59", state == PullState::Open)]);
+    }
+    assert_eq!(wakes.load(Ordering::Relaxed), 13);
+    assert_eq!(
+        reads.lock().unwrap()[3..],
+        [
+            (REPO.to_string(), "58".to_string(), false),
+            (REPO.to_string(), "59".to_string(), true)
+        ]
+    );
+    assert!(ci.lock().unwrap().is_empty());
+    assert!(merges.lock().unwrap().is_empty());
+    assert!(reruns.lock().unwrap().is_empty());
 }
 
 #[test]

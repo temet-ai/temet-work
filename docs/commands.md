@@ -67,7 +67,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work milestone PROJECT MILESTONE --cancel run\|pause\|resume\|stop` | a person only: takes back the time set for that action | no issue: while a time is set for it |
 | `temet-work move ISSUE STAGE` | a person only. `STAGE` is the project's planning or author stage (`plan` or `implement` by default). The words `new` and `ready` still work (see "Moving an issue") | to new: refining, ready, working, in review, fixing or with the arbiter; to ready: working, in review, fixing or with the arbiter; either only while none of its pull requests has merged. Every other move is refused with its reason |
 | `temet-work stop AGENT` | a person only: the terminal stops. For a workflow agent, no agent starts on its issue until a person runs `temet-work start ISSUE` (see "Stopping one agent") | no issue: while the agent runs, if this daemon started it and no person has stopped it |
-| `temet-work start ISSUE --stage STAGE` | A person starts a session, sends a fix, requests a review or opens a discussion on a closed issue. | A due session or review on an open issue, or a session stage on a closed issue |
+| `temet-work start ISSUE --stage STAGE` | A person starts a session, sends a fix, requests a review, runs a command or opens a discussion on a closed issue. | A due session, review or run stage on an open issue, or a session stage on a closed issue |
 | `temet-work start ISSUE` | a person only: agents start on the issue again; the agent a person stopped stays stopped | any, while a person has stopped an agent of it and not started it since |
 | `temet-work assign ISSUE AGENT` | a person only: moves AGENT, a running refiner, reviewer or arbiter of the issue's group now on another issue of the same project, onto ISSUE; the agent of that role ISSUE had is unassigned and stopped, and the issue AGENT left gets a fresh one (see "Assigning an agent") | refining for a refiner, in review with no approval in for a reviewer, with the arbiter with no ruling in for an arbiter; not while paused |
 | `temet-work unassign ISSUE AGENT` | a person only: takes AGENT, of any role but the investigator, off ISSUE and stops its session at once; ISSUE gets a fresh agent of that role once it has ended, if its stage still needs one (see "Assigning an agent") | any, paused too |
@@ -1791,6 +1791,27 @@ before the reviewers start. After a rebase the daemon waits for the new head’s
 checks. A failed stage check follows the workflow’s usual failure route. A stop,
 a replacement push or a new round ends the permission for outstanding starts.
 If all reviewers have voted or are busy, check the stage row before trying again.
+
+### Running one command
+
+Use `temet-work start ankh#12 --stage integration` to run the named command once.
+It uses the configured machine and its project checkout. Before a worktree exists
+it uses the default branch. After implementation it needs the current pull request
+head. A replacement head needs a fresh request while the workflow waits.
+The check runs once if the command succeeds. Each has the stage's time limit.
+The issue keeps the result and output tail. A failure follows `on_revise` or
+appears in Problems.
+
+After merge, use the name of the due command, for example
+`temet-work start ankh#12 --stage deploy`. If several repositories owe it, the
+first due repository in the issue's order gets the request. Its project queue
+can combine compatible, eligible requests at the newest covered merge commit.
+A failure reopens the issue and names the stage in Problems. The issue closes
+after all required stages in every repository pass.
+
+A request can wait behind another command. Check the stage row before trying
+again. A pending or running command cannot be started twice. The request leaves
+`runs` and `until` unchanged, so the next gated stage still waits.
 
 ### Discussing a closed issue
 

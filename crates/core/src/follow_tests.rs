@@ -1255,30 +1255,35 @@ fn peer_questions_page_by_number() {
 }
 
 pub(crate) fn compare_start(w: &World, id: &IssueId, name: &str, why: &str) {
-    use crate::version::Guard;
-    use crate::world::tests::named;
     let mut following = Following::default();
     following.follow(&Followed::Issue(id.clone()));
+
     let view = View::new(w, &Default::default());
     let snapshot = Snapshot::for_followers(&view, w, 1).heard_by(&following);
     let Item::Detail(detail) = &snapshot.items[&Key::Detail(id.to_string())] else {
         unreachable!()
     };
     let row = detail.stages.iter().find(|s| s.stage == name).unwrap();
+    let direct = crate::view::issue_view(w, &w.issues[id]);
+    assert_eq!(row, direct.stages.iter().find(|s| s.stage == name).unwrap());
     let mut json = serde_json::to_value(row).unwrap();
-    let command = named(w, id, name);
+    let command = crate::world::tests::named(w, id, name);
     let result = w.events(None, &command);
     assert_eq!(json["can_start"], result.is_ok(), "{name} {why}");
     if why.is_empty() {
         assert!(result.is_ok(), "{result:?}");
         assert!(json.get("start_refusal").is_none());
+        assert!(matches!(
+            result.as_ref().unwrap().as_slice(),
+            [Event::StageStartRequested { .. }]
+        ));
     } else {
         let reason = result.unwrap_err();
         assert!(reason.contains(why), "{why}: {reason}");
         assert_eq!(json["start_refusal"], reason);
         assert!(!reason.contains("/srv") && !reason.contains("secret"));
         let mut forced = command;
-        forced.set_guard(Guard::FORCE).unwrap();
+        forced.set_guard(crate::version::Guard::FORCE).unwrap();
         assert_eq!(w.events(None, &forced), Err(reason));
     }
     json.as_object_mut().unwrap().remove("can_start");

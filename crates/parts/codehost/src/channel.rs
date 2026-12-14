@@ -1,6 +1,5 @@
 //! A code host's channel, such as a repository's webhook deliveries, which says which pull requests
-//! or default-branch runs to read again; nothing a delivery carries reaches the loop. While it is
-//! connected, those reads follow deliveries instead of the `ci_every` timer.
+//! or default-branch runs to read again. Accepted pull states also update the local listing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
@@ -10,6 +9,8 @@ pub use temet_work_core::work::Wake;
 /// What a channel holds for one repository, as [`Channel::take`] gives it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Heard {
+    /// Latest states and source branches from this repository, by pull number.
+    pub sources: BTreeMap<String, (crate::PullState, String)>,
     pub changes: Vec<crate::feed::Delivery>,
     /// Whether the channel is connected now.
     pub connected: bool,
@@ -100,6 +101,15 @@ impl FakeChannel {
         self.with(|s| s.heard.entry(repo.to_string()).or_default().connected = false);
     }
 
+    pub fn source(&self, repo: &str, number: &str, state: crate::PullState, branch: &str) {
+        self.with(|s| {
+            let h = s.heard.entry(repo.into()).or_default();
+            h.pulls.insert(number.into());
+            h.sources.insert(number.into(), (state, branch.into()));
+            h.refused = None;
+        });
+    }
+
     pub fn deliver(&self, repo: &str, delivery: crate::feed::Delivery) {
         self.with(|s| {
             s.heard
@@ -176,6 +186,7 @@ impl Channel for FakeChannel {
         let h = state.heard.entry(repo.to_string()).or_default();
         let taken = h.clone();
         h.changes.clear();
+        h.sources.clear();
         h.pulls.clear();
         h.every_pull = false;
         h.base_moved = false;

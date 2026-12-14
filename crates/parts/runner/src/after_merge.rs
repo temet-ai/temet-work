@@ -153,9 +153,12 @@ fn program(
 pub(crate) fn result(result: Result<String, RunnerError>) -> (bool, String) {
     match result {
         Ok(text) => match text.rsplit_once("\n@@after-merge-exit ") {
+            Some((tail, code)) if code.trim() == "0" => {
+                (true, temet_work_core::tests_changed::tail(tail))
+            }
             Some((tail, code)) => (
-                code.trim() == "0",
-                temet_work_core::tests_changed::tail(tail),
+                false,
+                temet_work_core::tests_changed::tail(&format!("{tail}\nExit: {}", code.trim())),
             ),
             None => (false, temet_work_core::tests_changed::tail(&text)),
         },
@@ -309,6 +312,9 @@ mod tests {
         let mut part = Runners::default();
         part.add(Box::new(fake.clone()));
         let effect = Effect::RunAfterMerge { project: p.clone() };
+        let mut waiting = w.clone();
+        waiting.projects.get_mut(&p).unwrap().after_merge.running = None;
+        assert_eq!(part.carry_out(&effect, &waiting, 0), Outcome::done());
         w.claims = Some(Default::default());
         assert_eq!(part.carry_out(&effect, &w, 0), Outcome::done());
         assert!(calls.lock().unwrap().is_empty());
@@ -385,7 +391,10 @@ mod tests {
                 panic!("exec")
             };
             assert_eq!(machine, &None);
-            assert_eq!(program.argv.last().unwrap(), "make verify");
+            assert_eq!(
+                program.argv[6..10],
+                ["c0ffee", "make deploy", "60", "make verify"]
+            );
             assert_eq!(fake.limits()[1].as_secs(), 720);
         }
         let Outcome::Done { events, .. } = part.settled(next, &w, 0) else {
@@ -430,6 +439,15 @@ mod tests {
             if tail.contains("never started") && Some(key)==w.projects[&p].after_merge.execution_key(&p).as_ref())
         );
         assert_eq!(calls.lock().unwrap().len(), 3);
+        for (code, why) in [
+            (9, "failed run"),
+            (7, "failed check"),
+            (124, "command timed out"),
+        ] {
+            let output = format!("{why}\n@@after-merge-exit {code}\n");
+            let (passed, tail) = super::result(Ok(output));
+            assert!(!passed && tail.contains(why) && tail.contains(&format!("Exit: {code}")));
+        }
         for (count, why) in [(4, "command timed out"), (5, "machine was lost")] {
             let _ = fake.clone().exec_fails(RunnerError::Other(why.into()));
             let result = work(part.carry_out(&effect, &w, 0)).wait();

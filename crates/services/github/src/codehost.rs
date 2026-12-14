@@ -676,6 +676,18 @@ impl Channel for Deliveries {
             ..Heard::default()
         };
         for d in news.deliveries {
+            if let Some(source) = d.source {
+                let state = if source.merged {
+                    PullState::Merged
+                } else if source.closed {
+                    PullState::Closed
+                } else {
+                    PullState::Open
+                };
+                heard
+                    .sources
+                    .insert(source.number.to_string(), (state, source.branch));
+            }
             if d.event != "issues"
                 && let Some(item) = d.change
                 && let Ok(detail) = serde_json::from_value(item)

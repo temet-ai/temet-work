@@ -640,7 +640,11 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
     }
     let _ = writeln!(out, "Problems");
     for (from, what) in problems {
-        let _ = writeln!(out, "  {from}: {what}");
+        if let Some(path) = world.unheld_paths.get(from) {
+            let _ = writeln!(out, "  {from}: {what} in {}", path.display());
+        } else {
+            let _ = writeln!(out, "  {from}: {what}");
+        }
     }
     out
 }

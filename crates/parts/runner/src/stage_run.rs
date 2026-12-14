@@ -212,6 +212,18 @@ mod tests {
             let calls = fake.calls();
             let mut part = Runners::default();
             part.add(Box::new(fake.clone()));
+            assert_eq!(
+                part.carry_out(
+                    &Effect::RunStage {
+                        issue: id.clone(),
+                        step: 0
+                    },
+                    &w,
+                    0
+                ),
+                Outcome::done()
+            );
+            assert!(calls.lock().unwrap().is_empty());
             for (index, head) in ["cafe", "feed"].into_iter().enumerate() {
                 let effects = w.apply(&Event::PullHead {
                     issue: id.clone(),
@@ -246,6 +258,16 @@ mod tests {
                 other.command = false;
                 w.active_slots.insert(other);
                 assert!(!w.slot_free(&machine));
+                for (code, which) in [(9, "run"), (7, "check"), (124, "run")] {
+                    let text = format!(
+                        "lamp failed\n@@stage-run-head {head}\n@@stage-run-step {which}\n@@stage-run-exit {code}\n"
+                    );
+                    let report = report(&text, w.issues[&id].pending_command().unwrap()).unwrap();
+                    assert_eq!(
+                        (report.exit, report.check, report.tail.as_str()),
+                        (code, which == "check", "lamp failed")
+                    );
+                }
                 let output = format!(
                     "checked\n@@stage-run-head {head}\n@@stage-run-step check\n@@stage-run-exit 0\n"
                 );
@@ -254,6 +276,8 @@ mod tests {
                     panic!("run")
                 };
                 assert_eq!(part.carry_out(job, &w, 1), Outcome::done());
+                let recovered = World::from_loaded(w.objects(), Default::default());
+                assert_eq!(part.carry_out(job, &recovered, 1), Outcome::done());
                 let result = work.wait();
                 assert_eq!(part.carry_out(job, &w, 2), Outcome::done());
                 let Outcome::Done { events, .. } = part.settled(result, &w, 3) else {

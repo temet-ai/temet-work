@@ -45,15 +45,15 @@ impl Flow {
 
 impl StageStart {
     pub(crate) fn review(&self) -> bool {
-        matches!(self.role, Role::Reviewer | Role::Arbiter)
+        matches!(self.role, Some(Role::Reviewer | Role::Arbiter))
     }
 
     pub(crate) fn targets(&self, stage: &str, generation: u32, seat: Option<&str>) -> bool {
         self.stage == stage
             && self.execution == generation
             && match seat {
-                Some(s) => self.role == Role::Reviewer && self.seats.iter().any(|n| n == s),
-                None => self.role == Role::Arbiter,
+                Some(s) => self.role == Some(Role::Reviewer) && self.seats.iter().any(|n| n == s),
+                None => self.role == Some(Role::Arbiter),
             }
     }
 }
@@ -315,7 +315,8 @@ impl World {
         Ok(StageStart {
             discussion: None,
             stage: name.clone(),
-            role,
+            role: Some(role),
+            command: None,
             seats,
             inputs,
             round: rev.round,
@@ -352,16 +353,17 @@ impl World {
             }
             return;
         }
-        let Some(group) = self.stage_group(i, crate::model::Step::of(r.role)) else {
+        let Some(role) = r.role else { return };
+        let Some(group) = self.stage_group(i, crate::model::Step::of(role)) else {
             return;
         };
         let offer = || Effect::StartAgent {
             issue: i.id.clone(),
             group: group.clone(),
-            role: r.role,
+            role,
             folder: None,
         };
-        if r.role == Role::Arbiter {
+        if role == Role::Arbiter {
             if !self.review_busy(&i.id, &r.stage, r.execution, None) {
                 out.push(offer())
             }
@@ -375,17 +377,18 @@ impl World {
     }
 
     pub(super) fn review_permits(&self, i: &Issue, r: &StageStart, e: &Effect) -> bool {
+        let Some(target) = r.role else { return false };
         if self.paused(i)
             || self.stopped_by(&i.id).is_some()
             || i.open_question().is_some()
-            || self.start_group(i, r.role).is_err()
+            || self.start_group(i, target).is_err()
         {
             return false;
         }
         match e {
             Effect::PrepareReview { .. } => !r.inputs.is_empty(),
             Effect::RunBugTest { .. } => !r.inputs.is_empty() && self.bug_test_due(i).is_some(),
-            Effect::StartAgent { role, .. } if *role == r.role => {
+            Effect::StartAgent { role, .. } if *role == target => {
                 i.review_for(Some(&r.stage)).is_some_and(|rev| {
                     rev.generation == r.execution
                         && rev.round == r.round
@@ -443,7 +446,7 @@ impl World {
         if let Some(rev) = i.review_for(Some(&r.stage)) {
             expired |= rev.round != r.round
                 || rev.generation != r.execution
-                || rev.arbitrating != (r.role == Role::Arbiter);
+                || rev.arbitrating != (r.role == Some(Role::Arbiter));
             r.seats.retain(|s| !rev.seat_done(s));
             if let Event::AgentStage {
                 stage,
@@ -452,7 +455,10 @@ impl World {
                 agent,
                 ..
             } = event
-                && self.agents.get(agent).is_some_and(|a| a.role == r.role)
+                && self
+                    .agents
+                    .get(agent)
+                    .is_some_and(|a| Some(a.role) == r.role)
                 && r.targets(stage, *execution, seat.as_deref())
             {
                 if let Some(seat) = seat {
@@ -461,7 +467,7 @@ impl World {
                     expired = true
                 }
             }
-            expired |= r.role == Role::Reviewer && r.seats.is_empty();
+            expired |= r.role == Some(Role::Reviewer) && r.seats.is_empty();
         } else {
             expired |= !i.preparation.session();
         }

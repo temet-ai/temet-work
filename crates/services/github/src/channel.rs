@@ -36,6 +36,7 @@ pub type Who = &'static str;
 pub struct Delivery {
     pub id: String,
     pub change: Option<Value>,
+    pub source: Option<Source>,
     /// The event, as `X-GitHub-Event` names it (`issues`, `check_run`).
     pub event: String,
     /// The pull requests it names, by number.
@@ -45,6 +46,48 @@ pub struct Delivery {
     /// For CI (`check_suite`, `check_run`, `workflow_run`, `status`), whether
     /// it ran on the repository's default branch.
     pub default_branch_ci: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub number: u64,
+    pub branch: String,
+    pub closed: bool,
+    pub merged: bool,
+}
+
+fn source(event: &str, repo: &str, body: &Value) -> Option<Source> {
+    if event != "pull_request" {
+        return None;
+    }
+    let item = &body["pull_request"];
+    let number = item["number"]
+        .as_u64()
+        .or_else(|| body["number"].as_u64())?;
+    let head = &item["head"];
+    let branch = head["ref"].as_str()?;
+    if number == 0
+        || body["number"].as_u64().is_some_and(|n| n != number)
+        || !head["repo"]["full_name"]
+            .as_str()?
+            .eq_ignore_ascii_case(repo)
+        || branch.is_empty()
+        || branch.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let merged = item["merged"] == true;
+    let closed = match (body["action"].as_str(), item["state"].as_str()) {
+        (Some("closed"), _) | (_, Some("closed")) => true,
+        (Some("opened" | "reopened"), _) | (_, Some("open")) => false,
+        _ => return None,
+    };
+    Some(Source {
+        number,
+        branch: branch.into(),
+        closed,
+        merged,
+    })
 }
 
 /// What came in for one repository since the last take.
@@ -531,9 +574,11 @@ fn read(envelope: &smee::Envelope) -> Option<(String, Delivery)> {
                             .any(|b| b.get("name").and_then(Value::as_str) == Some(d))
                     }))
     });
+    let source = source(&envelope.event, &repo, &body);
     Some((
         repo,
         Delivery {
+            source,
             id: envelope.id.clone(),
             change: change(&envelope.event, &body),
             event: envelope.event.clone(),
@@ -904,6 +949,7 @@ mod tests {
         ];
         for (e, pulls, to_default) in cases {
             let (_, d) = read(&e).expect("a repository");
+            assert!(d.source.is_none());
             assert_eq!(
                 (d.pulls, d.to_default_branch),
                 (pulls, to_default),
@@ -1107,6 +1153,48 @@ mod tests {
                 matches!(&d.detail,feed::Detail::Labelled{number,label,milestone} if number=="12" && label=="watch" && milestone.as_deref()==Some("Spring")))
             );
             assert!(code.take(repo).changes.is_empty());
+            let follower = lock(&channels.follows)[&("codehost", repo.into())].clone();
+            let (sent, received) = std::sync::mpsc::channel();
+            channels.wake_with("codehost", move || sent.send(()).unwrap());
+            use ::codehost::PullState;
+            for (action, merged, from, refused, want) in [
+                ("opened", false, repo, true, None),
+                ("opened", false, "vimes/watch", false, None),
+                (
+                    "opened",
+                    false,
+                    "Ankh-Morpork/Watch",
+                    false,
+                    Some(PullState::Open),
+                ),
+                ("closed", false, repo, false, Some(PullState::Closed)),
+                ("reopened", false, repo, false, Some(PullState::Open)),
+                ("closed", true, repo, false, Some(PullState::Merged)),
+            ] {
+                let e = smee::Envelope {
+                    event: "pull_request".into(),
+                    id: action.into(),
+                    signature: None,
+                    body: serde_json::json!({"action":action,"repository":{"full_name":repo},
+                        "pull_request":{"number":57,"merged":merged,
+                            "head":{"ref":"issue-12","repo":{"full_name":from}}}})
+                    .to_string(),
+                };
+                let (_, delivery) = read(&e).unwrap();
+                follower.take_in(&e, &delivery, refused.then(|| Ok(Some(b"watch".to_vec()))));
+                let heard = code.take(repo);
+                assert_eq!(heard.refused.is_some(), refused);
+                assert_eq!(heard.pulls.contains("57"), !refused);
+                assert_eq!(
+                    heard.sources.get("57").cloned(),
+                    want.map(|s| (s, "issue-12".into())),
+                    "{action} {from}"
+                );
+                assert!(code.take(repo).sources.is_empty());
+                assert_eq!(received.try_iter().count(), 1);
+            }
+            channels.wake_with("codehost", || {});
+            assert_eq!(*lock(&taken), 1);
             assert!(tracker.take(repo).changes.is_empty());
         }
         channels.follow("tracker", "ankh-morpork/watch", "");

@@ -186,9 +186,7 @@ pub enum Event {
         /// The folder.
         folder: FolderId,
     },
-    /// The removal of a work folder's worktree was given up: it failed while
-    /// the configuration lists no work folder on its machine. The folder goes
-    /// as after [`Event::WorktreeRemoved`].
+    /// Releases the slot while leaving a dirty worktree or one on a retired machine.
     WorktreeLeft {
         /// The folder.
         folder: FolderId,

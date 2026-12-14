@@ -3,6 +3,8 @@
 //! uv.lock and a workflow, and one with neither.
 
 mod each;
+#[path = "common/git_history.rs"]
+mod git_history;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -72,39 +74,12 @@ fn address(name: &str) -> String {
 /// bare origin and the person's checkout of it, whose code host address its git
 /// config sends to the bare one.
 fn fixture(dir: &Path, repo: &str, files: &[(&str, &str)]) -> PathBuf {
-    let seed = dir.join(format!("{repo}-seed"));
-    git(
-        dir,
-        &["init", "--quiet", "-b", "main", seed.to_str().unwrap()],
-    );
-    for (path, text) in files {
-        let at = seed.join(path);
-        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        std::fs::write(at, text).unwrap();
-    }
-    std::fs::write(seed.join("README.md"), "# Rota\n").unwrap();
-    let who = [
-        "-c",
-        "user.name=Sam Vimes",
-        "-c",
-        "user.email=vimes@example.com",
-    ];
-    git(&seed, &[&who[..], &["add", "-A"]].concat());
-    git(
-        &seed,
-        &[&who[..], &["commit", "--quiet", "-m", "Start"]].concat(),
-    );
     let bare = dir.join(format!("{repo}.git"));
-    git(
-        dir,
-        &[
-            "clone",
-            "--quiet",
-            "--bare",
-            seed.to_str().unwrap(),
-            bare.to_str().unwrap(),
-        ],
-    );
+    let mut files = files.to_vec();
+    files.push(("README.md", "# Rota\n"));
+    let mut stream = String::new();
+    git_history::commit(&mut stream, 1, "refs/heads/main", None, "Start", &files);
+    git_history::bare(&bare, &stream);
     let checkout = dir.join(repo);
     git(
         dir,
