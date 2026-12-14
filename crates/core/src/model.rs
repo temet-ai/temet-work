@@ -146,6 +146,12 @@ pub struct Plan {
     /// at the head before each review round ([`crate::World::bug_test_due`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bug_test: Option<String>,
+    /// That the issue needs no change, with [`Self::finding`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<crate::finding::Change>,
+    /// Why nothing changes, in Markdown: the comment the issue closes with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding: Option<String>,
 }
 
 /// A check of a repository that fails on the default branch's head as well as
@@ -801,7 +807,7 @@ pub struct Review {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
-    /// An approval: the issue merged with no later send-back.
+    /// An approval: the issue merged, or closed with its finding, with no later send-back.
     Merged,
     /// An approval: the change went back to its author afterwards, by CI, an
     /// arbiter or a person.
@@ -1078,10 +1084,10 @@ impl Issue {
             && !self.title.is_empty()
     }
 
-    /// Whether it is merging, or one of its pull requests has merged and the
+    /// Whether it is merging a change, or one of its pull requests has merged and the
     /// rest have not. A close in the tracker does not finish such an issue.
     pub fn finishing(&self) -> bool {
-        self.stage == Stage::Merging || !self.merged.is_empty()
+        (self.stage == Stage::Merging && self.finding().is_none()) || !self.merged.is_empty()
     }
 
     /// Takes every work folder the issue holds, the first one first.

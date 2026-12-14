@@ -3,6 +3,7 @@
 //! and review rounds, and what the reply says.
 
 use crate::effect::Effect;
+use crate::finding::finding_move_refusal;
 use crate::flow::Flow;
 use crate::ids::{IssueId, ProjectId};
 use crate::model::{Agent, AgentState, CheckState, Issue, Moved, Stage};
@@ -27,6 +28,10 @@ impl Issue {
                 .any(|r| r.pre_worktree && r.source_note.is_none())
         {
             return Some("waiting for a plan");
+        }
+        if self.finding().is_some() {
+            return (self.stage == Stage::Merging && !self.review_ok)
+                .then_some("waiting for review approval");
         }
         let post = self.pending_command().is_some_and(|j| !j.pre)
             || self.active_reviews().any(|r| !r.pre_worktree)
@@ -106,6 +111,16 @@ fn allowed(i: &Issue, flow: &Flow, target: &Node, queue: bool) -> Result<(), Str
     }
     if i.selection.issued.is_some() {
         return Err(format!("{id} has a merge in flight"));
+    }
+    if i.selection
+        .closing
+        .as_ref()
+        .is_some_and(|c| c.comment == crate::finding::Comment::Sent)
+    {
+        return Err(format!("{id} has its finding on the way to its tracker"));
+    }
+    if let Some(why) = finding_move_refusal(i, flow, target, &BTreeMap::new()) {
+        return Err(why);
     }
     let name = &target.name;
     let active = i.active_reviews().any(|r| r.stage == *name)
@@ -214,6 +229,9 @@ impl World {
                 (n.to_owned(), round)
             })
             .collect();
+        if let Some(why) = finding_move_refusal(i, &flow, target, &skipped) {
+            return Err(why);
+        }
         let round = visited(target_name).saturating_add(1);
         let phase = match target.kind {
             Kind::Session if target.is_worktree() => Stage::Ready,
@@ -315,6 +333,7 @@ impl World {
         state.last_move = Some((self.applied, change.target.clone(), change.round));
         let i = self.issues.get_mut(id).unwrap();
         i.selection.deferred = None;
+        i.selection.closing = None;
         i.selection.stages.retain(|s| !affected(&s.stage.name));
         i.selection.merges.clear();
         i.selection.merge_execution = i.selection.merge_execution.saturating_add(1);

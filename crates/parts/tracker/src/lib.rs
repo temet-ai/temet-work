@@ -3,6 +3,7 @@
 //! types and the schema made from them, and a [`FakeTracker`].
 
 pub mod channel;
+mod finding;
 mod publish;
 pub mod wire;
 pub use publish::{Document, LineEdit};
@@ -949,6 +950,9 @@ pub struct FakeTracker {
     /// While set, a close is refused with this reason and changes nothing, as
     /// GitHub refuses one with a 422.
     pub refuse_close: Option<String>,
+    /// While set, a comment comes back with this error. One that says [`TrackerError::Other`]
+    /// is added all the same, as when its answer is lost.
+    pub refuse_comment: Option<TrackerError>,
     /// The ETag it gave each project's list, as a service keeps it, and the
     /// projects whose ETag changed since [`BlockingTracker::kept`] last asked.
     pub etags: BTreeMap<String, String>,
@@ -987,6 +991,7 @@ impl FakeTracker {
             stale_titles: Vec::new(),
             channel: None,
             refuse_close: None,
+            refuse_comment: None,
             etags: BTreeMap::new(),
             changed: Vec::new(),
             conditional: Arc::default(),
@@ -1192,9 +1197,14 @@ impl BlockingTracker for FakeTracker {
         {
             return Err(TrackerError::NotFound(format!("{project}#{key}")));
         }
+        if let Some(e) = &self.refuse_comment
+            && !matches!(e, TrackerError::Other(_))
+        {
+            return Err(e.clone());
+        }
         self.comments
             .push((project.into(), key.into(), text.into()));
-        Ok(())
+        self.refuse_comment.clone().map_or(Ok(()), Err)
     }
 
     fn close(&mut self, project: &str, key: &str) -> Result<(), TrackerError> {
@@ -1362,6 +1372,8 @@ pub struct Trackers {
     closing: BTreeSet<IssueId>,
     reopening: BTreeSet<IssueId>,
     commented_closes: BTreeSet<IssueId>,
+    /// The issues whose finding is being posted, or whose close after it runs.
+    closing_findings: BTreeMap<IssueId, temet_work_core::finding::Closing>,
     /// The cases whose issue text is being read, by project and key.
     reading_cases: BTreeSet<(ProjectId, String)>,
 }
@@ -1846,6 +1858,32 @@ impl Trackers {
         Ok((Arc::clone(&adapter.tracker), adapter.id, name.clone()))
     }
 
+    /// The tracker `source` is written to, with its id and its name for the source. `gone`
+    /// takes a project the configuration no longer lists too.
+    fn writes_to(
+        &self,
+        world: &World,
+        source: &ProjectId,
+        gone: bool,
+    ) -> Result<(Held, &'static str, String), String> {
+        let left = || {
+            world
+                .gone
+                .get(source)
+                .filter(|p| gone && !p.tracker.is_empty())
+                .map(|p| (p.id.clone(), p.tracker.clone(), p.name.clone()))
+        };
+        let (_, tracker_id, name) = sources(world)
+            .into_iter()
+            .find(|(id, _, _)| id == source)
+            .or_else(left)
+            .ok_or_else(|| format!("{source} has no tracker configured"))?;
+        let adapter = self
+            .adapter(&tracker_id)
+            .ok_or_else(|| format!("no tracker \"{tracker_id}\" in this build"))?;
+        Ok((Arc::clone(&adapter.tracker), adapter.id, name))
+    }
+
     /// The service whose id is `id`.
     fn adapter(&self, id: &str) -> Option<&Adapter> {
         self.adapters.iter().find(|a| a.id == id)
@@ -2127,6 +2165,19 @@ impl Part for Trackers {
             }
             held
         });
+        self.closing_findings
+            .retain(|id, _| world.decides(&Stream::Issue(id.clone())));
+    }
+
+    /// A post the store has as sent still runs; a close may have been dropped, and is asked again.
+    fn reloaded(&mut self, _was: &World, now: &World) {
+        self.closing_findings.retain(|id, sent| {
+            sent.comment == temet_work_core::finding::Comment::Sent
+                && now
+                    .issues
+                    .get(id)
+                    .is_some_and(|i| i.selection.closing.as_ref() == Some(sent))
+        });
     }
 
     /// Each service's answers kept with their ETags, under `tracker ID`.
@@ -2222,6 +2273,9 @@ impl Part for Trackers {
             if let Some(at) = next {
                 next_ms = Some(next_ms.map_or(at, |n| n.min(at)));
             }
+        }
+        if let Some(at) = self.findings_due(world, now_ms) {
+            next_ms = Some(next_ms.map_or(at, |n| n.min(at)));
         }
         for (source, tracker_id, name) in to_sync(world) {
             if self.syncing.contains(&source) {
@@ -2336,6 +2390,10 @@ impl Part for Trackers {
             Ok(answer) => return self.published(*answer, world, now_ms),
             Err(note) => note,
         };
+        let note = match note.downcast::<finding::Answer>() {
+            Ok(answer) => return self.finding_answered(*answer, world, now_ms),
+            Err(note) => note,
+        };
         let note = match note.downcast::<Read>() {
             Ok(read) => return self.after_read(*read, world, now_ms),
             Err(note) => note,
@@ -2430,6 +2488,9 @@ impl Part for Trackers {
     }
 
     fn carry_out(&mut self, effect: &Effect, world: &World, _now_ms: u64) -> Outcome {
+        if let Effect::CloseFinding { issue } = effect {
+            return self.close_finding(world, issue, _now_ms);
+        }
         if let Effect::PublishPlan { issue } = effect {
             return self
                 .publish(world, issue, _now_ms)
@@ -2473,25 +2534,11 @@ impl Part for Trackers {
             Effect::File { source, .. } => source,
             _ => return Outcome::NotMine,
         };
-        let gone = match effect {
-            Effect::File { .. } => None,
-            _ => world
-                .gone
-                .get(source)
-                .filter(|p| !p.tracker.is_empty())
-                .map(|p| (p.id.clone(), p.tracker.clone(), p.name.clone())),
+        let gone = !matches!(effect, Effect::File { .. });
+        let (tracker, tracker_id, name) = match self.writes_to(world, source, gone) {
+            Ok(found) => found,
+            Err(why) => return Outcome::Failed(why),
         };
-        let Some((_, tracker_id, name)) = sources(world)
-            .into_iter()
-            .find(|(id, _, _)| id == source)
-            .or(gone)
-        else {
-            return Outcome::Failed(format!("{source} has no tracker configured"));
-        };
-        let Some(adapter) = self.adapter(&tracker_id) else {
-            return Outcome::Failed(format!("no tracker \"{tracker_id}\" in this build"));
-        };
-        let (tracker, tracker_id) = (Arc::clone(&adapter.tracker), adapter.id);
         let blocks = tracker.blocks();
         let filing = match effect {
             Effect::File {
@@ -2663,13 +2710,7 @@ impl Part for Trackers {
                         } else {
                             false
                         };
-                        let result = match tracker.close(&name, &issue.key).await {
-                            Ok(()) => Ok(()),
-                            Err(e) => match tracker.closed(&name, &issue.key).await {
-                                Ok(true) => Ok(()),
-                                _ => Err(e),
-                            },
-                        };
+                        let result = finding::close(&*tracker, &name, &issue.key).await;
                         Called::Closed {
                             issue,
                             commented,
@@ -4397,6 +4438,8 @@ mod tests {
             Outcome::Failed(_)
         ));
     }
+
+    mod findings;
 
     #[test]
     fn closing_a_split_comments_its_pieces_once_before_closing() {

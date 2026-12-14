@@ -3522,6 +3522,65 @@ fn idle_and_following_hosts_start_no_selected_session() {
         ))
         .is_empty()
     );
+    only_the_claimant_closes_an_issue_with_its_finding();
+}
+
+fn only_the_claimant_closes_an_issue_with_its_finding() {
+    let id = ankh_one();
+    let mut log = setup(1);
+    if let Some(Event::GroupCreated { queue_low, .. }) = log.last_mut() {
+        *queue_low = Some(0);
+    }
+    log.extend([synced("1"), Event::IssueFlowsEnabled]);
+    let mut w = World::replay(&log).0;
+    let i = w.issues.get_mut(&id).unwrap();
+    i.stage = Stage::Merging;
+    i.review_ok = true;
+    i.plan = Some(Plan {
+        change: Some(crate::finding::Change::Nothing),
+        finding: Some("The clock is right.".into()),
+        ..Default::default()
+    });
+    i.selection.closing = Some(crate::finding::Closing {
+        comment: crate::finding::Comment::Posted,
+        problem: Some("locked".into()),
+        retry_ms: Some(50),
+        ..Default::default()
+    });
+    let reload = |w: &World| World::from_loaded(w.objects(), Default::default());
+    let pass = |h: &mut Host, n| {
+        h.advance(n).unwrap();
+        h.recover(n).unwrap();
+        crate::view::issue_view(&h.world, &h.world.issues[&id]);
+    };
+    let (mut follower, others) = recorded(reload(&w), Some(Default::default()));
+    let (mut holder, seen) = recorded(reload(&w), None);
+    for n in [1, 2, 49] {
+        pass(&mut follower, n);
+        pass(&mut holder, n);
+    }
+    assert_eq!(Recorder::offered(&seen, |_| true), [], "before the retry");
+    assert!(holder.problems()["finding of ankh#1"].contains("locked"));
+    holder.advance(50).unwrap();
+    pass(&mut follower, 50);
+    let close = [Effect::CloseFinding { issue: id.clone() }];
+    assert_eq!(Recorder::offered(&seen, |_| true), close);
+    assert_eq!(Recorder::offered(&others, |_| true), []);
+
+    follower.set_claims(None);
+    follower.advance(51).unwrap();
+    assert_eq!(Recorder::offered(&others, |_| true), close, "taken over");
+    let closed = Event::FindingClosed {
+        issue: id.clone(),
+        plan: 0,
+        execution: 0,
+    };
+    follower.handle(52, closed).unwrap();
+    others.lock().unwrap().clear();
+    pass(&mut follower, 200);
+    assert_eq!(Recorder::offered(&others, |_| true), []);
+    assert_eq!(follower.world.issues[&id].stage, Stage::Done);
+    assert!(follower.problems().is_empty());
 }
 
 fn workflow_action(e: &Effect) -> bool {

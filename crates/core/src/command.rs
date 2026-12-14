@@ -3103,6 +3103,10 @@ impl World {
                             .into());
                     }
                 }
+                self.check_finding(issue, &mut plan, || match command {
+                    Command::PlanStages { stages, .. } => self.planned_flow(issue, stages),
+                    _ => Ok(self.selected_flow(issue)),
+                })?;
                 for c in &mut plan.checks {
                     c.state = Some(CheckState::Waiting);
                 }

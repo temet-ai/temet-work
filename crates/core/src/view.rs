@@ -1703,7 +1703,11 @@ fn status_of(
 ) -> (StatusWord, Option<CloseKind>) {
     use StatusWord::*;
     if i.stage == Stage::Done {
-        let kind = if i.has_merged || i.closed_by_loop {
+        let kind = if i.has_merged {
+            CloseKind::Merged
+        } else if i.closed_by_loop && i.selection.closing.is_some() {
+            CloseKind::ClosedWithFinding
+        } else if i.closed_by_loop {
             CloseKind::Merged
         } else {
             CloseKind::ClosedByPerson
@@ -1712,11 +1716,12 @@ fn status_of(
     }
     let blocked = world.stopped_by(&i.id).is_some()
         || !i.main_red.is_empty()
-        || world.person_to_merge(i).is_some();
+        || world.person_to_merge(i).is_some()
+        || i.unsure_close();
     let status = if live
         .iter()
         .any(|a| matches!(a.state, AgentState::Working { .. }))
-        || (i.stage == Stage::Merging && !blocked)
+        || (i.stage == Stage::Merging && !blocked && !world.awaits_close(i))
     {
         Busy
     } else if blocked
@@ -1894,7 +1899,7 @@ fn stage_state(
     if world.stopped_by(&i.id).is_some() {
         return (State::Stopped, StageLook::NeedsPerson);
     }
-    if !i.main_red.is_empty() || world.person_to_merge(i).is_some() {
+    if !i.main_red.is_empty() || world.person_to_merge(i).is_some() || i.unsure_close() {
         return (State::NeedsPerson, StageLook::NeedsPerson);
     }
     match agent.map(|a| &a.state) {

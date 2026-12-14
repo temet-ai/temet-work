@@ -2041,6 +2041,9 @@ impl Host {
         self.problems.extend(self.world.after_merge_problems());
         self.problems.retain(|k, _| !k.starts_with("run stage "));
         self.problems.extend(self.world.stage_run_problems());
+        self.problems
+            .retain(|k, _| !k.starts_with(crate::finding::PROBLEM));
+        self.problems.extend(self.world.finding_problems());
         self.run(now_ms, due.into_iter().rev().map(Step::effect).collect())?;
         if !self.refused_places.is_empty() {
             let wanted: BTreeSet<_> = missing

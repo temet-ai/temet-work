@@ -24,6 +24,9 @@ pub struct Selection {
     pub merge_execution: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issued: Option<crate::model::MergeAttempt>,
+    /// The close of the issue with its plan's finding, once admitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closing: Option<crate::finding::Closing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) deferred: Option<Box<Deferred>>,
 }
@@ -112,6 +115,7 @@ impl Selection {
         self.readiness.is_empty()
             && self.failed_check.is_none()
             && self.start.is_none()
+            && self.closing.is_none()
             && self.requests == 0
             && self.fixes == 0
             && !self.has_execution()
@@ -281,11 +285,23 @@ impl World {
         #[cfg(test)]
         RESOLUTIONS.set(RESOLUTIONS.get() + 1);
         let mut flow = self.latest_flow(id, &id.project);
-        let pinned = self.issues.get(id).is_some_and(|item| {
-            item.selection
-                .overlay(&mut flow, self.after_merge_stages_enabled())
-        });
+        let pinned = self.pin_executions(id, &mut flow);
         (flow, pinned)
+    }
+
+    fn pin_executions(&self, id: &IssueId, flow: &mut Flow) -> bool {
+        self.issues.get(id).is_some_and(|item| {
+            item.selection
+                .overlay(flow, self.after_merge_stages_enabled())
+        })
+    }
+
+    /// The issue's flow once `stages` are its own.
+    pub(crate) fn proposed_flow(&self, id: &IssueId, stages: &[Stage]) -> Flow {
+        let mut flow = self.project_flow(&id.project);
+        flow.use_stages(stages);
+        self.pin_executions(id, &mut flow);
+        flow
     }
 
     pub(crate) fn flow_for_view<'a>(
@@ -462,7 +478,7 @@ impl World {
             }
             if let Some(s) = flow.merge_stage() {
                 wanted.insert(&s.name);
-                if i.move_serial().is_some() {
+                if i.skips_stages() {
                     wanted.extend(flow.ancestors(&s.name));
                 }
                 if !self.after_merge_stages_enabled() {
@@ -540,7 +556,7 @@ impl World {
         }
         let i = self.issues.get_mut(id).unwrap();
         i.selection.stages.extend(added);
-        if i.move_serial().is_some() {
+        if i.skips_stages() {
             i.selection
                 .stages
                 .sort_by_key(|s| flow.stage_index(&s.stage.name));

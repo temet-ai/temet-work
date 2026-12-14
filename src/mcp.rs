@@ -362,6 +362,8 @@ fn tools() -> Vec<Tool> {
                 "checks": {"type": "array", "minItems": 1, "items": {"type": "object", "properties": {
                     "done_when": {"type": "string"}, "proven_by": {"type": "string"}}, "required": ["done_when", "proven_by"]}},
                 "repos": {"type": "array", "items": {"type": "string"}, "description": "For an issue of an area: the repositories the change needs, in the order they merge."},
+                "change": {"type": "string", "enum": ["none"], "description": "Give none, with finding, when nothing needs to change. Once the plan review approves, the issue is closed with the finding, with no branch."},
+                "finding": {"type": "string", "description": "Why nothing changes, in Markdown. It is posted on the issue as it stands."},
                 "settings": {"type": "object", "description": "Task-level settings for this issue, such as {\"model\": \"opus\"} for a hard one. A model you set is the author's only: those of reviewers, arbiters and refiners are a person's to set. Recorded as set by you; a person can overturn them."}
             }, "required": ["issue", "checks"]}),
         },
@@ -960,7 +962,9 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
                     "checks": [],
                     "labels": args.get("labels").cloned().unwrap_or_else(|| json!([])),
                     "functions": args.get("functions").cloned().unwrap_or_else(|| json!([])),
-                    "depends_on": args.get("depends_on").cloned().unwrap_or_else(|| json!([]))
+                    "depends_on": args.get("depends_on").cloned().unwrap_or_else(|| json!([])),
+                    "change": args.get("change"),
+                    "finding": args.get("finding")
                 }))
                 .map_err(|e| e.to_string())?
             },
@@ -2474,8 +2478,16 @@ mod tests {
             &mut sent,
         );
         assert!(
-            matches!(&sent[0].command, Command::Plan { plan, .. } if plan.checks.len() == 1 && plan.labels == ["lamps"] && plan.functions == ["light_lamp"] && plan.depends_on == [IssueId::new("","7"),IssueId::new("klatch","3")])
+            matches!(&sent[0].command, Command::Plan { plan, .. } if plan.checks.len() == 1 && plan.labels == ["lamps"] && plan.functions == ["light_lamp"] && plan.depends_on == [IssueId::new("","7"),IssueId::new("klatch","3")] && plan.change.is_none() && plan.finding.is_none())
         );
+        let mut args = json!({"issue": "ankh#1", "change": "none", "finding": "The clock is right.", "checks": [{"done_when": "the clock strikes", "proven_by": "listening"}]});
+        call(Level::Act, "plan", args.clone(), &mut sent);
+        assert!(
+            matches!(&sent[1].command, Command::Plan { plan, .. } if plan.finding() == Some("The clock is right."))
+        );
+        args["change"] = "some".into();
+        call(Level::Act, "plan", args, &mut sent);
+        assert_eq!(sent.len(), 2, "an unknown change is refused");
     }
 
     #[test]

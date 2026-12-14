@@ -51,6 +51,16 @@ repository, pull request number and head commit. The issue object keeps the outs
 attempt under `selection.issued` until the result is known. While it is outstanding the
 view offers no moves. A recovering daemon checks the pull request before proceeding.
 
+A plan with `change: none` keeps its `finding` in the plan row and the `PlanWritten` event,
+with recognized credentials replaced. The briefs of the plan's reviewers and arbiter and of
+a later refiner carry the finding to their model providers, and `temet-work issue` prints
+it. Once it is approved, the daemon posts that text on the issue as one comment in the
+project's tracker, where everyone who can read the issue can read it, and closes the
+issue. `FindingProgress` and `FindingClosed` record the issue, the plan's revision, the
+merge execution, whether the comment is due, sent, posted or unsure, the tracker's last
+error and when the next write may go. The issue object keeps the same under
+`selection.closing`, also after the issue closes.
+
 The stored issue keeps completed stage names and each concurrent review's execution,
 seats, verdicts and result note reference. When a rewind or move follows a client
 step, the issue also keeps the step number and target stage name to count rounds.

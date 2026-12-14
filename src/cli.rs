@@ -3595,6 +3595,16 @@ pub(crate) mod tests {
             plan.depends_on,
             [IssueId::new("", "7"), IssueId::new("klatch", "3")]
         );
+        assert_eq!(plan.finding(), None);
+        let none = super::plan(&format!(
+            "{yaml}change: none\nfinding: |\n  The clock is right.\n\n  It struck twelve.\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            none.finding().map(str::trim_end),
+            Some("The clock is right.\n\nIt struck twelve.")
+        );
+        assert!(super::plan(&format!("{yaml}change: some\n")).is_err());
         let input = args("plan ankh#1 --stages -");
         let reads = std::cell::Cell::new(0);
         let staged = request(&input, Some("refiner-1".into()), |path| {
