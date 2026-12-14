@@ -49,8 +49,10 @@ def history(project):
             labels = [label["name"] for label in (row["issue"] or {}).get("labels", [])]
             known.setdefault(str(row["number"]), {}).update(title=row["title"], labels=labels)
     for row in json.loads(read("temet-work", "merged", project)):
-        known.setdefault(str(row["pull"]), {}).update(
-            title=row["title"], labels=row["labels"], commit=row["commit"])
+        pull = known.setdefault(str(row["pull"]), {})
+        pull["title"] = pull.get("title") or row["title"]
+        pull["labels"] = pull.get("labels") or row["labels"]
+        pull["commit"] = pull.get("commit") or row["commit"]
     return known
 
 
