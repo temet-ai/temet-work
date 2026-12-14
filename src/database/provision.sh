@@ -60,9 +60,13 @@ else
         export POSTGRES_PASSWORD
         auth=POSTGRES_PASSWORD
     fi
-    "$engine" run -d --name "$name" --restart unless-stopped \
+    if ! "$engine" run -d --name "$name" --restart unless-stopped \
         -p "127.0.0.1:$port:5432" -v "$name-data:/var/lib/postgresql" -e "$auth" \
-        "$image" "${settings[@]}" || fail "Cannot create the container. Check the port, volume and image pull."
+        "$image" "${settings[@]}"; then
+        # A container that never started would refuse a retry on another port.
+        "$engine" rm "$name" || true
+        fail "Cannot start a new container. Check the image pull and that the port is free, or choose another --port."
+    fi
     unset POSTGRES_PASSWORD
 fi
 

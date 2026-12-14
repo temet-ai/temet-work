@@ -51,10 +51,10 @@ When the daemon keeps stopping, systemd stops restarting it after 5 starts in 10
 ## No database named
 
 ```text
-FILE has no [store] database, and the daemon keeps its state in PostgreSQL: add [store] database = "file:PATH" (or "env:NAME"), ...
+FILE has no [store] database, and the daemon keeps its state in PostgreSQL: for the default machine file run temet-work database start or ...
 ```
 
-The machine file names no database. Add `[store] database` as [Set it up](setup.md) shows. Related messages:
+No database is selected. Run `temet-work database start`, or `temet-work database use URL` for a server you have, as [Set it up](setup.md) shows. A daemon with its own `--config FILE` needs `[store] database` in that file. Related messages:
 
 - `[store] database names the variable NAME, which is not set`: the variable is not in the daemon's own environment. Under systemd, put it in the unit.
 - `[store] database names PATH, which cannot be read`: the file is missing or unreadable.

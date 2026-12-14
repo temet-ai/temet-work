@@ -13,7 +13,7 @@ temet-work database start
 temet-workd migrate
 ```
 
-This starts `temet-work-pg` on `127.0.0.1:5432` with the volume `temet-work-pg-data`. If the port is taken, choose another before creating the container, for example `temet-work database start --port 5544`. Repeat starts keep any existing selection. If the command says it kept one, check it before migrating.
+This starts `temet-work-pg` on `127.0.0.1:5432` with the volume `temet-work-pg-data`. If the port is taken, choose another, for example `temet-work database start --port 5544`. Repeat starts keep any existing selection. If the command says it kept one, check it before migrating.
 
 To use an existing server instead, put its PostgreSQL URL in `DATABASE_URL` and run
 

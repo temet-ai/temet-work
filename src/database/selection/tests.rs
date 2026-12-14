@@ -23,6 +23,7 @@ fn database_start_provisions_once() {
         "podman",
         "conflict",
         "inspect",
+        "busy",
         "timeout",
         "lost",
         "bootstrap",
@@ -93,15 +94,17 @@ fn database_start_provisions_once() {
             usize::from(inspected && !matches!(case, "stopped" | "lost")),
             "{case}"
         );
+        assert_eq!(n("rm"), usize::from(case == "busy"), "{case}");
+        let reached = inspected && case != "busy";
         let waits = if case == "timeout" {
             119
         } else {
-            usize::from(inspected)
+            usize::from(reached)
         };
         assert_eq!(count("sleep 0.25"), waits, "{case}");
         assert_eq!(
             n("exec watch pg_isready -q -t 1 -U postgres -h 127.0.0.1"),
-            waits + usize::from(inspected),
+            waits + usize::from(reached),
             "{case}"
         );
         assert_eq!(
@@ -109,8 +112,9 @@ fn database_start_provisions_once() {
             usize::from(success || matches!(case, "bootstrap" | "probe")),
             "{case}"
         );
-        if matches!(case, "timeout" | "lost" | "conflict") {
+        if matches!(case, "busy" | "timeout" | "lost" | "conflict") {
             assert!(!role.exists(), "{case}");
+            assert_eq!(dir.join("running").exists(), case != "busy", "{case}");
         }
         if case == "selected" {
             assert!(result.unwrap().contains("Kept"));

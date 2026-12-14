@@ -17,7 +17,9 @@ engine_call() {
         run|start)
             record "$*"
             echo true > running
+            [[ $CASE != busy ]]
             ;;
+        rm) command rm running ;;
         exec)
             case "$*" in
                 *pg_isready*)

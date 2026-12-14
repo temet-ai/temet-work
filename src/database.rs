@@ -14,10 +14,11 @@ use crate::config::Config;
 /// The configuration error when there is no database selection.
 pub fn missing(config_path: &Path) -> String {
     format!(
-        "{} has no [store] database, and the daemon keeps its state in PostgreSQL: add \
-         [store] database = \"file:PATH\" (or \"env:NAME\"), naming the file only you may read \
-         (or the environment variable) that holds the database's address, postgres://...; \
-         docs/configuration.md says how to start a database and move an event log into it",
+        "{} has no [store] database, and the daemon keeps its state in PostgreSQL: for the \
+         default machine file run temet-work database start or temet-work database use URL, or \
+         add [store] database = \"file:PATH\" (or \"env:NAME\"), naming the file only you may \
+         read (or the environment variable) that holds the database's address, postgres://...; \
+         docs/configuration.md says how to move an event log into it",
         config_path.display()
     )
 }

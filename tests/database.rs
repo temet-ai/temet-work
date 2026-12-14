@@ -198,6 +198,7 @@ fn database_use_checks_address() {
     };
     run(&["use", &bad], false);
     assert!(!path.exists());
+    assert!(run(&["status"], false).contains("temet-work database start"));
     let calls = || db.calls_like("SELECT $1");
     let before = calls();
     run(&["use", &good], true);

@@ -22,6 +22,13 @@ pub fn command(args: &[String]) -> Result<String, String> {
         }
         [select, url] if select == "use" => select_database(&path, url, true, probe),
         [status] if status == "status" => {
+            if !path.exists() {
+                return Err(format!(
+                    "No database is selected in {}. Run temet-work database start or \
+                     temet-work database use URL.",
+                    path.display()
+                ));
+            }
             let url = super::address(&format!("file:{}", path.display()))?;
             check(&url, probe)
         }
