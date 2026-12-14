@@ -611,12 +611,30 @@ fn a_stopped_daemon_tells_each_distinct_notify_address_once() {
     assert!(told[0].text().contains("the clacks are down"));
 }
 
+/// Ends a batch as the daemon does once it is committed: the notices it began are posted.
+fn batch(h: &mut Host, at_ms: u64) {
+    use temet_work_core::notice::Change;
+    h.advance(at_ms).expect("advanced");
+    let began: Vec<_> = h
+        .take_batch()
+        .events
+        .into_iter()
+        .filter_map(|(_, e)| match e {
+            Event::NoticeChanged { change, .. } => match *change {
+                Change::Began { notice, .. } => Some(notice),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    h.announce(at_ms, &began).expect("announced");
+}
+
 fn a_health_problem_is_posted_to_the_notify_webhook_once() {
     let hook = listen(&[]);
     let vars = BTreeMap::from([("WATCH_HOOK".to_string(), hook.address.clone())]);
     let mut h = working(&vars, [0; 3]);
-    h.advance(1_000)
-        .expect("the first batch takes note of the problems");
+    batch(&mut h, 1_000);
     let mut watch = temet_work::health::Watch::new(temet_work_core::health::Budgets {
         views_per_10_minutes: 1,
         ..Default::default()
@@ -624,9 +642,9 @@ fn a_health_problem_is_posted_to_the_notify_webhook_once() {
     watch.view_built(60_000, std::time::Instant::now());
     watch.view_built(60_001, std::time::Instant::now());
     watch.update(60_002, &mut h);
-    h.advance(60_003).expect("advanced");
+    batch(&mut h, 60_003);
     watch.update(120_000, &mut h);
-    h.advance(120_001).expect("advanced");
+    batch(&mut h, 120_001);
     let told: Vec<String> = hook
         .requests()
         .iter()

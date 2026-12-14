@@ -162,6 +162,20 @@ impl Part for Stuck {
     }
 }
 
+/// A part that takes every effect, so nothing is wrong and no notice begins.
+#[cfg(feature = "store")]
+struct Steady;
+
+#[cfg(feature = "store")]
+impl Part for Steady {
+    fn id(&self) -> &'static str {
+        "steady"
+    }
+    fn carry_out(&mut self, _: &temet_work_core::Effect, _: &World, _: u64) -> Outcome {
+        Outcome::done()
+    }
+}
+
 fn stuck() -> (Sender<()>, Box<dyn Part>) {
     let (tx, rx) = channel();
     (
@@ -532,7 +546,7 @@ fn both_watch_forms_omit_hear_and_report_heard() {
     start_every(
         &at,
         world,
-        vec![],
+        vec![Box::new(Steady)],
         temet_work::Keep::store(Arc::new(fake.clone())),
         10_000,
     );
@@ -984,7 +998,7 @@ fn a_follower_hears_a_workflow_another_client_set() {
                     states.push(progress.state);
                 }
                 row @ Reply::Workflow { .. } => news.push(row),
-                Reply::View { .. } => {}
+                Reply::View { .. } | Reply::Changed { .. } => {}
                 other => panic!("{other:?}"),
             }
         }
@@ -1005,7 +1019,7 @@ fn a_follower_hears_a_workflow_another_client_set() {
         while let Some(line) = raw_line(&mut follower, QUIET) {
             assert!(matches!(
                 serde_json::from_str::<Reply>(&line).unwrap(),
-                Reply::View { .. }
+                Reply::View { .. } | Reply::Changed { .. }
             ));
         }
     }
@@ -1571,7 +1585,7 @@ fn repository_changes_are_committed_followed_and_resumed() {
     start_every(
         &at,
         world,
-        vec![],
+        vec![Box::new(Steady)],
         temet_work::Keep::store(Arc::new(store.clone())),
         10_000,
     );
