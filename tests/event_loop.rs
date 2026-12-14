@@ -2229,7 +2229,7 @@ fn notice_followers() {
     let (at_cursor, held) = change(&mut late);
     assert_eq!((at_cursor, put(&held)), (cursor + 2, smoking.clone()));
     let (mut late_brief, _, first) = summary(&at);
-    assert_eq!(listed(&first), [smoking.clone()]);
+    assert_eq!(listed(&first), std::slice::from_ref(&smoking));
     say(Some("burning"));
     for follower in [&mut whole, &mut brief, &mut late, &mut late_brief] {
         let (version, told) = change(follower);

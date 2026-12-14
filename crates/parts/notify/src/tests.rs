@@ -353,7 +353,7 @@ fn notice_delivery() {
         [merge.text.clone(), shared.text.clone()],
         "once for the two projects that share an address"
     );
-    assert_eq!(sent(&poster, GUILD), [shared.text.clone()]);
+    assert_eq!(sent(&poster, GUILD), std::slice::from_ref(&shared.text));
     assert_eq!(poster.attempts().len(), 3);
     for now_ms in 1..5 {
         assert!(
@@ -362,7 +362,7 @@ fn notice_delivery() {
         );
     }
 
-    let Outcome::Later { work, .. } = part.announce(&[shared.clone()], &w, 10) else {
+    let Outcome::Later { work, .. } = part.announce(std::slice::from_ref(&shared), &w, 10) else {
         panic!("a post in flight");
     };
     let behind: Vec<Record> = (0..MOST_WAITING + 5)
