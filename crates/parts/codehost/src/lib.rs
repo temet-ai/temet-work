@@ -3931,6 +3931,10 @@ impl CodeHosts {
                 .get(&project)
                 .map(|s| s.commit.clone())
                 .filter(|c| !c.is_empty());
+            let again = world
+                .project_files
+                .get(&project)
+                .is_some_and(|s| s.flow_unread.is_some());
             let since = since_of(world, &project, file.looking);
             let copies = Arc::clone(&copies);
             let lost = (project.clone(), since.clone());
@@ -3944,7 +3948,14 @@ impl CodeHosts {
             work.push(Work::blocking_or(
                 move || {
                     let read = repo_of(&route, &project).and_then(|repo| {
-                        read::project_file(copies, repo, last, since.clone(), LANDED_PER_READ)
+                        read::project_file(
+                            copies,
+                            repo,
+                            last,
+                            again,
+                            since.clone(),
+                            LANDED_PER_READ,
+                        )
                     });
                     FileRead {
                         observation,
@@ -3979,28 +3990,46 @@ impl CodeHosts {
             return Outcome::done();
         };
         file.reading = false;
+        let tried = file.retry.map_or(0, |(n, _)| n);
+        let again_after = |tried: u32| {
+            let n = tried.saturating_add(1);
+            let base = world
+                .source_number(&project, "sync_every")
+                .saturating_mul(1000);
+            (n, now_ms.saturating_add(read_retry_delay(base, n)))
+        };
         let at = match read {
             Ok(at) => at,
             Err(e) => {
                 file.error = Some(e);
-                let n = file.retry.map_or(1, |(n, _)| n.saturating_add(1));
-                let base = world
-                    .source_number(&project, "sync_every")
-                    .saturating_mul(1000);
-                file.retry = Some((n, now_ms.saturating_add(read_retry_delay(base, n))));
+                file.retry = Some(again_after(tried));
                 return Outcome::done();
             }
         };
         file.error = None;
         file.retry = None;
-        let held = world.project_files.get(&project).map(|s| s.commit.as_str());
+        let held = world.project_files.get(&project);
+        let unread = at.file.as_ref().and_then(|f| f.flow_unread.clone());
+        if unread.is_some() {
+            file.retry = Some(again_after(tried));
+        }
+        let known = held.is_some_and(|s| s.commit == at.commit && s.flow_unread == unread);
         let mut events = match at.file {
-            Some(found) if held != Some(at.commit.as_str()) => vec![Event::ProjectFileRead {
-                project: project.clone(),
-                commit: at.commit.clone(),
-                text: found.text,
-                briefs: found.briefs,
-            }],
+            Some(found) if !known => {
+                let commit = at.commit.clone();
+                std::iter::once(Event::ProjectFileRead {
+                    project: project.clone(),
+                    commit: commit.clone(),
+                    text: found.text,
+                    briefs: found.briefs,
+                })
+                .chain(unread.map(|why| Event::FlowFileUnread {
+                    project: project.clone(),
+                    commit,
+                    why,
+                }))
+                .collect()
+            }
             _ => Vec::new(),
         };
         if let (Some(stamp), Some(push)) = (observation, at.push)

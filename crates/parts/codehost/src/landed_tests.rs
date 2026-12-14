@@ -128,6 +128,7 @@ fn found(
             file: Some(ProjectFile {
                 text: text.map(String::from),
                 briefs: BTreeMap::new(),
+                flow_unread: None,
             }),
             landed,
         }),
@@ -398,4 +399,171 @@ fn a_daemon_that_does_not_write_the_projects_stream_lists_nothing() {
         ..Claims::default()
     });
     assert_eq!(started(&mut part, &w, 0), Since::Off);
+}
+
+/// A repository of its own under `dir`, whose stage file is committed as `put` leaves it.
+struct Stages(std::path::PathBuf);
+
+impl Stages {
+    fn new(dir: &std::path::Path) -> Self {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).expect("a folder");
+        let origin = Self(dir.join("origin"));
+        std::fs::create_dir_all(origin.0.join(".temet")).expect("a folder");
+        origin.git(&["init", "--quiet", "--initial-branch=main"]);
+        origin
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let ran = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Sam Vimes",
+                "-c",
+                "user.email=vimes@example.com",
+            ])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .current_dir(&self.0)
+            .output()
+            .expect("git");
+        assert!(ran.status.success(), "{args:?}: {ran:?}");
+        String::from_utf8_lossy(&ran.stdout).trim().to_string()
+    }
+
+    fn commit(&self, put: impl FnOnce(&std::path::Path)) -> String {
+        put(&self.0.join(temet_work_core::flow::FILE));
+        self.git(&["add", "--all"]);
+        self.git(&["commit", "--quiet", "--allow-empty", "-m", "stages"]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+}
+
+#[test]
+fn flow_file_read_outcomes() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../target/tmp")
+        .join(format!("flow-outcomes-{}", std::process::id()));
+    let origin = Stages::new(&dir);
+    let flow = "[[stage]]\nname = \"plan\"\n";
+    let copies = Arc::new(Copies::new(dir.join("copies")));
+    let read = |again: bool, last: Option<&str>| {
+        let before = copies.ran.lock().unwrap().len();
+        let at = read::project_file(
+            Arc::clone(&copies),
+            read::Repo {
+                project: watch(),
+                name: REPO.into(),
+                host: "fake".into(),
+                url: origin.0.to_string_lossy().into_owned(),
+            },
+            last.map(String::from),
+            again,
+            Since::Off,
+            50,
+        )
+        .expect("the repository is there");
+        let ran = copies.ran.lock().unwrap()[before..]
+            .iter()
+            .filter(|args| args.iter().any(|a| a == "ls-tree" || a == "cat-file"))
+            .count();
+        let found = at.file.map(|f| {
+            (
+                f.briefs.get(temet_work_core::flow::FILE).cloned(),
+                f.flow_unread,
+            )
+        });
+        (at.commit, found, ran)
+    };
+    let none = origin.commit(|_| ());
+    assert_eq!(read(false, None), (none, Some((None, None)), 2));
+    let text = origin.commit(|at| std::fs::write(at, flow).unwrap());
+    assert_eq!(
+        read(false, None),
+        (text.clone(), Some((Some(flow.into()), None)), 3),
+        "a probe for each file and a read of the one there is"
+    );
+    assert_eq!(read(false, Some(&text)), (text.clone(), None, 0));
+    let unread = |why: &str| Some((None, Some(why.to_string())));
+    let bytes = origin.commit(|at| std::fs::write(at, [0xff, 0xfe, b'x']).unwrap());
+    assert_eq!(
+        read(false, Some(&text)),
+        (bytes.clone(), unread("it is not UTF-8 text"), 3)
+    );
+    let folder = origin.commit(|at| {
+        std::fs::remove_file(at).unwrap();
+        std::fs::create_dir(at).unwrap();
+        std::fs::write(at.join("plan"), "x").unwrap();
+    });
+    assert_eq!(
+        read(false, Some(&bytes)),
+        (folder.clone(), unread("it is not a file"), 2)
+    );
+    assert_eq!(
+        read(true, Some(&folder)),
+        (folder.clone(), unread("it is not a file"), 2),
+        "the same head is read again when asked"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let mut part = part(FakeCodeHost::default());
+    let mut w = world(Some(P), None);
+    let outcome = |flow: Option<&str>, unread: Option<&str>| {
+        let mut read = found(Since::Off, P, None, None);
+        if let Ok(at) = &mut read.read
+            && let Some(file) = &mut at.file
+        {
+            file.flow_unread = unread.map(String::from);
+            file.briefs
+                .extend(flow.map(|f| (temet_work_core::flow::FILE.to_string(), f.to_string())));
+        }
+        read
+    };
+    let every = w.source_number(&watch(), "sync_every") * 1000;
+    let mut settle = |w: &mut World, read: FileRead, at: u64| {
+        part.read_files(w, at);
+        let Outcome::Done { events, .. } = part.file_read(w, read, at) else {
+            panic!("nothing landed");
+        };
+        for e in &events {
+            w.apply(e);
+        }
+        let retry = part.files[&watch()].retry;
+        (events.len(), retry, part.problem())
+    };
+    let why = "git could not read it";
+    let unread = |w: &World| w.project_files[&watch()].flow_unread.clone();
+    let mut at = 0;
+    assert_eq!(
+        settle(&mut w, outcome(None, Some(why)), at),
+        (2, Some((1, every)), None)
+    );
+    assert_eq!(unread(&w).as_deref(), Some(why));
+    at += every;
+    let (events, retry, _) = settle(&mut w, outcome(None, Some(why)), at);
+    assert_eq!((events, retry.unwrap().0), (0, 2), "said once, tried later");
+    at = retry.unwrap().1;
+    let mut lost = outcome(None, None);
+    lost.read = Err("cannot reach the clacks".into());
+    let (events, retry, problem) = settle(&mut w, lost, at);
+    assert_eq!(events, 0);
+    assert!(problem.is_some(), "the read that failed is a problem");
+    assert_eq!(
+        unread(&w).as_deref(),
+        Some(why),
+        "which says nothing of the file"
+    );
+    at = retry.unwrap().1;
+    assert_eq!(
+        settle(&mut w, outcome(Some(flow), None), at),
+        (1, None, None),
+        "the same head, read at last"
+    );
+    assert_eq!(unread(&w), None);
+    assert_eq!(settle(&mut w, outcome(Some(flow), None), at).0, 0);
 }

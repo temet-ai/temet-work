@@ -2278,6 +2278,7 @@ fn a_read_lists_what_landed_since_the_last_report_whatever_head_it_read_before()
                 Arc::clone(&copies),
                 watch_repo(&rota.origin),
                 last.map(String::from),
+                false,
                 since,
                 cap,
             )
@@ -2364,6 +2365,7 @@ fn a_branch_commit_that_reverts_is_listed_with_the_merge_that_landed_it() {
         copies,
         watch_repo(&origin),
         None,
+        false,
         Since::After(p.clone()),
         50,
     )
