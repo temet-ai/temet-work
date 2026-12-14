@@ -301,7 +301,10 @@ fn schedule_gallery_lists_and_copies_six_entries() {
         assert_eq!(schedule.work.list("allow"), allow, "{name}");
         let skill = skills.join(name).join("SKILL.md");
         let text = std::fs::read_to_string(&skill).unwrap();
-        assert!(text.starts_with(&format!("---\nname: {name}\n")), "{skill:?}");
+        assert!(
+            text.starts_with(&format!("---\nname: {name}\n")),
+            "{skill:?}"
+        );
         assert_eq!(
             schedule.work.option("model"),
             None,
