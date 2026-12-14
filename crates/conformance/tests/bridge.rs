@@ -67,6 +67,19 @@ fn the_example_tracker_passes_the_tracker_contract_through_the_bridge() {
         assert!(matches!(error, tracker::TrackerError::NotOffered(_)));
     }
     assert!(older.rpc().recorded().is_empty());
+    let unguarded = clacks(&["--protocol", "tracker/1.10"]);
+    let document = block_on(unguarded.plan_issue("night-watch", "2")).expect("issue 2");
+    unguarded.rpc().record();
+    let edit = tracker::LineEdit {
+        add: vec!["Related: #1".into()],
+        reject_existing: vec!["Related: #1".into()],
+        ..Default::default()
+    };
+    assert!(matches!(
+        block_on(unguarded.edit_lines("night-watch", "2", &document, &edit)),
+        Err(tracker::TrackerError::NotOffered(_))
+    ));
+    assert!(unguarded.rpc().recorded().is_empty());
     let tracker = clacks(&[]);
     assert_eq!(
         temet_work_conformance::check_changes(

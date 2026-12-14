@@ -1462,7 +1462,7 @@ pass: tests/ext/runtime/nobby, harness/1.0
 $ temet-work ext test tests/ext/runtime/nobby --drop-model
 fail: harness contract: the brief's model reaches the program
 $ temet-work ext test --project night-watch --writable 2 tests/ext/tracker/clacks
-pass: tests/ext/tracker/clacks, tracker/1.10
+pass: tests/ext/tracker/clacks, tracker/1.11
 ```
 
 It prints `pass:` and exits 0 when every check passes. It prints `fail:` on standard error

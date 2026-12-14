@@ -630,8 +630,10 @@ and sequence checks. Preview, refused changes and unchanged rows produce no work
 
 
 The plan row and `PlanWritten` event keep the declared labels, function names and
-dependency ids. The issue row keeps the revision, pending comparison and prior repository and function pairs during revision, known labels
-and links, confirmed additions, pending confirmations, removals and human deletions.
+dependency ids. The issue row keeps its own copy of the latest plan's function names
+and repository ids, which stays after the issue closes so that `functions` answers for
+it. It also keeps the revision, the pending comparison, the prior repository and
+function pairs while a revision is compared, known labels and links, confirmed additions, pending confirmations, removals and human deletions.
 It also keeps write times, failure counts, messages and retry deadlines. The event
 log records comparison completion, changed observations and publication results.
 The refiner sees the prior declarations. `functions` returns function names and

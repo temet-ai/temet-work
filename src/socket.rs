@@ -3829,15 +3829,26 @@ mod tests {
         use temet_work_core::{Command, Event, World};
 
         let ankh = ProjectId::new("ankh");
-        let sync = |closed| Event::IssueSynced {
+        let sync = |key, closed| Event::IssueSynced {
             labels: None,
-            issue: IssueId::new("ankh", "3"),
+            issue: IssueId::new("ankh", key),
             title: "Wind the clock".into(),
             milestone: None,
             depends_on: Vec::new(),
             order: 3,
             from_outside: false,
             closed,
+        };
+        let planned = |key| Event::PlanWritten {
+            issue: IssueId::new("ankh", key),
+            plan: temet_work_core::model::Plan {
+                functions: vec!["wind_clock".into()],
+                ..Default::default()
+            },
+        };
+        let compared = |key| Event::PlanCompared {
+            issue: IssueId::new("ankh", key),
+            revision: 1,
         };
         let (world, _) = World::replay(&[
             Event::ProjectAdded {
@@ -3860,19 +3871,13 @@ mod tests {
                 does: None,
                 agents: Default::default(),
             },
-            sync(false),
-            Event::PlanWritten {
-                issue: IssueId::new("ankh", "3"),
-                plan: temet_work_core::model::Plan {
-                    functions: vec!["wind_clock".into()],
-                    ..Default::default()
-                },
-            },
-            Event::PlanCompared {
-                issue: IssueId::new("ankh", "3"),
-                revision: 1,
-            },
-            sync(true),
+            sync("3", false),
+            planned("3"),
+            compared("3"),
+            sync("4", false),
+            planned("4"),
+            compared("4"),
+            sync("3", true),
         ]);
         let mut host = Host::new(world, Vec::new());
         let functions = Request::new(
@@ -3884,7 +3889,7 @@ mod tests {
         assert_eq!(
             answer(&mut host, 0, &functions, &Peer::Person).unwrap(),
             Reply::Done {
-                text: "wind_clock".into()
+                text: "wind_clock  ankh#4".into()
             }
         );
         let loaded = temet_work_core::World::from_loaded(
@@ -3895,7 +3900,7 @@ mod tests {
         assert_eq!(
             answer(&mut reloaded, 0, &functions, &Peer::Person).unwrap(),
             Reply::Done {
-                text: "wind_clock".into()
+                text: "wind_clock  ankh#4".into()
             }
         );
         let mut ask = |group: &str| {

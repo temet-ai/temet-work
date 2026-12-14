@@ -168,6 +168,14 @@ pub fn check(tracker: &dyn Tracker, harness: &dyn Harness) -> Result<(), String>
                 && added.issue.body.contains(&before.issue.body),
             "a related line preserves the issue",
         )?;
+        let guarded = ::tracker::LineEdit {
+            reject_existing: vec![line.clone()],
+            ..edit
+        };
+        ensure(
+            block_on(tracker.edit_lines(&project, &key, &added, &guarded)).is_err(),
+            "an edit that rejects a line already there is refused",
+        )?;
         let undo = ::tracker::LineEdit {
             add: vec![],
             remove: vec![line],

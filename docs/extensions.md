@@ -220,7 +220,13 @@ Tracker 1.10 adds four calls. Each takes `project` and `key`. The bridge returns
 | `tracker.add_labels` | `labels`, an array of names to add while preserving existing labels | empty |
 | `tracker.plan_block` | `on`, the blocker key or qualified reference | true only for a newly created link, false for an existing one |
 | `tracker.unblock` | `on`, the same reference | empty, including when already absent |
-| `tracker.edit_lines` | `edit` with `add` and `remove` arrays of complete `Related: ` or `Depends on ` lines; optional `reject_existing` lines fail if the fresh document already contains them | empty |
+| `tracker.edit_lines` | `edit` with `add` and `remove` arrays of complete `Related: ` or `Depends on ` lines; from 1.11, optional `reject_existing` lines | empty |
+
+Tracker 1.11 adds `reject_existing` to `edit`. Read the document afresh and, if it already
+contains any line named there, change nothing and answer an `Other` error. The daemon names
+every line it adds, so that a line a person wrote since its last read is never taken for
+its own. It refuses to add a line through an extension that announces 1.10, without a call
+and with `NotOffered`; removing lines still works there.
 
 Apply line changes to the current document, preserving unrelated text and rich
 content. Skip existing additions. Report conflicts so the daemon can read again.

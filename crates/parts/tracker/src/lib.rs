@@ -961,6 +961,9 @@ pub struct FakeTracker {
     /// what an issue waits for from its text only, and refuses a link.
     pub links: bool,
     pub plan_issue_gate: Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>,
+    /// A line a person adds just before the next line edit, which then reads the
+    /// text afresh, as an extension does.
+    pub line_before_edit: Option<String>,
 }
 
 impl Default for FakeTracker {
@@ -989,6 +992,7 @@ impl FakeTracker {
             conditional: Arc::default(),
             links: true,
             plan_issue_gate: None,
+            line_before_edit: None,
         }
     }
 }
@@ -1044,8 +1048,11 @@ impl BlockingTracker for FakeTracker {
         edit: &LineEdit,
     ) -> Result<(), TrackerError> {
         let links = self.links;
+        let person = self.line_before_edit.take();
         let issue = self.find_issue(project, key)?;
-        if issue.body != document.issue.body {
+        if let Some(line) = person {
+            issue.body = format!("{}\n{line}", issue.body);
+        } else if issue.body != document.issue.body {
             return Err(TrackerError::Other("description changed".into()));
         }
         issue.body = edit.apply(&issue.body)?;
@@ -3865,6 +3872,27 @@ mod tests {
         submit(&mut w, "1", false);
         tick(&mut text_part, &mut w, 501);
         assert_eq!(shared.fake().issues[0].1.body, "Watch rota\nDepends on #2");
+        assert_eq!(shared.fake().mutations.len(), 8);
+        submit(&mut w, "7", false);
+        shared.fake().line_before_edit = Some("Related: #7".into());
+        tick(&mut text_part, &mut w, 502);
+        let related = Entry::Related(id("7"));
+        let retry = w.issues[&id("1")].publication.retry_ms;
+        assert!(!w.issues[&id("1")].publication.present.contains(&related));
+        tick(&mut text_part, &mut w, retry.expect("the edit was refused"));
+        let publication = &w.issues[&id("1")].publication;
+        assert!(publication.present.contains(&related));
+        assert!(!publication.owned.contains(&related));
+        w.issues.get_mut(&id("1")).unwrap().stage = Stage::Refining;
+        w.apply(&Event::PlanWritten {
+            issue: id("1"),
+            plan: Plan::default(),
+        });
+        tick(&mut text_part, &mut w, retry.unwrap() + 1);
+        assert_eq!(
+            shared.fake().issues[0].1.body,
+            "Watch rota\nDepends on #2\nRelated: #7"
+        );
         assert_eq!(shared.fake().mutations.len(), 8);
     }
 

@@ -21,7 +21,7 @@ Flags, for temet-work's own tests:
                       variables in its environment
   --drop-milestones   lists no milestones
   --protocol VERSION  says it speaks VERSION, such as tracker/1.1, instead of
-                      tracker/1.10, as an older extension does
+                      tracker/1.11, as an older extension does
 """
 
 import json
@@ -42,7 +42,7 @@ LEAK = "--leak" in args
 EXIT_AFTER = int(flag("--exit-after")) if "--exit-after" in args else None
 PRINT_ENV = "--print-env" in args
 DROP_MILESTONES = "--drop-milestones" in args
-PROTOCOL = flag("--protocol") or "tracker/1.10"
+PROTOCOL = flag("--protocol") or "tracker/1.11"
 
 SOURCE = FILE or os.path.join(os.path.dirname(os.path.abspath(__file__)), "watch.json")
 with open(SOURCE, encoding="utf-8") as f:
@@ -144,6 +144,8 @@ def answer(method, params, sent):
     if method == "tracker.edit_lines":
         current = issue(found, params["key"])
         edit = params["edit"]
+        if set(edit.get("reject_existing", [])) & set(current["body"].splitlines()):
+            raise Refused("Other", "a line to add is already there")
         text = ""
         remove = list(edit["remove"])
         for line in current["body"].splitlines(True):

@@ -16,6 +16,14 @@ pub fn functions(world: &World, by: Option<&crate::ids::AgentId>, id: &IssueId) 
         return String::new();
     };
     let (functions, matches) = match &issue.plan {
+        _ if issue.stage == Stage::Done => (
+            issue.publication.functions.clone(),
+            world.plans.matches_functions(
+                id,
+                &issue.publication.functions,
+                &issue.publication.repositories,
+            ),
+        ),
         Some(plan) => (
             plan.functions.clone(),
             world
@@ -32,14 +40,6 @@ pub fn functions(world: &World, by: Option<&crate::ids::AgentId>, id: &IssueId) 
                     )
                 })
                 .collect(),
-        ),
-        None if issue.stage == Stage::Done => (
-            issue.publication.functions.clone(),
-            world.plans.matches_functions(
-                id,
-                &issue.publication.functions,
-                &issue.publication.repositories,
-            ),
         ),
         None => return String::new(),
     };
