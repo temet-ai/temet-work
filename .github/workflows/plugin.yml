@@ -1,0 +1,27 @@
+name: Plugin
+
+# The Claude Code plugin in plugin/. Its skills are Markdown, which CI's rust job passes
+# over, so it has a check of its own that runs on its files and on what they name.
+on:
+  pull_request:
+    paths: &files
+      - 'plugin/**'
+      - 'scripts/check-plugin'
+      - '.github/workflows/plugin.yml'
+      - 'src/cli.rs'
+      - 'docs/configuration.md'
+      - 'docs/user-guide/watching.md'
+  push:
+    branches: [main]
+    paths: *files
+
+permissions:
+  contents: read
+
+jobs:
+  plugin:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Manifest, skills, guide and helper scripts
+        run: scripts/check-plugin

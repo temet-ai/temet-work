@@ -39,6 +39,7 @@ pub mod ext;
 mod follow;
 pub mod health;
 pub mod history;
+pub mod labels;
 mod listeners;
 pub mod manage;
 pub mod mcp;

@@ -1,0 +1,25 @@
+{
+  "name": "temet-work",
+  "version": "0.1.0",
+  "description": "temet-work in Claude Code: its MCP server, and skills to set up schedules, clean up finished work, report, triage new issues, check the docs, draft release notes and free disk space.",
+  "author": { "name": "Dawid du Toit", "url": "https://github.com/temet-ai" },
+  "homepage": "https://github.com/temet-ai/temet-work#readme",
+  "repository": "https://github.com/temet-ai/temet-work",
+  "license": "MIT",
+  "keywords": ["temet-work", "issues", "schedules", "mcp"],
+  "userConfig": {
+    "mcp_access": {
+      "type": "string",
+      "title": "What the MCP tools may do",
+      "description": "read offers the tools that show state and code. act adds the tools that change work, which the daemon still checks for a person's or an agent's credential.",
+      "options": ["read", "act"],
+      "default": "read"
+    }
+  },
+  "mcpServers": {
+    "temet-work": {
+      "command": "temet-work",
+      "args": ["mcp", "--allow", "${user_config.mcp_access}"]
+    }
+  }
+}

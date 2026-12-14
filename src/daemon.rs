@@ -1331,6 +1331,9 @@ impl Daemon {
             }
             Input::Request(pending) => {
                 let mut pending = *pending;
+                self.host
+                    .world()
+                    .name_repository(&mut pending.request.command);
                 let changes = pending.request.command.changes();
                 let admitted = changes
                     && socket::admitted(&self.host, &pending.request, &pending.peer).is_ok();

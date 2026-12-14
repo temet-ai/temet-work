@@ -175,6 +175,11 @@ fn work(t: &Table) -> Result<Work, String> {
                         a.iter()
                             .all(|s| s.as_str().is_some_and(|s| !s.trim().is_empty()))
                     }) => {}
+            "allow" if matches!(action, Action::Session { .. }) => {
+                if let Some(why) = super::allow::refusal(v) {
+                    return Err(why);
+                }
+            }
             "labels" | "machines"
                 if v.as_array().is_some_and(|list| {
                     list.iter()

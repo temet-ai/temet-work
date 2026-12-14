@@ -13,6 +13,7 @@ before you change code.
 | Test the crate you changed, as you work | `cargo nextest run -p <crate>` |
 | Lint and test what the branch changed, as CI does | `scripts/check-changed` (`--plan` says what it would run) |
 | Check the comments the branch adds to `.rs` files (`--staged` for the staged change) | `scripts/check-comments` |
+| Check the Claude Code plugin in `plugin/` after changing it, its guide or a command it shows | `scripts/check-plugin` |
 | Check every mix of parts | `scripts/check-mixes` |
 | Licences and advisories | `cargo deny check` |
 | Check the desktop app, a workspace of its own in `app/` | `(cd app && cargo clippy --all-targets -- -D warnings && cargo nextest run)` |

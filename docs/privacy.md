@@ -1467,12 +1467,13 @@ Project checkouts and shared readers' folders stay on that machine.
 The runner puts a fresh credential in `TEMET_WORK_AGENT_TOKEN` for a
 session. Processes started by that session can inherit it. The terminal
 service receives it as environment data. tmux uses a private launch
-script. The client sends the credential with `note --run` over the local
-socket or through the SSH relay. The log records its digest. While the run
-is live the daemon accepts the credential for its result, for commands that only
-read and are open to agents, and for `temet-work tidy` on its own project when
-its schedule names the skill `temet-work:morning-cleanup`. It clears the
-active digest on completion. Terminal labels contain the server fingerprint,
+script. The client sends the credential with each command over the local
+socket or through the SSH relay. The log records its digest. The daemon
+accepts the credential for that live run's result, for reads, and for the
+changes its schedule's `allow` list names, and clears the active digest on
+completion. The credential reads only the project's own repository through
+`repo` and `pull`. The log records a label, milestone, filing or cleanup the
+session asked for as it records a person's, without naming the run. Terminal labels contain the server fingerprint,
 machine name, run id and attempt number. Keep credentials out of labels
 and results.
 
@@ -1562,3 +1563,23 @@ The pane keeps these reads in memory until it closes. It refreshes when the issu
 at most once per 10 seconds per read, with no idle polling. Opening the label picker
 reads the repository's labels through `repo`; a label change sends the issue number and
 complete set of label names through the existing `write` operation.
+
+`temet-work tracker`, `label` and `assign-milestone`, and the MCP tools of the same names,
+read that repository state once over the daemon's socket. The client prints only the issue's
+title, labels, milestone, version and unconfirmed writes, and the repository's label and open
+milestone names and descriptions. A change sends the same `write` operation.
+
+## The Claude Code plugin
+
+The plugin in `plugin/` holds a manifest, instructions and two scripts. It has no credential,
+hook or background process. Claude Code saves the `mcp_access` choice in the user's
+`settings.json` and starts `temet-work mcp` in each session that has the plugin. What the MCP
+tools and the skills' commands print goes to the session's model provider, as anything else
+the session reads does. That includes issue text, pull request titles, notices and status.
+
+`release-notes` reads the daemon's merge history and local Git history. It sends the version,
+the merge commit and the notes, which hold pull request titles, numbers and commit subjects,
+to GitHub through `gh`, with the sign-in `gh` has on that machine. It makes a draft release
+only. `disk-sweep` reads file times, sizes and Git's ignore rules in the project's checkout and
+worktrees, removes folders there and sends nothing. A scheduled session's report can hold
+the paths it removed.

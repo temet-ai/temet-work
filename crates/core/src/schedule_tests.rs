@@ -925,7 +925,7 @@ fn each_source_keeps_its_names_and_waits_for_the_right_zone() {
     }
 }
 
-fn notice(id: &str, detail: crate::repository_change::Detail) -> Event {
+pub(crate) fn notice(id: &str, detail: crate::repository_change::Detail) -> Event {
     use crate::repository_change::{Change as Notice, Source};
     Event::RepositoryChanged {
         change: Box::new(Notice {
