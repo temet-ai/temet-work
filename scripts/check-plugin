@@ -264,6 +264,7 @@ def release_faults(plugin, scratch):
     git(repo, "tag", "temet-work-plugin-0.1.0")
     bell = commit(repo, "Ring the bell at midnight (#12)")
     commit(repo, "Wind the clock (#14)")
+    commit(repo, "Oil the hinge (#15)")
     commit(repo, "Say where the kettle is")
     release = commit(repo, "Release 1.4 (#57)")
     commit(repo, "Feed the swans (#60)")
@@ -282,26 +283,32 @@ def release_faults(plugin, scratch):
     def page(numbers, after=None):
         return {"out": json.dumps({"changes": change(*numbers), "next": after})}
 
+    def merged(pull, title, labels, commit=None, repo="watch"):
+        return {"repo": repo, "pull": pull, "commit": commit, "title": title, "labels": labels}
+
+    elsewhere = merged("14", "A guild's ledger", ["area: ledgers"], "f" * 40, "guild")
     first = ["temet-work", "changes", "watch", "--kind", "merged"]
     known = [
-        [[*first, "--after", "d-12"], page([14, 57])],
+        [[*first, "--after", "d-12"], page([14, 15, 57])],
         [first, page([1, 12], "d-12")],
         [["temet-work", "pulls", "watch"], {"out": json.dumps([
             {"number": 14, "title": "Wind the clock nightly", "state": "merged",
              "issue": {"labels": [{"name": "area: clocks", "color": "#d94fb0"}]}},
             {"number": 61, "title": "Open", "state": "open", "issue": None}])}],
         [["temet-work", "merged", "watch"], {"out": json.dumps([
-            {"pull": "14", "commit": None, "title": "The clock is late", "labels": ["area: hours"]},
-            {"pull": "12", "commit": bell, "title": "Ring the bell", "labels": ["area: bells"]}])}],
+            merged("14", "The clock is late", ["area: hours"]), elsewhere,
+            merged("15", "Oil the hinge", None),
+            merged("12", "Ring the bell", ["area: bells"], bell)])}],
     ]
     absent = [["gh", "release", "view"], {"code": 1, "err": "release not found\n"}]
     made = [["gh", "release", "create"], {"out": "https://example.com/v1.4\n"}]
     there = [["gh", "release", "view"], {"out": '{"isDraft":true,"url":"https://example.com"}'}]
     locked = [["gh", "release", "view"], {"code": 4, "err": "gh auth login\n"}]
-    gap = [[known[0][0], page([57])], known[1], *[[ask, {"out": "[]"}] for ask, _ in known[2:]]]
+    gap = [[known[0][0], page([15, 57])], known[1], [known[2][0], {"out": "[]"}],
+           [known[3][0], {"out": json.dumps([elsewhere])}]]
     stuck = [[known[0][0], page([14], "d-12")], *known[1:]]
     cases = {
-        "draft": ([*known, absent, made], [], 0, (1, 1), "with 2 pull requests"),
+        "draft": ([*known, absent, made], [], 0, (1, 1), "with 3 pull requests"),
         "dry run": (known, ["--dry-run"], 0, (0, 0), "v1.3.."),
         "there already": ([*known, there], [], 0, (1, 0), "nothing changed"),
         "no sign-in": ([*known, locked], [], 1, (1, 0), "could not say"),
@@ -327,6 +334,7 @@ def release_faults(plugin, scratch):
             drafted = next((w for w in sent if w[:3] == ["gh", "release", "create"]), [])
             notes = drafted[drafted.index("--notes-file") + 1] if drafted else ""
             want = ("## Bells\n\n- Ring the bell (#12)\n\n## Clocks\n\n- Wind the clock nightly (#14)"
+                    "\n\n## Other changes\n\n- Oil the hinge (#15)"
                     "\n\n## Commits with no pull request\n\n- Say where the kettle is")
             if "--draft" not in drafted or release not in drafted or not notes.startswith(want):
                 faults.append(f"release-notes drafted something else: {drafted}")
