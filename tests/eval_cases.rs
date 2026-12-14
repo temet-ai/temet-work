@@ -190,7 +190,7 @@ fn recorded() -> Vec<(ObjectKey, Object)> {
         checks: vec![Check::new(DONE_WHEN, "tests/check.sh")],
         repos: Vec::new(),
         settings: BTreeMap::new(),
-        bug_test: None,
+        ..Default::default()
     };
     let round: Review = serde_json::from_value(serde_json::json!({
         "round": 1,

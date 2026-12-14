@@ -3349,6 +3349,18 @@ impl Host {
             }
             return ("host", Outcome::NotMine);
         }
+        if let Effect::ComparePlan { issue, revision } = effect {
+            return (
+                "host",
+                Outcome::Done {
+                    events: vec![Event::PlanCompared {
+                        issue: issue.clone(),
+                        revision: *revision,
+                    }],
+                    effects: Vec::new(),
+                },
+            );
+        }
         if let Effect::KeepTexts { project, texts } = effect {
             for (key, text) in &texts.0 {
                 self.put_text(project, key.clone(), text.clone(), now_ms);

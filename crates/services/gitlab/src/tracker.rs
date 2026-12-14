@@ -237,6 +237,32 @@ impl BlockingTracker for GitLab {
         Ok(issue.get("state").and_then(Value::as_str) == Some("closed"))
     }
 
+    fn issue(&mut self, project: &str, key: &str) -> Result<Option<TrackedIssue>, TrackerError> {
+        Ok(parse_issue(&self.api(&[&Self::issue_path(project, key)?])?))
+    }
+    fn add_labels(
+        &mut self,
+        project: &str,
+        key: &str,
+        labels: &[String],
+    ) -> Result<(), TrackerError> {
+        self.put(project, key, &format!("add_labels={}", labels.join(",")))
+            .map(|_| ())
+    }
+    fn edit_lines(
+        &mut self,
+        project: &str,
+        key: &str,
+        document: &::tracker::Document,
+        edit: &::tracker::LineEdit,
+    ) -> Result<(), TrackerError> {
+        let body = edit.apply(&document.issue.body)?;
+        if body == document.issue.body {
+            return Ok(());
+        }
+        self.put(project, key, &format!("description={body}"))
+            .map(|_| ())
+    }
     /// Adds a note. `--raw-field` sends the text as it is, where `--field`
     /// would read a text that starts with `@` as a file's name.
     fn comment(&mut self, project: &str, key: &str, text: &str) -> Result<(), TrackerError> {

@@ -352,10 +352,13 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "plan",
-            description: "A refiner's plan for an issue it is refining: one entry per check, each an outcome a person can observe and what shows it.",
+            description: "Give each check an observable outcome and its proof. Replace labels, functions and depends_on in full. Omitted lists are empty. Dependencies accept local keys such as 7 or qualified ids such as ankh#7.",
             acts: true,
             schema: json!({"type": "object", "properties": {
                 "issue": issue_field(),
+                "labels": {"type":"array","items":{"type":"string"}},
+                "functions": {"type":"array","items":{"type":"string"}},
+                "depends_on": {"type":"array","items":{"oneOf":[{"type":"string"},{"type":"integer","minimum":1}]}},
                 "checks": {"type": "array", "minItems": 1, "items": {"type": "object", "properties": {
                     "done_when": {"type": "string"}, "proven_by": {"type": "string"}}, "required": ["done_when", "proven_by"]}},
                 "repos": {"type": "array", "items": {"type": "string"}, "description": "For an issue of an area: the repositories the change needs, in the order they merge."},
@@ -953,7 +956,13 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
                         })
                     })
                     .collect::<Result<_, String>>()?,
-                bug_test: None,
+                ..serde_json::from_value::<Plan>(json!({
+                    "checks": [],
+                    "labels": args.get("labels").cloned().unwrap_or_else(|| json!([])),
+                    "functions": args.get("functions").cloned().unwrap_or_else(|| json!([])),
+                    "depends_on": args.get("depends_on").cloned().unwrap_or_else(|| json!([]))
+                }))
+                .map_err(|e| e.to_string())?
             },
         },
         "ready" => Command::Ready {
@@ -2461,10 +2470,12 @@ mod tests {
         call(
             Level::Act,
             "plan",
-            json!({"issue": "ankh#1", "checks": [{"done_when": "the clock strikes", "proven_by": "listening"}]}),
+            json!({"issue": "ankh#1", "labels":["lamps"],"functions":["light_lamp"],"depends_on":[7,"klatch#3"],"checks": [{"done_when": "the clock strikes", "proven_by": "listening"}]}),
             &mut sent,
         );
-        assert!(matches!(&sent[0].command, Command::Plan { plan, .. } if plan.checks.len() == 1));
+        assert!(
+            matches!(&sent[0].command, Command::Plan { plan, .. } if plan.checks.len() == 1 && plan.labels == ["lamps"] && plan.functions == ["light_lamp"] && plan.depends_on == [IssueId::new("","7"),IssueId::new("klatch","3")])
+        );
     }
 
     #[test]

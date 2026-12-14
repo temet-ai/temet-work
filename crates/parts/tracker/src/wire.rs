@@ -13,7 +13,7 @@ pub const MAJOR: u32 = 1;
 
 /// The contract's minor version, raised for any change that is not major, such as an added
 /// method or optional field or a changed description.
-pub const MINOR: u32 = 9;
+pub const MINOR: u32 = 11;
 
 /// The trait methods no request names, which stay in this process: the id, the channel, change offers, whether
 /// calls block, the kept answers and their seed, whether it links issues, and an issue's text at
@@ -30,6 +30,7 @@ pub const IN_PROCESS: &[&str] = &[
     "sets_labels",
     "create_labelled",
     "issue_text_at",
+    "plan_issue",
 ];
 
 /// A call to a tracker, by its method's name.
@@ -38,6 +39,28 @@ pub const IN_PROCESS: &[&str] = &[
 )]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Request {
+    /// Edits managed lines after a fresh read. Lines named by `reject_existing`
+    /// refuse if they appeared since publication preflight.
+    EditLines {
+        project: String,
+        key: String,
+        edit: crate::LineEdit,
+    },
+    PlanBlock {
+        project: String,
+        key: String,
+        on: String,
+    },
+    Unblock {
+        project: String,
+        key: String,
+        on: String,
+    },
+    AddLabels {
+        project: String,
+        key: String,
+        labels: Vec<String>,
+    },
     /// The project's open issues.
     Issues {
         /// The tracker's name for the project.
@@ -133,6 +156,10 @@ pub enum Request {
 )]
 #[serde(tag = "method", content = "result", rename_all = "snake_case")]
 pub enum Reply {
+    EditLines,
+    PlanBlock(bool),
+    Unblock,
+    AddLabels,
     /// The project's open issues.
     Issues(Vec<TrackedIssue>),
     /// The project's open milestones.
@@ -164,6 +191,32 @@ pub enum Reply {
 /// request on the adapter's side. The match names every request and field.
 pub async fn answer(adapter: &dyn Tracker, request: Request) -> Result<Reply, TrackerError> {
     Ok(match request {
+        Request::EditLines { project, key, edit } => {
+            adapter
+                .edit_lines(
+                    &project,
+                    &key,
+                    &adapter.plan_issue(&project, &key).await?,
+                    &edit,
+                )
+                .await?;
+            Reply::EditLines
+        }
+        Request::PlanBlock { project, key, on } => {
+            Reply::PlanBlock(adapter.plan_block(&project, &key, &on).await?)
+        }
+        Request::Unblock { project, key, on } => {
+            adapter.unblock(&project, &key, &on).await?;
+            Reply::Unblock
+        }
+        Request::AddLabels {
+            project,
+            key,
+            labels,
+        } => {
+            adapter.add_labels(&project, &key, &labels).await?;
+            Reply::AddLabels
+        }
         Request::Issues { project } => Reply::Issues(adapter.issues(&project).await?),
         Request::Milestones { project } => Reply::Milestones(adapter.milestones(&project).await?),
         Request::Closed { project, key } => Reply::Closed(adapter.closed(&project, &key).await?),

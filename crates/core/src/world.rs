@@ -185,6 +185,7 @@ pub struct World {
     pub unheld_paths: BTreeMap<String, std::path::PathBuf>,
     pub readiness_waits: Vec<crate::admission::ReadinessWait>,
     pub summaries: crate::summary::Summaries,
+    pub plans: crate::plans::Index,
     pub personal_schedules: crate::schedule::Personal,
     pub schedule_runs: BTreeMap<(ProjectId, u64), crate::schedule_run::Execution>,
     pub schedule_queues: BTreeMap<ProjectId, crate::schedule::Queue>,
@@ -550,6 +551,7 @@ fn mark(i: &Issue) -> u64 {
         &i.title,
         &i.milestone,
         &i.depends_on,
+        &i.publication,
         &i.pieces,
         i.order,
     )
@@ -1187,6 +1189,7 @@ impl World {
                     title: String::new(),
                     milestone: None,
                     depends_on: Vec::new(),
+                    publication: Default::default(),
                     pieces: Vec::new(),
                     order: 0,
                     from_outside: *from_outside,
@@ -1246,6 +1249,22 @@ impl World {
                     && !matches!(entry.stage, Stage::New | Stage::Done);
                 entry.milestone = milestone.clone();
                 entry.depends_on = depends_on.clone();
+                for item in &entry.publication.removed {
+                    if let crate::plans::Entry::Blocker(on) = item {
+                        entry.depends_on.retain(|o| o != on);
+                    }
+                }
+                for item in &entry.publication.present {
+                    if let crate::plans::Entry::Blocker(on) = item
+                        && !entry.depends_on.contains(on)
+                    {
+                        entry.depends_on.push(on.clone());
+                    }
+                }
+                if *closed {
+                    entry.publication.comparing = false;
+                    entry.publication.previous.clear();
+                }
                 entry.order = *order;
                 entry.from_outside = *from_outside;
                 if !*closed && entry.stage == Stage::Done && !entry.closed_by_loop {
@@ -2049,17 +2068,60 @@ impl World {
                     && i.stage == Stage::Refining
                 {
                     i.plan = Some(plan.clone());
+                    i.publication.functions.clone_from(&plan.functions);
+                    i.publication.repositories.clone_from(&plan.repos);
                     i.stage = Stage::Ready;
                     out.extend(done);
-                    if let Some(flow) = &i.flow {
-                        let stage = flow.stage.clone();
-                        self.advance_stage(
-                            issue,
-                            &stage,
-                            &mut out,
-                            workflows.definition(self, issue),
-                        );
+                    i.publication.revision = i.publication.revision.saturating_add(1);
+                    if i.publication.retry_ms.is_none() {
+                        i.publication.problem = None;
                     }
+                    self.plans.dirty.remove(issue);
+                    i.publication.comparing = !plan.functions.is_empty();
+                    if i.publication.comparing {
+                        i.publication.previous = self.plans.keys_of(issue);
+                        out.push(Effect::ComparePlan {
+                            issue: issue.clone(),
+                            revision: i.publication.revision,
+                        });
+                    } else {
+                        let flow = workflows.definition(self, issue);
+                        self.finish_comparison(issue, &mut out, flow);
+                        self.plan_changed(issue, &mut out);
+                    }
+                }
+            }
+            Event::PlanCompared { issue, revision } => {
+                if self.issues.get(issue).is_some_and(|i| {
+                    i.publication.comparing
+                        && i.publication.revision == *revision
+                        && i.stage == Stage::Ready
+                }) {
+                    let flow = workflows.definition(self, issue);
+                    self.finish_comparison(issue, &mut out, flow);
+                    self.plan_changed(issue, &mut out);
+                }
+            }
+            Event::PlanPublished { issue, result } => {
+                for entry in &result.removed {
+                    if let crate::plans::Entry::Blocker(on) = entry {
+                        self.links_made.remove(&(issue.clone(), on.clone()));
+                    }
+                }
+                if let Some(i) = self.issues.get_mut(issue) {
+                    i.published(result, at);
+                    self.queue_plan(issue, &mut out);
+                }
+            }
+            Event::PlanObserved {
+                issue,
+                started,
+                seen,
+                absent,
+            } => {
+                if let Some(i) = self.issues.get_mut(issue) {
+                    i.observed(seen, absent, *started);
+                    self.queue_plan(issue, &mut out);
                 }
             }
             Event::Refined {
@@ -2078,6 +2140,11 @@ impl World {
                 }
                 if *send {
                     self.send_to_refiner(issue, &mut out);
+                    if let Some(i) = self.issues.get_mut(issue)
+                        && i.stage == Stage::Refining
+                    {
+                        i.publication.comparing = false;
+                    }
                 }
             }
             Event::PullRequestReady {
@@ -3217,6 +3284,11 @@ impl World {
                 {
                     i.depends_on.push(on.clone());
                 }
+                if let Some(i) = self.issues.get_mut(issue) {
+                    i.publication
+                        .owned
+                        .remove(&crate::plans::Entry::Blocker(on.clone()));
+                }
                 self.links_made.insert((issue.clone(), on.clone()), *at_ms);
             }
             Event::IssueFiled {
@@ -3370,6 +3442,13 @@ impl World {
             Event::Moved { issue, stage } => {
                 self.cancel_command(issue, at);
                 self.apply_move(issue, *stage, &mut out);
+                if *stage == Stage::New
+                    && let Some(i) = self.issues.get_mut(issue)
+                    && i.plan.is_none()
+                {
+                    i.publication.comparing = false;
+                    self.plan_changed(issue, &mut out);
+                }
             }
             Event::Resumed => {
                 self.held = false;
@@ -3638,6 +3717,7 @@ impl World {
         if matches!(
             event,
             Event::PlanWritten { .. }
+                | Event::PlanCompared { .. }
                 | Event::Merged { .. }
                 | Event::IssueSynced { closed: true, .. }
                 | Event::AfterMergeRan { passed: true, .. }
@@ -3667,6 +3747,26 @@ impl World {
             self.offer_requested(issue, &mut out);
         }
         self.update_requests(event, &out, &mut workflows);
+        let mut closed: BTreeSet<_> = out
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Close { issue } => Some(issue.clone()),
+                _ => None,
+            })
+            .collect();
+        if let Event::IssueSynced {
+            issue,
+            closed: true,
+            ..
+        } = event
+        {
+            closed.insert(issue.clone());
+        }
+        for id in closed {
+            if self.issues.get(&id).is_some_and(|i| i.stage == Stage::Done) {
+                self.plan_changed(&id, &mut out);
+            }
+        }
         if let crate::Stream::Issue(id) = self.stream(event)
             && (self.issue_flows_enabled()
                 || !self.workflows.is_empty()
@@ -3740,7 +3840,9 @@ impl World {
             let finished: Vec<IssueId> = self
                 .issues
                 .values()
-                .filter(|i| i.stage == Stage::Ready && !i.pieces.is_empty())
+                .filter(|i| {
+                    i.stage == Stage::Ready && !i.publication.comparing && !i.pieces.is_empty()
+                })
                 .filter(|i| {
                     i.pieces
                         .iter()
@@ -4559,6 +4661,16 @@ impl World {
         out.start.extend(self.missing_closes());
         out.start.extend(self.after_merge_again());
         out.start.extend(self.missing_cases());
+        for i in self
+            .issues
+            .values()
+            .filter(|i| i.publication.comparing && i.stage == Stage::Ready)
+        {
+            out.start.push(Effect::ComparePlan {
+                issue: i.id.clone(),
+                revision: i.publication.revision,
+            });
+        }
         self.missing_for(self.issues.values(), None, &mut workflows, &mut out);
         out.start.retain(|e| {
             workflows.permits(self, e)
@@ -6442,7 +6554,10 @@ impl World {
     /// or the daemon is held ([`World::held`]), before any of its pull requests
     /// merged.
     pub fn paused(&self, issue: &Issue) -> bool {
-        (self.held || self.out_of_scope(issue) || self.milestone_blocks(issue))
+        (issue.publication.comparing
+            || self.held
+            || self.out_of_scope(issue)
+            || self.milestone_blocks(issue))
             && issue.merged.is_empty()
             && issue.stage != Stage::Done
     }
@@ -6606,7 +6721,7 @@ impl World {
             let dependents = self
                 .issues
                 .values()
-                .filter(|i| i.stage != Stage::Done && i.depends_on.contains(on));
+                .filter(|i| i.stage != Stage::Done && i.blockers().any(|id| id == on));
             for i in dependents {
                 if !seen.insert(&i.id) {
                     continue;
@@ -6665,7 +6780,7 @@ impl World {
         if !seen.insert(&issue.id) {
             return;
         }
-        for id in &issue.depends_on {
+        for id in issue.blockers() {
             if let Some(on) = self.issues.get(id).filter(|on| on.stage != Stage::Done) {
                 self.after_its_dependencies(on, among, seen, out);
             }
@@ -6871,6 +6986,7 @@ impl World {
                 .filter(|i| {
                     i.stage == Stage::Ready
                         && workflows.author_allowed(self, i)
+                        && !i.publication.comparing
                         && i.pending_command().is_none()
                         && i.pieces.is_empty()
                         && self.stage_group(i, Step::Author).as_ref() == Some(&group.id)

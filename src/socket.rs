@@ -2196,6 +2196,9 @@ fn answer_here(
                 conflict: None,
                 why: "unfollow belongs to a connection that sent watch_summary".into(),
             },
+            temet_work_core::Command::Functions { issue } => Reply::Done {
+                text: temet_work_core::text::functions(host.world(), request.by.as_ref(), issue),
+            },
             temet_work_core::Command::Issue { issue, json: true } => match host.issue_text(issue) {
                 Ok(read) => {
                     let mut read = temet_work_core::pane::IssueRead::from(read);
@@ -3081,6 +3084,34 @@ fn depend(host: &mut Host, now_ms: u64, request: &Request) -> Result<Answered, S
             why: "depend names no issue".into(),
         }));
     };
+    let already_owned = match &request.command {
+        temet_work_core::Command::Depend { on, .. } => host
+            .world()
+            .issues
+            .get(issue)
+            .map(|i| {
+                on.iter()
+                    .filter(|on| {
+                        i.publication
+                            .owned
+                            .contains(&temet_work_core::plans::Entry::Blocker((*on).clone()))
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    for on in already_owned {
+        host.handle(
+            now_ms,
+            temet_work_core::Event::DependencyLinked {
+                issue: issue.clone(),
+                on,
+                at_ms: now_ms,
+            },
+        )?;
+    }
     if links.is_empty() {
         return Ok(Answered::now(Reply::Done {
             text: format!("nothing changed: {issue} waits for each of them already"),
@@ -3629,6 +3660,7 @@ mod tests {
         cases![
             request_line_logs_changes_and_refusals_and_no_answered_read,
             the_daemon_answers_closed_with_the_issues_a_person_closed,
+            a_depend_request_retires_ownership_of_an_existing_plan_blocker,
             a_request_is_the_persons_only_with_the_token_in_the_file_read_for_each_request,
             the_relay_marks_a_request_and_passes_anything_else_on,
             a_request_without_the_new_fields_still_parses_and_debug_hides_the_secret,
@@ -3738,7 +3770,7 @@ mod tests {
                 checks: Vec::new(),
                 repos: Vec::new(),
                 settings: Default::default(),
-                bug_test: None,
+                ..Default::default()
             },
         };
         let set = Command::Set {
@@ -3797,15 +3829,26 @@ mod tests {
         use temet_work_core::{Command, Event, World};
 
         let ankh = ProjectId::new("ankh");
-        let sync = |closed| Event::IssueSynced {
+        let sync = |key, closed| Event::IssueSynced {
             labels: None,
-            issue: IssueId::new("ankh", "3"),
+            issue: IssueId::new("ankh", key),
             title: "Wind the clock".into(),
             milestone: None,
             depends_on: Vec::new(),
             order: 3,
             from_outside: false,
             closed,
+        };
+        let planned = |key| Event::PlanWritten {
+            issue: IssueId::new("ankh", key),
+            plan: temet_work_core::model::Plan {
+                functions: vec!["wind_clock".into()],
+                ..Default::default()
+            },
+        };
+        let compared = |key| Event::PlanCompared {
+            issue: IssueId::new("ankh", key),
+            revision: 1,
         };
         let (world, _) = World::replay(&[
             Event::ProjectAdded {
@@ -3828,10 +3871,38 @@ mod tests {
                 does: None,
                 agents: Default::default(),
             },
-            sync(false),
-            sync(true),
+            sync("3", false),
+            planned("3"),
+            compared("3"),
+            sync("4", false),
+            planned("4"),
+            compared("4"),
+            sync("3", true),
         ]);
         let mut host = Host::new(world, Vec::new());
+        let functions = Request::new(
+            None,
+            Command::Functions {
+                issue: IssueId::new("ankh", "3"),
+            },
+        );
+        assert_eq!(
+            answer(&mut host, 0, &functions, &Peer::Person).unwrap(),
+            Reply::Done {
+                text: "wind_clock  ankh#4".into()
+            }
+        );
+        let loaded = temet_work_core::World::from_loaded(
+            host.world().objects().without_done_plans(),
+            Default::default(),
+        );
+        let mut reloaded = Host::new(loaded, Vec::new());
+        assert_eq!(
+            answer(&mut reloaded, 0, &functions, &Peer::Person).unwrap(),
+            Reply::Done {
+                text: "wind_clock  ankh#4".into()
+            }
+        );
         let mut ask = |group: &str| {
             let group = GroupId::new(group);
             let request = Request::new(None, Command::Closed { group });
@@ -3850,6 +3921,69 @@ mod tests {
                 why: "there is no group guild".into()
             }
         );
+    }
+
+    fn a_depend_request_retires_ownership_of_an_existing_plan_blocker() {
+        use temet_work_core::{
+            Event, World,
+            ids::{IssueId, ProjectId},
+            model::Plan,
+            plans::Entry,
+        };
+        let target = IssueId::new("ankh", "12");
+        let blocker = IssueId::new("ankh", "7");
+        let (mut world, _) = World::replay(&[
+            Event::ProjectAdded {
+                project: ProjectId::new("ankh"),
+                tracker: "fake".into(),
+                name: "ankh-morpork/watch".into(),
+                code_host: None,
+                repo: None,
+            },
+            Event::IssueSynced {
+                labels: None,
+                issue: target.clone(),
+                title: "Wind the clock".into(),
+                milestone: None,
+                depends_on: vec![blocker.clone()],
+                order: 12,
+                from_outside: false,
+                closed: false,
+            },
+            Event::IssueSynced {
+                labels: None,
+                issue: blocker.clone(),
+                title: "Oil the clock".into(),
+                milestone: None,
+                depends_on: Vec::new(),
+                order: 7,
+                from_outside: false,
+                closed: false,
+            },
+        ]);
+        let entry = Entry::Blocker(blocker.clone());
+        let issue = world.issues.get_mut(&target).unwrap();
+        issue.plan = Some(Plan {
+            depends_on: vec![blocker.clone()],
+            ..Default::default()
+        });
+        issue.publication.owned.insert(entry.clone());
+        issue.publication.present.insert(entry.clone());
+        let mut host = Host::new(world, Vec::new());
+        let request = Request::new(
+            None,
+            temet_work_core::Command::Depend {
+                issue: target.clone(),
+                on: vec![blocker],
+            },
+        );
+        let response = answer(&mut host, 1, &request, &Peer::Person).unwrap();
+        assert!(matches!(response, Reply::Done { .. }));
+        let loaded = World::from_loaded(host.world().objects(), Default::default());
+        assert!(!loaded.issues[&target].publication.owned.contains(&entry));
+        let mut loaded = loaded;
+        loaded.issues.get_mut(&target).unwrap().plan = Some(Plan::default());
+        assert!(!loaded.plan_delta(&target).remove.contains(&entry));
     }
 
     /// A person-token file no test makes.

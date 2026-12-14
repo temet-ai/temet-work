@@ -606,6 +606,70 @@ impl Tracker for GitHub {
     /// Links an issue as blocked by another, reading the blocking issue first for its
     /// numeric id. A link GitHub already has is not an error.
     fn block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
+        Box::pin(async move { self.plan_block(project, key, on).await.map(|_| ()) })
+    }
+    fn add_labels<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        labels: &'a [String],
+    ) -> Call<'a, ()> {
+        Box::pin(async move {
+            self.api()?
+                .post(
+                    &format!("/repos/{project}/issues/{key}/labels"),
+                    &json!({"labels":labels}),
+                )
+                .await
+                .map(|_| ())
+        })
+    }
+    fn edit_lines<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        document: &'a tracker::Document,
+        edit: &'a tracker::LineEdit,
+    ) -> Call<'a, ()> {
+        Box::pin(async move {
+            let body = edit.apply(&document.issue.body)?;
+            if body == document.issue.body {
+                return Ok(());
+            }
+            self.api()?
+                .patch(
+                    &format!("/repos/{project}/issues/{key}"),
+                    &json!({"body":body}),
+                )
+                .await
+                .map(|_| ())
+        })
+    }
+    fn unblock<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, ()> {
+        Box::pin(async move {
+            let api = self.api()?;
+            let (repo, number) = on.split_once('#').unwrap_or((project, on));
+            let blocking = api.get(&format!("/repos/{repo}/issues/{number}")).await?;
+            let id = blocking["id"]
+                .as_u64()
+                .ok_or_else(|| TrackerError::Other(format!("missing id for {on}")))?;
+            let route = format!("/repos/{project}/issues/{key}/dependencies/blocked_by/{id}");
+            match api.0.delete(&route).await {
+                Ok(_) => Ok(()),
+                Err(e)
+                    if e.status == Some(404)
+                        && !blocked_by_list(api, project, key)
+                            .await?
+                            .iter()
+                            .any(|b| b["id"] == id) =>
+                {
+                    Ok(())
+                }
+                Err(e) => Err(error(e)),
+            }
+        })
+    }
+    fn plan_block<'a>(&'a self, project: &'a str, key: &'a str, on: &'a str) -> Call<'a, bool> {
         Box::pin(async move {
             let api = self.api()?;
             let (repo, number) = on.split_once('#').unwrap_or((project, on));
@@ -621,14 +685,14 @@ impl Tracker for GitHub {
                 )
                 .await;
             match posted {
-                Ok(_) => Ok(()),
+                Ok(_) => Ok(true),
                 Err(e) if e.status == Some(422) => {
                     let listed = blocked_by_list(api, project, key).await?;
                     if listed
                         .iter()
                         .any(|b| b.get("id").and_then(Value::as_u64) == Some(id))
                     {
-                        Ok(())
+                        Ok(false)
                     } else {
                         Err(error(e))
                     }

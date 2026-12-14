@@ -274,6 +274,33 @@ mod issues {
                 ),
                 _ => missing,
             },
+            ("POST", ["issues", n, "labels"]) => {
+                let Some(at) = number(n).and_then(|n| find(state, n)) else {
+                    return missing;
+                };
+                let labels = &mut state.issues[at]["labels"];
+                if labels.is_null() {
+                    *labels = json!([]);
+                }
+                let list = labels.as_array_mut().unwrap();
+                for name in body["labels"].as_array().unwrap() {
+                    if !list.iter().any(|l| l["name"] == *name) {
+                        list.push(json!({"name":name,"color":"ffffff"}));
+                    }
+                }
+                (200, labels.clone())
+            }
+            ("DELETE", ["issues", n, "dependencies", "blocked_by", id]) => {
+                let (Some(n), Some(id)) = (number(n), number(id)) else {
+                    return missing;
+                };
+                state
+                    .blocked_by
+                    .entry(n)
+                    .or_default()
+                    .retain(|b| b["id"] != id);
+                (200, json!({}))
+            }
             ("PATCH", ["issues", n]) => {
                 let Some(n) = number(n) else { return missing };
                 if state.denied.contains(&n) {
@@ -285,7 +312,7 @@ mod issues {
                 let Some(at) = find(state, n) else {
                     return missing;
                 };
-                for key in ["state", "title"] {
+                for key in ["state", "title", "body"] {
                     if let Some(v) = body.get(key) {
                         state.issues[at][key] = v.clone();
                     }

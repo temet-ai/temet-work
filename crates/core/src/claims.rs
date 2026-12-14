@@ -104,6 +104,8 @@ impl World {
         match effect {
             Effect::StartAgent { issue: i, .. }
             | Effect::Retitle { issue: i, .. }
+            | Effect::ComparePlan { issue: i, .. }
+            | Effect::PublishPlan { issue: i }
             | Effect::BlockedBy { issue: i, .. }
             | Effect::KeepPrompt { issue: i, .. }
             | Effect::RequestFix { issue: i, .. }

@@ -1141,11 +1141,26 @@ fn role_parts(
             if !issue.fix.is_empty() {
                 parts.extend(fixes);
             }
-            if issue.plan.is_some() {
+            if let Some(plan) = &issue.plan {
                 parts.push(Part::Whole(
                     "It was refined before. The plan yours replaces had these checks:\n".into(),
                 ));
                 parts.push(checks(issue, false, &pointer));
+                if !plan.labels.is_empty()
+                    || !plan.functions.is_empty()
+                    || !plan.depends_on.is_empty()
+                {
+                    parts.push(Part::Whole(format!(
+                        "Prior labels: {}\nPrior functions: {}\nPrior depends_on: {}\n",
+                        plan.labels.join(", "),
+                        plan.functions.join(", "),
+                        plan.depends_on
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )));
+                }
             }
             parts.extend(person_checks(
                 issue,
@@ -1159,8 +1174,9 @@ fn role_parts(
                 Some(id),
             ));
             parts.push(Part::Command(format!(
-                "When the plan finds {id} must wait for another issue, link it before you send the \
-                 plan: temet-work depend {id} ISSUE [ISSUE...], each ISSUE as project#key.\n\
+                "Give the complete lists in the plan, for example labels: [lamps], functions: [light_lamp], \
+                 depends_on: [7, klatch#12]. Use exact function names. Each plan replaces all three lists. \
+                 An omitted list is empty.\n\
                  To file a piece of {id}: temet-work file {project} TITLE BODY --part-of {id} \
                  [--depends-on ISSUE]..., with BODY - taking standard input. Submit the parent \
                  plan after all pieces are filed. It waits without an author and closes when its \
@@ -2776,8 +2792,7 @@ pub(crate) mod tests {
         for line in [
             "A settings: map beside checks: sets the author's effort",
             "effort: low",
-            "When the plan finds ankh#1 must wait for another issue, link it before you send the \
-             plan: temet-work depend ankh#1 ISSUE [ISSUE...], each ISSUE as project#key.",
+            "Each plan replaces all three lists.",
         ] {
             assert!(brief.task.contains(line), "{line} is not in {}", brief.task);
         }
@@ -5366,8 +5381,8 @@ pub(crate) mod tests {
 
     /// The lamp issue with a plan of one check and the person's checks
     /// `persons`, at `stage`.
-    fn lamp_held_to(persons: &[(&str, &str)], stage: Stage) -> Issue {
-        let mut issue = lamp_issue();
+    fn lamp_held_to(base: &Issue, persons: &[(&str, &str)], stage: Stage) -> Issue {
+        let mut issue = base.clone();
         issue.plan = Some(plan_of(vec!["a dry lamp is refused".into()]));
         issue.person_checks = persons.iter().map(|(d, p)| Check::new(*d, *p)).collect();
         issue.stage = stage;
@@ -5384,16 +5399,20 @@ pub(crate) mod tests {
 
     #[test]
     fn each_role_lists_the_persons_checks_cut_and_counted_as_the_plans_are_and_none_without_them() {
-        a_refiners_brief_lists_the_persons_checks_as_points_its_plan_must_hold();
-        an_authors_brief_lists_the_persons_checks_beside_the_plans();
-        a_reviewers_brief_lists_the_persons_checks();
-        an_arbiters_brief_lists_the_persons_checks();
-        a_brief_for_an_issue_with_no_persons_checks_has_no_such_part();
-        the_persons_checks_too_long_for_the_room_are_cut_and_counted_as_the_plans_are();
+        let issue = lamp_issue();
+        a_refiners_brief_lists_the_persons_checks_as_points_its_plan_must_hold(&issue);
+        an_authors_brief_lists_the_persons_checks_beside_the_plans(&issue);
+        a_reviewers_brief_lists_the_persons_checks(&issue);
+        an_arbiters_brief_lists_the_persons_checks(&issue);
+        a_brief_for_an_issue_with_no_persons_checks_has_no_such_part(&issue);
+        the_persons_checks_too_long_for_the_room_are_cut_and_counted_as_the_plans_are(&issue);
     }
 
-    fn a_refiners_brief_lists_the_persons_checks_as_points_its_plan_must_hold() {
-        let task = lamp_task(Role::Refiner, &lamp_held_to(&PERSONS, Stage::Refining));
+    fn a_refiners_brief_lists_the_persons_checks_as_points_its_plan_must_hold(issue: &Issue) {
+        let task = lamp_task(
+            Role::Refiner,
+            &lamp_held_to(issue, &PERSONS, Stage::Refining),
+        );
         assert!(
             task.contains(&format!(
                 "The person's checks, each a point your plan must hold:\n{LISTED}"
@@ -5409,8 +5428,8 @@ pub(crate) mod tests {
         );
     }
 
-    fn an_authors_brief_lists_the_persons_checks_beside_the_plans() {
-        let task = lamp_task(Role::Author, &lamp_held_to(&PERSONS, Stage::Working));
+    fn an_authors_brief_lists_the_persons_checks_beside_the_plans(issue: &Issue) {
+        let task = lamp_task(Role::Author, &lamp_held_to(issue, &PERSONS, Stage::Working));
         assert!(
             task.contains(&format!(
                 "- a dry lamp is refused (shown by: the gate test)\n\
@@ -5420,10 +5439,10 @@ pub(crate) mod tests {
         );
     }
 
-    fn a_reviewers_brief_lists_the_persons_checks() {
+    fn a_reviewers_brief_lists_the_persons_checks(issue: &Issue) {
         let task = lamp_task(
             Role::Reviewer,
-            &lamp_held_to(&PERSONS, Stage::InReview { round: 1 }),
+            &lamp_held_to(issue, &PERSONS, Stage::InReview { round: 1 }),
         );
         assert!(
             task.contains(&format!("The person's checks:\n{LISTED}")),
@@ -5431,10 +5450,10 @@ pub(crate) mod tests {
         );
     }
 
-    fn an_arbiters_brief_lists_the_persons_checks() {
+    fn an_arbiters_brief_lists_the_persons_checks(issue: &Issue) {
         let task = lamp_task(
             Role::Arbiter,
-            &lamp_held_to(&PERSONS, Stage::Arbitration { round: 3 }),
+            &lamp_held_to(issue, &PERSONS, Stage::Arbitration { round: 3 }),
         );
         assert!(
             task.contains(&format!(
@@ -5445,19 +5464,21 @@ pub(crate) mod tests {
         );
     }
 
-    fn a_brief_for_an_issue_with_no_persons_checks_has_no_such_part() {
+    fn a_brief_for_an_issue_with_no_persons_checks_has_no_such_part(issue: &Issue) {
         for (role, stage) in [
             (Role::Refiner, Stage::Refining),
             (Role::Author, Stage::Working),
             (Role::Reviewer, Stage::InReview { round: 1 }),
             (Role::Arbiter, Stage::Arbitration { round: 3 }),
         ] {
-            let task = lamp_task(role, &lamp_held_to(&[], stage));
+            let task = lamp_task(role, &lamp_held_to(issue, &[], stage));
             assert!(!task.contains("person's check"), "{role:?}: {task}");
         }
     }
 
-    fn the_persons_checks_too_long_for_the_room_are_cut_and_counted_as_the_plans_are() {
+    fn the_persons_checks_too_long_for_the_room_are_cut_and_counted_as_the_plans_are(
+        issue: &Issue,
+    ) {
         let long: Vec<String> = (1..=600)
             .map(|i| format!("person's check {i}: {}", "x".repeat(fit::ITEM_CHARS)))
             .collect();
@@ -5468,12 +5489,12 @@ pub(crate) mod tests {
             (Role::Reviewer, Stage::InReview { round: 1 }),
             (Role::Arbiter, Stage::Arbitration { round: 3 }),
         ] {
-            let few = lamp_task(role, &lamp_held_to(&persons[..3], stage));
+            let few = lamp_task(role, &lamp_held_to(issue, &persons[..3], stage));
             for check in &long[..3] {
                 let cut = format!("- {}{}\n", &check[..fit::ITEM_CHARS], pointer(31));
                 assert!(few.contains(&cut), "{role:?}: {few:.3000}");
             }
-            let task = lamp_task(role, &lamp_held_to(&persons, stage));
+            let task = lamp_task(role, &lamp_held_to(issue, &persons, stage));
             assert!(task.len() <= fit::LIMIT, "{role:?}: {} bytes", task.len());
             assert!(
                 task.contains("- person's check 1: xxx") && task.contains(&pointer(31)),

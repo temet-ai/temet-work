@@ -55,6 +55,31 @@ impl temet_work_conformance::tracker::Harness for NightWatch {
 
 #[test]
 fn the_example_tracker_passes_the_tracker_contract_through_the_bridge() {
+    use temet_work_core::work::block_on;
+    use tracker::Tracker;
+    let older = clacks(&["--protocol", "tracker/1.9"]);
+    older.rpc().record();
+    for error in [
+        block_on(older.add_labels("night-watch", "2", &[])).unwrap_err(),
+        block_on(older.unblock("night-watch", "2", "1")).unwrap_err(),
+        block_on(older.plan_block("night-watch", "2", "1")).unwrap_err(),
+    ] {
+        assert!(matches!(error, tracker::TrackerError::NotOffered(_)));
+    }
+    assert!(older.rpc().recorded().is_empty());
+    let unguarded = clacks(&["--protocol", "tracker/1.10"]);
+    let document = block_on(unguarded.plan_issue("night-watch", "2")).expect("issue 2");
+    unguarded.rpc().record();
+    let edit = tracker::LineEdit {
+        add: vec!["Related: #1".into()],
+        reject_existing: vec!["Related: #1".into()],
+        ..Default::default()
+    };
+    assert!(matches!(
+        block_on(unguarded.edit_lines("night-watch", "2", &document, &edit)),
+        Err(tracker::TrackerError::NotOffered(_))
+    ));
+    assert!(unguarded.rpc().recorded().is_empty());
     let tracker = clacks(&[]);
     assert_eq!(
         temet_work_conformance::check_changes(

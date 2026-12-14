@@ -114,6 +114,7 @@ pub struct Writing {
     pub recorded: Recorded,
     /// The titles PUTs gave, by key.
     pub titles: Arc<Mutex<BTreeMap<String, String>>>,
+    pub edits: Arc<Mutex<BTreeMap<String, Value>>>,
     /// The issues a transition closed.
     pub closed: Arc<Mutex<BTreeSet<String>>>,
 }
@@ -139,12 +140,54 @@ impl Transport for Writing {
                 }
                 let body: Value =
                     serde_json::from_str(r.body.as_deref().unwrap_or("{}")).expect("json");
-                let summary = body["fields"]["summary"].as_str().unwrap_or_default();
-                self.titles
-                    .lock()
-                    .expect("lock")
-                    .insert(key, summary.into());
+                if let Some(summary) = body["fields"]["summary"].as_str() {
+                    self.titles
+                        .lock()
+                        .expect("lock")
+                        .insert(key, summary.into());
+                } else {
+                    let mut edits = self.edits.lock().unwrap();
+                    let fields = edits.entry(key.clone()).or_insert_with(|| {
+                        let data: Value = serde_json::from_str(SEARCH).unwrap();
+                        data["issues"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|i| i["key"] == key)
+                            .unwrap()["fields"]
+                            .clone()
+                    });
+                    if let Some(updates) = body["update"]["labels"].as_array() {
+                        if fields["labels"].is_null() {
+                            fields["labels"] = json!([]);
+                        }
+                        fields["labels"]
+                            .as_array_mut()
+                            .unwrap()
+                            .extend(updates.iter().map(|v| v["add"].clone()));
+                    } else {
+                        fields["description"] = body["fields"]["description"].clone();
+                    }
+                }
                 reply(204, "")
+            }
+            ("GET", p) if known && p.ends_with(&key) => {
+                self.recorded.sent.lock().unwrap().push(r.clone());
+                let data: Value = serde_json::from_str(SEARCH).unwrap();
+                let mut issue = data["issues"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i["key"] == key)
+                    .unwrap()
+                    .clone();
+                if let Some(fields) = self.edits.lock().unwrap().get(&key) {
+                    issue["fields"] = fields.clone();
+                }
+                if let Some(title) = self.titles.lock().unwrap().get(&key) {
+                    issue["fields"]["summary"] = json!(title);
+                }
+                reply(200, &issue.to_string())
             }
             ("GET", p) if closed && p.ends_with("?fields=status") => reply(
                 200,
@@ -165,6 +208,14 @@ impl Transport for Writing {
                 if let Some(issues) = page["issues"].as_array_mut() {
                     issues.retain(|i| !closed.contains(i["key"].as_str().unwrap_or_default()));
                     for i in issues.iter_mut() {
+                        if let Some(fields) = self
+                            .edits
+                            .lock()
+                            .unwrap()
+                            .get(i["key"].as_str().unwrap_or_default())
+                        {
+                            i["fields"] = fields.clone();
+                        }
                         if let Some(t) = titles.get(i["key"].as_str().unwrap_or_default()) {
                             i["fields"]["summary"] = t.clone().into();
                         }

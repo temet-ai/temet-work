@@ -1089,7 +1089,39 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
     let holdout = IssueId::new("ankh", k.holdout.as_str());
     let working = IssueId::new("ankh", k.working[0].as_str());
     let by = Some(&agent);
+    for id in [&holdout, &working] {
+        w.apply(&Event::IssueSynced {
+            issue: id.clone(),
+            title: "Light lamps".into(),
+            labels: None,
+            milestone: None,
+            depends_on: Vec::new(),
+            order: 1,
+            from_outside: false,
+            closed: false,
+        });
+        w.issues.get_mut(id).unwrap().stage = crate::model::Stage::Refining;
+        w.apply(&Event::PlanWritten {
+            issue: id.clone(),
+            plan: crate::model::Plan {
+                functions: vec!["light_lamp".into()],
+                ..Default::default()
+            },
+        });
+        w.apply(&Event::PlanCompared {
+            issue: id.clone(),
+            revision: 1,
+        });
+    }
+    assert_eq!(crate::text::functions(&w, by, &working), "light_lamp");
+    assert_eq!(
+        crate::text::functions(&w, None, &working),
+        format!("light_lamp  {holdout}")
+    );
     for command in [
+        crate::Command::Functions {
+            issue: holdout.clone(),
+        },
         crate::Command::Settings {
             target: crate::settings::Target::Issue(holdout.clone()),
             role: None,

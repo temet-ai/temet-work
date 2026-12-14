@@ -99,6 +99,224 @@ fn author(key: &str, folder: &str) -> Effect {
     }
 }
 
+fn plans_match_open_peers_and_wait_for_the_current_revision() {
+    use crate::plans::{Entry, Published};
+    let mut w = World::replay(&[
+        group(&["m1"], 4),
+        sync("12", "m1", 12, &[]),
+        sync("7", "m1", 7, &[]),
+        sync("3", "m1", 3, &[]),
+    ])
+    .0;
+    let plan = |key: &str, repo: &str| Event::PlanWritten {
+        issue: issue(key),
+        plan: Plan {
+            functions: vec!["light_lamp".into(), "light_lamp".into(), "trim_wick".into()],
+            repos: vec![ProjectId::new(repo)],
+            ..Default::default()
+        },
+    };
+    let compared = |key: &str, revision| Event::PlanCompared {
+        issue: issue(key),
+        revision,
+    };
+    for (key, repo) in [("12", "ankh"), ("7", "ankh"), ("3", "klatch")] {
+        let effects = w.apply(&plan(key, repo));
+        assert_eq!(
+            effects,
+            [Effect::ComparePlan {
+                issue: issue(key),
+                revision: 1
+            }],
+            "{key}"
+        );
+    }
+    assert_eq!(
+        crate::view::issue_view(&w, &w.issues[&issue("12")]).waits[0].words,
+        "plans are being compared"
+    );
+    let mut w = World::from_loaded(w.objects(), Default::default());
+    assert!(w.apply(&compared("12", 0)).is_empty());
+    assert_eq!(
+        w.missing()
+            .start
+            .iter()
+            .filter(|e| matches!(e, Effect::ComparePlan { .. }))
+            .count(),
+        3
+    );
+    w.apply(&compared("3", 1));
+    w.apply(&compared("7", 1));
+    let writes = w.apply(&compared("12", 1));
+    assert_eq!(
+        writes
+            .iter()
+            .filter(|e| matches!(e, Effect::PublishPlan { .. }))
+            .count(),
+        2
+    );
+    assert!(w.apply(&compared("12", 1)).is_empty());
+    assert_eq!(
+        crate::text::functions(&w, None, &issue("12")),
+        "light_lamp  ankh#7\ntrim_wick  ankh#7"
+    );
+    for (id, peer) in [("7", "12"), ("12", "7")] {
+        let add = w.plan_delta(&issue(id)).add;
+        assert_eq!(add, [Entry::Related(issue(peer))].into());
+        w.apply(&Event::PlanPublished {
+            issue: issue(id),
+            result: Published {
+                created: add,
+                ..Default::default()
+            },
+        });
+        assert!(w.issues[&issue(id)].blockers().next().is_none());
+    }
+    let mut close = sync("7", "m1", 7, &[]);
+    if let Event::IssueSynced { closed, .. } = &mut close {
+        *closed = true;
+    }
+    w.apply(&close);
+    assert_eq!(
+        w.plan_delta(&issue("12")).remove,
+        [Entry::Related(issue("7"))].into()
+    );
+    assert_eq!(
+        crate::text::functions(&w, None, &issue("12")),
+        "light_lamp\ntrim_wick"
+    );
+}
+
+fn a_plan_blocker_holds_the_author_until_the_observed_link_is_removed() {
+    use crate::plans::Published;
+    let mut w = World::replay(&[
+        group(&["m1"], 2),
+        folder("f1"),
+        sync("12", "m1", 12, &[]),
+        sync("7", "m1", 7, &[]),
+    ])
+    .0;
+    let request = Event::PlanWritten {
+        issue: issue("12"),
+        plan: Plan {
+            labels: vec!["lamps".into()],
+            depends_on: vec![issue("7")],
+            ..Default::default()
+        },
+    };
+    assert_eq!(
+        w.apply(&request),
+        [Effect::PublishPlan { issue: issue("12") }]
+    );
+    let created = w.plan_delta(&issue("12")).add;
+    w.apply_at(
+        10,
+        &Event::PlanPublished {
+            issue: issue("12"),
+            result: Published {
+                created: created.clone(),
+                ..Default::default()
+            },
+        },
+    );
+    w.apply(&sync("12", "m1", 12, &[]));
+    assert_eq!(stage(&w, "12"), Stage::Ready);
+    w.apply(&Event::PlanObserved {
+        issue: issue("12"),
+        started: 11,
+        seen: created.clone(),
+        absent: Default::default(),
+    });
+    let released = w.apply(&Event::PlanObserved {
+        issue: issue("12"),
+        started: 12,
+        seen: Default::default(),
+        absent: created,
+    });
+    assert_eq!(
+        released
+            .iter()
+            .filter(|e| matches!(
+                e,
+                Effect::StartAgent {
+                    role: Role::Author,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    let mut w = World::from_loaded(w.objects(), Default::default());
+    w.issues.get_mut(&issue("12")).unwrap().stage = Stage::Refining;
+    w.apply(&request);
+    assert!(w.plan_delta(&issue("12")).is_empty());
+
+    let mut w = World::replay(&[
+        group(&["m1"], 2),
+        folder("f1"),
+        sync("12", "m1", 12, &[]),
+        sync("7", "m1", 7, &[]),
+        request.clone(),
+    ])
+    .0;
+    let blocker = crate::plans::Entry::Blocker(issue("7"));
+    w.apply_at(
+        10,
+        &Event::PlanPublished {
+            issue: issue("12"),
+            result: Published {
+                created: [blocker.clone()].into(),
+                ..Default::default()
+            },
+        },
+    );
+    w.apply_at(
+        11,
+        &Event::PlanPublished {
+            issue: issue("12"),
+            result: Published {
+                removed: [blocker.clone()].into(),
+                ..Default::default()
+            },
+        },
+    );
+    let mut w = World::from_loaded(w.objects(), Default::default());
+    let mut restored = sync("12", "m1", 12, &["7"]);
+    w.apply(&restored);
+    let seen: crate::plans::Entries = [blocker.clone()].into();
+    w.apply(&Event::PlanObserved {
+        issue: issue("12"),
+        started: 20,
+        seen: seen.clone(),
+        absent: Default::default(),
+    });
+    assert!(w.issues[&issue("12")].depends_on.contains(&issue("7")));
+    assert!(
+        w.issues[&issue("12")]
+            .publication
+            .present
+            .contains(&blocker)
+    );
+    assert!(!w.issues[&issue("12")].publication.owned.contains(&blocker));
+    assert!(w
+        .start_waits(
+            &w.groups[&GroupId::new("watch")],
+            &w.issues[&issue("12")]
+        )
+        .iter()
+        .any(|wait| matches!(wait.why, crate::placement::Why::On { ref on, .. } if on == &issue("7"))));
+    w.apply(&Event::PlanObserved {
+        issue: issue("12"),
+        started: 10,
+        seen: Default::default(),
+        absent: [blocker.clone()].into(),
+    });
+    assert!(w.issues[&issue("12")].depends_on.contains(&issue("7")));
+    restored = sync("12", "m1", 12, &[]);
+    w.apply(&restored);
+    assert!(w.issues[&issue("12")].depends_on.contains(&issue("7")));
+}
+
 /// A world where issue 1 has a plan and an author working in folder `f1`.
 fn working_on_one() -> World {
     let (world, _) = World::replay(&[
@@ -114,11 +332,94 @@ fn stage(world: &World, key: &str) -> Stage {
     world.issues[&issue(key)].stage
 }
 
+fn run_world_case(name: &str, case: fn()) {
+    if let Err(error) = std::panic::catch_unwind(case) {
+        let message = error
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| error.downcast_ref::<&str>().copied())
+            .unwrap_or("non-string panic");
+        panic!("{name}: {message}");
+    }
+}
+
+macro_rules! run_world_cases {
+    ($($case:ident),+ $(,)?) => {
+        $(run_world_case(stringify!($case), $case);)+
+    };
+}
+
 #[test]
-fn dependencies_and_milestone_order_guide_refiners_and_authors() {
-    refines_one_issue_at_a_time_in_milestone_then_tracker_order_dependencies_first();
-    refines_and_starts_a_dependency_first_even_one_another_group_takes();
-    starts_authors_in_scope_on_a_free_folder_one_issue_to_a_folder_once_dependencies_are_done();
+fn dependency_order_and_author_placement_cases() {
+    run_world_cases!(
+        refines_one_issue_at_a_time_in_milestone_then_tracker_order_dependencies_first,
+        refines_and_starts_a_dependency_first_even_one_another_group_takes,
+        starts_authors_in_scope_on_a_free_folder_one_issue_to_a_folder_once_dependencies_are_done,
+        a_plan_blocker_holds_the_author_until_the_observed_link_is_removed,
+    );
+}
+
+#[test]
+fn plan_comparison_and_review_wait_cases() {
+    run_world_cases!(
+        plans_match_open_peers_and_wait_for_the_current_revision,
+        a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review,
+    );
+}
+
+#[test]
+fn review_round_and_ruling_cases() {
+    run_world_cases!(
+        review_blocks_go_back_to_the_author_then_an_arbiter_and_an_old_rounds_verdict_changes_nothing,
+        overturning_a_decision_moves_its_issue_by_its_stage_and_a_repeat_or_unknown_option_changes_nothing,
+        an_author_replacing_one_is_given_the_pull_request_to_fix_unless_it_replaced_one_after_a_block,
+        a_reviewer_of_one_or_several_repositories_is_given_the_replacement_of_a_closed_pull_request,
+        an_area_reviewer_is_told_to_read_each_pull_request_even_when_one_is_not_on_record,
+        a_block_point_naming_a_repository_reaches_the_author_and_a_single_repository_reviewer_is_told_as_before,
+        a_closed_or_replaced_pull_request_ends_a_persons_review_waiver_and_its_stopped_reviewer_uses_no_start,
+        an_author_hears_its_fixes_until_it_has_a_new_one_in_its_brief_and_a_reopened_issue_is_worked_again,
+        a_ci_failure_refused_merge_or_conflict_keeps_the_review_round_and_a_conflict_fix_names_rules_push_and_ready,
+    );
+}
+
+#[test]
+fn reviewer_and_arbiter_transition_cases() {
+    run_world_cases!(
+        an_approving_reviewer_is_not_waited_on_replaced_or_told_again,
+        the_next_round_waits_on_its_reviewer_and_a_repeated_round_1_is_sent_again_unless_approved,
+        no_reviewer_starts_or_hears_a_round_until_ci_has_passed_and_red_ci_goes_back_to_the_author,
+        an_approving_arbiter_is_not_waited_on_or_replaced_and_a_later_block_leaves_it_to_rule,
+        a_send_back_or_conflict_stops_the_arbiter_uses_no_start_and_the_next_block_starts_only_one,
+    );
+}
+
+#[test]
+fn pull_request_close_and_recovery_cases() {
+    run_world_cases!(
+        merges_once_review_and_checks_pass_closes_and_frees_the_folder_and_failures_or_rulings_send_it_back,
+        closing_an_issue_frees_its_folder_or_finishes_it_and_the_same_events_give_the_same_state,
+        a_pull_request_a_person_closed_is_dropped_and_the_next_author_is_asked_for_another,
+        each_repositorys_branch_is_kept_named_in_a_conflict_and_its_closed_pull_request_reopened_or_replaced_there,
+        a_pull_request_closed_in_review_or_with_the_arbiter_goes_back_to_its_author_and_while_fixing_keeps_the_stage,
+        a_pull_request_closed_after_ci_failed_is_dropped_and_a_missing_agent_is_started_until_three_have_ended,
+        the_newest_agent_hears_a_closed_issue_frees_its_folder_once_its_agents_end_and_a_moved_folder_is_updated,
+        a_lost_merge_is_asked_for_again_and_a_tracker_close_while_merging_does_not_finish_it,
+        an_older_log_replays_as_done_at_the_merge_and_an_ended_agent_stays_ended_after_a_late_update,
+    );
+}
+
+#[test]
+fn repository_and_folder_lifecycle_cases() {
+    run_world_cases!(
+        a_group_takes_an_areas_issues_and_projects_and_works_one_in_its_plans_first_repository,
+        an_issue_holds_and_its_author_is_told_a_folder_per_repository_and_a_close_releases_them_all,
+        briefs_checks_and_conflicts_name_every_pull_request_or_the_repository_at_fault,
+        merges_go_in_the_plans_order_keep_a_refused_one_on_record_and_resume_after_a_replay,
+        old_single_pull_events_read_as_the_first_repositorys_and_the_text_lists_each_pull_request,
+        a_new_pull_request_in_a_merged_repository_merges_again_and_a_close_after_the_first_merge_drops_nothing,
+        an_issue_takes_every_folder_on_the_first_repositorys_machine_or_none,
+        readers_run_in_the_readers_folder_without_holding_one_and_folder_clones_sets_its_flag,
+    );
 }
 
 fn refines_one_issue_at_a_time_in_milestone_then_tracker_order_dependencies_first() {
@@ -682,7 +983,6 @@ merge = "squash"
     );
 }
 
-#[test]
 fn review_blocks_go_back_to_the_author_then_an_arbiter_and_an_old_rounds_verdict_changes_nothing() {
     let mut w = working_on_one();
     let pr = Event::PullRequestReady {
@@ -760,7 +1060,6 @@ fn review_blocks_go_back_to_the_author_then_an_arbiter_and_an_old_rounds_verdict
     assert_eq!(stage(&w, "1"), Stage::InReview { round: 1 });
 }
 
-#[test]
 fn merges_once_review_and_checks_pass_closes_and_frees_the_folder_and_failures_or_rulings_send_it_back()
  {
     for checks_first in [false, true] {
@@ -1020,7 +1319,6 @@ fn overturned(to: usize) -> Event {
     }
 }
 
-#[test]
 fn overturning_a_decision_moves_its_issue_by_its_stage_and_a_repeat_or_unknown_option_changes_nothing()
  {
     let mut clean = arbitrating();
@@ -1201,7 +1499,6 @@ fn overturning_a_decision_moves_its_issue_by_its_stage_and_a_repeat_or_unknown_o
     assert_eq!(w.issues, before);
 }
 
-#[test]
 fn closing_an_issue_frees_its_folder_or_finishes_it_and_the_same_events_give_the_same_state() {
     let mut w = working_on_one();
     let closed = Event::IssueSynced {
@@ -1358,14 +1655,6 @@ fn pull_57_ready() -> World {
 const GIVEN_57: &str = "- ankh (ankh-morpork/watch): pull request 57\n\
                         Push your fixes to that pull request's branch. Do not open another pull \
                         request.\n";
-
-#[test]
-fn replacement_authors_and_reviewers_receive_the_current_pull_requests() {
-    an_author_replacing_one_is_given_the_pull_request_to_fix_unless_it_replaced_one_after_a_block();
-    a_pull_request_a_person_closed_is_dropped_and_the_next_author_is_asked_for_another();
-    a_reviewer_of_one_or_several_repositories_is_given_the_replacement_of_a_closed_pull_request();
-    an_area_reviewer_is_told_to_read_each_pull_request_even_when_one_is_not_on_record();
-}
 
 fn an_author_replacing_one_is_given_the_pull_request_to_fix_unless_it_replaced_one_after_a_block() {
     let mut w = pull_57_ready();
@@ -1894,12 +2183,6 @@ fn block_two(w: &mut World, points: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn review_points_and_conflicts_identify_the_repository() {
-    a_block_point_naming_a_repository_reaches_the_author_and_a_single_repository_reviewer_is_told_as_before();
-    each_repositorys_branch_is_kept_named_in_a_conflict_and_its_closed_pull_request_reopened_or_replaced_there();
-}
-
 fn a_block_point_naming_a_repository_reaches_the_author_and_a_single_repository_reviewer_is_told_as_before()
  {
     let mut w = reviewing_two();
@@ -2222,13 +2505,6 @@ fn sent_to_58(w: &World, role: Role) {
     assert!(!task.contains("57"), "{task}");
     assert!(text.contains("Pull request: watch #58\n"), "{text}");
     assert!(!text.contains("57"), "{text}");
-}
-
-#[test]
-fn closing_a_pull_request_updates_review_waivers_and_ci_recovery() {
-    a_pull_request_closed_in_review_or_with_the_arbiter_goes_back_to_its_author_and_while_fixing_keeps_the_stage();
-    a_closed_or_replaced_pull_request_ends_a_persons_review_waiver_and_its_stopped_reviewer_uses_no_start();
-    a_pull_request_closed_after_ci_failed_is_dropped_and_a_missing_agent_is_started_until_three_have_ended();
 }
 
 fn a_pull_request_closed_in_review_or_with_the_arbiter_goes_back_to_its_author_and_while_fixing_keeps_the_stage()
@@ -2753,7 +3029,6 @@ mod lost_to_a_shell {
     }
 }
 
-#[test]
 fn the_newest_agent_hears_a_closed_issue_frees_its_folder_once_its_agents_end_and_a_moved_folder_is_updated()
  {
     let mut w = working_on_one();
@@ -2814,15 +3089,6 @@ fn the_newest_agent_hears_a_closed_issue_frees_its_folder_once_its_agents_end_an
         w.folders[&FolderId::new("f1")].project,
         ProjectId::new("klatch")
     );
-}
-
-#[test]
-fn authors_and_reviewers_follow_fixes_rounds_and_ci_results() {
-    an_author_hears_its_fixes_until_it_has_a_new_one_in_its_brief_and_a_reopened_issue_is_worked_again();
-    a_ci_failure_refused_merge_or_conflict_keeps_the_review_round_and_a_conflict_fix_names_rules_push_and_ready();
-    an_approving_reviewer_is_not_waited_on_replaced_or_told_again();
-    the_next_round_waits_on_its_reviewer_and_a_repeated_round_1_is_sent_again_unless_approved();
-    no_reviewer_starts_or_hears_a_round_until_ci_has_passed_and_red_ci_goes_back_to_the_author();
 }
 
 fn an_author_hears_its_fixes_until_it_has_a_new_one_in_its_brief_and_a_reopened_issue_is_worked_again()
@@ -3344,12 +3610,6 @@ fn no_reviewer_starts_or_hears_a_round_until_ci_has_passed_and_red_ci_goes_back_
     assert_eq!(w.missing().start, vec![round_2]);
 }
 
-#[test]
-fn arbiter_approval_send_back_and_conflict_end_the_turn() {
-    an_approving_arbiter_is_not_waited_on_or_replaced_and_a_later_block_leaves_it_to_rule();
-    a_send_back_or_conflict_stops_the_arbiter_uses_no_start_and_the_next_block_starts_only_one();
-}
-
 fn an_approving_arbiter_is_not_waited_on_or_replaced_and_a_later_block_leaves_it_to_rule() {
     let mut w = arbitrating();
     w.apply(&started("arbiter-1", Role::Arbiter, "1"));
@@ -3573,12 +3833,6 @@ fn a_send_back_or_conflict_stops_the_arbiter_uses_no_start_and_the_next_block_st
     assert_eq!(missing.given_up, Vec::<String>::new());
 }
 
-#[test]
-fn merge_recovery_handles_tracker_closure_and_older_logs() {
-    a_lost_merge_is_asked_for_again_and_a_tracker_close_while_merging_does_not_finish_it();
-    an_older_log_replays_as_done_at_the_merge_and_an_ended_agent_stays_ended_after_a_late_update();
-}
-
 fn a_lost_merge_is_asked_for_again_and_a_tracker_close_while_merging_does_not_finish_it() {
     let mut w = in_review();
     if let Some(i) = w.issues.get_mut(&issue("1")) {
@@ -3739,14 +3993,6 @@ fn area_issue(source: &str, key: &str) -> Event {
     }
 }
 
-#[test]
-fn area_issues_take_folders_and_name_each_repository_in_the_brief() {
-    a_group_takes_an_areas_issues_and_projects_and_works_one_in_its_plans_first_repository();
-    an_issue_holds_and_its_author_is_told_a_folder_per_repository_and_a_close_releases_them_all();
-    briefs_checks_and_conflicts_name_every_pull_request_or_the_repository_at_fault();
-    an_issue_takes_every_folder_on_the_first_repositorys_machine_or_none();
-}
-
 fn a_group_takes_an_areas_issues_and_projects_and_works_one_in_its_plans_first_repository() {
     let mut w = area_world();
     w.apply(&area_issue("guild", "GLD-12"));
@@ -3781,7 +4027,7 @@ fn a_group_takes_an_areas_issues_and_projects_and_works_one_in_its_plans_first_r
             repos: vec![ProjectId::new("api"), ProjectId::new("ui")],
             settings: Default::default(),
             checks: vec![],
-            bug_test: None,
+            ..Default::default()
         },
     });
     assert!(effects.contains(&Effect::StartAgent {
@@ -3805,7 +4051,7 @@ fn two_repo_plan() -> Plan {
         repos: vec![pid("ui"), pid("api")],
         settings: Default::default(),
         checks: vec![],
-        bug_test: None,
+        ..Default::default()
     }
 }
 
@@ -4046,13 +4292,6 @@ fn briefs_checks_and_conflicts_name_every_pull_request_or_the_repository_at_faul
              into your own branch, then push your own branch"
         ]
     );
-}
-
-#[test]
-fn multi_repository_merges_keep_order_and_recover_old_or_replaced_pulls() {
-    merges_go_in_the_plans_order_keep_a_refused_one_on_record_and_resume_after_a_replay();
-    old_single_pull_events_read_as_the_first_repositorys_and_the_text_lists_each_pull_request();
-    a_new_pull_request_in_a_merged_repository_merges_again_and_a_close_after_the_first_merge_drops_nothing();
 }
 
 fn merges_go_in_the_plans_order_keep_a_refused_one_on_record_and_resume_after_a_replay() {
@@ -4339,7 +4578,6 @@ fn reader_launch(w: &World, role: Role, key: &str) -> crate::launch::Brief {
         .brief
 }
 
-#[test]
 fn readers_run_in_the_readers_folder_without_holding_one_and_folder_clones_sets_its_flag() {
     let mut w = in_review_with_a_second_folder();
     w.readers = Some("/srv/readers".into());
@@ -4463,7 +4701,6 @@ fn review_vote(id: &IssueId, world: &World, stage: &str, verdict: Verdict) -> Ev
     }
 }
 
-#[test]
 fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
     start_one_fix();
     start_at_stop();
@@ -4510,9 +4747,41 @@ fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
         serde_json::to_value(state(&w)).unwrap()["workflow_stop_state"],
         "going"
     );
-    let plan = planned("12");
+    let plan = Event::PlanWritten {
+        issue: id.clone(),
+        plan: Plan {
+            functions: vec!["light_lamp".into()],
+            ..Default::default()
+        },
+    };
     let first = w.apply(&plan);
     log.push(plan);
+    assert_eq!(
+        first,
+        [Effect::ComparePlan {
+            issue: id.clone(),
+            revision: 1
+        }]
+    );
+    assert!(
+        crate::view::issue_view(&w, &w.issues[&id])
+            .waits
+            .iter()
+            .any(|wait| wait.words == "plans are being compared")
+    );
+    assert_eq!(
+        w.missing().start,
+        [Effect::ComparePlan {
+            issue: id.clone(),
+            revision: 1
+        }]
+    );
+    let compared = Event::PlanCompared {
+        issue: id.clone(),
+        revision: 1,
+    };
+    let first = w.apply(&compared);
+    log.push(compared);
     assert_eq!(
         first
             .iter()

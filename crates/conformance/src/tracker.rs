@@ -140,13 +140,82 @@ pub fn check(tracker: &dyn Tracker, harness: &dyn Harness) -> Result<(), String>
             block_on(tracker.retitle(&project, "999999999", title)).is_err(),
             "retitling an issue the tracker does not have is an error",
         )?;
+        let prior = &retitled
+            .iter()
+            .find(|i| i.key == key)
+            .ok_or("writable issue missing")?
+            .depends_on;
         let other = retitled
             .iter()
-            .find(|i| i.key != key)
+            .filter(|i| i.key != key)
+            .min_by_key(|i| prior.contains(&i.key))
             .map(|i| i.key.clone())
             .ok_or("the project lists an open issue besides the writable one, to link it to")?;
+        let read =
+            || block_on(tracker.plan_issue(&project, &key)).map_err(|e| format!("plan issue: {e}"));
+        let before = read()?;
+        let line = format!("Related: #{other}");
+        let edit = ::tracker::LineEdit {
+            add: vec![line.clone()],
+            remove: vec![],
+            reject_existing: vec![],
+        };
+        block_on(tracker.edit_lines(&project, &key, &before, &edit))
+            .map_err(|e| format!("edit_lines: {e}"))?;
+        let added = read()?;
+        ensure(
+            added.issue.body.lines().filter(|l| *l == line).count() == 1
+                && added.issue.body.contains(&before.issue.body),
+            "a related line preserves the issue",
+        )?;
+        let guarded = ::tracker::LineEdit {
+            reject_existing: vec![line.clone()],
+            ..edit
+        };
+        ensure(
+            block_on(tracker.edit_lines(&project, &key, &added, &guarded)).is_err(),
+            "an edit that rejects a line already there is refused",
+        )?;
+        let undo = ::tracker::LineEdit {
+            add: vec![],
+            remove: vec![line],
+            reject_existing: vec![],
+        };
+        block_on(tracker.edit_lines(&project, &key, &added, &undo))
+            .map_err(|e| format!("edit_lines: {e}"))?;
+        let restored = read()?;
+        ensure(
+            restored.issue.body == before.issue.body
+                && before
+                    .rich
+                    .as_ref()
+                    .is_none_or(|v| v.is_null() || Some(v) == restored.rich.as_ref()),
+            "the original document survives a round trip",
+        )?;
+        for name in ["lanterns", "lamps"] {
+            block_on(tracker.add_labels(&project, &key, &[name.into()]))
+                .map_err(|e| format!("add_labels: {e}"))?;
+        }
+        let labelled = read()?.issue.meta.unwrap_or_default();
+        ensure(
+            ["lanterns", "lamps"]
+                .iter()
+                .all(|name| labelled.labels.iter().any(|l| l.name == *name))
+                && before
+                    .issue
+                    .meta
+                    .iter()
+                    .flat_map(|m| &m.labels)
+                    .all(|l| labelled.labels.iter().any(|n| n.name == l.name)),
+            "adding labels preserves earlier labels",
+        )?;
         if tracker.links() {
-            block_on(tracker.block(&project, &key, &other)).map_err(|e| format!("block: {e}"))?;
+            let created = block_on(tracker.plan_block(&project, &key, &other))
+                .map_err(|e| format!("plan_block: {e}"))?;
+            ensure(
+                block_on(tracker.plan_block(&project, &key, &other)) == Ok(false),
+                "a duplicate is not owned",
+            )?;
             let linked = block_on(tracker.issues(&project))
                 .map_err(|e| format!("issues after block: {e}"))?;
             ensure(
@@ -159,7 +228,26 @@ pub fn check(tracker: &dyn Tracker, harness: &dyn Harness) -> Result<(), String>
                 block_on(tracker.block(&project, &key, &other)).is_ok(),
                 "linking an issue to one it is blocked by already counts as linked",
             )?;
+            if created {
+                block_on(tracker.unblock(&project, &key, &other))
+                    .map_err(|e| format!("unblock: {e}"))?;
+                ensure(
+                    !read()?.issue.depends_on.contains(&other),
+                    "an unblocked issue no longer waits",
+                )?;
+                ensure(
+                    block_on(tracker.unblock(&project, &key, &other)).is_ok(),
+                    "unblock is idempotent",
+                )?;
+            }
         } else {
+            ensure(
+                matches!(
+                    block_on(tracker.unblock(&project, &key, &other)),
+                    Err(::tracker::TrackerError::NotOffered(_))
+                ),
+                "unblock is not offered",
+            )?;
             ensure(
                 block_on(tracker.block(&project, &key, &other)).is_err(),
                 "a tracker that says it does not link issues refuses a link",

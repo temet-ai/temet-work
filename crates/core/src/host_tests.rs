@@ -177,6 +177,61 @@ fn events_are_applied_at_their_logged_time_in_a_batch_a_reload_drops() {
     a_reload_drops_the_batch_and_hands_back_the_work_it_decided_on();
     a_split_is_checked_on_load_and_reload_but_not_on_idle_passes();
     idle_and_following_hosts_start_no_selected_session();
+    let mut log = setup(1);
+    let id = ankh_one();
+    log.extend([
+        synced("1"),
+        Event::PlanWritten {
+            issue: id.clone(),
+            plan: Plan {
+                functions: vec!["light_lamp".into()],
+                ..Default::default()
+            },
+        },
+    ]);
+    let (w, _) = World::replay(&log);
+    let (mut follower, seen) = recorded(w.clone(), Some(claims_of("watch", false, &[])));
+    follower.recover(1).unwrap();
+    assert!(
+        !logged(&follower)
+            .iter()
+            .any(|e| matches!(e, Event::PlanCompared { .. }))
+    );
+    assert!(
+        Recorder::offered(&seen, |e| matches!(
+            e,
+            Effect::StartAgent { .. } | Effect::Prepare { .. }
+        ))
+        .is_empty()
+    );
+    let (mut holder, seen) = recorded(w, Some(claims_of("guild", false, &[id])));
+    holder.recover(2).unwrap();
+    assert_eq!(
+        logged(&holder)
+            .iter()
+            .filter(|e| matches!(e, Event::PlanCompared { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        Recorder::offered(&seen, |e| matches!(
+            e,
+            Effect::StartAgent {
+                role: Role::Author,
+                ..
+            } | Effect::Prepare { .. }
+        ))
+        .len(),
+        1
+    );
+    assert!(
+        !holder
+            .world()
+            .missing()
+            .start
+            .iter()
+            .any(|e| matches!(e, Effect::ComparePlan { .. }))
+    );
 }
 
 fn a_split_is_checked_on_load_and_reload_but_not_on_idle_passes() {
@@ -934,7 +989,7 @@ fn an_author_runs_in_its_folder_and_a_refiner_in_the_readers_folder_of_the_proje
                 proven_by: "listening at midnight".into(),
                 state: None,
             }],
-            bug_test: None,
+            ..Default::default()
         },
     });
     let group = GroupId::new("watch");

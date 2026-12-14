@@ -470,6 +470,7 @@ pub enum StopState {
 #[serde(rename_all = "snake_case")]
 pub enum WaitKind {
     Readiness,
+    ComparingPlans,
     OutOfScope,
     Blocker,
     Milestone,

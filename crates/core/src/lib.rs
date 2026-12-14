@@ -50,6 +50,7 @@ pub mod outage;
 mod outcome;
 pub mod pane;
 pub mod placement;
+pub mod plans;
 pub mod project_reads;
 pub mod prompt;
 pub mod public;

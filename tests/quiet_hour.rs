@@ -533,6 +533,20 @@ impl Rig {
 
 fn with_the_channel_connected_an_hour_with_nothing_changed_makes_no_request() {
     let mut rig = Rig::new();
+    let id = IssueId::new("watch", "13");
+    rig.w.issues.get_mut(&id).unwrap().stage = Stage::Refining;
+    rig.w.apply(&Event::PlanWritten {
+        issue: id.clone(),
+        plan: temet_work_core::model::Plan {
+            functions: vec!["light_lamp".into()],
+            ..Default::default()
+        },
+    });
+    rig.w.apply(&Event::PlanCompared {
+        issue: id,
+        revision: 1,
+    });
+    assert!(rig.w.plans.dirty.is_empty());
     let baseline = rig.w.repository_feeds.clone();
     let queues = rig.w.schedule_queues.clone();
     assert!(

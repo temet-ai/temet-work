@@ -105,6 +105,8 @@ impl World {
             E::PromptRecorded { issue: i, .. }
             | E::TidyProof { issue: i, .. }
             | E::FolderPrepared { issue: i, .. }
+            | E::PlanCompared { issue: i, .. }
+            | E::PlanPublished { issue: i, .. }
             | E::PlanWritten { issue: i, .. }
             | E::StageEntered { issue: i, .. }
             | E::SeatReviewRecorded { issue: i, .. }
@@ -205,6 +207,9 @@ impl World {
             | E::AgentStoppedByPerson { agent: a }
             | E::AgentAccount { agent: a, .. }
             | E::AgentVariant { agent: a, .. } => agent(a),
+            E::PlanObserved { issue, .. } if self.areas.contains_key(&issue.project) => {
+                Stream::Global
+            }
             E::RepositoryChanged { change } => project(&change.project),
             E::RepositoryObserved { project: p, .. }
             | E::AfterMergeRan { project: p, .. }
@@ -220,6 +225,10 @@ impl World {
             | E::MilestoneActionCancelled { project: p, .. }
             | E::MilestoneActionDue { project: p, .. }
             | E::IssueBodyObserved {
+                issue: IssueId { project: p, .. },
+                ..
+            }
+            | E::PlanObserved {
                 issue: IssueId { project: p, .. },
                 ..
             }

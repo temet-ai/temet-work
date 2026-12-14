@@ -20,27 +20,7 @@ const LEFT_BEHIND_SECS: u64 = 600;
 
 /// Waits for the server to finish closing the test's last connection.
 pub async fn wait_for_disconnect(server: &PgConnectOptions, name: &str) -> Result<(), String> {
-    let mut admin = PgConnection::connect_with(server)
-        .await
-        .map_err(|e| e.to_string())?;
-    let left = async {
-        loop {
-            let connected: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname = $1)",
-            )
-            .bind(name)
-            .fetch_one(&mut admin)
-            .await
-            .map_err(|e| e.to_string())?;
-            if !connected {
-                return Ok(());
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(1), left)
-        .await
-        .map_err(|_| format!("{name} is still connected"))?
+    crate::replay::wait_for_disconnect(server, name).await
 }
 
 /// A database of a test's own, dropped by [`TestDb::drop`].

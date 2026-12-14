@@ -572,6 +572,73 @@ impl BlockingTracker for Jira {
 
     /// Sets the issue's summary, Jira's name for its title. Jira answers 204
     /// with no body.
+    fn plan_issue(
+        &mut self,
+        _project: &str,
+        key: &str,
+    ) -> Result<::tracker::Document, TrackerError> {
+        valid_key(key)?;
+        let data = self.call("GET", format!("/rest/api/3/issue/{key}"), None)?;
+        Ok(::tracker::Document {
+            issue: parse_issue(&data).ok_or_else(|| TrackerError::NotFound(key.into()))?,
+            rich: data.pointer("/fields/description").cloned(),
+        })
+    }
+    fn issue(&mut self, project: &str, key: &str) -> Result<Option<TrackedIssue>, TrackerError> {
+        self.plan_issue(project, key).map(|doc| Some(doc.issue))
+    }
+    fn add_labels(
+        &mut self,
+        _project: &str,
+        key: &str,
+        labels: &[String],
+    ) -> Result<(), TrackerError> {
+        valid_key(key)?;
+        let additions = labels.iter().map(|l| json!({"add":l})).collect::<Vec<_>>();
+        self.call(
+            "PUT",
+            format!("/rest/api/3/issue/{key}"),
+            Some(json!({"update":{"labels":additions}})),
+        )
+        .map(|_| ())
+    }
+    fn edit_lines(
+        &mut self,
+        _project: &str,
+        key: &str,
+        read: &::tracker::Document,
+        edit: &::tracker::LineEdit,
+    ) -> Result<(), TrackerError> {
+        valid_key(key)?;
+        if edit.apply(&read.issue.body)? == read.issue.body {
+            return Ok(());
+        }
+        let mut doc = match &read.rich {
+            Some(v) if v.is_object() => v.clone(),
+            _ => document(&read.issue.body),
+        };
+        let nodes = doc["content"]
+            .as_array_mut()
+            .ok_or_else(|| TrackerError::Other("unexpected description".into()))?;
+        for line in &edit.remove {
+            if let Some(at) = nodes.iter().position(|node| {
+                node == &json!({"type":"paragraph","content":[{"type":"text","text":line}]})
+            }) {
+                nodes.remove(at);
+            }
+        }
+        for line in &edit.add {
+            if !read.issue.body.lines().any(|l| l == line) {
+                nodes.push(json!({"type":"paragraph","content":[{"type":"text","text":line}]}));
+            }
+        }
+        self.call(
+            "PUT",
+            format!("/rest/api/3/issue/{key}"),
+            Some(json!({"fields":{"description":doc}})),
+        )
+        .map(|_| ())
+    }
     fn retitle(&mut self, project: &str, key: &str, title: &str) -> Result<(), TrackerError> {
         let _ = project;
         valid_key(key)?;

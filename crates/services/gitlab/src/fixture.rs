@@ -282,6 +282,19 @@ mod issues {
                             for (k, v) in &call.fields {
                                 match (k.as_str(), v.as_str()) {
                                     ("title", t) => issues[i]["title"] = t.into(),
+                                    ("description", text) => issues[i]["description"] = text.into(),
+                                    ("add_labels", names) => {
+                                        let labels = &mut issues[i]["labels"];
+                                        if labels.is_null() {
+                                            *labels = json!([]);
+                                        }
+                                        let list = labels.as_array_mut().unwrap();
+                                        for name in names.split(',') {
+                                            if !list.iter().any(|l| l == name) {
+                                                list.push(json!(name));
+                                            }
+                                        }
+                                    }
                                     ("state_event", "close") => {
                                         issues[i]["state"] = "closed".into()
                                     }

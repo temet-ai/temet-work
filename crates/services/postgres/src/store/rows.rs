@@ -622,6 +622,11 @@ mod tests {
         let mut issue = ::store::core::model::Issue {
             labels: Some(vec!["lamps".into()]),
             paths: vec![],
+            publication: ::store::core::plans::Publication {
+                revision: 1,
+                deleted: [::store::core::plans::Entry::Label("lamps".into())].into(),
+                ..Default::default()
+            },
             pieces: Vec::new(),
             id: twelve.clone(),
             title: "Find who rang the bell".into(),

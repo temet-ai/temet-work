@@ -4,6 +4,7 @@
 
 use sqlx::postgres::{PgConnectOptions, PgConnection};
 use sqlx::{Connection, Row};
+use std::time::Duration;
 
 /// How old a replay's database of another host must be before a later replay drops it.
 pub const LEFT_BEHIND_MS: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -162,6 +163,48 @@ pub async fn drop(server: &PgConnectOptions, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+trait SessionProbe {
+    async fn connected(&mut self, name: &str) -> Result<bool, String>;
+}
+
+struct DatabaseSessionProbe(PgConnection);
+
+impl SessionProbe for DatabaseSessionProbe {
+    async fn connected(&mut self, name: &str) -> Result<bool, String> {
+        sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname = $1)")
+            .bind(name)
+            .fetch_one(&mut self.0)
+            .await
+            .map_err(|e| format!("checking connections to {name}: {e}"))
+    }
+}
+
+/// Waits for the server to close the last connection to database `name`.
+pub async fn wait_for_disconnect(server: &PgConnectOptions, name: &str) -> Result<(), String> {
+    let connection = PgConnection::connect_with(server)
+        .await
+        .map_err(|e| format!("connecting: {e}"))?;
+    let mut probe = DatabaseSessionProbe(connection);
+    wait_for_disconnect_with(&mut probe, name, Duration::from_secs(1)).await
+}
+
+async fn wait_for_disconnect_with(
+    probe: &mut impl SessionProbe,
+    name: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let began = tokio::time::Instant::now();
+    loop {
+        if !probe.connected(name).await? {
+            return Ok(());
+        }
+        if began.elapsed() >= timeout {
+            return Err(format!("{name} is still connected"));
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// Every replay database on the server.
 pub async fn left_behind(server: &PgConnectOptions) -> Result<Vec<Left>, String> {
     let mut conn = PgConnection::connect_with(server)
@@ -179,6 +222,55 @@ pub async fn left_behind(server: &PgConnectOptions) -> Result<Vec<Left>, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
+
+    struct FakeSessionProbe {
+        connections: VecDeque<bool>,
+        calls: usize,
+    }
+
+    impl SessionProbe for FakeSessionProbe {
+        async fn connected(&mut self, _: &str) -> Result<bool, String> {
+            self.calls += 1;
+            Ok(self.connections.pop_front().unwrap_or(false))
+        }
+    }
+
+    #[test]
+    fn waits_for_disconnect_and_preserves_active_sessions() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        for (case, connections, timeout, expected, calls) in [
+            (
+                "disconnects after two checks",
+                VecDeque::from([true, false]),
+                Duration::from_secs(1),
+                true,
+                2,
+            ),
+            (
+                "active at deadline",
+                VecDeque::from([true]),
+                Duration::ZERO,
+                false,
+                1,
+            ),
+        ] {
+            let mut probe = FakeSessionProbe {
+                connections,
+                calls: 0,
+            };
+            let result = runtime.block_on(wait_for_disconnect_with(
+                &mut probe,
+                "temet_work_replay_watch_12_34",
+                timeout,
+            ));
+            assert_eq!(result.is_ok(), expected, "{case}: {result:?}");
+            assert_eq!(probe.calls, calls, "{case}");
+        }
+    }
 
     #[test]
     fn a_name_reads_back_from_the_right_and_stays_within_63() {

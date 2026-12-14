@@ -21,7 +21,7 @@ Flags, for temet-work's own tests:
                       variables in its environment
   --drop-milestones   lists no milestones
   --protocol VERSION  says it speaks VERSION, such as tracker/1.1, instead of
-                      tracker/1.2, as an older extension does
+                      tracker/1.11, as an older extension does
 """
 
 import json
@@ -42,7 +42,7 @@ LEAK = "--leak" in args
 EXIT_AFTER = int(flag("--exit-after")) if "--exit-after" in args else None
 PRINT_ENV = "--print-env" in args
 DROP_MILESTONES = "--drop-milestones" in args
-PROTOCOL = flag("--protocol") or "tracker/1.2"
+PROTOCOL = flag("--protocol") or "tracker/1.11"
 
 SOURCE = FILE or os.path.join(os.path.dirname(os.path.abspath(__file__)), "watch.json")
 with open(SOURCE, encoding="utf-8") as f:
@@ -133,15 +133,53 @@ def answer(method, params, sent):
         issue(found, params["key"])["title"] = params["title"]
         save()
         return None
-    if method == "tracker.block":
+    if method == "tracker.add_labels":
+        current = issue(found, params["key"])
+        labels = current.setdefault("meta", {}).setdefault("labels", [])
+        for name in params["labels"]:
+            if not any(label["name"] == name for label in labels):
+                labels.append({"name": name, "colour": ""})
+        save()
+        return None
+    if method == "tracker.edit_lines":
+        current = issue(found, params["key"])
+        edit = params["edit"]
+        if set(edit.get("reject_existing", [])) & set(current["body"].splitlines()):
+            raise Refused("Other", "a line to add is already there")
+        text = ""
+        remove = list(edit["remove"])
+        for line in current["body"].splitlines(True):
+            bare = line.rstrip("\r\n")
+            if bare in remove:
+                remove.remove(bare)
+                if not line.endswith("\n"):
+                    text = text.removesuffix("\n")
+            else:
+                text += line
+        for line in edit["add"]:
+            if line not in text.splitlines():
+                text += ("\n" if text and not text.endswith("\n") else "") + line
+                if current["body"].endswith("\n"):
+                    text += "\n"
+        current["body"] = text
+        save()
+        return None
+    if method == "tracker.unblock":
+        waits = issue(found, params["key"])["depends_on"]
+        if params["on"] in waits:
+            waits.remove(params["on"])
+        save()
+        return None
+    if method in ("tracker.block", "tracker.plan_block"):
         waits = issue(found, params["key"])
         on = params["on"]
         if "#" not in on:
             issue(found, on)
-        if on not in waits["depends_on"]:
+        created = on not in waits["depends_on"]
+        if created:
             waits["depends_on"].append(on)
         save()
-        return None
+        return created if method == "tracker.plan_block" else None
     if method == "tracker.create":
         new = {
             "key": str(max([int(i["key"]) for i in found["issues"]] + [0]) + 1),

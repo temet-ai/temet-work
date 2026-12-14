@@ -210,6 +210,11 @@ fn every_trait_method_is_on_the_wire_or_in_process() {
 
 #[test]
 fn request_and_reply_name_the_same_methods() {
+    let tracker = ::tracker::wire::schema();
+    let on_wire = methods(&tracker, "request");
+    for method in ["plan_block", "unblock", "add_labels", "edit_lines"] {
+        assert!(on_wire.contains(method), "{method}");
+    }
     for family in families() {
         let doc = (family.schema)();
         assert_eq!(

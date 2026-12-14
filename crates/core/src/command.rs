@@ -131,6 +131,9 @@ pub enum Command {
         /// The write.
         write: crate::write::Write,
     },
+    Functions {
+        issue: IssueId,
+    },
     /// One issue in full, as text.
     Issue {
         /// The issue.
@@ -1406,7 +1409,8 @@ impl Command {
             | Self::Workflow { issue, .. }
             | Self::Steps { issue, .. } => issue.as_ref(),
             Self::Called { step } | Self::Points { step } => Some(&step.issue),
-            Self::Issue { issue, .. }
+            Self::Functions { issue }
+            | Self::Issue { issue, .. }
             | Self::NotesAsRead { issue, .. }
             | Self::Change { issue, .. }
             | Self::Ci { issue, .. }
@@ -2808,6 +2812,7 @@ impl World {
                 before: Some(0), ..
             } => return Err("before must be a positive question number".into()),
             Command::Questions { issue, .. }
+            | Command::Functions { issue }
             | Command::Issue { issue, .. }
             | Command::Change { issue, .. }
             | Command::Ci { issue, .. }
@@ -3041,6 +3046,42 @@ impl World {
                     }
                 }
                 let mut plan = plan.clone();
+                for names in [&mut plan.labels, &mut plan.functions] {
+                    for name in names.iter_mut() {
+                        if name.trim().is_empty()
+                            || name.contains(char::is_control)
+                            || name.contains(['\u{2028}', '\u{2029}'])
+                        {
+                            return Err("a label or function needs a single nonempty name".into());
+                        }
+                        *name = name.trim().to_owned();
+                    }
+                    names.sort();
+                    names.dedup();
+                }
+                for on in &mut plan.depends_on {
+                    if on.project.0.is_empty() {
+                        on.project = issue.project.clone();
+                    }
+                    if on == issue {
+                        return Err(format!("{issue} cannot wait for itself"));
+                    }
+                    if on.key.is_empty()
+                        || on.key.parse::<u64>() == Ok(0)
+                        || !on.key.starts_with(|c: char| c.is_ascii_alphanumeric())
+                        || !on
+                            .key
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                        || on.project.0.contains('#')
+                        || on.project.0.contains(char::is_whitespace)
+                    {
+                        return Err(format!("invalid dependency {on}"));
+                    }
+                    self.may_wait_for(on)?;
+                }
+                plan.depends_on.sort();
+                plan.depends_on.dedup();
                 for c in &mut plan.checks {
                     c.done_when = clean(&c.done_when);
                     c.proven_by = clean(&c.proven_by);
@@ -3908,7 +3949,7 @@ mod tests {
                 proven_by: "listening at midnight".into(),
                 state: None,
             }],
-            bug_test: None,
+            ..Default::default()
         }
     }
 
@@ -4253,6 +4294,44 @@ mod tests {
     #[test]
     fn commands_take_an_issue_from_refining_to_merging_and_one_for_another_step_is_refused_with_the_stage()
      {
+        {
+            let mut w = refining();
+            w.apply(&Event::ProjectAdded {
+                project: ProjectId::new("ankh"),
+                tracker: "fake".into(),
+                name: "ankh-morpork/watch".into(),
+                code_host: None,
+                repo: None,
+            });
+            let legacy: Plan = serde_json::from_str(r#"{"checks":[]}"#).unwrap();
+            assert_eq!(legacy, Plan::default());
+            let mut p = plan();
+            p.labels = vec!["lamps".into(), "lamps".into()];
+            p.functions = vec!["light_lamp".into()];
+            p.depends_on = vec![IssueId::new("", "7"), IssueId::new("ankh", "7")];
+            let submit = |plan| {
+                w.check(
+                    Some(&AgentId::new("refiner-1")),
+                    &Command::Plan {
+                        issue: issue(),
+                        plan,
+                    },
+                )
+            };
+            let Some(Event::PlanWritten { plan: saved, .. }) = submit(p.clone()).unwrap() else {
+                panic!("missing plan")
+            };
+            assert_eq!(saved.depends_on, [IssueId::new("ankh", "7")]);
+            assert_eq!(saved.labels, ["lamps"]);
+            assert_eq!(
+                serde_json::from_value::<Plan>(serde_json::to_value(&saved).unwrap()).unwrap(),
+                saved
+            );
+            for key in ["1", "", "two words", "7#2"] {
+                p.depends_on = vec![IssueId::new("", key)];
+                assert!(submit(p.clone()).is_err(), "{key:?}");
+            }
+        }
         {
             let mut w = refining();
             run(
@@ -5471,7 +5550,7 @@ mod plan_settings {
                     proven_by: "listening at midnight".into(),
                     state: None,
                 }],
-                bug_test: None,
+                ..Default::default()
             },
         }
     }
