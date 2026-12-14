@@ -9,7 +9,7 @@ You need Rust 1.98 or later to build it. On the machine that runs it you also ne
 - herdr-core (`hc`), a terminal server from [herdr.dev](https://herdr.dev), running: `hc ls` answers. Agents run in its terminals. Agents can run in tmux instead, with the `runner` setting described in [Agents in tmux](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#agents-in-tmux).
 - A GitHub token in `GITHUB_TOKEN` or `GH_TOKEN`, or `glab` signed in to GitLab, for the code host. `temet-work add` also opens a pull request through `gh` or `glab`.
 - An agent runtime, installed and signed in: `claude` (Claude Code), `codex`, `gemini` (Gemini CLI) or `opencode`. temet-work never signs in for you.
-- A PostgreSQL 19 database for the daemon's state, or Docker, with which `scripts/postgres-server` starts one ([Set it up](setup.md)).
+- A PostgreSQL 19 database, or Bash, OpenSSL and access to a running Docker or Podman engine for `temet-work database start`.
 
 ## Install the daemon and the command line
 
@@ -27,6 +27,8 @@ temet-work parts
 ```
 
 `parts` prints the parts compiled in, among them the runtimes (`claude`, `codex`, `gemini`, `opencode`) and the runners (`herdr`, `tmux`).
+
+With both programs installed, run `temet-work database start` for a local server or `temet-work database use "$DATABASE_URL"` for an existing one. Check the selection with `temet-work database status` and apply migrations with `temet-workd migrate`. These steps need no checkout. See [Set it up](setup.md).
 
 ## Install the desktop app
 

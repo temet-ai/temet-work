@@ -2,36 +2,39 @@
 
 Do [Install](install.md) first. Then follow these steps in order, as a person or as your own coding agent. Each has the command and how to tell it worked. Stop at the first step that fails and look it up in [Troubleshooting](troubleshooting.md).
 
-## 1. Start a database and name it
+## 1. Choose a PostgreSQL database
 
-The daemon keeps its state in PostgreSQL 19 and does not start without a database. The machine file names where the database's address is, never the address itself, because the address holds the password.
+The daemon keeps its state in PostgreSQL 19. Run these commands on the daemon's machine with the installed programs on your `PATH`.
 
-With Docker, from a checkout of the repository, start one and write its address into a file only you may read:
+To start a local database, install Bash and OpenSSL and make sure your account can run Docker or Podman. Then run
 
 ```sh
-scripts/postgres-server temet-work-pg 5432
-(umask 077 && printf 'postgres://temet_work:%s@127.0.0.1:5432/temet_work\n' \
-  "$(cat ~/.config/temet-work/postgres/temet-work-pg/temet_work)" \
-  > ~/.config/temet-work/database)
+temet-work database start
+temet-workd migrate
 ```
 
-`scripts/postgres-server NAME PORT` starts a container listening on 127.0.0.1 only, with the database `temet_work` and the role `temet_work`. It writes the role's password once, mode 0600, to `~/.config/temet-work/postgres/NAME/temet_work`, and never prints it.
+This starts `temet-work-pg` on `127.0.0.1:5432` with the volume `temet-work-pg-data`. If the port is taken, choose another before creating the container, for example `temet-work database start --port 5544`. Repeat starts keep any existing selection. If the command says it kept one, check it before migrating.
 
-With a database of your own, put its address, `postgres://ROLE:PASSWORD@HOST:PORT/DATABASE`, in a file with the same mode, or in an environment variable.
+To use an existing server instead, put its PostgreSQL URL in `DATABASE_URL` and run
 
-It worked when `docker ps` lists the container `temet-work-pg` and `ls -l ~/.config/temet-work/database` shows `-rw-------`. The daemon refuses a file that anyone but you can read or change.
-
-## 2. Write the machine file
-
-The machine file, `~/.config/temet-work/config.toml`, says what is true of this machine: the database, the projects and where their checkouts are, the agents that can run and the groups that divide the work. Start it with the database:
-
-```toml
-# ~/.config/temet-work/config.toml
-[store]
-database = "file:/home/me/.config/temet-work/database"
+```sh
+temet-work database use "$DATABASE_URL"
+temet-workd migrate
 ```
 
-`env:NAME` takes the address from the variable `NAME` instead. The next step adds the project, a group and an agent to this file. [The machine file](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#the-machine-file) lists every key.
+The URL is visible in command arguments while `use` runs. It replaces the selection only after connecting. The database role needs permission to apply migrations.
+
+```sh
+temet-work database status
+```
+
+Look for the database name, its endpoint and `answers`. The selection lives in `~/.config/temet-work/database` (mode 0600). If you set `XDG_CONFIG_HOME`, use that directory in place of `~/.config` throughout this guide.
+
+## 2. Choose the machine file
+
+The next step creates or updates `~/.config/temet-work/config.toml` with your project, group and agent. You can leave out `[store]` when you use the standard selection. A running daemon picks up a new selection on its next start.
+
+The daemon uses `--database` first, then `TEMET_WORK_DATABASE`, then `[store] database`, then the standard selection. A different `--config FILE` needs an explicit setting or override. See [The database](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#the-database).
 
 ## 3. Add a project
 
@@ -60,7 +63,7 @@ temet-work check
 
 Check the projects, agents and groups listed, then read `Readiness`. The command checks the runner, the GitHub token for GitHub projects, each runtime's local sign-in where supported and the database. Follow any manual verification steps.
 
-On a fresh database, expect `Database: missing FILE` and exit 1. Continue to step 5. For other failures, follow the fixes under `Not true of this machine:` or see [Troubleshooting](troubleshooting.md). If the database is ready and the command exits 0, skip to step 6.
+If the command exits 0 and shows `Database: ready`, skip to step 6. For `Database: missing FILE`, continue to step 5. For other failures, follow the fixes under `Not true of this machine:` or see [Troubleshooting](troubleshooting.md).
 
 ## 5. Make the database's tables
 

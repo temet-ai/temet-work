@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Run the installed full mix on a disposable GitHub-hosted Linux runner.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]
+sudo useradd --create-home --groups docker vimes
+sudo install -d -o vimes -g vimes /home/vimes/bin
+sudo install -m 755 target/debug/temet-work target/debug/temet-workd /home/vimes/bin/
+sudo -u vimes env -i HOME=/home/vimes PATH=/home/vimes/bin:/usr/bin:/bin bash <<'CHECK'
+set -eu
+cd "$HOME"
+test ! -e .config/temet-work
+run() {
+    echo "$*"
+    result=0
+    "$@" || result=$?
+    echo "exit $result"
+    return "$result"
+}
+run temet-work database start
+run temet-workd migrate
+test ! -e .config/temet-work/config.toml
+CHECK

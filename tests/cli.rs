@@ -180,6 +180,9 @@ fn version_prints_the_version_and_build_help_lists_it_and_the_reads_and_a_wrong_
         "temet-work show PROJECT PATH [--at ISSUE|COMMIT]",
         "temet-work search PROJECT PATTERN [--at ISSUE|COMMIT]",
         "temet-work ci ISSUE",
+        "temet-work database start [--port 5432] [--name temet-work-pg]",
+        "temet-work database use URL",
+        "temet-work database status",
     ] {
         assert!(
             text.lines().any(|l| l.starts_with(form)),
@@ -187,6 +190,12 @@ fn version_prints_the_version_and_build_help_lists_it_and_the_reads_and_a_wrong_
         );
     }
     for args in [
+        &["database", "start", "--name", "../watch"][..],
+        &["database", "start", "--port", "0"][..],
+        &["database", "start", "--port", "65536"][..],
+        &["database", "start", "--trust"][..],
+        &["database", "status", "watch"][..],
+        &["database", "use"][..],
         &["show"][..],
         &["ci", "watch"][..],
         &["change", "watch#12"][..],

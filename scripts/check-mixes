@@ -117,3 +117,7 @@ if [ "${#failed[@]}" -gt 0 ]; then
     exit 1
 fi
 echo "every mix builds and passes"
+
+if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]; then
+    scripts/test-database-install
+fi

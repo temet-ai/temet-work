@@ -24,7 +24,7 @@ fn xdg(var: &str, fallback: &str, rest: &str) -> PathBuf {
 fn run() -> Result<(), String> {
     let passed = socket::passed()?;
     let mut args = std::env::args().skip(1);
-    let mut config_path = xdg("XDG_CONFIG_HOME", ".config", "config.toml");
+    let mut config_path = config::default_config();
     let mut log_path = xdg("XDG_STATE_HOME", ".local/state", "events.jsonl");
     let mut once = false;
     let mut hold = false;
@@ -95,13 +95,18 @@ fn run() -> Result<(), String> {
             .filter(|v| !v.is_empty())
             .map(|_| "env:TEMET_WORK_DATABASE".to_string())
     });
+    #[cfg(feature = "store-postgres")]
+    let without_config =
+        || reference.is_some() || temet_work::database::fallback(&config_path).is_some();
+    #[cfg(not(feature = "store-postgres"))]
+    let without_config = || reference.is_some();
     let text = match std::fs::read_to_string(&config_path) {
         Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && reference.is_some() => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && without_config() => None,
         Err(e) => {
             return Err(format!(
                 "cannot read the configuration at {}: {e}. docs/configuration.md has an \
-                 example, and --database FILE or TEMET_WORK_DATABASE starts the daemon on an \
+                 example. Use temet-work database start for the default setup, or --database file:PATH for an \
                  existing database without one.",
                 config_path.display()
             ));

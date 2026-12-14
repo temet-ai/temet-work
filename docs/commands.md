@@ -1358,6 +1358,18 @@ keys. The desktop app's Manage view sends the same commands.
 `temet-workd` takes `--database env:NAME|file:PATH` (or `TEMET_WORK_DATABASE`) to start without
 a machine file, on a database that holds its projects, groups and agents; it writes the file.
 
+## Choosing a database
+
+Run these on the daemon's machine. They work before the daemon starts, with just the installed CLI.
+
+| Command | What it does |
+|---|---|
+| `temet-work database start [--port 5432] [--name temet-work-pg]` | Uses Bash and OpenSSL with Docker or, if unavailable, Podman. Creates a pinned PostgreSQL 19 container on the loopback port with volume `NAME-data`, starts a stopped match or checks a running one. Conflicting settings leave the container alone. Saves the address after login if no selection exists. |
+| `temet-work database use URL` | Connects to an existing PostgreSQL database and replaces the saved selection on success. A password in the URL can appear in shell history and process arguments. |
+| `temet-work database status` | Reads the saved selection and prints the database, endpoint and whether it answers. Exits nonzero on failure. |
+
+The selection is `$XDG_CONFIG_HOME/temet-work/database` (default `~/.config/temet-work/database`, mode 0600). Status checks that file even when a daemon uses an override. Run `temet-workd migrate` to apply migrations. The daemon reads its selection on startup. See [The database](configuration.md#the-database) for overrides and [Set it up](user-guide/setup.md) for the installation steps.
+
 ## Adding a project
 
 `temet-work new` and `temet-work check` run on your machine and need no daemon.

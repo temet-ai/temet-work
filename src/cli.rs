@@ -261,6 +261,10 @@ temet-work add FOLDER|REPOSITORY [--path P] [--id ID] [--authors N|main] [--grou
 temet-work new REPOSITORY --path P [...]     a person's: creates the repository with its
                                             .temet-work/config.toml as the first commit, then
                                             adds it as add does
+temet-work database start [--port 5432] [--name temet-work-pg]
+                                            start PostgreSQL with Docker or Podman and keep any existing selection
+temet-work database use URL                 select a PostgreSQL database after connecting
+temet-work database status                  show the selected database, endpoint and reachability
 temet-work check [--config FILE]            reads the machine file and each project's own file,
                                             starts configured extensions and prints what would run.
                                             Checks the runner, GitHub token for GitHub projects,

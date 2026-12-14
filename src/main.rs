@@ -9,6 +9,25 @@ use temet_work::socket::{self, Reply};
 
 mod schedule_exec;
 
+fn database(args: &[String]) -> ExitCode {
+    if matches!(args, [arg] if matches!(arg.as_str(), "help" | "-h" | "--help")) {
+        return output(cli::USAGE);
+    }
+    #[cfg(feature = "store-postgres")]
+    match temet_work::database::command(args) {
+        Ok(message) => output(&message),
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::from(if why.starts_with("usage:") { 2 } else { 1 })
+        }
+    }
+    #[cfg(not(feature = "store-postgres"))]
+    {
+        eprintln!("this build has no database support. Install a build with store-postgres.");
+        ExitCode::from(2)
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|s| s == "schedule-exec") {
@@ -33,6 +52,7 @@ fn main() -> ExitCode {
         Some("trust-folder") => return trust_folder(&args[1..]),
         Some("signed-in") => return signed_in(&args[1..]),
         Some("corpus-folder") => return corpus_folder(&args[1..]),
+        Some("database") => return database(&args[1..]),
         Some("check") => return check(&args[1..]),
         Some("health") => return health(&args[1..]),
         Some("daemon-failed") => return daemon_failed(&args[1..]),
