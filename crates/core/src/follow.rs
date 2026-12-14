@@ -50,6 +50,8 @@ pub enum Key {
     Detail(String),
     /// A row in one project's open listing.
     List(ProjectId, crate::list::RowId),
+    /// A notice that lasts, by its id.
+    Notice(String),
 }
 
 /// What the daemon says of itself: whether a person holds it, the time of its last timed event,
@@ -291,6 +293,8 @@ pub enum Item {
     Detail(Box<IssueDetail>),
     /// A projected tracker row, without the write command or its arguments.
     List(Box<crate::list::Entry>),
+    /// At [`Key::Notice`].
+    Notice(crate::notice::Record),
 }
 
 impl Item {
@@ -309,6 +313,7 @@ impl Item {
             Self::Issue(l) => Key::Issue(l.issue.id.clone()),
             Self::Detail(d) => Key::Detail(d.id.clone()),
             Self::List(row) => Key::List(row.project.clone(), row.id.clone()),
+            Self::Notice(record) => Key::Notice(record.id.clone()),
         }
     }
 }
@@ -490,9 +495,10 @@ impl Snapshot {
         self.changes(other, |_| true)
     }
 
-    /// Differences for the ordinary view, whose snapshots omit independently followed lists.
+    /// Differences for the ordinary view, whose snapshots omit the lists and notices that
+    /// are sent as they are committed.
     pub fn summary_diff(&self, other: &Self) -> Vec<Change> {
-        self.changes(other, |key| !matches!(key, Key::List(..)))
+        self.changes(other, |key| !matches!(key, Key::List(..) | Key::Notice(_)))
     }
 
     fn changes(&self, other: &Self, include: impl Fn(&Key) -> bool) -> Vec<Change> {
@@ -562,6 +568,14 @@ impl Snapshot {
         })
     }
 
+    /// The notices held, by id.
+    pub fn notices(&self) -> impl Iterator<Item = &crate::notice::Record> {
+        self.items.values().filter_map(|item| match item {
+            Item::Notice(record) => Some(record),
+            _ => None,
+        })
+    }
+
     /// The state as a [`View`], from what is held. A project whose issues are held lists them,
     /// with the heavy fields of those whose detail is held; any other lists only its issues at
     /// work, as the summary names them, and no decision but those that wait on a person.
@@ -626,7 +640,7 @@ impl Snapshot {
                 }
                 Item::Group(g) => view.groups.push(g.clone()),
                 Item::Agent(a) => view.agents.push((**a).clone()),
-                Item::List(_) => {}
+                Item::List(_) | Item::Notice(_) => {}
                 Item::Issue(line) => {
                     let mut issue = line.issue.clone();
                     if let Some(Item::Detail(d)) = self.items.get(&Key::Detail(issue.id.clone())) {
@@ -840,7 +854,8 @@ impl Following {
             | Key::Machine
             | Key::Project(_)
             | Key::Group(_)
-            | Key::Agent(_) => true,
+            | Key::Agent(_)
+            | Key::Notice(_) => true,
             Key::Tracker(id) => self.follows_project(id),
             Key::Issue(id) => self.projects.iter().any(|p| p.0 == project_of(id)),
             Key::Detail(id) => self.issues.contains(id),

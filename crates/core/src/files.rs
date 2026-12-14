@@ -1607,6 +1607,9 @@ pub struct ProjectFileState {
     pub landed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_from: Option<String>,
+    /// Why the stage file at `commit` could not be read, though it is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_unread: Option<String>,
 }
 
 impl crate::world::World {
@@ -1640,6 +1643,7 @@ impl crate::world::World {
         });
         let state = self.project_files.entry(project.clone()).or_default();
         state.commit = commit.to_string();
+        state.flow_unread = None;
         let file = match parsed {
             Ok(file) => file,
             Err(e) => {
@@ -1754,47 +1758,9 @@ impl crate::world::World {
             )
         });
         let flows = self.project_files.iter().filter_map(|(p, s)| {
-            let text = self.settings.get(&(
-                crate::settings::Scope::Project(p.clone()),
-                None,
-                crate::flow::FLOW_SETTING.to_string(),
-            ))?;
-            let Value::Text(text) = &text.value else {
-                return None;
-            };
-            let why = match crate::flow::parse(text) {
-                Err(why) => format!("{why}; it runs on the default stages until the file reads"),
-                Ok(flow) => {
-                    let mut problems: Vec<String> = self
-                        .groups
-                        .values()
-                        .filter(|g| {
-                            g.projects.contains(p)
-                                || g.areas.contains(p)
-                                || g.areas
-                                    .iter()
-                                    .filter_map(|a| self.areas.get(a))
-                                    .any(|a| a.projects.contains(p))
-                        })
-                        .flat_map(|g| flow.problems(g, self.catalog.get("runtime")))
-                        .collect();
-                    problems.extend(flow.check_problems());
-                    let mut seen = std::collections::BTreeSet::new();
-                    problems.retain(|p| seen.insert(p.clone()));
-                    problems.extend(flow.unread.iter().map(|(stage, key)| {
-                        format!(
-                            "stage {stage} has an unknown key {key}. Correct its name or remove it"
-                        )
-                    }));
-                    if problems.is_empty() {
-                        return None;
-                    }
-                    problems.join("; ")
-                }
-            };
             Some((
                 format!("{p}'s {} at {}", crate::flow::FILE, short(&s.commit)),
-                why,
+                self.flow_problem(p)?,
             ))
         });
         errors
@@ -1802,6 +1768,74 @@ impl crate::world::World {
             .chain(flows)
             .chain(self.schedule_problems())
             .collect()
+    }
+
+    /// What is wrong with `project`'s stage file as last read, in any commit.
+    pub(crate) fn flow_problem(&self, project: &crate::ids::ProjectId) -> Option<String> {
+        let state = self.project_files.get(project)?;
+        let until = "it runs on the default stages until the file reads";
+        if let Some(why) = &state.flow_unread {
+            return Some(format!("{why}; {until}"));
+        }
+        let text = self.settings.get(&(
+            crate::settings::Scope::Project(project.clone()),
+            None,
+            crate::flow::FLOW_SETTING.to_string(),
+        ))?;
+        let Value::Text(text) = &text.value else {
+            return None;
+        };
+        let flow = match crate::flow::parse(text) {
+            Err(why) => return Some(format!("{why}; {until}")),
+            Ok(flow) => flow,
+        };
+        let mut problems: Vec<String> = self
+            .groups
+            .values()
+            .filter(|g| {
+                g.projects.contains(project)
+                    || g.areas.contains(project)
+                    || g.areas
+                        .iter()
+                        .filter_map(|a| self.areas.get(a))
+                        .any(|a| a.projects.contains(project))
+            })
+            .flat_map(|g| flow.problems(g, self.catalog.get("runtime")))
+            .collect();
+        problems.extend(flow.check_problems());
+        let mut seen = std::collections::BTreeSet::new();
+        problems.retain(|p| seen.insert(p.clone()));
+        problems.extend(flow.unread.iter().map(|(stage, key)| {
+            format!("stage {stage} has an unknown key {key}. Correct its name or remove it")
+        }));
+        (!problems.is_empty()).then(|| problems.join("; "))
+    }
+}
+
+/// `why` without the lines of the file a TOML error quotes.
+pub(crate) fn without_excerpt(why: &str) -> String {
+    why.lines()
+        .filter(|line| {
+            !line
+                .trim_start()
+                .trim_start_matches(|c: char| c.is_ascii_digit())
+                .trim_start()
+                .starts_with('|')
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The key of a project file's line without the commit it names.
+pub(crate) fn without_commit(key: &str) -> String {
+    let Some((head, rest)) = key.split_once(" at ") else {
+        return key.to_string();
+    };
+    let tail = rest.split_once(',').map_or("", |(_, tail)| tail);
+    if tail.is_empty() {
+        head.to_string()
+    } else {
+        format!("{head},{tail}")
     }
 }
 

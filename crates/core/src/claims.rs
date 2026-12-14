@@ -18,6 +18,8 @@ pub struct Claims {
     /// The name this daemon goes by in the store, which the ids of the agents
     /// it starts carry, so two daemons never give out the same one.
     pub daemon: String,
+    /// Whether it holds its own origin stream: the problems only it observes.
+    pub origin: bool,
     /// Whether it holds the global stream: settings, groups, rules, folders,
     /// investigations and outside clients' writes.
     pub global: bool,
@@ -48,6 +50,7 @@ impl Claims {
             Stream::Global => self.global,
             Stream::Project(p) => project(p),
             Stream::Issue(i) => self.issues.contains(i) || (free(stream) && project(&i.project)),
+            Stream::Origin(daemon) => self.origin && *daemon == self.daemon,
         }
     }
 
@@ -66,6 +69,7 @@ impl Claims {
             Stream::Issue(i) => {
                 self.issues.contains(i) && !self.paused_projects.contains_key(&i.project)
             }
+            Stream::Origin(_) => self.writes(stream),
         }
     }
 
@@ -83,6 +87,15 @@ impl Claims {
 const DECISION_SLOTS: u64 = 16;
 
 impl World {
+    /// The stream of what only this daemon observes.
+    pub fn origin(&self) -> Stream {
+        Stream::Origin(
+            self.claims
+                .as_ref()
+                .map_or_else(String::new, |c| c.daemon.clone()),
+        )
+    }
+
     /// Whether this daemon writes `stream` ([`Claims::writes`]); a lone
     /// daemon writes every stream.
     pub fn writes(&self, stream: &Stream) -> bool {
@@ -293,7 +306,7 @@ impl World {
             | ObjectKey::Experiment(_)
             | ObjectKey::Write(_) => Stream::Global,
             ObjectKey::Merge(key) => key.stream(),
-            ObjectKey::Tidy(stream) => stream.clone(),
+            ObjectKey::Tidy(stream) | ObjectKey::Notices(stream) => stream.clone(),
             ObjectKey::SlotRequest(slot) => slot.owner.clone(),
             ObjectKey::Launches(key) => key.stream(),
             ObjectKey::Record(p, _, _) | ObjectKey::RecordTop(p) | ObjectKey::Text(p, _) => {
