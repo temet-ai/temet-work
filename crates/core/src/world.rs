@@ -2588,6 +2588,9 @@ impl World {
                             .then(|| self.failed_again(&issue, round, "overturned", true))
                             .flatten();
                         if let Some(i) = self.issues.get_mut(&issue) {
+                            if approve {
+                                i.reopen_approval();
+                            }
                             let sent_back = Self::overturn_ruling(
                                 i, approve, person, reason, reviewers, arbiters, &mut out,
                             );
@@ -3019,6 +3022,9 @@ impl World {
                     && !i.preparation.stale(repo, head)
                 {
                     i.preparation.saw_head(repo);
+                    if i.heads.get(repo).is_some_and(|h| h != head) {
+                        i.reopen_approval();
+                    }
                     if i.waiting_for_review() && i.heads.get(repo).is_some_and(|h| h != head) {
                         i.preparation
                             .replace_head(repo, head, first.as_ref() == Some(repo));
@@ -3138,6 +3144,9 @@ impl World {
                     }
                     if moved.is_some() {
                         self.check_pushed_head(issue, repo, head, &mut out, &mut workflows);
+                        if let Some(def) = &reopen {
+                            self.defer_restarted_review(issue, def);
+                        }
                     }
                 }
             }
@@ -3155,6 +3164,7 @@ impl World {
                             round: i.round.max(1),
                         };
                     }
+                    i.reopen_approval();
                     i.preparation.cancel();
                 }
                 let repos = self
@@ -3651,6 +3661,9 @@ impl World {
                             self.resume_checks(issue, &mut out, &mut workflows);
                         }
                     }
+                    if request.merge() {
+                        self.admit_merge(issue, &mut out);
+                    }
                     self.offer_requested(issue, &mut out);
                 }
             }
@@ -3803,6 +3816,7 @@ impl World {
             if self.issue_flows_enabled() {
                 self.enter_fix(&id, &mut workflows);
             }
+            self.bind_merge_request(&id);
         }
         self.settle_merge_checks_in(&mut out, &mut workflows);
         self.record_probe_start(event);
@@ -3848,7 +3862,9 @@ impl World {
             && let Some(request) = &mut i.selection.start
             && !request.review()
         {
-            request.execution = i.flow.as_ref().map_or(0, |f| f.generation);
+            if !request.merge() {
+                request.execution = i.flow.as_ref().map_or(0, |f| f.generation);
+            }
             request.round = i.round;
         }
         self.loop_steps(at, event, stage, &mut workflows);
@@ -6469,7 +6485,7 @@ impl World {
 
     /// Merges when the review and the checks have both passed, unless a person
     /// merges the issue (`person`): then it only waits in merging.
-    fn try_merge(issue: &mut Issue, person: bool, out: &mut Vec<Effect>) {
+    pub(crate) fn try_merge(issue: &mut Issue, person: bool, out: &mut Vec<Effect>) {
         if issue.review_ok && issue.checks_ok == Some(true) && issue.pending_command().is_none() {
             if let Some(flow) = &mut issue.flow {
                 flow.waived_reviews.clear();

@@ -106,7 +106,10 @@ impl World {
                     && self.issue_flow(&i.id).blocked_after_author(i).is_some()))
     }
 
-    fn review_inputs(&self, i: &Issue) -> Result<BTreeMap<ProjectId, (String, String)>, String> {
+    pub(super) fn review_inputs(
+        &self,
+        i: &Issue,
+    ) -> Result<BTreeMap<ProjectId, (String, String)>, String> {
         let repos = self.repos_of(i);
         let mut inputs = BTreeMap::new();
         for repo in repos.iter().filter(|p| !i.merged.contains(*p)) {

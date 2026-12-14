@@ -3234,9 +3234,9 @@ mod two_repositories {
     use super::*;
     use std::sync::{Arc, Mutex};
     use temet_work::socket::{Reply, answer};
-    use temet_work_core::Verdict;
     use temet_work_core::ids::{FolderId, ProjectId};
     use temet_work_core::model::{Check, Plan};
+    use temet_work_core::{Event, Verdict};
 
     /// The area's tracker holds its issues; each repository has one author's
     /// worktree.
@@ -3276,6 +3276,7 @@ agent = "clerk"
         starts: Starts,
         merges: Arc<Mutex<Vec<String>>>,
         mains: Arc<Mutex<std::collections::BTreeMap<String, Checks>>>,
+        runner: FakeRunner,
     }
 
     fn pull(number: &str, checks: Checks) -> Pull {
@@ -3295,6 +3296,11 @@ agent = "clerk"
     }
 
     fn fixture(ui: Checks, svc: Checks) -> Fixture {
+        fixture_at("", ui, svc)
+    }
+
+    /// A fixture whose pull requests are both at `head`.
+    fn fixture_at(head: &str, ui: Checks, svc: Checks) -> Fixture {
         let mut trackers = tracker::Trackers::default();
         trackers.add(Box::new(FakeTracker {
             issues: vec![(
@@ -3316,14 +3322,17 @@ agent = "clerk"
         let mut runners = runner::Runners::default();
         let runner = fake_runner();
         let starts = runner.starts();
-        runners.add(Box::new(runner));
-        let fake = FakeCodeHost {
+        runners.add(Box::new(runner.clone()));
+        let mut fake = FakeCodeHost {
             pulls: vec![
                 ("group/ui".into(), pull("12", ui)),
                 ("group/svc".into(), pull("34", svc)),
             ],
             ..FakeCodeHost::default()
         };
+        for (_, pull) in &mut fake.pulls {
+            pull.head = head.into();
+        }
         let merges = fake.merged_repos.clone();
         let mains = fake.mains.clone();
         let mut code_hosts = codehost::CodeHosts::default().every(0);
@@ -3345,6 +3354,7 @@ agent = "clerk"
             starts,
             merges,
             mains,
+            runner,
         }
     }
 
@@ -3463,6 +3473,87 @@ agent = "clerk"
         assert_eq!(i.checks_ok, Some(false));
         assert!(i.fix.iter().any(|p| p.contains("svc")), "{:?}", i.fix);
         assert!(f.merges.lock().expect("lock").is_empty());
+    }
+
+    pub(super) fn a_named_merge_checks_and_merges_each_repository_or_goes_back() {
+        use super::merges::{accepted, by_person, checked, detail, merge_checks, refusal};
+        for exit in [0, 1] {
+            let mut f = fixture_at(&"cafe".repeat(10), Checks::Passed, Checks::Passed);
+            let calls = f.runner.calls();
+            let issue = in_review(&mut f);
+            f.host.handle(0, Event::IssueFlowsEnabled).unwrap();
+            for repo in ["ui", "svc"] {
+                let text = "[[stage]]\nname='merge'\nmerge=true\ncheck='make bell'\n";
+                let read = Event::ProjectFileRead {
+                    project: ProjectId::new(repo),
+                    commit: "c0".into(),
+                    text: None,
+                    briefs: [(temet_work_core::flow::FILE.into(), text.into())].into(),
+                };
+                f.host.handle(0, read).unwrap();
+            }
+            f.mains
+                .lock()
+                .unwrap()
+                .insert("group/ui".into(), Checks::Pending);
+            f.host.advance(1).unwrap();
+            by_person(&mut f.host, "workflow guild#GLD-1 wait");
+            let approve = Command::Review {
+                issue: issue.clone(),
+                verdict: Verdict::Approve,
+                failed: Vec::new(),
+                open: Vec::new(),
+            };
+            done(run(&mut f, "reviewer-1", approve));
+            f.host.advance(2).unwrap();
+            f.host.advance(3).unwrap();
+            assert_eq!(detail(&mut f.host, &issue, "merge").0, None);
+            assert_eq!(merge_checks(&calls), 0);
+            assert!(f.merges.lock().unwrap().is_empty());
+
+            f.runner.print_next(&checked(exit));
+            if exit == 0 {
+                f.runner.print_next(&checked(exit));
+            }
+            let start = "start guild#GLD-1 --stage merge";
+            let reply = by_person(&mut f.host, start);
+            assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+            assert_eq!(accepted(&f.host), 1);
+            if exit == 1 {
+                f.host.advance(10).unwrap();
+                assert!(f.merges.lock().unwrap().is_empty());
+                assert_eq!(merge_checks(&calls), 1);
+                let w = f.host.world();
+                let notes = w.notes_on(&issue);
+                assert_eq!(notes.len(), 1);
+                assert!(notes[0].text.ends_with("the bell rings"));
+                assert!(w.issues[&issue].fix[0].contains("make bell"));
+                let (why, waits) = detail(&mut f.host, &issue, "merge");
+                assert_eq!(refusal(by_person(&mut f.host, start)), why.unwrap());
+                assert!(waits.iter().any(|w| w.starts_with("waits for a person")));
+                continue;
+            }
+            assert_eq!(*f.merges.lock().unwrap(), ["group/ui"]);
+            let pending = detail(&mut f.host, &issue, "merge").0.unwrap();
+            assert_eq!(pending, "a stage start is already pending");
+            assert_eq!(refusal(by_person(&mut f.host, start)), pending);
+            f.mains
+                .lock()
+                .unwrap()
+                .insert("group/ui".into(), Checks::Passed);
+            for now in 10..60 {
+                f.host.advance(now).unwrap();
+                if f.host.world().issues[&issue].stage == Stage::Done {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(f.host.world().issues[&issue].stage, Stage::Done);
+            assert_eq!(*f.merges.lock().unwrap(), ["group/ui", "group/svc"]);
+            assert_eq!((merge_checks(&calls), accepted(&f.host)), (2, 1));
+            assert!(!f.host.world().workflows[&issue].runs);
+            assert_eq!(&replayed(&f.host), f.host.world());
+        }
     }
 }
 
@@ -6718,6 +6809,10 @@ fn a_refused_close_clears_at_the_next_sync_when_the_tracker_closed_the_issue_mea
     );
 }
 
+/// A named merge started by a person, in a file of its own.
+#[path = "daemon/merges.rs"]
+mod merges;
+
 /// The daemon over TCP, in a file of its own.
 #[path = "daemon/tcp.rs"]
 mod tcp;
@@ -6968,6 +7063,7 @@ fn a_persons_commands_reach_the_daemon_and_change_its_issues() {
         investigations::a_refiner_files_pieces_in_its_project_and_records_them_on_the_parent,
         investigations::a_persons_depend_links_the_issue_in_its_tracker_and_the_world_has_it_at_once,
         investigations::an_issue_the_investigator_files_gets_a_refiner_at_once_and_the_next_sync_adds_nothing,
+        merges::a_persons_wait_holds_the_merge_until_its_named_start,
     ];
 }
 
@@ -6994,6 +7090,7 @@ fn merges_close_issues_and_a_refused_close_clears() {
     checks![
         two_repositories::both_merge_in_order_after_uis_main_pipeline_and_the_issue_is_closed,
         two_repositories::ci_failing_on_the_second_repository_sends_the_author_back_naming_it,
+        two_repositories::a_named_merge_checks_and_merges_each_repository_or_goes_back,
         a_close_refused_because_the_merge_closed_the_issue_is_done_and_lists_no_problem,
         a_close_refused_while_the_issue_is_open_is_listed_once_and_clears_when_a_sync_closes_it,
         a_refused_close_clears_at_the_next_sync_when_the_tracker_closed_the_issue_meanwhile,

@@ -30,8 +30,11 @@ impl Control {
     }
 
     pub(crate) fn allows(&self, stage: &str) -> bool {
-        !self.beyond_milestone(stage)
-            && (self.requested.as_deref() == Some(stage) || (!self.manual && !self.outside(stage)))
+        !self.beyond_milestone(stage) && self.continues(stage)
+    }
+
+    fn continues(&self, stage: &str) -> bool {
+        self.requested.as_deref() == Some(stage) || (!self.manual && !self.outside(stage))
     }
 
     pub(crate) fn beyond_milestone(&self, stage: &str) -> bool {
@@ -376,7 +379,7 @@ impl Pass {
                 if i.merged.is_empty() {
                     def.control.allows(stage)
                 } else {
-                    !def.control.manual && !def.control.outside(stage)
+                    def.control.continues(stage)
                 }
             }
             Effect::RunStage { .. } => i
@@ -386,7 +389,7 @@ impl Pass {
                 i.selection
                     .start
                     .as_ref()
-                    .is_some_and(|r| r.review() && def.control.allows(&r.stage))
+                    .is_some_and(|r| (r.review() || r.merge()) && def.control.allows(&r.stage))
                     || def.control.allows(def.next_name(i))
             }
             _ => true,
@@ -432,7 +435,7 @@ impl Flow {
     pub(crate) fn blocks_next(&self, i: &Issue) -> bool {
         let stage = self.next_name(i);
         if !i.merged.is_empty() && i.stage == Stage::Merging {
-            self.control.manual || self.control.outside(stage)
+            !self.control.continues(stage)
         } else {
             !self.control.allows(stage)
         }

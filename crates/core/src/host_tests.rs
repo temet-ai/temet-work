@@ -3541,8 +3541,163 @@ fn workflow_action(e: &Effect) -> bool {
     )
 }
 
+/// Ends each merge check and merge it is asked for only when its job is settled.
+#[derive(Clone, Default)]
+struct Merger(Arc<Mutex<Vec<Effect>>>, Option<Effect>);
+
+impl Part for Merger {
+    fn id(&self) -> &'static str {
+        "merger"
+    }
+    fn carry_out(&mut self, effect: &Effect, world: &World, _: u64) -> Outcome {
+        let Some(id) = (match effect {
+            Effect::RunMergeCheck { issue, .. } | Effect::Merge { issue } => Some(issue.clone()),
+            _ => None,
+        }) else {
+            return Outcome::NotMine;
+        };
+        if self.1.as_ref() == Some(effect) {
+            return Outcome::done();
+        }
+        self.1 = Some(effect.clone());
+        self.0.lock().unwrap().push(effect.clone());
+        let repo = id.project.clone();
+        let event = if let Effect::Merge { .. } = effect {
+            Event::Merged {
+                snapshot: None,
+                issue: id,
+                repo: Some(repo),
+                commit: Some("decaf".into()),
+            }
+        } else {
+            let check = world.projects[&repo].merge_check.clone().unwrap();
+            Event::MergeCheckRan {
+                execution: check.execution,
+                attempt: check.attempt,
+                issue: id,
+                repo,
+                head: check.head,
+                main: "c0".into(),
+                passed: true,
+                tail: String::new(),
+            }
+        };
+        Outcome::later(Work::blocking(move || event))
+    }
+    fn settled(&mut self, note: Note, _: &World, _: u64) -> Outcome {
+        self.1 = None;
+        Outcome::Done {
+            events: vec![*note.downcast::<Event>().unwrap()],
+            effects: vec![],
+        }
+    }
+}
+
+fn a_requested_merge_is_checked_and_merged_once() {
+    use crate::merge_check::tests::{run, waiting};
+    use crate::world::tests::named;
+    for until in [None, Some("review")] {
+        let (mut w, id) = waiting("land");
+        if until.is_some() {
+            let mut workflow = w.workflows[&id].clone();
+            workflow.runs = true;
+            workflow.until = until.map(str::to_owned);
+            workflow.at_ms += 1;
+            assert!(w.apply(&Event::WorkflowSet { workflow }).is_empty());
+        }
+        let control = w.workflows[&id].clone();
+        let part = Merger::default();
+        let seen = part.0.clone();
+        let mut owner = Host::new(w.clone(), vec![Box::new(part.clone())]).defer();
+        owner.set_claims(Some(claims_of("watch", false, std::slice::from_ref(&id))));
+        let (mut follower, elsewhere) = recorded(w, Some(claims_of("clacks", true, &[])));
+        let quiet = |h: &mut Host, now: u64| {
+            for t in now..now + 3 {
+                h.advance(t).unwrap();
+                h.recover(t).unwrap();
+                for _ in 0..3 {
+                    crate::view::issue_view(h.world(), &h.world().issues[&id]);
+                }
+            }
+            let batch = h.flush(now + 3).unwrap();
+            assert!(batch.jobs.is_empty());
+            batch.batch.events.len()
+        };
+        assert_eq!(quiet(&mut owner, 1), 0);
+        let busy = Event::ChecksFinished {
+            issue: id.clone(),
+            passed: true,
+            failing: vec![],
+            on_main: vec![],
+        };
+        owner.handle(5, busy).unwrap();
+        assert_eq!(quiet(&mut owner, 6), 1);
+        assert!(seen.lock().unwrap().is_empty());
+
+        let clicks = [(); 2].map(|()| named(&owner.world, &id, "land"));
+        let mut accepted = Vec::new();
+        for click in &clicks {
+            if owner.world.check_version(None, click).is_ok() {
+                accepted.extend(owner.world.events(None, click).unwrap());
+                owner.handle(10, accepted[0].clone()).unwrap();
+            }
+            assert!(
+                follower
+                    .world
+                    .events(None, click)
+                    .unwrap_err()
+                    .contains("claim")
+            );
+        }
+        assert_eq!(accepted.len(), 1);
+        let refused = |click: &crate::Command| owner.world.events(None, click).unwrap_err();
+        assert!(refused(&clicks[1]).contains("changed since"));
+        assert!(refused(&named(&owner.world, &id, "land")).contains("pending"));
+        follower.follow(10, &accepted[0]).unwrap();
+        follower.recover(11).unwrap();
+
+        let mut batch = owner.flush(11).unwrap();
+        let requests = batch
+            .batch
+            .events
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::StageStartRequested { .. }));
+        assert_eq!(requests.count(), 1);
+        assert_eq!(*seen.lock().unwrap(), [run(&id)]);
+        assert_eq!(
+            owner.world.start_machine(&run(&id)),
+            Some(MachineId::new("morpork"))
+        );
+        let check = batch.jobs.pop().unwrap();
+        assert!(batch.jobs.is_empty());
+        assert_eq!(quiet(&mut owner, 12), 0);
+
+        let again = Merger::default();
+        let replayed = World::from_loaded(owner.world.objects(), owner.world.catalog.clone());
+        let mut restarted = Host::new(replayed, vec![Box::new(again.clone())]).defer();
+        restarted.recover(12).unwrap();
+        assert_eq!(*again.0.lock().unwrap(), [run(&id)]);
+
+        owner.settle(16, check.run()).unwrap();
+        let merge = owner.flush(17).unwrap().jobs.pop().unwrap();
+        assert_eq!(quiet(&mut owner, 18), 0);
+        owner.settle(22, merge.run()).unwrap();
+        owner.flush(23).unwrap();
+        assert_eq!(quiet(&mut owner, 24), 0);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [run(&id), Effect::Merge { issue: id.clone() }]
+        );
+        let i = &owner.world.issues[&id];
+        assert!(i.selection.start.is_none() && !i.after_merge.is_empty());
+        assert_eq!(owner.world.workflows[&id], control);
+        assert!(Recorder::offered(&elsewhere, workflow_action).is_empty());
+    }
+}
+
 #[test]
 fn workflow_manual_wait_does_no_work_on_busy_and_idle_passes() {
+    a_requested_merge_is_checked_and_merged_once();
     outstanding_reviews();
     requested_work_is_offered_once();
     let id = ankh_one();
