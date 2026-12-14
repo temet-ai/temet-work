@@ -758,7 +758,12 @@ mod tests {
                 false,
             ),
             ("a run now", &cleanup, schedule(ring()), false),
-            ("a schedule that allows nothing", w, tidy(Some("watch")), false),
+            (
+                "a schedule that allows nothing",
+                w,
+                tidy(Some("watch")),
+                false,
+            ),
             ("the cleanup", &cleanup, tidy(Some("watch")), true),
             ("another project", &cleanup, tidy(Some("yard")), false),
             ("every project", &cleanup, tidy(None), false),
@@ -818,7 +823,9 @@ mod tests {
         assert!(scheduled.admit(&session, &result("wrong".into())).is_err());
         assert!(scheduled.admit(&session, &Command::Hold).is_err());
         assert!(scheduled.admit(&session, &result(run.id.clone())).is_ok());
-        a_scheduled_session_reads_and_tidies_its_project_when_its_schedule_allows_it(&scheduled, &run);
+        a_scheduled_session_reads_and_tidies_its_project_when_its_schedule_allows_it(
+            &scheduled, &run,
+        );
         let mut discussion = w.clone();
         discussion
             .agents
