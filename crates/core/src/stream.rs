@@ -101,7 +101,7 @@ impl World {
         match event {
             E::PromptDelivered { agent: a }
             | E::LaunchPending { agent: a }
-            | E::LaunchSettled { agent: a }
+            | E::LaunchSettled { agent: a, .. }
             | E::AgentStage { agent: a, .. } => agent(a),
             E::IssueFiled {
                 part_of: Some(parent),

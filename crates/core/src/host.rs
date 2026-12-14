@@ -137,6 +137,23 @@ struct Origin {
     ticket: Option<Ticket>,
 }
 
+impl Origin {
+    /// Of work a part asked for itself, for no effect and no command.
+    fn of_due() -> Self {
+        Self {
+            request: None,
+            slot: None,
+            checking: None,
+            effect: None,
+            ticket: None,
+        }
+    }
+
+    fn is_due(&self) -> bool {
+        self.effect.is_none() && self.ticket.is_none()
+    }
+}
+
 impl std::fmt::Debug for Origin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Origin")
@@ -311,10 +328,6 @@ pub struct Flushed {
     pub next_ms: Option<u64>,
 }
 
-/// An issue's stage, and the pull request a person is to merge next, before an
-/// event is applied.
-type Before = (crate::model::Stage, Option<(crate::ids::ProjectId, String)>);
-
 /// How problems from giving up on an issue's agents are keyed.
 const GAVE_UP: &str = "gave up: ";
 
@@ -349,6 +362,8 @@ enum Step {
     /// A job to run in place and settle: a host that does not defer.
     Settle(Job),
 }
+
+mod observe;
 
 /// The loop with its parts, and the batch it is building.
 pub struct Host {
@@ -396,10 +411,8 @@ pub struct Host {
     run_ms: Option<u64>,
     /// When it last asked for a trend read ([`Host::trends_wanted`]).
     trends_asked_ms: Option<u64>,
-    /// The keys of the problems listed at the end of the last batch, which
-    /// a notice has been given for or which were there when the host started;
-    /// none before the first batch.
-    told_problems: Option<BTreeSet<String>>,
+    /// What it has seen of the conditions it tells as kept notices.
+    watch: observe::Watch,
     /// The done issues the world was loaded without the rows of, which its
     /// store still keeps ([`Host::rows_left_in_store`]).
     rows_out: BTreeSet<crate::ids::IssueId>,
@@ -606,7 +619,7 @@ impl Host {
             notices: false,
             run_ms: None,
             trends_asked_ms: None,
-            told_problems: None,
+            watch: Default::default(),
             rows_out: BTreeSet::new(),
             rows_asked: BTreeSet::new(),
             workflow_owners: BTreeSet::new(),
@@ -1039,7 +1052,10 @@ impl Host {
                             .iter()
                             .map(|p| crate::Stream::Project(p.clone())),
                     )
-                    .chain(std::iter::once(crate::Stream::Global))
+                    .chain([
+                        crate::Stream::Global,
+                        crate::Stream::Origin(now.daemon.clone()),
+                    ])
                     .filter(|s| gained(s)),
             );
         }
@@ -1097,6 +1113,9 @@ impl Host {
                 .retain(|(id, _), _| c.decides(&crate::Stream::Issue(id.clone())));
         }
         let changed = self.world.claims != claims;
+        if changed {
+            self.watch.again();
+        }
         let owner_changed =
             self.world.claims.as_ref().map(|c| &c.daemon) != claims.as_ref().map(|c| &c.daemon);
         self.world.claims = claims;
@@ -1643,6 +1662,7 @@ impl Host {
         let Some(wait) = self.world.start_wait(effect, now_ms) else {
             return false;
         };
+        self.watch.waits(&effect.describe(), true);
         self.problems.insert(effect.describe(), wait.reason);
         true
     }
@@ -1798,6 +1818,7 @@ impl Host {
     /// the waiting commands it answered; the error means an event was not logged.
     pub fn settle(&mut self, now_ms: u64, finished: Finished) -> Result<Vec<Answer>, String> {
         let Finished { part, origin, note } = finished;
+        self.watch.finished(part, origin.is_due());
         let mut stack = Vec::new();
         if part == GATHER {
             let result = note
@@ -2146,6 +2167,7 @@ impl Host {
         self.lists.applied(&self.world, e, now_ms);
         self.streams.push(self.world.stream(e));
         let notices = self.notices_of(e, before);
+        stack.extend(self.start_told(now_ms, e).map(Step::Event));
         stack.extend(effects.into_iter().rev().map(Step::effect));
         stack.extend(
             notices
@@ -2331,6 +2353,7 @@ impl Host {
                         });
                         if let Some(why) = why {
                             self.fail_discussion(&mut stack, effect.discussion_request(), &why);
+                            self.watch.waits(&effect.describe(), true);
                             self.problems.insert(effect.describe(), why);
                             if let Some(slot) = self.world.slot_for(&effect)
                                 && !self.world.active_slots.contains(&slot)
@@ -2542,6 +2565,7 @@ impl Host {
                 },
                 Step::Settle(job) => {
                     let Finished { part, origin, note } = job.run();
+                    self.watch.finished(part, origin.is_due());
                     if let Some(p) = self.parts.iter_mut().find(|p| p.id() == part) {
                         let outcome = p.settled(note, &self.world, now_ms);
                         self.finish_work(&mut stack, part, origin, outcome, now_ms);
@@ -2650,6 +2674,7 @@ impl Host {
                     so_far.extend(events.iter().cloned());
                 }
                 let job = Job { part, work, origin };
+                self.watch.started(part, job.origin.is_due());
                 if self.deferred {
                     self.queued.push(job);
                 } else {
@@ -2668,6 +2693,7 @@ impl Host {
                         if why.starts_with("context_budget ") {
                             self.refused_prompts.insert(d.clone(), self.world.applied);
                         }
+                        self.watch.waits(d, observe::rests(d, &why));
                         self.problems.insert(d.clone(), why);
                     }
                     (None, None) => {
@@ -2680,22 +2706,14 @@ impl Host {
 
     /// Each issue's stage before an event is applied, when notices are worked
     /// out and a project sends them; none otherwise.
-    fn stages(&self) -> Option<BTreeMap<crate::ids::IssueId, Before>> {
+    fn stages(&self) -> Option<BTreeMap<crate::ids::IssueId, crate::model::Stage>> {
         (self.notices && self.world.notifies()).then(|| {
             self.world
                 .issues
                 .iter()
-                .map(|(id, i)| (id.clone(), (i.stage, self.to_merge(i))))
+                .map(|(id, i)| (id.clone(), i.stage))
                 .collect()
         })
-    }
-
-    /// The pull request a person is to merge next for `issue`, by repository
-    /// and number ([`World::person_to_merge`]).
-    fn to_merge(&self, issue: &crate::model::Issue) -> Option<(crate::ids::ProjectId, String)> {
-        self.world
-            .person_to_merge(issue)
-            .map(|(repo, number, _)| (repo, number))
     }
 
     /// The notices an event just applied gives: one for each issue whose stage
@@ -2704,7 +2722,7 @@ impl Host {
     fn notices_of(
         &self,
         event: &Event,
-        before: Option<BTreeMap<crate::ids::IssueId, Before>>,
+        before: Option<BTreeMap<crate::ids::IssueId, crate::model::Stage>>,
     ) -> Vec<Notice> {
         if !self.notices {
             return Vec::new();
@@ -2717,26 +2735,16 @@ impl Host {
                 .unwrap_or_default()
         };
         let mut out: Vec<Notice> = Vec::new();
-        for (id, (from, merge_before)) in before.into_iter().flatten() {
+        for (id, from) in before.into_iter().flatten() {
             let Some(issue) = self.world.issues.get(&id) else {
                 continue;
             };
             if issue.stage != from {
                 out.push(Notice::Stage {
-                    issue: id.clone(),
+                    issue: id,
                     title: issue.title.clone(),
                     from,
                     to: issue.stage,
-                });
-            }
-            if let Some((repo, number)) = self.to_merge(issue)
-                && merge_before.as_ref() != Some(&(repo.clone(), number.clone()))
-            {
-                out.push(Notice::ToMerge {
-                    issue: id,
-                    title: issue.title.clone(),
-                    repo,
-                    number,
                 });
             }
         }
@@ -2755,40 +2763,6 @@ impl Host {
             });
         }
         out
-    }
-
-    /// Gives a notice of each problem line that appeared since the last batch:
-    /// its key is new, or came back after it was cleared. The first batch only
-    /// takes note of the lines there are.
-    fn tell_problems(&mut self, now_ms: u64) -> Result<(), String> {
-        if !self.notices {
-            return Ok(());
-        }
-        let own: BTreeSet<&str> = self
-            .parts
-            .iter()
-            .filter(|p| p.delivers_notices())
-            .map(|p| p.id())
-            .collect();
-        let listed: BTreeSet<String> = self
-            .problems
-            .keys()
-            .filter(|k| !own.contains(k.as_str()) && !crate::unheld::listed(k))
-            .cloned()
-            .collect();
-        let Some(told) = self.told_problems.replace(listed.clone()) else {
-            return Ok(());
-        };
-        let mut steps: Vec<Step> = listed
-            .difference(&told)
-            .map(|key| {
-                Step::effect(Effect::Notify {
-                    notice: Notice::problem(key, &self.problems[key]),
-                })
-            })
-            .collect();
-        steps.reverse();
-        self.run(now_ms, steps)
     }
 
     /// Drops the problem of each failed stop whose agent has ended, whatever
@@ -2939,14 +2913,11 @@ impl Host {
             jobs.extend(work.into_iter().map(|work| Job {
                 part: id,
                 work,
-                origin: Origin {
-                    request: None,
-                    slot: None,
-                    checking: None,
-                    effect: None,
-                    ticket: None,
-                },
+                origin: Origin::of_due(),
             }));
+        }
+        for job in &jobs {
+            self.watch.started(job.part, true);
         }
         let n = seen.len();
         for event in seen {
@@ -2978,7 +2949,7 @@ impl Host {
         }
         self.report_blocked();
         self.report_parts();
-        self.tell_problems(now_ms)?;
+        self.observe(now_ms)?;
         self.put_terminals();
         Ok(n + self.from_due - before)
     }
@@ -3373,6 +3344,7 @@ impl Host {
         self.snapshot = Snapshot::of(&world);
         self.world = world;
         self.unheld = Default::default();
+        self.watch.again();
         self.problems.retain(|key, _| !crate::unheld::listed(key));
         self.restore_summary_problems();
         self.lists = Default::default();

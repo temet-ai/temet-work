@@ -1181,9 +1181,9 @@ impl Snapshot {
         self.0.with_held_out(id, read);
     }
 
-    /// [`Snapshot::diff`] of only the objects a client's lease, record or text
-    /// write changes: the count of events applied, the counters, the time of the
-    /// last event and the client leases.
+    /// [`Snapshot::diff`] of only what changes without the view showing it: the count of
+    /// events applied, the counters, the time of the last event, the client leases and the
+    /// notices.
     pub fn diff_client_writes(&mut self, now: &World) -> Changes {
         let mut c = Changes::default();
         let old = &mut self.0;
@@ -1215,6 +1215,13 @@ impl Snapshot {
             &now.client_leases,
             |(p, kind, key)| ObjectKey::Lease(p.clone(), kind.clone(), key.clone()),
             |v| Object::Lease(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.notices,
+            &now.notices,
+            |k| ObjectKey::Notices(k.clone()),
+            |v| Object::Notices(v.clone()),
         );
         c
     }

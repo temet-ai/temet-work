@@ -374,7 +374,7 @@ impl Watches {
                 let affected = match world.stream(event) {
                     crate::Stream::Issue(i) => Some(i.project),
                     crate::Stream::Project(p) => Some(p),
-                    crate::Stream::Global => None,
+                    crate::Stream::Global | crate::Stream::Origin(_) => None,
                 };
                 for (project, watch) in &mut self.active {
                     watch.dirty |= affected.as_ref().is_none_or(|p| p == project);

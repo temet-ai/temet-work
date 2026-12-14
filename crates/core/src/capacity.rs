@@ -196,7 +196,7 @@ impl World {
                         .map_or_else(|| i.project.clone(), |i| self.folders_of(i)),
                 ),
                 Stream::Project(p) => Some(p.clone()),
-                Stream::Global => None,
+                Stream::Global | Stream::Origin(_) => None,
             },
         }
     }

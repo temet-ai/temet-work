@@ -625,6 +625,10 @@ pub enum Event {
     /// A terminal start or cancellation has a definite outcome.
     LaunchSettled {
         agent: AgentId,
+        /// Whether the agent's terminal is up; false in older logs and for a start that
+        /// failed or was cancelled.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        up: bool,
     },
     /// A notice began, changed, was dismissed or ended ([`crate::notice::Record`]).
     NoticeChanged {
