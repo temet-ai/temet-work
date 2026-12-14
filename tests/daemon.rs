@@ -6817,6 +6817,10 @@ mod merges;
 #[path = "daemon/tcp.rs"]
 mod tcp;
 
+#[cfg(feature = "mirror")]
+#[path = "daemon/plugin.rs"]
+mod plugin;
+
 /// The analyst kept from the holdout through the command line, in a file of its own.
 #[path = "daemon/analyst.rs"]
 mod analyst;

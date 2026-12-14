@@ -1,5 +1,6 @@
 //! Schedules read from a project's flow and from a person's machine file.
 
+mod allow;
 mod calendar;
 mod parse;
 mod trigger;

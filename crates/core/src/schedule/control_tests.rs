@@ -261,6 +261,15 @@ fn schedule_gallery_lists_and_copies_six_entries() {
         "on merged",
         "on low_disk",
     ];
+    let skills = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/skills");
+    let guide = std::fs::read_to_string(skills.join("temet-schedules/SKILL.md")).unwrap();
+    let (_, example) = guide.split_once("<<'TOML'\n").unwrap();
+    let (example, _) = example.split_once("TOML\n").unwrap();
+    let example: String = example
+        .lines()
+        .map(|line| format!("{}\n", line.trim_start()))
+        .collect();
+    gallery::definition("lamps", &example).unwrap();
     let runs = Runs::default();
     let mut h = runs.host(world(""));
     let listed = told(&mut h, 1, "gallery");
@@ -283,6 +292,16 @@ fn schedule_gallery_lists_and_copies_six_entries() {
             schedule.work.action
         );
         assert_eq!(schedule.work.list("plugins"), ["temet-work@temet-ai"]);
+        let allow: &[&str] = match *name {
+            "morning-cleanup" => &["tidy"],
+            "docs-check" => &["file"],
+            "triage" => &["labels", "milestone"],
+            _ => &[],
+        };
+        assert_eq!(schedule.work.list("allow"), allow, "{name}");
+        let skill = skills.join(name).join("SKILL.md");
+        let text = std::fs::read_to_string(&skill).unwrap();
+        assert!(text.starts_with(&format!("---\nname: {name}\n")), "{skill:?}");
         assert_eq!(
             schedule.work.option("model"),
             None,

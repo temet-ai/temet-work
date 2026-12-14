@@ -181,6 +181,14 @@ temet-work agent set ID [runtime=R] [model=M] [effort=E]
                                             A list is comma-separated and an empty one (milestones=)
                                             is none; an agent a group still names is refused for
                                             removal; project add is temet-work add
+temet-work tracker ISSUE                    the issue's labels, milestone and version on its tracker, and
+                                            the labels and open milestones it can take, as JSON
+temet-work label ISSUE LABEL... [--expect VERSION]
+                                            a person's, or a scheduled session's whose schedule allows
+                                            labels: add labels its repository has, and keep the others
+temet-work assign-milestone ISSUE NUMBER [--expect VERSION]
+                                            a person's, or a scheduled session's whose schedule allows
+                                            milestone: put an issue that has no milestone in an open one
 temet-work order PROJECT --milestone M [--before N | --after N]
 temet-work order PROJECT --issue N --milestone M [--before K | --after K]
                                             a person moves a numbered item in a saved list

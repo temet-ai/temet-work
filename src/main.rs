@@ -127,7 +127,22 @@ fn main() -> ExitCode {
         }
         std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))
     };
-    let request = match cli::request(&args, by, read) {
+    let labels = match temet_work::labels::Ask::parse(&args).transpose() {
+        Ok(ask) => ask,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let request = match labels.as_ref().map_or_else(
+        || cli::request(&args, by.clone(), read),
+        |ask| {
+            Ok(temet_work_core::Request::new(
+                by.clone().map(temet_work_core::ids::AgentId::new),
+                ask.read(),
+            ))
+        },
+    ) {
         Ok(r) => temet_work_core::Request {
             secret: secret(),
             ..r
@@ -156,7 +171,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match socket::send_request(transport.as_ref(), &request) {
+    let mut send = |r: &temet_work_core::Request| socket::send_request(transport.as_ref(), r);
+    let reply = match &labels {
+        Some(ask) => ask.run(&request, &mut send, &mut temet_work::labels::pause),
+        None => send(&request),
+    };
+    match reply {
         Ok(Reply::Done { text } | Reply::Applied { text, .. }) => output(text.trim_end()),
         Ok(Reply::Refused { why, conflict }) => {
             eprintln!("refused: {}", socket::refusal_text(&why, conflict.as_ref()));

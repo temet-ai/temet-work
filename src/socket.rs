@@ -1858,7 +1858,9 @@ pub fn sender_of(request: &Request, peer: &Peer) -> temet_work_core::Sender {
 pub(crate) fn admitted(host: &Host, request: &Request, peer: &Peer) -> Result<Request, String> {
     let sender = sender_of(request, peer);
     let world = host.world();
-    world.admit(&sender, &request.command)?;
+    let mut command = request.command.clone();
+    world.name_repository(&mut command);
+    world.admit(&sender, &command)?;
     if let temet_work_core::Command::RunNote { text, .. } = &request.command
         && request
             .secret
@@ -1868,7 +1870,7 @@ pub(crate) fn admitted(host: &Host, request: &Request, peer: &Peer) -> Result<Re
         return Err("result contains a credential".into());
     }
     Ok(Request {
-        command: world.narrowed(sender.by.as_ref(), request.command.clone()),
+        command: world.narrowed(sender.by.as_ref(), command),
         ..request.clone()
     })
 }

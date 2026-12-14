@@ -55,10 +55,47 @@ The command prints the path of the token file, not the token. Send the token as 
 
 The traffic is not encrypted: serve it on a private network such as a tailnet, or behind a proxy that adds TLS. `/health` is the one path that needs no token. [The status page](https://github.com/temet-ai/temet-work/blob/main/docs/commands.md#the-status-page) lists every path and limit.
 
+## In Claude Code
+
+The `temet-work` plugin gives a Claude Code session temet-work's MCP tools and seven skills. It needs Claude Code 2.1.271 or later, `temet-work` on the session's `PATH` ([Install](install.md)) and a daemon that answers `temet-work health`.
+
+```sh
+claude plugin marketplace add temet-ai/ask-kit
+claude plugin install temet-work@temet-ai
+```
+
+If you added the `temet-ai` marketplace earlier, refresh it before you install: `claude plugin marketplace update temet-ai`.
+
+The tools only read unless you choose otherwise. To add the tools that change work, install with the `act` choice, or pick it later in Claude Code under `/config`:
+
+```sh
+claude plugin install temet-work@temet-ai --config mcp_access=act
+```
+
+The choice decides which tools the session is offered. The daemon still checks who sent each command. A person's commands need your person token in the session's environment, so start the session with it only when you want Claude to act as you:
+
+```sh
+TEMET_WORK_PERSON_TOKEN="$(cat ~/.config/temet-work/person-token)" claude
+```
+
+The skills run `temet-work` in the session's shell, under that shell's own permissions. The `mcp_access` choice does not limit them.
+
+| Skill | What it does |
+|---|---|
+| `/temet-work:temet-schedules` | Lists, adds, tests and runs a project's schedules |
+| `/temet-work:triage` | Gives a new issue the area labels and milestone that fit |
+| `/temet-work:morning-report` | Says what merged, what failed and what waits on you |
+| `/temet-work:morning-cleanup` | Cleans up after finished issues on every machine |
+| `/temet-work:docs-check` | Files one issue for documents that name what the code no longer has |
+| `/temet-work:release-notes` | Drafts a GitHub release; it needs `python3` and a signed-in `gh` |
+| `/temet-work:disk-sweep` | Removes old build output from this machine; it needs `python3` |
+
+A schedule can start a session with one of these skills. Install the plugin on each machine that may run the schedule, in the Claude account its sessions use. A scheduled session has no person token. It changes only what its schedule's [`allow` list](../configuration.md#what-a-scheduled-session-may-change) names.
+
 ## The MCP server
 
-`temet-work mcp` serves the same views and commands as MCP tools over standard input and output, for an agent's MCP client. Register it in the client as a command: `temet-work mcp`.
+Another MCP client can start the same server itself. `temet-work mcp` serves the views and commands as MCP tools over standard input and output.
 
-At the default, `--allow read`, it offers `status`, `issue`, `closed`, `screen`, `settings`, `timeline`, `decisions`, `notes`, `scores`, `experiments`, `change`, `show`, `search` and `ci`. With `--allow act` it adds the commands that change something: `note`, `tell`, `plan`, `ready`, `review`, `rule`, `choose`, `overturn`, `proposal`, `hold`, `resume`, `move`, `refine`, `depend`, `stop`, `start`, `assign`, `unassign`, `file`, `investigated`, `set` and `unset`. A tool above the server's level is not listed, and calling it is refused.
+At the default, `--allow read`, it offers `status`, `issue`, `closed`, `screen`, `settings`, `timeline`, `decisions`, `notes`, `scores`, `experiments`, `change`, `show`, `search`, `ci` and `tracker`. With `--allow act` it adds the commands that change something: `note`, `tell`, `plan`, `ready`, `review`, `rule`, `choose`, `overturn`, `proposal`, `hold`, `resume`, `move`, `refine`, `depend`, `stop`, `start`, `assign`, `unassign`, `file`, `label`, `assign_milestone`, `investigated`, `set` and `unset`. A tool above the server's level is not listed, and calling it is refused.
 
 The daemon checks who sent each command. A client with no agent identity is a person's, and the person commands among the `act` tools work only when the client's environment holds `TEMET_WORK_PERSON_TOKEN`; [Decisions and rules](decisions.md) lists which commands are a person's.
