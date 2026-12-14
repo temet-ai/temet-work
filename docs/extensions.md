@@ -204,7 +204,7 @@ family's `Request` tags it:
 | any | `discover` |
 | runtime (`harness`) | `harness.program`, `harness.takes`, `harness.takes_session_id`, `harness.trust`, `harness.trust_program`, `harness.resume_program`, `harness.has_session`, `harness.has_session_program`, `harness.usage`, `harness.usage_program`, `harness.found_session_id` |
 | runner | `runner.start`, `runner.exec`, `runner.send`, `runner.enter`, `runner.screen`, `runner.stop`, `runner.follow`, `runner.updates`, `runner.listed`, `runner.latest`, `runner.problem`, `runner.following` |
-| tracker | `tracker.issues`, `tracker.milestones`, `tracker.closed`, `tracker.issue`, `tracker.comment`, `tracker.post_comment`, `tracker.find_comments`, `tracker.edit_comment`, `tracker.close`, `tracker.reopen`, `tracker.retitle`, `tracker.block`, `tracker.plan_block`, `tracker.unblock`, `tracker.add_labels`, `tracker.edit_lines`, `tracker.create`, `tracker.address`, `tracker.issue_address` |
+| tracker | `tracker.issues`, `tracker.milestones`, `tracker.closed`, `tracker.issue`, `tracker.comment`, `tracker.post_comment`, `tracker.find_comments`, `tracker.edit_comment`, `tracker.close`, `tracker.reopen`, `tracker.retitle`, `tracker.block`, `tracker.plan_block`, `tracker.unblock`, `tracker.add_labels`, `tracker.edit_lines`, `tracker.create`, `tracker.open`, `tracker.address`, `tracker.issue_address` |
 
 `tracker.issue`, one issue open or closed, came in tracker 1.1; the bridge does not ask it
 of an extension that speaks tracker 1.0, and that extension's issues closed before the
@@ -241,6 +241,15 @@ and `key`, and the bridge returns `NotOffered` without a call for an earlier min
 line, or only the one with `id` when it is given. Answer with an error when some comments
 could not be read, because the daemon writes a new comment when the list is empty.
 `tracker.edit_comment` answers `NotFound` for a comment that is gone.
+
+Tracker 1.13 adds `tracker.open` and an optional `number` on each milestone. `tracker.open`
+takes `project` and a `draft` with a `title`, a `body`, optional `labels` and an optional
+`milestone` of a `title` and a `number`. File the issue with its labels and milestone in one
+step, and answer with the issue and the labels and milestone it got. When you cannot set one
+of them, file nothing and answer `NotOffered`. The daemon uses it for an issue a schedule
+opens. An extension that announces an earlier version is still asked with `tracker.create`
+for an issue that has neither labels nor a milestone, and the daemon refuses the others
+without a call. A milestone's `number` must be unique among those the project's issues can take.
 
 Apply line changes to the current document, preserving unrelated text and rich
 content. Skip existing additions. Report conflicts so the daemon can read again.

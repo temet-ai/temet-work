@@ -234,3 +234,125 @@ fn a_daemon_lets_go_only_of_its_own_agents_on_an_issue_another_daemon_holds() {
     w.claims = None;
     assert_eq!(w.let_go(), [], "a lone daemon holds every issue");
 }
+
+#[test]
+fn scheduled_issue_creation_survives_pruning_and_handover() {
+    use crate::schedule::tests::own::{Desk, Lose};
+    use crate::schedule::{Change, ResultOfRun};
+    use crate::schedule_issue::SETTLE_MS;
+    let watch = ProjectId::new("watch");
+    let rota = "[[schedule]]\nname='rota'\nevery='hour'\nkeep=1\nissue={title='Relieve the watch'}";
+    let desk = Desk::default();
+    let claims = |daemon: &str, holds: bool| Claims {
+        daemon: daemon.into(),
+        projects: holds.then(|| watch.clone()).into_iter().collect(),
+        others: (!holds)
+            .then(|| (Stream::Project(watch.clone()), "vimes".to_owned()))
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    };
+    let open = |world: World, daemon: &str, holds| {
+        let mut h = Host::new(world, vec![Box::new(desk.clone())]);
+        h.set_claims(Some(claims(daemon, holds)));
+        h
+    };
+    let reload = |h: &Host| World::from_loaded(h.world().objects(), BTreeMap::new());
+    let creates = || desk.look(|b| b.drafts.len());
+    let newest = |h: &Host| h.world().schedule_runs.values().next_back().cloned();
+    let guard = |h: &Host| {
+        let kept = &h.world().schedule_queues[&watch].opened["rota"];
+        assert_eq!(kept.len(), 1);
+        kept["fake ankh-morpork/watch"].clone()
+    };
+    const HOUR: u64 = 3_600_000;
+
+    let mut vimes = open(crate::schedule::tests::world(rota), "vimes", true);
+    vimes.flush(1).unwrap();
+    desk.look(|b| b.lose = Some(Lose::Made));
+    vimes.flush(HOUR).unwrap();
+    assert_eq!(creates(), 1);
+    let lost = newest(&vimes).unwrap();
+    assert!(
+        matches!(&lost.result, Some(ResultOfRun::Failed(why)) if why.text().contains("lost")),
+        "{lost:?}"
+    );
+    let sent = guard(&vimes).sent.expect("the create is kept");
+    assert_eq!((sent.run.as_str(), sent.at_ms), (lost.id.as_str(), HOUR));
+
+    let mut carrot = open(reload(&vimes), "carrot", false);
+    carrot.flush(2 * HOUR).unwrap();
+    assert_eq!(desk.look(|b| b.looks), 0, "a follower asks nothing");
+    carrot.set_claims(Some(claims("carrot", true)));
+    carrot.flush(2 * HOUR + 1).unwrap();
+    let found = newest(&carrot).unwrap();
+    assert!(
+        matches!(&found.result, Some(ResultOfRun::Skipped(why)) if why.text().contains("watch#1,")),
+        "{found:?}"
+    );
+    assert_eq!(guard(&carrot).last.as_deref(), Some("1"));
+    assert!(guard(&carrot).sent.is_none());
+    for hour in 3..6 {
+        carrot.flush(hour * HOUR).unwrap();
+    }
+    assert_eq!(
+        carrot.world().schedule_runs.len(),
+        1,
+        "older runs are pruned"
+    );
+    assert_eq!((creates(), desk.look(|b| b.looks)), (1, 4));
+
+    carrot
+        .handle(6 * HOUR - 2, crate::schedule::tests::flow(""))
+        .unwrap();
+    carrot.flush(6 * HOUR - 2).unwrap();
+    let mut angua = open(reload(&carrot), "angua", true);
+    assert_eq!(guard(&angua).last.as_deref(), Some("1"));
+    let renamed = rota.replace("the watch", "the night watch");
+    angua
+        .handle(6 * HOUR - 1, crate::schedule::tests::flow(&renamed))
+        .unwrap();
+    angua.flush(6 * HOUR - 1).unwrap();
+    angua.flush(6 * HOUR).unwrap();
+    assert_eq!(creates(), 1, "an edited schedule keeps the guard");
+
+    desk.look(|b| {
+        b.open.clear();
+        b.lose = Some(Lose::Unmade);
+    });
+    angua.flush(7 * HOUR).unwrap();
+    assert_eq!(creates(), 2);
+    let unsure = guard(&angua);
+    assert!(unsure.last.as_deref() == Some("1") && unsure.sent.is_some());
+    let ask = |h: &mut Host, at| {
+        let person = change(&watch, "rota", Change::Asked);
+        h.handle(at, person).unwrap();
+        h.flush(at).unwrap();
+        newest(h).unwrap().result.unwrap()
+    };
+    let early = ask(&mut angua, 7 * HOUR + SETTLE_MS - 1);
+    assert!(matches!(&early, ResultOfRun::Failed(why) if why.text().contains("ten minutes")));
+    assert_eq!(creates(), 2);
+    let sure = ask(&mut angua, 7 * HOUR + SETTLE_MS);
+    assert_eq!(sure, ResultOfRun::Passed);
+    assert_eq!(creates(), 3);
+    assert_eq!(guard(&angua).last.as_deref(), Some("3"));
+
+    desk.look(|b| {
+        b.open.clear();
+        b.lose = Some(Lose::Refused);
+    });
+    let refused = ask(&mut angua, 7 * HOUR + SETTLE_MS + 1);
+    assert!(matches!(&refused, ResultOfRun::Failed(why) if why.text().contains("no such label")));
+    assert!(guard(&angua).sent.is_none(), "nothing was made");
+    assert_eq!(creates(), 3);
+    assert_eq!(desk.look(|b| b.starts), 0);
+}
+
+fn change(project: &ProjectId, name: &str, change: crate::schedule::Change) -> Event {
+    Event::ScheduleChanged {
+        project: project.clone(),
+        name: name.into(),
+        change: Box::new(change),
+    }
+}

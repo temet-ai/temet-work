@@ -1384,6 +1384,26 @@ status and the measured usage. Recognized credential shapes
 are redacted. Avoid printing secrets. Removing the definition leaves
 these records and any backups in place.
 
+A schedule with an `issue` table sends the filled title, body, labels and
+milestone to the project's tracker, with the run's marker line at the end of
+the body. `{changes}` puts up to 16 KiB of the project's recent changes in that
+body: their times, kinds, numbers, branches, commits and other fields. Whoever
+can read the issue can read all of it, and it stays there when the schedule or
+its runs are removed. For each schedule and tracker the database keeps the key
+of the last issue opened and, while an answer is missing, the run id and time of
+the request. This stays after the runs are no longer kept and after the entry is
+removed, and goes when the project is removed. The run's record keeps the
+template, the fields of the change that started it, the new issue's key and
+address, and one line on what the run did.
+
+A schedule with a `milestone` table calls no service of its own. When it waits
+for a milestone to empty, the daemon may read the project's open issues and
+milestones once ahead of its next sync. It keeps the count of open issues for
+each milestone in memory, and in the database the line that says what the run
+waits for, with the milestone's title and count. The catalog of open milestones
+in the database holds each one's title, due date and the tracker's number for
+it. Followers of the project receive the milestones that a run changed.
+
 A schedule keeps its last `keep` finished runs, 50 by default. An older run's
 record, log and report are deleted from the database in the commit that records
 the newer run. The events that led to them stay in the event log and in backups.
@@ -1417,6 +1437,8 @@ project is removed.
 | GitLab, through `glab api` | `POST`, then `PUT`, on `projects/P/issues/N/notes` or `projects/P/merge_requests/N/notes`. After a lost answer, the note or up to four pages of notes, and `GET user`. | The same |
 | Jira Cloud | `POST`, then `PUT`, on `/rest/api/3/issue/KEY/comment`. After a lost answer, the comment or up to four pages of comments, and `GET /rest/api/3/myself`. | The same |
 | A tracker extension | `tracker.post_comment`, `tracker.edit_comment` and `tracker.find_comments` with the project, the key, the comment's text, id or marker | The same |
+| GitHub, GitLab and Jira, for a schedule with an `issue` table | One read of the state of the last issue the schedule opened. One request that creates the issue, with its title, body, labels and milestone number: `POST /repos/R/issues`, `POST projects/P/issues` or `POST /rest/api/3/issue`. After a lost answer, up to four pages of 100 recent issues, or the list of open issues, to look for the marker. | For each run of the schedule; the request only when no earlier issue is open |
+| A tracker extension, for the same | `tracker.closed` with the key, then `tracker.open` with the title, body, labels and milestone. After a lost answer, `tracker.issues`. | The same |
 | GitHub, GitLab and Jira, to find what a run made | Up to four pages of 100 recent issues and of recent pull requests, open and closed. The daemon compares their texts with the markers and keeps the keys that match. It drops the texts. | When a run ends, and before a run that follows one that ended in the last 24 hours |
 
 The marker in an issue or pull request a run opens names the project id, the

@@ -115,6 +115,7 @@ fn schedules_in_the_examples_belong_to_their_project() {
     let schedules = temet_work_core::flow::parse(example).unwrap().schedules;
     assert!(schedules.problems.is_empty(), "{:?}", schedules.problems);
     assert!(matches!(&schedules.entries["lamps"].timing, Timing::On(t) if t.kind == Kind::Closed));
+    schedules_the_daemon_does_itself_are_documented(section);
     let session = &schedules.entries["lamps"].work;
     assert!(
         matches!(&session.action,temet_work_core::schedule::Action::Session{skill:Some(skill),brief:Some(brief)} if skill=="lamps" && brief.contains("{event.number}"))
@@ -159,6 +160,64 @@ fn schedules_in_the_examples_belong_to_their_project() {
     assert!(Config::parse(&mine.replace("project = \"rota\"", "project = \"unknown\"")).is_err());
     assert!(Config::parse(&format!("{mine}\n[[schedule]]{row}")).is_err());
     the_documented_schedule_commands_and_gallery_are_the_shipped_ones(section);
+}
+
+fn schedules_the_daemon_does_itself_are_documented(configuration: &str) {
+    use temet_work_core::schedule::{Action, Catalog, Selector, Timing};
+    let entry = |heading: &str, name: &str| {
+        let (_, rest) = configuration.split_once(heading).unwrap();
+        let (_, rest) = rest.split_once("```toml\n").unwrap();
+        let (block, _) = rest.split_once("```").unwrap();
+        let book = temet_work_core::flow::parse(block).unwrap().schedules;
+        assert_eq!(book.problems, Vec::<String>::new(), "{name}");
+        book.entries[name].clone()
+    };
+    let relief = entry("### Opening an issue\n", "relief");
+    let (Action::Open(issue), Timing::On(closed)) = (&relief.work.action, &relief.timing) else {
+        panic!("{relief:?}")
+    };
+    assert_eq!(
+        closed.filters().count(),
+        1,
+        "the milestone beside the table filters"
+    );
+    let open = Catalog::from([(MilestoneId::new("Night Watch 2"), Default::default())]);
+    let fill = |key: &str| Some(if key == "match.watch" { "2" } else { "12" }.to_owned());
+    let draft = issue.draft(fill, "A lamp went out.", &open).unwrap();
+    assert_eq!(draft.title, "Relieve watch 2");
+    assert_eq!(draft.body, "Issue 12 closed on 12.\n\nA lamp went out.");
+    assert_eq!(draft.labels, ["rota", "watch-2"]);
+    assert_eq!(draft.milestone.unwrap().title, "Night Watch 2");
+    assert!(issue.draft(fill, "", &Catalog::new()).is_err());
+    let next = entry("### Running or pausing milestones\n", "next-watch");
+    let Action::Milestone(work) = &next.work.action else {
+        panic!("{next:?}")
+    };
+    assert_eq!(
+        (work.pause, work.until.as_deref()),
+        (false, Some("plan-review"))
+    );
+    assert!(matches!(&work.which, Selector::Title(_)));
+    assert_eq!(
+        work.when_empty.as_ref().unwrap().to_string(),
+        "Night Watch 1*"
+    );
+    let both = "[[schedule]]\nname='x'\non='closed'\n\
+                filters={milestone='Night Watch 1*'}\nmilestone={pause=7}";
+    let both = temet_work_core::flow::parse(both).unwrap().schedules;
+    assert!(
+        matches!(&both.entries["x"].timing, Timing::On(t) if t.filters().count() == 1),
+        "{both:?}"
+    );
+    let privacy = read("docs/privacy.md");
+    for sent in [
+        "`issue` table",
+        "marker line",
+        "`milestone` table",
+        "tracker.open",
+    ] {
+        assert!(privacy.contains(sent), "{sent}");
+    }
 }
 
 fn the_documented_schedule_commands_and_gallery_are_the_shipped_ones(configuration: &str) {

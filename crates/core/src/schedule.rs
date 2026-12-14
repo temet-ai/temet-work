@@ -1,5 +1,6 @@
 //! Schedules read from a project's flow and from a person's machine file.
 
+mod action;
 mod calendar;
 mod parse;
 mod trigger;
@@ -8,6 +9,8 @@ use crate::ids::ProjectId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub use action::{Catalog, Draft, DraftMilestone, Handover, Selector, Template};
+pub(crate) use action::{fill, shortened};
 pub use calendar::{Tick, Timing};
 pub use parse::{personal, project};
 pub use trigger::{Payload, Trigger};
@@ -89,6 +92,17 @@ pub enum Action {
         run: bool,
         milestone: String,
     },
+    /// Opens an issue, one at a time.
+    Open(Box<Template>),
+    /// Runs or pauses milestones.
+    Milestone(Box<Handover>),
+}
+
+impl Action {
+    /// Whether it runs a command or a session on a machine.
+    pub fn on_machine(&self) -> bool {
+        matches!(self, Self::Run(_) | Self::Session { .. })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +129,7 @@ mod verb;
 pub use control::with_log;
 pub(crate) use plan::LAST_RUN;
 pub use plan::Plan;
+pub(crate) use plan::WAITING;
 pub use plan::{Resolved, ZoneRequest};
 pub use queue::{
     Activation, Alarm, Cause, Change, Diagnostic, Entry, Missed, Problem, Queue, Reached,

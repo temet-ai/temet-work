@@ -48,7 +48,16 @@ impl Transport for Recorded {
             ("POST", "/rest/api/3/issue") => {
                 let body: Value =
                     serde_json::from_str(r.body.as_deref().unwrap_or("{}")).expect("json");
-                *self.filed.lock().expect("lock") = Some(body["fields"].clone());
+                let mut fields = body["fields"].clone();
+                let versions: Value = serde_json::from_str(VERSIONS).expect("json");
+                for set in fields["fixVersions"].as_array_mut().into_iter().flatten() {
+                    let id = set["id"].clone();
+                    let mut known = versions.as_array().into_iter().flatten();
+                    if let Some(version) = known.find(|v| !id.is_null() && v["id"] == id) {
+                        *set = version.clone();
+                    }
+                }
+                *self.filed.lock().expect("lock") = Some(fields);
                 reply(201, r#"{"id":"10042","key":"DEMO-42"}"#)
             }
             ("POST", "/rest/api/3/search/jql") => {

@@ -13,7 +13,7 @@ pub const MAJOR: u32 = 1;
 
 /// The contract's minor version, raised for any change that is not major, such as an added
 /// method or optional field or a changed description.
-pub const MINOR: u32 = 12;
+pub const MINOR: u32 = 13;
 
 /// The trait methods no request names, which stay in this process: the id, the channel, change offers, whether
 /// calls block, the kept answers and their seed, whether it links issues, and an issue's text at
@@ -173,6 +173,13 @@ pub enum Request {
         /// The milestone to file it in, when one is named.
         milestone: Option<String>,
     },
+    /// Files a new open issue with its labels and milestone in one call. Added in 1.13. A tracker
+    /// that cannot set them answers `NotOffered` and files nothing.
+    Open {
+        /// The tracker's name for the project.
+        project: String,
+        draft: crate::Draft,
+    },
     /// The web address of the project's issues.
     Address {
         /// The tracker's name for the project.
@@ -222,6 +229,8 @@ pub enum Reply {
     Block,
     /// The issue filed, as the tracker will list it.
     Create(TrackedIssue),
+    /// The issue filed, with the labels and milestone it got.
+    Open(TrackedIssue),
     /// The web address of the project's issues, when the service can say.
     Address(Option<String>),
     /// The template of an issue's address, when the service can say.
@@ -318,6 +327,7 @@ pub async fn answer(adapter: &dyn Tracker, request: Request) -> Result<Reply, Tr
                 .create(&project, &title, &body, milestone.as_deref())
                 .await?,
         ),
+        Request::Open { project, draft } => Reply::Open(adapter.open(&project, &draft).await?),
         Request::Address { project } => Reply::Address(adapter.address(&project)),
         Request::IssueAddress { project } => Reply::IssueAddress(adapter.issue_address(&project)),
     })

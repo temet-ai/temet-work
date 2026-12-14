@@ -49,7 +49,7 @@ impl World {
         machines.extend(
             self.schedule_runs
                 .values()
-                .filter(|e| e.result.is_none())
+                .filter(|e| e.result.is_none() && e.run.work.action.on_machine())
                 .map(|e| e.target.machine.clone()),
         );
         machines.insert(MachineId::new(LOCAL));
@@ -203,12 +203,7 @@ impl World {
             }
             Effect::ResumeAgent { agent, .. } => Some(self.agents.get(agent)?.machine.clone()),
             Effect::Run { launch, .. } => Some(launch.machine.clone()),
-            Effect::RunSchedule { run, .. }
-                if matches!(
-                    run.work.action,
-                    crate::schedule::Action::Run(_) | crate::schedule::Action::Session { .. }
-                ) =>
-            {
+            Effect::RunSchedule { run, .. } if run.work.action.on_machine() => {
                 Some(MachineId::new(
                     run.work
                         .options

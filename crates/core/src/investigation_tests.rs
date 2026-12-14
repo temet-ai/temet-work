@@ -1870,6 +1870,7 @@ fn a_person_can_file_but_another_agent_cannot() {
         project: ProjectId::new("watch"),
         milestone: MilestoneId::new("First"),
         due: None,
+        number: None,
         open: true,
     });
     let mut labelled = file("watch", "Wind the clock", Some("First"));

@@ -376,6 +376,9 @@ pub enum Event {
         milestone: MilestoneId,
         /// Its due date as `YYYY-MM-DD`; none when the tracker gives none.
         due: Option<String>,
+        /// The tracker's number for it, when it has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<u64>,
         /// Whether the tracker lists it as open; false once it is closed there or
         /// gone.
         open: bool,

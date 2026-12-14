@@ -2223,6 +2223,111 @@ fn worked(d: &mut Daemon, at: u64) -> Result<Vec<temet_work_core::host::Finished
 
 #[cfg(feature = "tracker")]
 #[test]
+fn scheduled_issue_creation_survives_pruning_and_handover() {
+    use temet_work_core::schedule_report::fake::changed;
+    const OPEN: &str = "watch#1, the last issue it opened, is still open";
+    let tracker = reports::shared_tracker();
+    let creates = || tracker.look(|t| t.drafts.len());
+    let fake = Fake::default();
+    let mut lone = Host::new(World::default(), Vec::new());
+    for e in reports::rota("{changes}") {
+        lone.handle(NOW, e).unwrap();
+    }
+    block_on(fake.commit(vec![lone.take_batch()])).unwrap();
+    let [mut vimes, mut carrot] = ["vimes", "carrot"].map(|name| {
+        let mut d = Daemon::start(fake.daemon(name), Wants::of);
+        let mut parts: Vec<Box<dyn Part>> = Vec::new();
+        #[cfg(feature = "runner")]
+        parts.push(Box::new(runner::Runners::default()));
+        parts.push(reports::issue_desk(&tracker));
+        let keep = temet_work::Keep::store(Arc::new(fake.clone()));
+        for part in &mut parts {
+            part.schedule_history(keep.schedule_history());
+        }
+        d.host = Host::new(d.host.world().clone(), parts).defer();
+        d
+    });
+    let from = Cursor {
+        xid: 2,
+        position: 0,
+    };
+    let ask = |h: &mut Host, at: u64| {
+        let asked = temet_work_core::schedule::Change::Asked;
+        h.handle(at, changed(&watch(), "rota", asked)).unwrap();
+    };
+    let pass = |d: &mut Daemon, at: u64| -> Result<(), String> {
+        for step in 0..4 {
+            for note in worked(d, at + step)? {
+                d.host.settle(at + step, note)?;
+            }
+        }
+        Ok(())
+    };
+    pass(&mut vimes, NOW + 1).unwrap();
+    let closed = temet_work_core::repository_change::Change {
+        project: watch(),
+        id: "yard-12".into(),
+        at_ms: NOW + 2,
+        source: temet_work_core::repository_change::Source::Channel,
+        detail: temet_work_core::repository_change::Detail::Closed(
+            temet_work_core::repository_change::Ticket {
+                number: "12".into(),
+                milestone: None,
+            },
+        ),
+    };
+    let change = Box::new(closed);
+    vimes
+        .host
+        .handle(NOW + 2, Event::RepositoryChanged { change })
+        .unwrap();
+    ask(&mut vimes.host, NOW + 10);
+    tracker.look(|t| t.lose_answer = Some("the clacks broke".into()));
+    for read in worked(&mut vimes, NOW + 10).unwrap() {
+        vimes.host.settle(NOW + 10, read).unwrap();
+    }
+    assert_eq!(creates(), 0, "the changes are read first");
+    let unsettled = worked(&mut vimes, NOW + 10).unwrap();
+    assert_eq!(creates(), 1);
+    carrot.follow(from);
+    pass(&mut carrot, NOW + 11).unwrap();
+    assert_eq!(creates(), 1, "a follower creates nothing");
+    assert_eq!(
+        carrot.host.world().schedule_queues,
+        vimes.host.world().schedule_queues
+    );
+
+    fake.advance(store::LEASE_MS + 1);
+    carrot.turn();
+    CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
+    carrot.turn();
+    assert!(carrot.host.world().decides(&Stream::Project(watch())));
+    for note in unsettled {
+        vimes.host.settle(NOW + 20, note).unwrap();
+    }
+    ask(&mut vimes.host, NOW + 20);
+    worked(&mut vimes, NOW + 20)
+        .map(|_| ())
+        .expect_err("the previous holder lost its lease");
+    pass(&mut carrot, NOW + 30).unwrap();
+    assert_eq!(
+        reports::ended(&carrot.host),
+        ["opened watch#1"],
+        "the new holder finds the issue of the run it took over"
+    );
+    ask(&mut carrot.host, NOW + 40);
+    pass(&mut carrot, NOW + 40).unwrap();
+    assert_eq!(reports::ended(&carrot.host), ["opened watch#1", OPEN]);
+    assert_eq!(creates(), 1);
+    let body = tracker.look(|t| t.drafts[0].body.clone());
+    assert!(body.contains("\"number\":\"12\""), "{body}");
+    let w = store::tests::loaded(&fake).unwrap();
+    let opened = &w.schedule_queues[&watch()].opened["rota"];
+    assert_eq!(opened["fake ankh-morpork/watch"].last.as_deref(), Some("1"));
+}
+
+#[cfg(feature = "tracker")]
+#[test]
 fn schedule_report_delivery() {
     use temet_work_core::schedule_report::SENT_MS;
     let threads = reports::Threads::default();

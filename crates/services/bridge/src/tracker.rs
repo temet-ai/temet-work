@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::Value;
 use tracker::wire::{self, Reply, Request};
-use tracker::{Call, Comment, TrackedIssue, TrackedMilestone, Tracker, TrackerError};
+use tracker::{Call, Comment, Draft, TrackedIssue, TrackedMilestone, Tracker, TrackerError};
 
 use crate::rpc::{self, Failed, Rpc};
 
@@ -561,6 +561,38 @@ impl Tracker for Bridged {
                 },
                 |r| match r {
                     Reply::Create(i) => Some(i),
+                    _ => None,
+                },
+            )
+        })
+    }
+
+    /// Asked only of a program that speaks tracker 1.13 or later. An earlier one can still file
+    /// an issue with neither labels nor a milestone.
+    fn open<'a>(&'a self, project: &'a str, draft: &'a Draft) -> Call<'a, TrackedIssue> {
+        Box::pin(async move {
+            if self.minor < 13 {
+                if draft.labels.is_empty() && draft.milestone.is_none() {
+                    return self.create(project, &draft.title, &draft.body, None).await;
+                }
+                return Err(TrackerError::NotOffered(format!(
+                    "labels or a milestone on a new issue, which extension {} lacks at \
+                     {}/{}.{} and {}/{}.13 added,",
+                    self.rpc.id(),
+                    wire::FAMILY,
+                    wire::MAJOR,
+                    self.minor,
+                    wire::FAMILY,
+                    wire::MAJOR
+                )));
+            }
+            self.ask_for(
+                &Request::Open {
+                    project: project.into(),
+                    draft: draft.clone(),
+                },
+                |r| match r {
+                    Reply::Open(i) => Some(i),
                     _ => None,
                 },
             )

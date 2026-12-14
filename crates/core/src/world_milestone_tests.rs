@@ -760,3 +760,130 @@ fn numbered_order_selects_the_first_ready_issue_without_moving_a_dependency() {
     assert_eq!(w.kept_place(&w.issues[&wi("9")]), usize::MAX);
     assert_eq!(w.apply(&Event::Resumed), vec![wrefiner("12")]);
 }
+
+#[test]
+fn milestone_schedule_waits_for_empty_then_runs_to_named_stage() {
+    use crate::schedule::tests::own::{Desk, moves};
+    const SOURCE: &str = "[[schedule]]\nname='hand-over'\nevery='hour'\n\
+        milestone={run='Night Watch 2*',until='plan-review',when_empty='Night Watch 1*'}";
+    const HOUR: u64 = 3_600_000;
+    let (one, two) = (
+        MilestoneId::new("Night Watch 1"),
+        MilestoneId::new("Night Watch 2"),
+    );
+    let id = issue("12");
+    let project = id.project.clone();
+    let listed = |milestone: &MilestoneId, number| Event::MilestoneSynced {
+        project: project.clone(),
+        milestone: milestone.clone(),
+        due: None,
+        number: Some(number),
+        open: true,
+    };
+    let (w, _) = World::replay(&[
+        Event::ProjectAdded {
+            project: project.clone(),
+            tracker: "fake".into(),
+            name: WATCH.into(),
+            code_host: None,
+            repo: None,
+        },
+        Event::IssueFlowsEnabled,
+        listed(&one, 1),
+        listed(&two, 2),
+        Event::MilestoneRunSet {
+            project: project.clone(),
+            milestone: two.clone(),
+            action: Action::Pause,
+            until: None,
+            until_stage: None,
+        },
+        group(&[&one.0, &two.0], 3),
+        folder("f1"),
+        sync("12", &two.0, 1, &[]),
+        review_flow(&id, true, None, 1),
+        Event::ProjectFileRead {
+            project: project.clone(),
+            commit: "abc123def4567890".into(),
+            text: None,
+            briefs: [(crate::flow::FILE.into(), SOURCE.into())].into(),
+        },
+    ]);
+    let mut plain = w.clone();
+    let desk = Desk::default();
+    let count = |n| desk.look(|b| b.counts = Some([(one.clone(), n), (two.clone(), 1)].into()));
+    count(2);
+    let mut h = crate::Host::new(w, vec![Box::new(desk.clone())]);
+    let pass = |h: &mut crate::Host, at| {
+        let batch = h.flush(at).unwrap().batch;
+        let events = batch.events.into_iter().map(|(_, e)| e);
+        let waits = h.problems().iter().find(|(k, _)| k.ends_with("waiting"));
+        (
+            events.collect::<Vec<_>>(),
+            waits.map(|(_, why)| why.clone()).unwrap_or_default(),
+        )
+    };
+    let busy = "waits, as Night Watch 1 has 2 open issues";
+    for (at, left, changes, why, reads) in [
+        (
+            0,
+            2,
+            8,
+            "waits for the tracker to be read, to see that Night Watch 1* is empty",
+            0,
+        ),
+        (1, 2, 1, busy, 1),
+        (2, 2, 0, busy, 1),
+    ] {
+        count(left);
+        let (events, waits) = pass(&mut h, at);
+        assert!(moves(&events).is_empty(), "{at}");
+        assert_eq!(waits, why, "{at}");
+        assert!(events.len() <= changes, "{at} {events:#?}");
+        assert_eq!(desk.look(|b| b.reads), reads, "{at}");
+    }
+    count(2);
+    for hour in 1..40 {
+        let (events, waits) = pass(&mut h, hour * HOUR);
+        assert!(
+            moves(&events).is_empty() && events.len() <= 2,
+            "{events:#?}"
+        );
+        assert_eq!(
+            (waits.as_str(), desk.look(|b| b.reads)),
+            (busy, 1),
+            "{hour}"
+        );
+    }
+    let waiting = &h.world().schedule_queues[&project].entries["hand-over"].waiting;
+    assert_eq!(waiting.as_ref().unwrap().causes.len(), 32);
+    count(0);
+    desk.look(|b| b.sync = true);
+    let (events, waits) = pass(&mut h, 40 * HOUR - 1);
+    assert_eq!(moves(&events), [["Night Watch 2"]], "{waits}");
+    assert_eq!((waits.as_str(), desk.look(|b| b.reads)), ("", 2));
+    let run = &h.world().milestone_runs[&(project.clone(), two.clone())];
+    assert_eq!(run.state, RunState::Running);
+    assert_eq!(run.until_stage.as_deref(), Some("plan-review"));
+    assert!(moves(&pass(&mut h, 40 * HOUR).0).is_empty());
+
+    let change = events
+        .into_iter()
+        .find(|e| !moves(std::slice::from_ref(e)).is_empty())
+        .unwrap();
+    assert!(plain.missing().start.is_empty(), "paused");
+    plain.apply(&change);
+    let missing = plain.missing().start;
+    assert!(
+        matches!(missing.as_slice(), [Effect::StartAgent { role: Role::Refiner, issue, .. }] if issue == &id),
+        "{missing:?}"
+    );
+    plain.apply(&planned("12"));
+    let vote = review_vote(&id, &plain, "plan-review", Verdict::Approve);
+    let after = plain.apply(&vote);
+    assert!(
+        after.is_empty() && plain.missing().start.is_empty(),
+        "{after:?}"
+    );
+    assert!(plain.issues[&id].folder.is_none());
+}

@@ -356,9 +356,15 @@ mod issues {
                                 .ok_or_else(|| "glab: 400 Bad Request (HTTP 400)".to_string())?
                         }
                     };
+                    let labels: Vec<&str> = call
+                        .fields
+                        .get("labels")
+                        .into_iter()
+                        .flat_map(|l| l.split(','))
+                        .collect();
                     let made = json!({"iid": iid, "title": call.fields["title"],
                     "description": call.fields["description"], "state": "opened",
-                    "milestone": milestone});
+                    "labels": labels, "milestone": milestone});
                     issues.push(made.clone());
                     Ok(made.to_string())
                 }

@@ -1,4 +1,6 @@
-use super::{Action, Book, Definitions, Limit, Overlap, Personal, Schedule, Timing, Work};
+use super::{
+    Action, Book, Definitions, Handover, Limit, Overlap, Personal, Schedule, Template, Timing, Work,
+};
 use crate::ids::ProjectId;
 use std::collections::{BTreeMap, BTreeSet};
 use toml::Table;
@@ -63,7 +65,69 @@ fn limit(value: &str) -> Result<Limit, String> {
     Ok(Limit { count, period_ms })
 }
 
+const TIMING: [&str; 14] = [
+    "name", "project", "enabled", "every", "at", "cron", "after", "jitter", "zone", "debounce",
+    "at_most", "overlap", "priority", "retries",
+];
+
+/// Reads where a run's report goes and how many runs are kept.
+fn report(
+    t: &Table,
+    key: &str,
+    v: &toml::Value,
+    options: &mut BTreeMap<String, serde_json::Value>,
+) -> Result<(), String> {
+    if key == "keep" {
+        let runs = v
+            .as_integer()
+            .filter(|n| *n > 0)
+            .ok_or("keep needs a whole number of runs, 1 or more")?;
+        options.insert(key.into(), runs.into());
+        return Ok(());
+    }
+    if t.contains_key("report_on") && t.contains_key("report_to") {
+        return Err("report_to is another name for report_on, set one".into());
+    }
+    let named = text(t, key)?.unwrap_or_default();
+    if named != "event"
+        && !named
+            .strip_prefix("issue:")
+            .is_some_and(crate::repository_change::number)
+    {
+        return Err(format!("{key} needs event or issue:KEY"));
+    }
+    options.insert("report_on".into(), named.into());
+    Ok(())
+}
+
+/// The work of an entry whose action is a table, which needs no machine.
+fn own(t: &Table, issue: Option<&Table>, milestone: Option<&Table>) -> Result<Work, String> {
+    let action = match (issue, milestone) {
+        (Some(issue), None) => Action::Open(Box::new(Template::read(issue)?)),
+        (None, Some(milestone)) => Action::Milestone(Box::new(Handover::read(milestone)?)),
+        _ => return Err("set one of issue and milestone".into()),
+    };
+    let mut options = BTreeMap::new();
+    for (key, v) in t {
+        match key.as_str() {
+            key if TIMING.contains(&key) => {}
+            "issue" if issue.is_some() => {}
+            "milestone" if milestone.is_some() => {}
+            "report_on" | "report_to" | "keep" => report(t, key, v, &mut options)?,
+            "run" | "skill" | "brief" | "workflow" => {
+                return Err(format!("{key} cannot go with an issue or milestone table"));
+            }
+            _ => return Err(format!("unknown or inapplicable schedule key {key}")),
+        }
+    }
+    Ok(Work { action, options })
+}
+
 fn work(t: &Table) -> Result<Work, String> {
+    let table = |key: &str| t.get(key).and_then(toml::Value::as_table);
+    if table("issue").is_some() || table("milestone").is_some() {
+        return own(t, table("issue"), table("milestone"));
+    }
     let word = |key| text(t, key).map(|v| v.map(str::to_owned));
     let action = match (
         word("run")?,
@@ -95,9 +159,8 @@ fn work(t: &Table) -> Result<Work, String> {
     let mut options = BTreeMap::new();
     for (key, v) in t {
         match key.as_str() {
-            "name" | "project" | "enabled" | "every" | "at" | "cron" | "after" | "jitter"
-            | "zone" | "debounce" | "at_most" | "overlap" | "priority" | "retries" | "run"
-            | "skill" | "brief" | "issue" | "workflow" => continue,
+            key if TIMING.contains(&key) => continue,
+            "run" | "skill" | "brief" | "issue" | "workflow" => continue,
             "timeout" => {
                 duration(t, key)?;
             }
@@ -130,23 +193,10 @@ fn work(t: &Table) -> Result<Work, String> {
             "machine" => {
                 text(t, key)?;
             }
-            "report_on" | "report_to" => {
-                if t.contains_key("report_on") && t.contains_key("report_to") {
-                    return Err("report_to is another name for report_on, set one".into());
-                }
-                let named = text(t, key)?.unwrap_or_default();
-                if named != "event"
-                    && !named
-                        .strip_prefix("issue:")
-                        .is_some_and(crate::repository_change::number)
-                {
-                    return Err(format!("{key} needs event or issue:KEY"));
-                }
-                options.insert("report_on".into(), named.into());
+            "report_on" | "report_to" | "keep" => {
+                report(t, key, v, &mut options)?;
                 continue;
             }
-            "keep" if v.as_integer().is_some_and(|n| n > 0) => {}
-            "keep" => return Err("keep needs a whole number of runs, 1 or more".into()),
             _ => return Err(format!("unknown or inapplicable schedule key {key}")),
         }
         options.insert(
@@ -202,6 +252,10 @@ fn one(t: &Table, defaults: &Table) -> Result<Schedule, String> {
         "allow" => Overlap::Allow,
         _ => return Err("overlap needs queue, skip or allow".into()),
     };
+    let work = work(&options)?;
+    if let Action::Open(template) = &work.action {
+        template.check(&timing)?;
+    }
     Ok(Schedule {
         timing,
         zone,
@@ -212,7 +266,7 @@ fn one(t: &Table, defaults: &Table) -> Result<Schedule, String> {
         limit: text(t, "at_most")?.map(limit).transpose()?,
         priority: number("priority", 5, 1, 9)?,
         retries: number("retries", 0, 0, 10)?,
-        work: work(&options)?,
+        work,
     })
 }
 

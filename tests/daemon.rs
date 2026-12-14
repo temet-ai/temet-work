@@ -4708,6 +4708,7 @@ agent = "clerk"
                         title: "First".into(),
                         open: 1,
                         due: None,
+                        number: None,
                     },
                 )],
                 ..FakeTracker::default()

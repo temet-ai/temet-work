@@ -201,6 +201,9 @@ pub struct World {
     /// Projects by id.
     pub projects: BTreeMap<ProjectId, Project>,
     pub tracker_asks: BTreeMap<ProjectId, u64>,
+    /// When each project's tracker has to be read again, at the earliest, for a schedule that
+    /// waits. Put in by the host and not built from events.
+    pub reads_wanted: BTreeMap<ProjectId, u64>,
     /// Project observations that reconcile channel and read changes.
     pub repository_feeds: BTreeMap<ProjectId, crate::repository_change::Feed>,
     /// Merge commands indexed from the projects' stage files.
@@ -250,7 +253,7 @@ pub struct World {
     pub input_checks: BTreeMap<String, crate::launch::InputCheck>,
     /// The open milestones each project's or area's tracker last listed, with
     /// each one's due date as `YYYY-MM-DD` when the tracker gives one.
-    pub milestones: BTreeMap<ProjectId, BTreeMap<MilestoneId, Option<String>>>,
+    pub milestones: BTreeMap<ProjectId, crate::schedule::Catalog>,
     /// Each project's and area's web addresses, put in by the host after each batch
     /// from what the parts give. It is not built from events.
     pub addresses: BTreeMap<ProjectId, Addresses>,
@@ -1350,11 +1353,18 @@ impl World {
                 project,
                 milestone,
                 due,
+                number,
                 open,
             } => {
                 let listed = self.milestones.entry(project.clone()).or_default();
                 if *open {
-                    listed.insert(milestone.clone(), due.clone());
+                    listed.insert(
+                        milestone.clone(),
+                        crate::model::OpenMilestone {
+                            due: due.clone(),
+                            number: *number,
+                        },
+                    );
                 } else {
                     listed.remove(milestone);
                 }
@@ -2079,7 +2089,32 @@ impl World {
                 project,
                 name,
                 change,
-            } => self.apply_schedule(project, name, at, change, &mut out),
+            } => {
+                if let crate::schedule::Change::Milestones {
+                    action,
+                    until,
+                    until_stage,
+                    milestones,
+                } = &**change
+                {
+                    let mut members = Vec::new();
+                    for milestone in milestones {
+                        let limit = (*until, until_stage);
+                        members.extend(self.move_milestone(
+                            project,
+                            milestone,
+                            *action,
+                            limit,
+                            (at > 0).then_some(at),
+                        ));
+                    }
+                    for id in members {
+                        self.recheck_member(&id, &mut out, &mut workflows);
+                    }
+                } else {
+                    self.apply_schedule(project, name, at, change, &mut out);
+                }
+            }
             Event::VariantRemoved { id } => {
                 self.variants.remove(id);
             }
@@ -3477,12 +3512,15 @@ impl World {
                                 }
                                 (
                                     Write::Milestone { title, due, .. },
-                                    Written::Milestone { .. },
+                                    Written::Milestone { milestone, .. },
                                 ) => {
-                                    self.milestones
-                                        .entry(p.id.clone())
-                                        .or_default()
-                                        .insert(MilestoneId::new(title), due.clone());
+                                    self.milestones.entry(p.id.clone()).or_default().insert(
+                                        MilestoneId::new(title),
+                                        crate::model::OpenMilestone {
+                                            due: due.clone(),
+                                            number: Some(*milestone),
+                                        },
+                                    );
                                 }
                                 _ => {}
                             }
@@ -3569,32 +3607,16 @@ impl World {
                 until,
                 until_stage,
             } => {
-                let run = self
-                    .milestone_runs
-                    .entry((project.clone(), milestone.clone()))
-                    .or_default();
-                if matches!(event, Event::MilestoneActionDue { .. }) {
+                if matches!(event, Event::MilestoneActionDue { .. })
+                    && let Some(run) = self
+                        .milestone_runs
+                        .get_mut(&(project.clone(), milestone.clone()))
+                {
                     run.pending.remove(action);
                 }
-                let named = run.until_stage.is_some() || until_stage.is_some();
-                run.act(*action, *until, until_stage.clone(), None);
-                run.revision += 1;
-                if run.state == crate::milestone_run::RunState::Running {
-                    let members: Vec<_> = self
-                        .issues
-                        .values()
-                        .filter(|i| {
-                            i.id.project == *project
-                                && i.milestone.as_ref() == Some(milestone)
-                                && (named
-                                    || !i.after_merge.is_empty()
-                                    || i.selection.deferred.is_some())
-                        })
-                        .map(|i| i.id.clone())
-                        .collect();
-                    for id in members {
-                        self.recheck_member(&id, &mut out, &mut workflows);
-                    }
+                let limit = (*until, until_stage);
+                for id in self.move_milestone(project, milestone, *action, limit, None) {
+                    self.recheck_member(&id, &mut out, &mut workflows);
                 }
             }
             Event::MilestoneActionSet {

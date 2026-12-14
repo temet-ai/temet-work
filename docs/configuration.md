@@ -918,7 +918,10 @@ can also use the fields of its kind.
 Write a field directly or put it in `filters`. Use `filters` for a field
 whose name already has a job, such as `filters = { name = "tests", run = "23" }`
 for a check or `filters = { after = "ab*" }` for a push. A workflow or issue
-action keeps its own `milestone`. On `low_disk`, `machine` filters the reading.
+action keeps its own `milestone`, so filter on it with
+`filters = { milestone = "Night Watch 1*" }`. An entry with an `issue` table can use
+`milestone` as a filter, because the table holds the new issue's own. On `low_disk`,
+`machine` filters the reading.
 
 All fields you specify must match. A glob covers the whole value. Use `?`
 for one character, `*` for any number within a path component and `**` to
@@ -1011,12 +1014,121 @@ minute and doubles up to thirty minutes. A started session holds its
 place until the terminal stops. After a claim changes hands, a daemon
 needs access to the original terminal server to finish the run.
 
+### Opening an issue
+
+An `issue` table opens an issue in the project's tracker. The daemon sends it
+itself, so the run needs no machine, session or command. The project needs a
+tracker of its own, as one whose issues come only from its area's tracker has
+nowhere to open it.
+
+```toml
+# .temet/flow.toml
+[[schedule]]
+name = "relief"
+on = "closed"
+milestone = 're:^Night Watch (?P<watch>[0-9]+)$'
+
+[schedule.issue]
+title = "Relieve watch {match.watch}"
+body = """
+Issue {event.number} closed on {date}.
+
+{changes}"""
+labels = ["rota", "watch-{match.watch}"]
+milestone = "Night Watch {match.watch}"
+```
+
+| Key | What it takes |
+| --- | --- |
+| `title` | Text, required |
+| `body` | Text. `{changes}` is the project's changes since the last issue the schedule opened, one JSON object on each line, up to 16 KiB. |
+| `labels` | A list of label names |
+| `milestone` | One open milestone, by its number or its exact title |
+
+Each field can hold `{date}`, `{repo}`, `{match.NAME}` and `{event.FIELD}`. Only
+the body can hold `{changes}`. A name in braces that no run of the schedule could
+fill is an error in the file, listed under Problems. Braces around anything
+other than one word stay as written. A field the change leaves out fills with
+empty text, and an empty label or milestone is left off. A run whose title comes
+out empty, or whose milestone is not open, fails and opens nothing.
+
+A schedule has one issue open at a time. While the last issue it opened is
+open in the tracker, a run is skipped and its report names that issue:
+`watch#12, the last issue it opened, is still open`. The daemon asks the
+tracker before each new issue, so an issue that was closed and opened again
+still counts as open. A skipped run counts as a success for an `after`
+schedule and does not use up `at_most`. The daemon remembers the last issue
+when the entry is edited, turned off or renamed back, and when its runs are no
+longer kept. Two schedules with different names each have an issue of their own.
+
+The labels and the milestone go with the issue in one request. When the
+tracker opens the issue without some of them, as GitHub does for a token that
+may not set them, the run passes and its report names what is missing. A
+GitLab label with a comma and a Jira label with a space are refused, and so are
+labels or a milestone for a tracker extension that speaks a version before
+tracker 1.13.
+
+When the tracker's answer is lost, the issue may or may not exist. That run
+fails, and the next one looks for it by the marker line in its text, first
+among the recent issues and then among the open ones. If it is there, the
+schedule treats it as its last issue. If not, the daemon opens another once ten
+minutes have passed since the lost request, because a tracker's list can lag
+behind. With `retries` set, the failed run tries again by itself.
+
+### Running or pausing milestones
+
+A `milestone` table runs or pauses the open milestones it names, as
+`temet-work milestone run` and `temet-work milestone pause` do. To let the second
+Night Watch milestone plan its issues once the first has no open issue left, add
+this entry.
+
+```toml
+# .temet/flow.toml
+[[schedule]]
+name = "next-watch"
+every = "hour"
+
+[schedule.milestone]
+run = "Night Watch 2*"
+until = "plan-review"
+when_empty = "Night Watch 1*"
+```
+
+| Key | What it takes |
+| --- | --- |
+| `run` or `pause` | The milestones to run or to pause. Set one of the two. |
+| `until` | With `run`, the last stage to start: a stage of the project's flow or of an issue in the milestone, or a word that `temet-work milestone run --until` takes. Without it the milestone runs to the end. |
+| `when_empty` | The milestones that must have no open issue first |
+
+Name a milestone by its number, as `7` or `"#7"`, or by a pattern for its title.
+A pattern is a glob or, after `re:`, a regular expression, as in
+[a change's filters](#starting-a-schedule-on-a-change), without exclusions. The
+number is the milestone's number on GitHub, the id GitLab's API gives it, and
+the version id in Jira. Only milestones that are open in the tracker count.
+
+Every milestone that `run` or `pause` matches changes in one step. When one of
+them cannot take the stage in `until`, or none matches, the run fails and none
+changes. A milestone that already runs to that stage, or is already paused or
+stopped, is left as it is. A pause lets running sessions finish, as the command
+does. Times set with `--at` and settings of single issues stay.
+
+With `when_empty`, the run waits until the tracker shows each matching milestone
+open with no open issues. The daemon counts them when it has read the whole
+list after the run was due, from the project's own tracker. It asks for one such read, which all waiting
+schedules of the project share, and afterwards judges again at each ordinary
+sync (`sync_every`). Meanwhile Problems and `temet-work schedule PROJECT` say
+what the run waits for, such as `Night Watch 1 has 2 open issues`. A new
+arrival joins the waiting run. Keep the first milestone open until the second
+has started: once no open milestone matches, the run goes on waiting and says
+so.
+
 ### Where a run reports
 
 Each finished run keeps a report. A session's report is the text of its run
 note, word for word. For a command, and for a session that ended without a
 note, the daemon writes the outcome, the reason for a failure and the exit
-status, processor time and memory when the run measured them.
+status, processor time and memory when the run measured them. For an `issue` or
+`milestone` table it writes what the run did or why it was skipped.
 
 `report_on` also puts the report in a comment.
 
@@ -1051,7 +1163,8 @@ last times. At most `keep` notices of a schedule stay at once, the newest ones.
 A failure's notice gives the first line of the reason, and the
 project's `notify` address gets the same text. The notice ends when a later run
 of the schedule passes, when the run is no longer kept or when the schedule is
-turned off, removed or changed.
+turned off, removed or changed. A skipped run raises no notice and ends earlier
+ones, as a run that passes does.
 
 ### What a run made
 
@@ -1096,10 +1209,10 @@ run gets up to `retries` further attempts (0 to 10, default 0) after 30
 minutes, one hour, two hours and then four hours each.
 
 A run request names one kind of work. Use `run` for a command, `skill`
-or `brief` for a session, `issue` for a template, or `workflow` with a
-`milestone` for a workflow. The queue needs a part that handles those
-requests. If none is installed, the daemon reports that it cannot start
-the work.
+or `brief` for a session, an `issue` table to open an issue or a `milestone`
+table to run or pause milestones. An entry from TemeT with `issue = "FILE"`, or
+with `workflow` and a `milestone`, is still read. No part of the daemon does
+that work, so its runs are listed under Problems as not started.
 
 ### Schedules temet-work ships
 

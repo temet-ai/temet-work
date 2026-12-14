@@ -1086,6 +1086,19 @@ holder waits for the write's deadline and reads the comment back by its marker
 before it writes again. The parts also give the runner a bounded read of recent
 issues and pull requests, which it compares with the runs' markers.
 
+A schedule that opens an issue or moves milestones runs in the daemon, with no
+machine, slot or checkout. The core decides each step of an issue run and the
+tracker part makes the calls (`crates/core/src/schedule_issue.rs`,
+`crates/parts/tracker/src/schedule.rs`). The run and its intent to create are
+committed before the request goes out. The project's queue keeps the last
+issue's key and that intent apart from the runs and the definition. After a lost
+answer, a restart or a change of claimant, the claimant looks for the run's
+marker before anything else is created. A milestone run validates every target
+first and changes them all in one event. A run that waits for a milestone to
+empty asks the tracker part for one whole read of the project. It is judged
+again when a newer read of that project has ended, and no timer of its own runs
+(`crates/core/src/schedule_milestone.rs`).
+
 Project followers receive each committed change separately from the summary
 snapshot. The store resolves a history cursor by project and change ID, then
 filters by kind and reads in project stream order (`docs/commands.md`, “Repository

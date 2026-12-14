@@ -68,6 +68,8 @@ mod resume;
 pub mod review_requests;
 pub mod runs;
 pub mod schedule;
+pub mod schedule_issue;
+pub mod schedule_milestone;
 pub mod schedule_report;
 pub mod schedule_run;
 pub mod scores;
@@ -449,6 +451,11 @@ pub trait Part: Send {
         &self,
     ) -> std::collections::BTreeMap<(ids::FolderId, ids::IssueId), model::BranchHold> {
         std::collections::BTreeMap::new()
+    }
+
+    /// The open issues of `project` by milestone, from the last whole read of its tracker.
+    fn open_issues(&self, _project: &ids::ProjectId) -> Option<&schedule_milestone::OpenIssues> {
+        None
     }
 
     fn tracker_reads(

@@ -3,7 +3,7 @@
 //! JSON through [`Transport`]; in the sandbox the real transport runs nothing.
 
 use ::tracker::{
-    BlockingTracker, Comment, Item, Recent, TrackedIssue, TrackedMilestone, TrackerError,
+    BlockingTracker, Comment, Draft, Item, Recent, TrackedIssue, TrackedMilestone, TrackerError,
     depends_on, is_date, schedule_report,
 };
 use serde_json::{Value, json};
@@ -531,6 +531,9 @@ impl BlockingTracker for Jira {
                     .and_then(Value::as_str)
                     .filter(|d| is_date(d))
                     .map(String::from),
+                number: v
+                    .get("id")
+                    .and_then(|id| id.as_u64().or_else(|| id.as_str()?.parse().ok())),
             })
             .collect())
     }
@@ -814,6 +817,42 @@ impl BlockingTracker for Jira {
         body: &str,
         milestone: Option<&str>,
     ) -> Result<TrackedIssue, TrackerError> {
+        let version = milestone.map(|m| (m, json!({"name": m})));
+        self.post(project, title, body, version, &[])
+    }
+
+    /// One POST with the labels and the fix version's id. Jira refuses the issue when it cannot
+    /// set one of them.
+    fn open(&mut self, project: &str, draft: &Draft) -> Result<TrackedIssue, TrackerError> {
+        if let Some(label) = draft
+            .labels
+            .iter()
+            .find(|l| l.contains(char::is_whitespace))
+        {
+            return Err(TrackerError::NotOffered(format!(
+                "a Jira label with a space, as {label},"
+            )));
+        }
+        let version = draft.milestone.as_ref().map(|m| {
+            let named = match m.number {
+                Some(id) => json!({"id": id.to_string()}),
+                None => json!({"name": m.title}),
+            };
+            (m.title.as_str(), named)
+        });
+        self.post(project, &draft.title, &draft.body, version, &draft.labels)
+    }
+}
+
+impl Jira {
+    fn post(
+        &mut self,
+        project: &str,
+        title: &str,
+        body: &str,
+        version: Option<(&str, Value)>,
+        labels: &[String],
+    ) -> Result<TrackedIssue, TrackerError> {
         valid_project(project)?;
         let mut fields = json!({
             "project": {"key": project},
@@ -824,8 +863,12 @@ impl BlockingTracker for Jira {
         if doc["content"].as_array().is_some_and(|c| !c.is_empty()) {
             fields["description"] = doc.clone();
         }
-        if let Some(m) = milestone {
-            fields["fixVersions"] = json!([{"name": m}]);
+        let milestone = version.map(|(title, named)| {
+            fields["fixVersions"] = json!([named]);
+            title.to_owned()
+        });
+        if !labels.is_empty() {
+            fields["labels"] = json!(labels);
         }
         let made = self.call(
             "POST",
@@ -849,7 +892,7 @@ impl BlockingTracker for Jira {
             title: title.to_string(),
             depends_on: depends_on(&body),
             body,
-            milestone: milestone.map(String::from),
+            milestone,
             order,
             from_outside: false,
             closed: false,
@@ -924,6 +967,7 @@ mod tests {
             ("DEMO-42", 42, "Wind it.\nDepends on DEMO-41")
         );
         assert_eq!(created.depends_on, ["DEMO-41"]);
+        let all = sent.clone();
         let sent = sent.lock().expect("lock");
         let r = sent.last().expect("a request");
         assert_eq!((r.method, r.path.as_str()), ("POST", "/rest/api/3/issue"));
@@ -933,7 +977,34 @@ mod tests {
         assert_eq!(body["fields"]["issuetype"]["name"], "Task");
         assert_eq!(body["fields"]["fixVersions"][0]["name"], "Later");
         assert_eq!(body["fields"]["description"]["type"], "doc");
+        let before = sent.len();
         drop(sent);
+        let mut draft = Draft {
+            title: "Oil the gate".into(),
+            body: "It squeaks.".into(),
+            labels: vec!["lamps".into()],
+            milestone: Some(::tracker::DraftMilestone {
+                title: "Later".into(),
+                number: Some(10_002),
+            }),
+        };
+        let opened = filing.open("DEMO", &draft).expect("opened");
+        assert_eq!(opened.milestone.as_deref(), Some("Later"));
+        draft.labels = vec!["night watch".into()];
+        assert!(matches!(
+            filing.open("DEMO", &draft),
+            Err(TrackerError::NotOffered(_))
+        ));
+        let requests = all.lock().expect("lock").split_off(before);
+        assert_eq!(
+            requests.len(),
+            1,
+            "one request, and none for a refused label"
+        );
+        let body: Value =
+            serde_json::from_str(requests[0].body.as_deref().expect("body")).expect("json");
+        assert_eq!(body["fields"]["labels"], json!(["lamps"]));
+        assert_eq!(body["fields"]["fixVersions"], json!([{"id": "10002"}]));
         let (mut refused, _) = jira();
         assert!(matches!(
             refused.create("not a key", "x", "", None),

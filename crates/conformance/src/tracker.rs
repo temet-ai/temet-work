@@ -1,7 +1,7 @@
 //! The contract every tracker runs: the fake, each service in this repository,
 //! and a tracker outside it through its bridge.
 
-use ::tracker::{Blocked, BlockingTracker, Tracker};
+use ::tracker::{Blocked, BlockingTracker, Tracker, TrackerError};
 use temet_work_core::work::block_on;
 
 /// What a tracker's tests supply.
@@ -164,6 +164,39 @@ pub fn check(tracker: &dyn Tracker, harness: &dyn Harness) -> Result<(), String>
             }),
             "a created issue is then listed as it was returned, with its milestone",
         )?;
+        let draft = ::tracker::Draft {
+            title: "Contract check with a label".into(),
+            body: "Filed by the contract check.".into(),
+            labels: vec!["contract-check".into()],
+            milestone: Some(::tracker::DraftMilestone {
+                title: milestone.clone(),
+                number: milestones[0].number,
+            }),
+        };
+        let opened = block_on(tracker.open(&project, &draft));
+        let after =
+            block_on(tracker.issues(&project)).map_err(|e| format!("issues after open: {e}"))?;
+        match opened {
+            Err(TrackerError::NotOffered(_)) => ensure(
+                !after.iter().any(|i| i.title == draft.title),
+                "an open that is not offered files nothing",
+            )?,
+            Err(e) => return Err(format!("open: {e}")),
+            Ok(opened) => {
+                let found = after.iter().find(|i| i.key == opened.key);
+                ensure(
+                    opened.milestone.as_ref() == Some(milestone)
+                        && found.is_some_and(|i| {
+                            i.title == draft.title
+                                && i.milestone == opened.milestone
+                                && i.meta.as_ref().is_some_and(|m| {
+                                    m.labels.iter().any(|l| l.name == draft.labels[0])
+                                })
+                        }),
+                    "an opened issue is listed with the labels and milestone it was opened with",
+                )?;
+            }
+        }
     }
     if let Some(key) = harness.writable_issue() {
         let title = "Contract check: a new title";

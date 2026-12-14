@@ -6,8 +6,11 @@ pub mod channel;
 mod finding;
 mod publish;
 mod report;
+mod schedule;
+mod shared_fake;
 pub mod wire;
 pub use publish::{Document, LineEdit};
+pub use shared_fake::{Lists, SharedTracker};
 pub use temet_work_core::schedule_report;
 pub use temet_work_core::schedule_report::{Comment, FakeThreads, Item, Recent};
 
@@ -25,6 +28,8 @@ use temet_work_core::{Due, Effect, Event, IssueText, Note, Outcome, Part, Stream
 
 pub use temet_work_core::pane::{IssueMeta, Label};
 pub use temet_work_core::repository_change as feed;
+pub use temet_work_core::schedule::{Draft, DraftMilestone};
+use temet_work_core::schedule_milestone::OpenIssues;
 
 /// Label names and creation time reported by a tracker that returns a list of names.
 pub fn listing_meta(
@@ -114,6 +119,9 @@ pub struct TrackedMilestone {
     /// Its due date as `YYYY-MM-DD` ([`is_date`]); none when the tracker gives
     /// none.
     pub due: Option<String>,
+    /// The tracker's number for it, unique among the milestones the project's issues may take.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
 }
 
 /// Whether `s` is a date as `YYYY-MM-DD`, the form due dates are kept in.
@@ -146,6 +154,11 @@ pub enum TrackerError {
 /// What a tracker that reads no single issue answers when asked for one.
 fn no_single_read(id: &str) -> TrackerError {
     TrackerError::Other(format!("the {id} tracker reads no single issue"))
+}
+
+/// What a tracker that gives a new issue no labels answers when asked for one with some.
+pub fn no_new_labels(id: &str) -> TrackerError {
+    TrackerError::NotOffered(format!("labels on a new issue in the {id} tracker"))
 }
 
 /// What a tracker that keeps no blocked-by links answers when asked to make one.
@@ -386,6 +399,20 @@ pub trait Tracker: Send + Sync {
         self.create(project, title, body, milestone)
     }
 
+    /// Files a new open issue with its labels and milestone in one call, and returns it with
+    /// the labels and milestone it got. What the tracker cannot set is refused before the call.
+    fn open<'a>(&'a self, project: &'a str, draft: &'a Draft) -> Call<'a, TrackedIssue> {
+        Box::pin(async move {
+            if !draft.labels.is_empty() && !self.sets_labels() {
+                return Err(no_new_labels(self.id()));
+            }
+            let milestone = draft.milestone.as_ref().map(|m| m.title.as_str());
+            let (title, body) = (&draft.title, &draft.body);
+            self.create_labelled(project, title, body, milestone, &draft.labels)
+                .await
+        })
+    }
+
     /// Where the service hears, without asking, that a project's issues or
     /// milestones changed ([`channel`]); none for a service that has no such
     /// channel. The part asks for it once, when the service is added.
@@ -573,6 +600,16 @@ pub trait BlockingTracker: Send {
         self.create(project, title, body, milestone)
     }
 
+    /// As [`Tracker::open`].
+    fn open(&mut self, project: &str, draft: &Draft) -> Result<TrackedIssue, TrackerError> {
+        if !draft.labels.is_empty() && !self.sets_labels() {
+            return Err(no_new_labels(self.id()));
+        }
+        let milestone = draft.milestone.as_ref().map(|m| m.title.as_str());
+        let (title, body) = (&draft.title, &draft.body);
+        self.create_labelled(project, title, body, milestone, &draft.labels)
+    }
+
     /// As [`Tracker::links`].
     fn links(&self) -> bool {
         false
@@ -706,6 +743,9 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for Box<T> {
     fn sets_labels(&self) -> bool {
         (**self).sets_labels()
     }
+    fn open(&mut self, project: &str, draft: &Draft) -> Result<TrackedIssue, TrackerError> {
+        (**self).open(project, draft)
+    }
     fn create_labelled(
         &mut self,
         project: &str,
@@ -836,6 +876,9 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for &mut T {
     }
     fn sets_labels(&self) -> bool {
         (**self).sets_labels()
+    }
+    fn open(&mut self, project: &str, draft: &Draft) -> Result<TrackedIssue, TrackerError> {
+        (**self).open(project, draft)
     }
     fn create_labelled(
         &mut self,
@@ -1033,6 +1076,10 @@ impl<T: BlockingTracker> Tracker for Blocked<T> {
         )
     }
 
+    fn open<'a>(&'a self, project: &'a str, draft: &'a Draft) -> Call<'a, TrackedIssue> {
+        Box::pin(async move { self.now(|t| t.open(project, draft)) })
+    }
+
     fn channel(&self) -> Option<Arc<dyn Channel>> {
         self.channel.clone()
     }
@@ -1155,6 +1202,15 @@ pub struct FakeTracker {
     /// A line a person adds just before the next line edit, which then reads the
     /// text afresh, as an extension does.
     pub line_before_edit: Option<String>,
+    /// Each call to [`Tracker::open`] that reached it, as GitHub's log of creates.
+    pub drafts: Vec<Draft>,
+    /// Whether a new issue takes labels.
+    pub labels_new: bool,
+    /// Whether a new issue loses its labels and milestone, as GitHub's does for a caller who
+    /// may not set them.
+    pub drops_metadata: bool,
+    /// Why the answer of the next create is lost, after the issue is made.
+    pub lose_answer: Option<String>,
 }
 
 impl Default for FakeTracker {
@@ -1186,6 +1242,10 @@ impl FakeTracker {
             plan_issue_gate: None,
             threads: Arc::default(),
             line_before_edit: None,
+            drafts: Vec::new(),
+            labels_new: false,
+            drops_metadata: false,
+            lose_answer: None,
         }
     }
 }
@@ -1493,6 +1553,44 @@ impl BlockingTracker for FakeTracker {
         Ok(())
     }
 
+    fn sets_labels(&self) -> bool {
+        self.labels_new
+    }
+
+    fn open(&mut self, project: &str, draft: &Draft) -> Result<TrackedIssue, TrackerError> {
+        if !draft.labels.is_empty() && !self.labels_new {
+            return Err(no_new_labels(self.id));
+        }
+        self.drafts.push(draft.clone());
+        let milestone = draft.milestone.as_ref().map(|m| m.title.as_str());
+        let key = BlockingTracker::create(self, project, &draft.title, &draft.body, milestone)?.key;
+        let drops = self.drops_metadata;
+        let issue = self.find_issue(project, &key)?;
+        if drops {
+            issue.milestone = None;
+        }
+        let names = draft.labels.iter().filter(|_| !drops);
+        issue.meta = Some(IssueMeta {
+            labels: names
+                .map(|name| Label {
+                    name: name.clone(),
+                    colour: String::new(),
+                })
+                .collect(),
+            ..Default::default()
+        });
+        let made = issue.clone();
+        self.conversation().recent.items.push(Item {
+            key,
+            created_ms: None,
+            body: draft.body.clone(),
+        });
+        match self.lose_answer.take() {
+            Some(why) => Err(TrackerError::Other(why)),
+            None => Ok(made),
+        }
+    }
+
     /// Numbers the new issue after the highest of the project's, as GitHub does.
     fn create(
         &mut self,
@@ -1605,6 +1703,10 @@ pub struct Trackers {
     closing_findings: BTreeMap<IssueId, temet_work_core::finding::Closing>,
     /// The cases whose issue text is being read, by project and key.
     reading_cases: BTreeSet<(ProjectId, String)>,
+    /// The issues schedules are opening.
+    opening: schedule::Opening,
+    /// The open issues by milestone, from each source's last whole read.
+    open_issues: BTreeMap<ProjectId, OpenIssues>,
 }
 
 /// What a project's channel is followed on: the tracker service, the
@@ -1884,11 +1986,15 @@ pub fn milestone_changes(
         if !seen.insert(id.clone()) {
             continue;
         }
-        if known.and_then(|k| k.get(&id)) != Some(&m.due) {
+        if known
+            .and_then(|k| k.get(&id))
+            .is_none_or(|k| (&k.due, k.number) != (&m.due, m.number))
+        {
             out.push(Event::MilestoneSynced {
                 project: project.clone(),
                 milestone: id,
                 due: m.due.clone(),
+                number: m.number,
                 open: true,
             });
         }
@@ -1899,6 +2005,7 @@ pub fn milestone_changes(
                 project: project.clone(),
                 milestone: id.clone(),
                 due: None,
+                number: None,
                 open: false,
             });
         }
@@ -2386,6 +2493,14 @@ impl Part for Trackers {
         "tracker"
     }
 
+    fn schedule_history(&mut self, read: temet_work_core::schedule_run::Read) {
+        self.opening.history = Some(read);
+    }
+
+    fn open_issues(&self, project: &ProjectId) -> Option<&OpenIssues> {
+        self.open_issues.get(project)
+    }
+
     fn claims_changed(&mut self, world: &World) {
         self.reports.claims_changed(world);
         self.publishing.retain(|id, active| {
@@ -2401,6 +2516,7 @@ impl Part for Trackers {
 
     /// A post the store has as sent still runs; a close may have been dropped, and is asked again.
     fn reloaded(&mut self, _was: &World, now: &World) {
+        self.opening.reload();
         self.closing_findings.retain(|id, sent| {
             sent.comment == temet_work_core::finding::Comment::Sent
                 && now
@@ -2481,7 +2597,9 @@ impl Part for Trackers {
             w.at_ms
                 .is_none_or(|at| now_ms.saturating_sub(at) < KEEP_WRITTEN_MS)
         });
-        let events = self.hear(world, now_ms);
+        let mut events = self.hear(world, now_ms);
+        let (opened, opening) = self.open_due(world, now_ms);
+        events.extend(opened);
         let asks = self.asks.get_or_insert_with(|| world.tracker_asks.clone());
         for (id, &count) in &world.tracker_asks {
             let seen = asks.entry(id.clone()).or_default();
@@ -2491,7 +2609,7 @@ impl Part for Trackers {
             *seen = count;
         }
         asks.retain(|id, _| world.tracker_asks.contains_key(id));
-        let mut work = Vec::new();
+        let mut work = opening;
         let mut next_ms: Option<u64> = None;
         self.plan_errors.retain(|id, _| {
             (world.plans.dirty.contains(id) || world.plans.verifying.contains(id))
@@ -2511,7 +2629,11 @@ impl Part for Trackers {
             if self.syncing.contains(&source) {
                 continue;
             }
-            let woken = self.pending.contains(&source);
+            let wanted = world
+                .reads_wanted
+                .get(&source)
+                .is_some_and(|at| self.synced_at.get(&source).is_none_or(|last| last < at));
+            let woken = wanted || self.pending.contains(&source);
             let quiet = self.connected.contains(&source) && !self.errors.contains_key(&source);
             let every = self
                 .every_ms
@@ -2638,6 +2760,10 @@ impl Part for Trackers {
             Ok(answer) => return self.finding_answered(*answer, world, now_ms),
             Err(note) => note,
         };
+        let note = match note.downcast::<schedule::Reply>() {
+            Ok(reply) => return self.opening_answered(*reply, world, now_ms),
+            Err(note) => note,
+        };
         let note = match note.downcast::<Read>() {
             Ok(read) => return self.after_read(*read, world, now_ms),
             Err(note) => note,
@@ -2740,6 +2866,9 @@ impl Part for Trackers {
                 .publish(world, issue, _now_ms)
                 .0
                 .map_or_else(Outcome::done, Outcome::later);
+        }
+        if let Effect::RunSchedule { project, run } = effect {
+            return self.open_issue(world, project, run, _now_ms);
         }
         if let Effect::ReadCaseText {
             project,
@@ -3235,8 +3364,17 @@ impl Trackers {
         self.errors.remove(&source);
         let mut events = Vec::new();
         let mut unsure = Vec::new();
+        let filed = self.filed_during.remove(&source).unwrap_or_default();
         let milestones = match milestones {
-            Ok(listed) => milestone_changes(world, &source, &listed),
+            Ok(listed) => {
+                let current =
+                    |(id, _, as_of): &(ProjectId, String, String)| (id, as_of) == (&source, &name);
+                if to_sync(world).iter().any(current) {
+                    let read = self.count_open(world, &source, &open, &filed);
+                    self.open_issues.insert(source.clone(), read);
+                }
+                milestone_changes(world, &source, &listed)
+            }
             Err(e) => {
                 unsure.push(format!("its milestones cannot be read: {e}"));
                 Vec::new()
@@ -3278,7 +3416,6 @@ impl Trackers {
                 now_ms,
             );
         }
-        let filed = self.filed_during.remove(&source).unwrap_or_default();
         events.extend(changes(world, &source, &open).into_iter().filter(|e| {
             !matches!(e, Event::IssueSynced { issue, closed: true, .. } if filed.contains(issue))
         }));
@@ -3513,6 +3650,7 @@ mod tests {
                         title: "Watch".into(),
                         open: 1,
                         due: Some("2026-12-12".into()),
+                        number: Some(1),
                     },
                 ),
                 (
@@ -3521,6 +3659,7 @@ mod tests {
                         title: "Snuff".into(),
                         open: 0,
                         due: None,
+                        number: None,
                     },
                 ),
             ],
@@ -3583,8 +3722,11 @@ mod tests {
         );
         apply(&mut w, &first);
         assert_eq!(
-            w.milestones[&ProjectId::new("ankh")][&MilestoneId::new("Watch")].as_deref(),
-            Some("2026-12-12")
+            w.milestones[&ProjectId::new("ankh")][&MilestoneId::new("Watch")],
+            temet_work_core::model::OpenMilestone {
+                due: Some("2026-12-12".into()),
+                number: Some(1),
+            }
         );
         assert_eq!(
             due_here(&mut part, &w, 1).events,

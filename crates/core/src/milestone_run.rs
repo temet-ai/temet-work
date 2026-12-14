@@ -367,6 +367,36 @@ impl crate::World {
             .as_deref()
     }
 
+    /// Runs, pauses, resumes or stops a milestone, and gives the issues whose next stage may change.
+    pub(crate) fn move_milestone(
+        &mut self,
+        project: &ProjectId,
+        milestone: &crate::ids::MilestoneId,
+        action: Action,
+        (until, until_stage): (Option<StageWord>, &Option<String>),
+        at_ms: Option<u64>,
+    ) -> Vec<IssueId> {
+        let run = self
+            .milestone_runs
+            .entry((project.clone(), milestone.clone()))
+            .or_default();
+        let named = run.until_stage.is_some() || until_stage.is_some();
+        run.act(action, until, until_stage.clone(), at_ms);
+        run.revision += 1;
+        if run.state != RunState::Running {
+            return Vec::new();
+        }
+        self.issues
+            .values()
+            .filter(|i| {
+                i.id.project == *project
+                    && i.milestone.as_ref() == Some(milestone)
+                    && (named || !i.after_merge.is_empty() || i.selection.deferred.is_some())
+            })
+            .map(|i| i.id.clone())
+            .collect()
+    }
+
     /// Whether a project or area has the milestone: its tracker lists it, or an issue names it.
     pub fn has_milestone(
         &self,
@@ -409,6 +439,56 @@ impl crate::World {
             }
             (state, _) => format!("{milestone} is {}", state.name()),
         })
+    }
+
+    /// The stage `until` names for a run of `milestone`: a word of the loop, or a stage of the
+    /// project's flow or of a flow one of the milestone's issues has.
+    pub(crate) fn milestone_limit_named(
+        &self,
+        project: &ProjectId,
+        milestone: &crate::ids::MilestoneId,
+        until: Option<&str>,
+    ) -> Result<(Option<StageWord>, Option<String>), String> {
+        let Some(input) = until else {
+            return Ok((None, None));
+        };
+        if UNTIL.iter().any(|word| word.name() == input) {
+            return Ok((StageWord::parse(input).ok(), None));
+        }
+        let mut choices = BTreeMap::new();
+        let mut add = |flow: crate::flow::Flow| {
+            for stage in flow.stages {
+                let name = stage.name;
+                let spelling = if name.starts_with("flow:") || StageWord::parse(&name).is_ok() {
+                    format!("flow:{name}")
+                } else {
+                    name.clone()
+                };
+                choices.insert(spelling, name);
+            }
+        };
+        add(self.project_flow(project));
+        for issue in self
+            .issues
+            .values()
+            .filter(|i| i.id.project == *project && i.milestone.as_ref() == Some(milestone))
+        {
+            if !issue.selection.stages.is_empty() || self.saved_stages(&issue.id).is_some() {
+                add(self.selected_flow(&issue.id));
+            }
+        }
+        let Some(name) = choices.remove(input) else {
+            let listed = choices
+                .keys()
+                .map(String::as_str)
+                .chain(UNTIL.map(|w| w.name()))
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!("a run goes up to {listed}, not {input}"));
+        };
+        Ok((None, Some(name)))
     }
 
     /// The event a person's run, pause, resume, stop or cancel of a milestone becomes, or why it
@@ -467,52 +547,7 @@ impl crate::World {
         if !self.has_milestone(project, milestone) {
             return Err(format!("{project} has no milestone {milestone}"));
         }
-        let mut until_stage = None;
-        let until = match until {
-            Some(input) if UNTIL.iter().any(|word| word.name() == input) => {
-                StageWord::parse(input).ok()
-            }
-            Some(input) => {
-                let mut choices = std::collections::BTreeMap::new();
-                let mut add = |flow: crate::flow::Flow| {
-                    for stage in flow.stages {
-                        let name = stage.name;
-                        let spelling =
-                            if name.starts_with("flow:") || StageWord::parse(&name).is_ok() {
-                                format!("flow:{name}")
-                            } else {
-                                name.clone()
-                            };
-                        choices.insert(spelling, name);
-                    }
-                };
-                add(self.project_flow(project));
-                for issue in self
-                    .issues
-                    .values()
-                    .filter(|i| i.id.project == *project && i.milestone.as_ref() == Some(milestone))
-                {
-                    if !issue.selection.stages.is_empty() || self.saved_stages(&issue.id).is_some()
-                    {
-                        add(self.selected_flow(&issue.id));
-                    }
-                }
-                let Some(name) = choices.remove(input) else {
-                    let listed = choices
-                        .keys()
-                        .map(String::as_str)
-                        .chain(UNTIL.map(|w| w.name()))
-                        .collect::<std::collections::BTreeSet<_>>()
-                        .into_iter()
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    return Err(format!("a run goes up to {listed}, not {input}"));
-                };
-                until_stage = Some(name);
-                None
-            }
-            None => None,
-        };
+        let (until, until_stage) = self.milestone_limit_named(project, milestone, until)?;
         let run = self
             .milestone_runs
             .get(&(project.clone(), milestone.clone()));

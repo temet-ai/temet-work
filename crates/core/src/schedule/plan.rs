@@ -3,6 +3,9 @@ use crate::{Effect, Event, Stream, World, ids::ProjectId};
 use jiff::tz::TimeZone;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Ends the key of a line for a run that waits.
+pub(crate) const WAITING: &str = ", waiting";
+
 pub type ZoneRequest = BTreeMap<String, BTreeSet<String>>;
 pub type Resolved = BTreeMap<String, Result<TimeZone, String>>;
 
@@ -318,6 +321,14 @@ impl World {
 
     pub(crate) fn schedule_problems(&self) -> Vec<(String, String)> {
         let mut out = self.report_problems();
+        for (p, q) in &self.schedule_queues {
+            for (name, entry) in &q.entries {
+                if let Some(why) = &entry.waits {
+                    let key = format!("schedules of {p}, {name}{WAITING}");
+                    out.push((key, why.text().to_owned()));
+                }
+            }
+        }
         for (p, plan) in &self.schedule_plans {
             let stamp = self
                 .project_files

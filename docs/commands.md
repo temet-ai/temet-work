@@ -2339,7 +2339,7 @@ that decides its runs. Times are on the clock of the daemon that answers.
 |---|---|
 | `test NAME [--event KIND KEY=VALUE...]` | Says what a run would do now and what would keep it waiting, and starts nothing. Give `--event` to try a change on a schedule that starts on one. The change is not recorded. A field you leave out is named when the brief uses it. |
 | `match KIND KEY PATTERN` | Tries one filter on the last 40 changes of that kind recorded for the project, newest first, with the captures of each match. `PATTERN` is one pattern or a TOML list of them. |
-| `report NAME RUN` | One run's outcome, times, machine and what asked for it, then the kept log of a command or the note a session sent. `RUN` is the number the list shows. |
+| `report NAME RUN` | One run's outcome, times, machine and what asked for it, then the kept log of a command, the note a session sent, or what the daemon did for an `issue` or `milestone` table. `RUN` is the number the list shows. |
 | `run NAME` | Asks for a run now. It skips the schedule's time and its debounce. The run still waits in the one place the queue has, under the same overlap, `at_most`, hold and capacity rules. The answer says which run starts, or why it waits or is refused. |
 | `off NAME`, `on NAME` | Stops and restores the decisions on a schedule. `off` drops the waiting run and any retry, and lets a run that has started finish. `on` starts counting from that moment. |
 | `gallery` | The [schedules temet-work ships](configuration.md#schedules-temet-work-ships). |

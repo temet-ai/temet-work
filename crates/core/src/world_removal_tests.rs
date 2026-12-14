@@ -342,6 +342,7 @@ fn a_removed_project_is_not_taken_from_and_goes_with_its_new_issues_once_its_wor
                 project: ankh(),
                 milestone: MilestoneId::new("Clocks"),
                 due: None,
+                number: None,
                 open: true,
             },
         ],

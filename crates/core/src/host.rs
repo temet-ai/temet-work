@@ -328,6 +328,17 @@ pub struct Flushed {
     pub next_ms: Option<u64>,
 }
 
+/// A schedule's wait for milestones to empty.
+struct Gated {
+    /// When it began. A read of the tracker that began earlier does not end it.
+    since_ms: u64,
+    /// When the read it was last judged on began, none without a read; unset to judge it again.
+    judged: Option<Option<u64>>,
+}
+
+/// How the time a waiting schedule asks for a read of its tracker is keyed.
+const GATE: &str = "schedule gate";
+
 /// How problems from giving up on an issue's agents are keyed.
 const GAVE_UP: &str = "gave up: ";
 
@@ -395,6 +406,8 @@ pub struct Host {
     schedule_deadline: Option<u64>,
     schedule_requests: BTreeSet<crate::capacity::Slot>,
     blocked_schedules: BTreeSet<(crate::ids::ProjectId, String)>,
+    /// The runs that wait for milestones to empty.
+    gates: BTreeMap<(crate::ids::ProjectId, String), Gated>,
     schedule_zones: crate::schedule::ZoneRequest,
     /// The last ticket given out.
     tickets: u64,
@@ -614,6 +627,7 @@ impl Host {
             schedule_deadline: None,
             schedule_requests: BTreeSet::new(),
             blocked_schedules: BTreeSet::new(),
+            gates: BTreeMap::new(),
             schedule_zones: Default::default(),
             tickets: 0,
             performing: BTreeMap::new(),
@@ -998,8 +1012,9 @@ impl Host {
                 | Event::Resumed
                 | Event::ProjectAdded { .. }
                 | Event::ProjectRemoved { .. }
-                | Event::ScheduleChanged { .. }
-        ) || Self::changes_schedule_inputs(event);
+        ) || matches!(event, Event::ScheduleChanged { change, .. }
+            if !matches!(**change, crate::schedule::Change::Waits { .. }))
+            || Self::changes_schedule_inputs(event);
         let shows = crate::view::shows(event);
         self.shown += u64::from(shows);
         self.wide |= shows;
@@ -2363,6 +2378,13 @@ impl Host {
                     if self.wait_for_change(&effect) {
                         continue;
                     }
+                    if let Effect::RunSchedule { project, run } = &effect
+                        && let crate::schedule::Action::Milestone(work) = &run.work.action
+                    {
+                        let events = self.world.hand_over(project, run, work, now_ms);
+                        stack.extend(events.into_iter().rev().map(Step::Event));
+                        continue;
+                    }
                     if let Effect::Run {
                         launch, runtime, ..
                     } = &effect
@@ -2907,6 +2929,7 @@ impl Host {
     /// wrong. Returns how many events the parts reported.
     pub fn advance(&mut self, now_ms: u64) -> Result<usize, String> {
         self.set_clock(now_ms);
+        self.next.remove(GATE);
         self.put_addresses();
         let crossings = self.world.disk_crossings(
             now_ms,
@@ -3117,7 +3140,10 @@ impl Host {
         let Some(Effect::RunSchedule { mut run, .. }) = self.world.waiting_schedule(p, name) else {
             return Ok(false);
         };
-        if !matches!(run.work.action, Action::Run(_) | Action::Session { .. }) {
+        if let Action::Milestone(work) = &run.work.action {
+            return self.gate_schedule(now, p, name, run.input.due_ms, work);
+        }
+        if !run.work.action.on_machine() {
             return Ok(true);
         }
         let mut reasons = vec![];
@@ -3170,6 +3196,63 @@ impl Host {
         Ok(false)
     }
 
+    fn read_began(&self, p: &crate::ids::ProjectId) -> Option<u64> {
+        let read = self.parts.iter().find_map(|part| part.open_issues(p))?;
+        Some(read.started_ms)
+    }
+
+    /// Whether the milestones the waiting run of `name` waits for are empty. It is judged again
+    /// only on a newer read of the tracker.
+    fn gate_schedule(
+        &mut self,
+        now: u64,
+        p: &crate::ids::ProjectId,
+        name: &str,
+        due_ms: u64,
+        work: &crate::schedule::Handover,
+    ) -> Result<bool, String> {
+        use crate::schedule_milestone::Gate;
+        let key = (p.clone(), name.to_owned());
+        let judged = Some(self.read_began(p));
+        let held = self.gates.get(&key);
+        if held.is_some_and(|held| held.judged == judged) {
+            return Ok(false);
+        }
+        let since_ms = held.map_or(due_ms, |held| held.since_ms);
+        let none = crate::schedule::Catalog::new();
+        let gate = work.gate(
+            self.world.milestones.get(p).unwrap_or(&none),
+            since_ms,
+            self.parts.iter().find_map(|part| part.open_issues(p)),
+        );
+        let why = match gate {
+            Gate::Ready => {
+                self.gates.remove(&key);
+                return Ok(true);
+            }
+            Gate::Unconfirmed(why) => {
+                let wanted = self.world.reads_wanted.entry(p.clone()).or_default();
+                *wanted = since_ms.max(*wanted);
+                self.next.insert(GATE, now);
+                why
+            }
+            Gate::Waits(why) => why,
+        };
+        self.gates.insert(key, Gated { since_ms, judged });
+        let why = crate::schedule::Diagnostic::from(why);
+        if self.world.schedule_queues[p].entries[name].waits.as_ref() != Some(&why) {
+            self.handle(
+                now,
+                Event::ScheduleChanged {
+                    project: p.clone(),
+                    name: name.to_owned(),
+                    change: Box::new(crate::schedule::Change::Waits { why }),
+                },
+            )?;
+        }
+        Ok(false)
+    }
+
     /// Removes the texts of pruned runs in the batch that removes the runs.
     fn drop_pruned_texts(&mut self, event: &Event) {
         if let Event::ScheduleChanged {
@@ -3213,6 +3296,13 @@ impl Host {
 
     pub(crate) fn advance_schedules(&mut self, now_ms: u64) -> Result<(), String> {
         if self.schedules_changed {
+            let queues = &self.world.schedule_queues;
+            self.gates.retain(|(p, name), held| {
+                held.judged = None;
+                let entry = queues.get(p).and_then(|q| q.entries.get(name));
+                entry.is_some_and(|e| e.waiting.is_some())
+            });
+            self.world.reads_wanted.clear();
             for e in self.world.schedule_prunes() {
                 self.handle(now_ms, e)?;
             }
@@ -3224,6 +3314,10 @@ impl Host {
             self.schedules_changed = false;
         }
         if !self.blocked_schedules.is_empty()
+            || self
+                .gates
+                .iter()
+                .any(|((p, _), held)| held.judged != Some(self.read_began(p)))
             || self.schedule_deadline.is_some_and(|at| at <= now_ms)
         {
             self.problems
@@ -3235,14 +3329,30 @@ impl Host {
             }
             for (project, name) in self.world.schedules_ready(now_ms) {
                 if !self.admit_schedule(now_ms, &project, &name)? {
-                    self.blocked_schedules.insert((project, name));
+                    let key = (project, name);
+                    if !self.gates.contains_key(&key) {
+                        self.blocked_schedules.insert(key);
+                    }
                     continue;
                 }
                 if let Some(e) = self.world.request_schedule(&project, &name) {
                     self.handle(now_ms, e)?;
                 }
             }
-            self.schedule_deadline = self.world.schedule_deadline(&self.blocked_schedules);
+            let reads: BTreeMap<_, _> = self
+                .gates
+                .keys()
+                .map(|(p, _)| (p.clone(), self.read_began(p)))
+                .collect();
+            self.gates
+                .retain(|(p, _), held| held.judged == reads.get(p).copied());
+            let stuck: BTreeSet<_> = self
+                .blocked_schedules
+                .iter()
+                .chain(self.gates.keys())
+                .cloned()
+                .collect();
+            self.schedule_deadline = self.world.schedule_deadline(&stuck);
         }
         Ok(())
     }

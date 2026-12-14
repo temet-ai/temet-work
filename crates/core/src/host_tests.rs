@@ -5650,3 +5650,117 @@ fn host_tests_moves_stop_once_release_once_and_wait_for_placement() {
     assert!(h.world().may_move(&h.world().issues[&id], "plan").is_ok());
     assert_eq!(*calls.lock().unwrap(), 0);
 }
+
+#[test]
+fn milestone_gate_uses_the_project_sync_once() {
+    use crate::schedule::tests::own::{Desk, moves};
+    let ankh = ProjectId::new("ankh");
+    let (one, two) = ("Night Watch 1", "Night Watch 2");
+    let listed = |title: &str, open| Event::MilestoneSynced {
+        project: ankh.clone(),
+        milestone: MilestoneId::new(title),
+        due: None,
+        number: None,
+        open,
+    };
+    let text = format!(
+        "[[schedule]]\nname='run'\nevery='day'\nat='01:00'\n\
+         milestone={{run='{two}',when_empty='{one}'}}\n\
+         [[schedule]]\nname='pause'\nevery='day'\nat='01:00'\n\
+         milestone={{pause='{one}',when_empty='{one}'}}\n\
+         [[schedule]]\nname='free'\nevery='day'\nat='02:00'\nmilestone={{pause='{one}'}}"
+    );
+    let mut w = World::default();
+    for event in [
+        Event::ProjectAdded {
+            project: ankh.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/ankh".into(),
+            code_host: None,
+            repo: None,
+        },
+        listed(one, true),
+        listed(two, true),
+        Event::ProjectFileRead {
+            project: ankh.clone(),
+            commit: "abc123def4567890".into(),
+            text: None,
+            briefs: [(crate::flow::FILE.into(), text)].into(),
+        },
+    ] {
+        w.apply(&event);
+    }
+    let desk = Desk::default();
+    let count = |n: Option<usize>| {
+        desk.look(|b| b.counts = n.map(|n| [(MilestoneId::new(one), n)].into()));
+    };
+    let mut h = Host::new(w.clone(), vec![Box::new(desk.clone())]);
+    let pass = |h: &mut Host, at| {
+        let batch = h.flush(at).expect("flush").batch;
+        let events = batch.events.into_iter().map(|(_, e)| e);
+        (events.collect::<Vec<_>>(), desk.look(|b| b.reads))
+    };
+    const HOUR: u64 = 3_600_000;
+    pass(&mut h, 0);
+    assert!(!h.next.contains_key(GATE));
+    let (asked, reads) = pass(&mut h, HOUR);
+    assert!(moves(&asked).is_empty() && reads == 0);
+    assert_eq!(h.next.get(GATE), Some(&HOUR), "it wakes for the read");
+    let (failed, reads) = pass(&mut h, HOUR + 1);
+    assert!(failed.is_empty(), "a read that failed decides nothing");
+    assert_eq!(reads, 1, "one read for both");
+    for idle in 2..5 {
+        assert_eq!(pass(&mut h, HOUR + idle), (vec![], 1), "{idle}");
+    }
+    assert!(!h.next.contains_key(GATE));
+    count(Some(1));
+    desk.look(|b| b.sync = true);
+    let (busy, reads) = pass(&mut h, HOUR + 5);
+    assert!(moves(&busy).is_empty() && reads == 2);
+    assert_eq!(busy.len(), 2, "each says once what it waits for");
+    desk.look(|b| b.sync = true);
+    assert_eq!(pass(&mut h, HOUR + 6), (vec![], 3), "nothing changed");
+
+    h.handle(HOUR + 7, Event::Held).expect("held");
+    count(Some(0));
+    desk.look(|b| b.sync = true);
+    assert!(moves(&pass(&mut h, HOUR + 7).0).is_empty(), "held");
+    let saved = h.world().objects();
+    h.handle(HOUR + 8, Event::Resumed).expect("resumed");
+    let mut all = pass(&mut h, HOUR + 8).0;
+    all.extend(pass(&mut h, HOUR + 9).0);
+    assert_eq!(moves(&all), [[one], [two]], "each target once");
+    assert!(moves(&pass(&mut h, HOUR + 10).0).is_empty());
+    let before = desk.look(|b| b.reads);
+    let (free, reads) = pass(&mut h, 2 * HOUR);
+    assert!(moves(&free).is_empty() && reads == before, "already paused");
+    assert!(matches!(
+        h.world()
+            .schedule_runs
+            .values()
+            .next_back()
+            .unwrap()
+            .note
+            .as_deref(),
+        Some("Night Watch 1 already paused or stopped")
+    ));
+
+    let mut world = World::from_loaded(saved, BTreeMap::new());
+    world.apply(&Event::Resumed);
+    let mut follower = Host::new(world, vec![Box::new(desk.clone())]);
+    follower.world.claims = Some(crate::claims::Claims {
+        daemon: "carrot".into(),
+        others: [(crate::Stream::Project(ankh.clone()), "vimes".into())].into(),
+        ..Default::default()
+    });
+    desk.look(|b| (b.sync, b.reads) = (true, 0));
+    for at in 11..14 {
+        assert_eq!(pass(&mut follower, HOUR + at), (vec![], 1), "{at}");
+    }
+    for change in &all {
+        follower.follow(HOUR + 8, change).expect("followed");
+    }
+    let runs = |h: &Host| h.world().milestone_runs.clone();
+    assert_eq!(runs(&follower), runs(&h));
+    assert_eq!(desk.look(|b| b.starts), 0);
+}

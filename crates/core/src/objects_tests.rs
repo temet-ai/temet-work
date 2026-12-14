@@ -227,6 +227,86 @@ fn logs() -> Vec<Vec<Event>> {
     );
     assert_eq!(waiting.payload.as_ref().unwrap().captures["where"], "local");
     assert_eq!(host.world().repository_feeds[&project].disk.len(), 1);
+    use crate::milestone_run::Action;
+    use crate::schedule::{Change, ResultOfRun};
+    let hand_over = |change| Event::ScheduleChanged {
+        project: project.clone(),
+        name: "space".into(),
+        change: Box::new(change),
+    };
+    let night = crate::ids::MilestoneId::new("Night Watch 1");
+    let sent = |run: &str| crate::schedule_issue::Sent {
+        run: run.into(),
+        at_ms: 5,
+    };
+    for event in [
+        Event::MilestoneSynced {
+            project: project.clone(),
+            milestone: night.clone(),
+            due: Some("2026-12-24".into()),
+            number: Some(7),
+            open: true,
+        },
+        hand_over(Change::Waits {
+            why: "waits, as Night Watch 1 has 2 open issues"
+                .to_string()
+                .into(),
+        }),
+        hand_over(Change::IssueSent {
+            tracker: "fake ankh-morpork/watch".into(),
+            sent: sent("first"),
+        }),
+        hand_over(Change::IssueSettled {
+            tracker: "fake ankh-morpork/watch".into(),
+            run: "another".into(),
+            key: Some("8".into()),
+        }),
+        hand_over(Change::IssueSettled {
+            tracker: "fake ankh-morpork/watch".into(),
+            run: "first".into(),
+            key: Some("9".into()),
+        }),
+        hand_over(Change::IssueSent {
+            tracker: "fake ankh-morpork/watch".into(),
+            sent: sent("second"),
+        }),
+        hand_over(Change::Milestones {
+            action: Action::Run,
+            until: None,
+            until_stage: Some("plan-review".into()),
+            milestones: vec![night.clone()],
+        }),
+        hand_over(Change::Finished {
+            id: 99,
+            result: ResultOfRun::Skipped("nothing to do".to_string().into()),
+        }),
+    ] {
+        host.handle(5, event).unwrap();
+    }
+    let kept = World::from_loaded(host.world().objects(), Default::default());
+    let queue = &kept.schedule_queues[&project];
+    assert_eq!(queue, &host.world().schedule_queues[&project]);
+    assert!(queue.entries["space"].waits.is_some());
+    let opened = &queue.opened["space"]["fake ankh-morpork/watch"];
+    assert_eq!(
+        opened.last.as_deref(),
+        Some("9"),
+        "the answer of its own create"
+    );
+    assert_eq!(opened.sent, Some(sent("second")));
+    assert_eq!(kept.milestones[&project][&night].number, Some(7));
+    assert_eq!(kept.milestone_runs, host.world().milestone_runs);
+    let old: crate::schedule::Catalog = serde_json::from_value(serde_json::json!({
+        "Hogswatch": "2026-12-24", "Night Watch 1": null
+    }))
+    .unwrap();
+    let due: Vec<_> = old.values().map(|m| (m.due.as_deref(), m.number)).collect();
+    assert_eq!(due, [(Some("2026-12-24"), None), (None, None)]);
+    let old: crate::schedule::Queue = serde_json::from_value(serde_json::json!({
+        "serial": 3, "entries": {}
+    }))
+    .unwrap();
+    assert!(old.opened.is_empty());
     schedules.push(host.logged().iter().map(|(_, e)| e.clone()).collect());
     let mut pending = crate::world::tests::stopped_after_plan();
     let (world, _) = World::replay(&pending);

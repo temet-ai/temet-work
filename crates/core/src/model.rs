@@ -1995,6 +1995,49 @@ impl FolderKind {
     }
 }
 
+/// An open milestone as its tracker last listed it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "KeptMilestone", into = "KeptMilestone")]
+pub struct OpenMilestone {
+    /// Its due date as `YYYY-MM-DD`, when the tracker gives one.
+    pub due: Option<String>,
+    /// The tracker's number for it, when it has one.
+    pub number: Option<u64>,
+}
+
+/// How an open milestone is stored: its due date alone while it has no number.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum KeptMilestone {
+    Numbered {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        due: Option<String>,
+        number: u64,
+    },
+    Due(Option<String>),
+}
+
+impl From<KeptMilestone> for OpenMilestone {
+    fn from(kept: KeptMilestone) -> Self {
+        match kept {
+            KeptMilestone::Numbered { due, number } => Self {
+                due,
+                number: Some(number),
+            },
+            KeptMilestone::Due(due) => Self { due, number: None },
+        }
+    }
+}
+
+impl From<OpenMilestone> for KeptMilestone {
+    fn from(m: OpenMilestone) -> Self {
+        match m.number {
+            Some(number) => Self::Numbered { due: m.due, number },
+            None => Self::Due(m.due),
+        }
+    }
+}
+
 /// An area: repositories that work together, and the tracker its own issues come
 /// from when one tracker project serves them all. `docs/areas.md` has why.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
