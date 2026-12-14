@@ -524,6 +524,12 @@ fn a_listener_that_refuses_gives_the_problem_line_while_the_issue_moves_on() {
         !line.contains(&refusing),
         "the line names the address: {line}"
     );
+    assert!(
+        !h.world()
+            .shown_notices()
+            .any(|r| r.text.starts_with("notify")),
+        "a webhook that fails posts nothing about itself"
+    );
     h.handle(2_000, reviewed(1, false)).expect("reviewed");
     h.advance(2_000).expect("advanced");
     assert_eq!(stage(&h), Stage::Fixing { round: 1 });

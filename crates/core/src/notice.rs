@@ -449,8 +449,12 @@ impl World {
                     }
                 }
             }
-            if let Some((repo, number, url)) = self.person_to_merge(i) {
-                let pull = url.unwrap_or_else(|| format!("pull request {number} of {repo}"));
+            if let Some((repo, number, _)) = self.person_to_merge(i) {
+                let pull = self
+                    .addresses
+                    .get(&repo)
+                    .and_then(|a| a.pull(&number))
+                    .unwrap_or_else(|| format!("pull request {number} of {repo}"));
                 out.push((
                     Source::Merge {
                         issue: i.id.clone(),

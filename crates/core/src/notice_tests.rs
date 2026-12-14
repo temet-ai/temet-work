@@ -416,6 +416,26 @@ fn each_pull_request_a_person_merges_is_an_occurrence_of_its_own() {
     let i = w.issues.get_mut(&one()).expect("issue 1");
     i.stage = Stage::Merging;
     i.pulls.insert(ankh(), "57".into());
+    let mut addressed = w.clone();
+    addressed.addresses.insert(
+        ankh(),
+        crate::model::Addresses {
+            code: Some("https://git.example.com/ankh".into()),
+            pull: Some("https://git.example.com/ankh/-/merge_requests/{}".into()),
+            ..Default::default()
+        },
+    );
+    let told: Vec<String> = addressed
+        .states_to_tell()
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(
+        told,
+        ["ankh#1 Mend clock 1: waits for a person to merge \
+             https://git.example.com/ankh/-/merge_requests/57"],
+        "the address the code host itself gives"
+    );
     let mut h = host(w, &Clacks::default());
     let first = began(&changes(&mut h, 1));
     assert_eq!(
