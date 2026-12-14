@@ -1364,7 +1364,8 @@ is removed.
 
 The project record keeps the issue and pull request head being checked and, on success,
 the default branch head that passed. The event log keeps both commits, the result and
-the last 30 lines of output, capped at 4 KiB. A failed check also puts that output tail
+the last 30 lines of output, capped at 4 KiB. `MergeCheckReleased` records the issue, repository, execution and attempt when a
+waiting issue gives up a check that is not running. A failed check also puts that output tail
 in a result note on the issue. The note has the same readers as other issue notes.
 
 ## Commands after merges

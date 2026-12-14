@@ -31,7 +31,8 @@ impl Issue {
         )
     }
 
-    /// Puts an issue that waits after its review back where the review left it.
+    /// Puts an issue that waits after its review back where the review left it
+    /// ([`World::waits_after_review`]).
     pub(crate) fn reopen_approval(&mut self) {
         let stage = match self.selection.deferred.as_deref() {
             Some(Deferred::Resume(Stage::Merging)) => Stage::Merging,
@@ -47,6 +48,17 @@ impl Issue {
 }
 
 impl World {
+    /// Whether the issue waits after a review of its author's work, at its merge or before it.
+    pub(crate) fn waits_after_review(&self, id: &IssueId) -> bool {
+        self.issues
+            .get(id)
+            .is_some_and(|i| match i.selection.deferred.as_deref() {
+                Some(Deferred::Resume(Stage::Merging)) => true,
+                Some(Deferred::Advance { last, .. }) => !self.issue_flow(id).is_pre_worktree(last),
+                _ => false,
+            })
+    }
+
     /// Whether an approved issue waits for a person to start its merge.
     pub fn observes_waiting_merge(&self, i: &Issue) -> bool {
         i.selection.start.is_none()
@@ -158,14 +170,7 @@ impl World {
             self.latest_flow(&i.id, repo).merge_check()
         };
         let Some(run) = run else { return Ok(()) };
-        let check = Effect::RunMergeCheck {
-            issue: i.id.clone(),
-            repo: repo.clone(),
-        };
-        if self
-            .slot_for(&check)
-            .is_some_and(|s| self.active_slots.contains(&s))
-        {
+        if self.merge_check_runs(&i.id, repo) {
             return Err("the merge check is already running".into());
         }
         let passed = i.stage == Stage::Merging

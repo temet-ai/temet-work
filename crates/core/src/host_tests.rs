@@ -3695,8 +3695,56 @@ fn a_requested_merge_is_checked_and_merged_once() {
     }
 }
 
+fn a_stopped_start_gives_up_a_check_that_does_not_run() {
+    use crate::merge_check::tests::{ready, run, start, waiting};
+    let (mut w, id) = waiting("land");
+    let next = IssueId::new("watch", "11");
+    let author = AgentId::new("carrot");
+    w.apply(&start_on(&id, author.clone(), Role::Author));
+    assert_eq!(start(&mut w, &id, "land"), [run(&id)]);
+    assert!(ready(&mut w, &next).is_empty());
+    let host = |w: &World| {
+        let part = Merger::default();
+        let seen = part.0.clone();
+        let mut h = Host::new(w.clone(), vec![Box::new(part)]).defer();
+        h.recover(1).unwrap();
+        (h, seen)
+    };
+    let releases = |h: &mut Host, now: u64| {
+        h.recover(now).unwrap();
+        h.recover(now + 1).unwrap();
+        let batch = h.flush(now + 2).unwrap();
+        let events = batch.batch.events;
+        let released = |(_, e): &&(u64, Event)| matches!(e, Event::MergeCheckReleased { .. });
+        (events.iter().filter(released).count(), batch.jobs)
+    };
+    let (mut running, seen) = host(&w);
+    let mut jobs = running.flush(2).unwrap().jobs;
+    let stop = Event::AgentStoppedByPerson { agent: author };
+    running.handle(3, stop.clone()).unwrap();
+    assert_eq!(releases(&mut running, 4).0, 0);
+    assert_eq!(*seen.lock().unwrap(), [run(&id)]);
+    running.settle(8, jobs.pop().unwrap().run()).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [run(&id), run(&next)]);
+
+    w.apply(&stop);
+    let checks = |e: &Effect| matches!(e, Effect::RunMergeCheck { .. });
+    assert!(
+        !w.missing().start.iter().any(checks),
+        "the stopped issue holds it"
+    );
+    let loaded = World::from_loaded(w.objects(), w.catalog.clone());
+    let (mut restarted, seen) = host(&loaded);
+    let (released, jobs) = releases(&mut restarted, 4);
+    assert_eq!((released, jobs.len()), (1, 1));
+    assert_eq!(*seen.lock().unwrap(), [run(&next)]);
+    let holder = restarted.world.projects[&id.project].merge_check.as_ref();
+    assert_eq!(holder.unwrap().issue, next);
+}
+
 #[test]
 fn workflow_manual_wait_does_no_work_on_busy_and_idle_passes() {
+    a_stopped_start_gives_up_a_check_that_does_not_run();
     a_requested_merge_is_checked_and_merged_once();
     outstanding_reviews();
     requested_work_is_offered_once();

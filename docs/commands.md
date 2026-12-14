@@ -1798,6 +1798,10 @@ The stage row and the command refuse the start for the same reasons:
 - The check's machine has no checkout, disk space or free command slot, or does not
   accept the project.
 - `merged_by` is `person`. Merge on the code host in that case.
+- The daemon is held, or a person stopped the issue.
+- The daemon that got the request does not hold the issue's claim.
+- The issue's milestone is paused or stopped, or its run ends before the merge stage.
+- A dependency is still open.
 
 While an approved issue waits, the daemon keeps reading its pull requests on the
 schedule it uses during review, so the row shows a new conflict or CI result. Viewing
@@ -1808,10 +1812,11 @@ One start covers every open pull request of the issue. They merge in the plan's
 order, each after the main pipeline of the previous repository passes. If the
 default branch moves, the check runs again on the new head under the same start.
 When another issue is using the repository's merge check, the start waits for its
-turn. Failed reads of the code host appear in Problems and are tried again after
-one minute, doubling up to thirty. If the answer to the merge call is lost, the daemon
-reads the pull request on the same schedule until it shows the merge. It sends no
-second merge call.
+turn. When a start ends before its check runs, the next issue in that repository
+takes the check. Failed reads of the code host appear in Problems and are tried again
+after one minute, doubling up to thirty. If the answer to the merge call is lost, the
+daemon reads the pull request on the same schedule until it shows the merge. It sends
+no second merge call.
 
 A start ends when the last pull request merges. It also ends without merging when
 the check fails, the code host refuses the merge, a pull request closes or gets

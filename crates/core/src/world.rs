@@ -2587,8 +2587,9 @@ impl World {
                         let failed_again = approve
                             .then(|| self.failed_again(&issue, round, "overturned", true))
                             .flatten();
+                        let reopens = approve && self.waits_after_review(&issue);
                         if let Some(i) = self.issues.get_mut(&issue) {
-                            if approve {
+                            if reopens {
                                 i.reopen_approval();
                             }
                             let sent_back = Self::overturn_ruling(
@@ -2746,6 +2747,23 @@ impl World {
                         );
                         self.check_failed(issue, vec![point], "merge check failed", &mut out);
                     }
+                }
+            }
+            Event::MergeCheckReleased {
+                issue,
+                repo,
+                execution,
+                attempt,
+            } => {
+                if let Some(p) = self.projects.get_mut(repo)
+                    && p.merge_check.as_ref().is_some_and(|c| {
+                        c.issue == *issue
+                            && c.execution == *execution
+                            && c.attempt == *attempt
+                            && c.main.is_none()
+                    })
+                {
+                    p.merge_check = None;
                 }
             }
             Event::MainMovedBeforeMerge { issue, repo, main } => {

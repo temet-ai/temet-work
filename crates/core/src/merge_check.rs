@@ -40,6 +40,36 @@ impl World {
         }
     }
 
+    pub(crate) fn merge_check_runs(&self, issue: &IssueId, repo: &ProjectId) -> bool {
+        self.slot_for(&Effect::RunMergeCheck {
+            issue: issue.clone(),
+            repo: repo.clone(),
+        })
+        .is_some_and(|s| self.active_slots.contains(&s))
+    }
+
+    /// The release of each unfinished check that does not run and whose issue's merge waits for a
+    /// person.
+    pub(crate) fn idle_merge_checks(&self) -> Vec<crate::Event> {
+        let mut pass = crate::workflow::Pass::default();
+        self.projects
+            .iter()
+            .filter_map(|(repo, p)| {
+                let check = p.merge_check.as_ref().filter(|c| c.main.is_none())?;
+                let i = self.issues.get(&check.issue)?;
+                (self.decides(&crate::Stream::Issue(i.id.clone()))
+                    && pass.blocked(self, i)
+                    && !self.merge_check_runs(&i.id, repo))
+                .then(|| crate::Event::MergeCheckReleased {
+                    issue: i.id.clone(),
+                    repo: repo.clone(),
+                    execution: check.execution,
+                    attempt: check.attempt,
+                })
+            })
+            .collect()
+    }
+
     /// The work still owed on a daemon merge, including after a restart.
     pub fn merge_action(&self, i: &Issue) -> Option<Effect> {
         self.merge_action_in(i, &mut Default::default())
