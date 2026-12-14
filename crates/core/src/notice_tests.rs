@@ -460,6 +460,12 @@ fn problems_are_told_once_by_whoever_owns_them() {
         Some(format!("down; it{}local", crate::admission::RESTS)),
     );
     let told = changes(&mut h, 1);
+    let ids: std::collections::BTreeSet<_> = began(&told).into_iter().map(|r| r.id).collect();
+    assert_eq!(
+        ids.len(),
+        told.len(),
+        "begun in one batch, each with its own id"
+    );
     let owners: Vec<&Stream> = h.world().notices.keys().collect();
     assert_eq!(owners, [&Stream::Origin(String::new())], "{told:?}");
     assert_eq!(

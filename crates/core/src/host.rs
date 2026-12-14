@@ -351,6 +351,9 @@ impl Step {
 
 enum Step {
     Event(Event),
+    /// A condition told as a kept notice: the event it makes depends on the records when
+    /// it is reached.
+    Tell(crate::notice::Observed),
     /// An event another daemon committed, at its time: applied without being
     /// logged here, and what it leads to carried out where this daemon acts.
     Followed(u64, Event),
@@ -2167,7 +2170,7 @@ impl Host {
         self.lists.applied(&self.world, e, now_ms);
         self.streams.push(self.world.stream(e));
         let notices = self.notices_of(e, before);
-        stack.extend(self.start_told(now_ms, e).map(Step::Event));
+        stack.extend(self.start_told(e).map(Step::Tell));
         stack.extend(effects.into_iter().rev().map(Step::effect));
         stack.extend(
             notices
@@ -2213,6 +2216,12 @@ impl Host {
     fn run(&mut self, now_ms: u64, mut stack: Vec<Step>) -> Result<(), String> {
         let mut steps = 0;
         while let Some(mut step) = stack.pop() {
+            if let Step::Tell(observed) = &step {
+                let Some(event) = self.world.notice_event(observed, now_ms) else {
+                    continue;
+                };
+                step = Step::Event(event);
+            }
             if let Step::Event(e) = &mut step {
                 crate::redact::in_place(e);
             }
@@ -2234,6 +2243,7 @@ impl Host {
                 continue;
             }
             match step {
+                Step::Tell(_) => {}
                 Step::Event(e) if self.parks(&e) => {
                     self.parked.extend(crate::used::at_end(&self.world, &e));
                     self.parked.push(e);

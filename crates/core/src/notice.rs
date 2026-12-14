@@ -283,6 +283,27 @@ pub fn bounded(text: &str) -> String {
     }
 }
 
+/// A condition as it was just looked at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Observed {
+    source: Source,
+    /// What to say of it; none when it has cleared.
+    text: Option<String>,
+}
+
+impl Observed {
+    pub(crate) fn seen(source: Source, text: String) -> Self {
+        Self {
+            source,
+            text: Some(text),
+        }
+    }
+
+    pub(crate) fn cleared(source: Source) -> Self {
+        Self { source, text: None }
+    }
+}
+
 /// The id of the `n`th record of `owner`.
 fn id(owner: &Stream, n: u64) -> String {
     use sha2::Digest as _;
@@ -491,7 +512,7 @@ impl World {
             .find(|l| l.notice.id == id)
     }
 
-    pub(crate) fn live_notice(&self, source: &Source) -> Option<&Live> {
+    fn live_notice(&self, source: &Source) -> Option<&Live> {
         self.notices
             .get(&source.owner())?
             .live
@@ -499,8 +520,16 @@ impl World {
             .find(|l| l.source == *source)
     }
 
+    /// The event `observed` makes of the records as they are.
+    pub(crate) fn notice_event(&self, observed: &Observed, now_ms: u64) -> Option<Event> {
+        match &observed.text {
+            Some(text) => self.notice_seen(&observed.source, text, now_ms),
+            None => self.notice_cleared(&observed.source, now_ms),
+        }
+    }
+
     /// The event for `source` seen now with `text`; none when its record says so already.
-    pub(crate) fn notice_seen(&self, source: &Source, text: &str, now_ms: u64) -> Option<Event> {
+    fn notice_seen(&self, source: &Source, text: &str, now_ms: u64) -> Option<Event> {
         let owner = source.owner();
         let text = bounded(text);
         let change = match self.live_notice(source) {
@@ -540,7 +569,7 @@ impl World {
     }
 
     /// The event for `source` seen to have cleared; none when it has no record.
-    pub(crate) fn notice_cleared(&self, source: &Source, now_ms: u64) -> Option<Event> {
+    fn notice_cleared(&self, source: &Source, now_ms: u64) -> Option<Event> {
         self.live_notice(source).map(|live| Event::NoticeChanged {
             owner: source.owner(),
             change: Box::new(Change::Ended {

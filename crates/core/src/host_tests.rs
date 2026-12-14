@@ -3513,7 +3513,7 @@ fn a_requested_merge_is_checked_and_merged_once() {
             assert!(batch.jobs.is_empty());
             batch.batch.events.len()
         };
-        assert_eq!(quiet(&mut owner, 1), 0);
+        assert_eq!(quiet(&mut owner, 1), 1, "its wait for a person, told once");
         let busy = Event::ChecksFinished {
             issue: id.clone(),
             passed: true,

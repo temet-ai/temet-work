@@ -8,7 +8,7 @@ use super::{Host, Step};
 use crate::event::Event;
 use crate::ids::ProjectId;
 use crate::model::AgentState;
-use crate::notice::{Record, RunOutcome, Source};
+use crate::notice::{Observed, Record, RunOutcome, Source};
 use crate::stream::Stream;
 
 /// What the host remembers between two observations.
@@ -65,22 +65,29 @@ impl Watch {
 impl Host {
     /// Logs each notice that began, changed or ended since the last batch.
     pub(super) fn observe(&mut self, now_ms: u64) -> Result<(), String> {
-        let mut events = Vec::new();
+        let mut told = Vec::new();
         if self.watch.compared != Some(self.shown) {
             self.watch.compared = Some(self.shown);
-            self.compare_state(now_ms, &mut events);
+            self.compare_state(&mut told);
         }
-        self.compare_problems(now_ms, &mut events);
-        self.run(now_ms, events.into_iter().rev().map(Step::Event).collect())
+        self.compare_problems(&mut told);
+        let world = &self.world;
+        let steps = told
+            .into_iter()
+            .rev()
+            .filter(|t| world.notice_event(t, now_ms).is_some())
+            .map(Step::Tell)
+            .collect();
+        self.run(now_ms, steps)
     }
 
-    fn compare_state(&self, now_ms: u64, out: &mut Vec<Event>) {
+    fn compare_state(&self, out: &mut Vec<Observed>) {
         let w = &self.world;
         let seen: BTreeMap<Source, String> = w.states_to_tell().into_iter().collect();
-        out.extend(
-            seen.iter()
-                .filter_map(|(source, text)| w.notice_seen(source, text, now_ms)),
-        );
+        let there = seen
+            .iter()
+            .map(|(source, text)| Observed::seen(source.clone(), text.clone()));
+        out.extend(there);
         for (owner, kept) in &w.notices {
             if kept.live.is_empty() || !w.decides(owner) {
                 continue;
@@ -97,12 +104,13 @@ impl Host {
                         Source::Problem { .. } => false,
                         _ => !seen.contains_key(source),
                     })
-                    .filter_map(|source| w.notice_cleared(source, now_ms)),
+                    .cloned()
+                    .map(Observed::cleared),
             );
         }
     }
 
-    fn compare_problems(&mut self, now_ms: u64, out: &mut Vec<Event>) {
+    fn compare_problems(&mut self, out: &mut Vec<Observed>) {
         for part in &self.parts {
             if self.watch.due.get(part.id()).is_none_or(|n| *n == 0) {
                 self.watch.heard.insert(part.id());
@@ -146,7 +154,7 @@ impl Host {
             let Source::Problem { key, .. } = &source else {
                 continue;
             };
-            out.extend(w.notice_seen(&source, &format!("{key}: {line}"), now_ms));
+            out.push(Observed::seen(source.clone(), format!("{key}: {line}")));
             seen.insert(source);
         }
         for (owner, kept) in &w.notices {
@@ -164,7 +172,7 @@ impl Host {
                         None => self.watch.quiet,
                     };
                 if judged && !seen.contains(&live.source) {
-                    out.extend(w.notice_cleared(&live.source, now_ms));
+                    out.push(Observed::cleared(live.source.clone()));
                 }
             }
         }
@@ -184,8 +192,8 @@ impl Host {
             run,
             outcome,
         };
-        let event = self.world.notice_seen(&source, text, now_ms);
-        self.run(now_ms, event.into_iter().map(Step::Event).collect())
+        let seen = Observed::seen(source, text.into());
+        self.run(now_ms, vec![Step::Tell(seen)])
     }
 
     /// Ends what was recorded of the scheduled run `run` of `project`, which a person need
@@ -198,15 +206,13 @@ impl Host {
     ) -> Result<(), String> {
         let ended = [RunOutcome::Missed, RunOutcome::Failed]
             .into_iter()
-            .filter_map(|outcome| {
-                let source = Source::Run {
+            .map(|outcome| {
+                Step::Tell(Observed::cleared(Source::Run {
                     project: project.clone(),
                     run,
                     outcome,
-                };
-                self.world.notice_cleared(&source, now_ms)
+                }))
             })
-            .map(Step::Event)
             .collect();
         self.run(now_ms, ended)
     }
@@ -232,26 +238,26 @@ impl Host {
 
     /// What the outcome of a start, in `event`, changes of its notice: a failure of the
     /// latest attempt begins it and a terminal that is up ends it.
-    pub(super) fn start_told(&self, now_ms: u64, event: &Event) -> Option<Event> {
+    pub(super) fn start_told(&self, event: &Event) -> Option<Observed> {
         let w = &self.world;
         match event {
             Event::AgentNotStarted { agent, why } => {
                 let a = w.agents.get(agent)?;
                 let key = w.latest_start(agent)?;
                 (a.discussion.is_none() && w.start_wanted(key)).then(|| {
-                    w.notice_seen(
-                        &Source::Start(key.clone()),
-                        &format!("{key} did not start: {why}"),
-                        now_ms,
+                    Observed::seen(
+                        Source::Start(key.clone()),
+                        format!("{key} did not start: {why}"),
                     )
-                })?
+                })
             }
             Event::LaunchSettled { agent, up: true } => {
                 let a = w.agents.get(agent)?;
                 if a.state == AgentState::Ended {
                     return None;
                 }
-                w.notice_cleared(&Source::Start(w.latest_start(agent)?.clone()), now_ms)
+                let key = w.latest_start(agent)?;
+                Some(Observed::cleared(Source::Start(key.clone())))
             }
             _ => None,
         }
