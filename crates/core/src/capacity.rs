@@ -5,6 +5,11 @@ use crate::model::{AgentState, Role};
 use crate::{Effect, Stream, World};
 use std::collections::BTreeSet;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Slot {
     pub owner: Stream,
@@ -234,6 +239,16 @@ impl World {
     }
 
     pub fn slots_in_use(&self, machine: &MachineId) -> usize {
+        self.once(
+            |m| &mut m.sessions,
+            machine.clone(),
+            || self.count_sessions(machine),
+        )
+    }
+
+    fn count_sessions(&self, machine: &MachineId) -> usize {
+        #[cfg(test)]
+        SCANS.set(SCANS.get() + 1);
         self.agents
             .values()
             .filter(|a| a.machine == *machine && a.state != AgentState::Ended)

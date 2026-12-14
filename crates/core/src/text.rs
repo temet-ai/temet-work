@@ -555,6 +555,7 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
     let _ = writeln!(out, "Issues");
     let mut done = 0;
     let _graphs = crate::milestone_run::GraphPass::begin();
+    let _memo = crate::memo::ReadPass::begin(world);
     let mut pass = crate::workflow::Pass::default();
     let mut flows = BTreeMap::new();
     for i in world.issues.values() {

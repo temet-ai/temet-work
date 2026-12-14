@@ -392,8 +392,15 @@ fn read_reviewers(
     Ok((names, choices))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Reads a stage file's text.
 pub fn parse(text: &str) -> Result<Flow, String> {
+    #[cfg(test)]
+    PARSES.set(PARSES.get() + 1);
     let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
     let facts = match table.get("project") {
         None => Facts::default(),
@@ -1329,7 +1336,11 @@ impl World {
     }
 
     fn own_flow(&self, project: &ProjectId) -> Option<Flow> {
-        parse(self.flow_text(project)?).ok()
+        self.once(
+            |m| &mut m.flows,
+            project.clone(),
+            || parse(self.flow_text(project)?).ok(),
+        )
     }
 
     pub(crate) fn work_limits(

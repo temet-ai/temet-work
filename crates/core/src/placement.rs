@@ -145,10 +145,16 @@ impl World {
     /// None when the world has no readers' folder.
     pub fn readers_folder(&self, project: &ProjectId, machine: &MachineId) -> Option<PathBuf> {
         let readers = self.readers.as_ref()?;
-        Some(match self.checkout_on(project, machine) {
-            Some(c) => self.readers_folder_in(project, &c.path),
-            None => readers.join(&project.0),
-        })
+        self.once(
+            |m| &mut m.readers,
+            (project.clone(), machine.clone()),
+            || {
+                Some(match self.checkout_on(project, machine) {
+                    Some(c) => self.readers_folder_in(project, &c.path),
+                    None => readers.join(&project.0),
+                })
+            },
+        )
     }
 
     /// The readers' worktree of the checkout at `checkout`: `readers` in the

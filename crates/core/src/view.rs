@@ -1297,6 +1297,7 @@ impl View {
         reads: &BTreeMap<ProjectId, TrackerState>,
     ) -> Self {
         let _graphs = crate::milestone_run::GraphPass::begin();
+        let _memo = crate::memo::ReadPass::begin(world);
         let mut pass = crate::workflow::Pass::default();
         let mut flows: BTreeMap<_, _> = world
             .projects
@@ -1304,7 +1305,7 @@ impl View {
             .map(|id| (id, world.project_flow(id)))
             .collect();
         let mut work = world.work_health();
-        let roles = world.candidates();
+        let roster = world.roster();
         Self {
             machines: machines(world),
             accounts: accounts(world),
@@ -1341,7 +1342,7 @@ impl View {
                 .agents
                 .values()
                 .filter(|a| world.open_agent(a))
-                .map(|a| agent(world, a, world.may_resume(&a.id, &roles).err()))
+                .map(|a| agent(world, a, world.may_resume(&a.id, &roster).err()))
                 .collect(),
             decisions: world
                 .decisions
@@ -1430,6 +1431,9 @@ fn shown(world: &World, problems: &BTreeMap<String, String>) -> BTreeMap<String,
 /// is a bare name, such as `work`, is a word like any other, so it is replaced
 /// only where a part says it cannot trust it.
 pub(crate) fn without_paths(world: &World, line: &str) -> String {
+    if !line.contains('/') && !line.contains("cannot trust ") {
+        return line.to_string();
+    }
     let mut folders: Vec<(&model::Folder, &str)> = world
         .folders
         .values()
