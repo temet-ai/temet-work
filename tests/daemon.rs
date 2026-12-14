@@ -3530,7 +3530,7 @@ agent = "clerk"
                 assert!(w.issues[&issue].fix[0].contains("make bell"));
                 let (why, waits) = detail(&mut f.host, &issue, "merge");
                 assert_eq!(refusal(by_person(&mut f.host, start)), why.unwrap());
-                assert!(waits.iter().any(|w| w.starts_with("waits for a person")));
+                assert!(waits.iter().any(|w| w == "paused"));
                 continue;
             }
             assert_eq!(*f.merges.lock().unwrap(), ["group/ui"]);

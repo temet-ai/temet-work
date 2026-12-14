@@ -582,8 +582,8 @@ direct reply and mirror status remain available through their usual request path
 
 Readers of `status --json`, `watch` and `watch_summary` see the effective stop name
 (`workflow_stop`), its state (`workflow_stop_state`) and workflow waits on each
-issue line. A wait can name the stage blocked by `workflow_manual` or the stage
-where a `workflow_stop` applies. These fields come from the existing workflow and
+issue line. A `workflow_manual` wait says the issue is paused, and a `workflow_stop` wait
+names the stage it stops at. These fields come from the existing workflow and
 execution records. Waiting alone triggers no new request or write.
 
 For `start ISSUE --stage STAGE` the CLI normally reads the issue revision and sends

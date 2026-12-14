@@ -487,7 +487,7 @@ mod tests {
         let before = w.steps.len();
         let blocked = ready(&mut w, &id, "cafe");
         assert!(blocked.is_empty(), "{blocked:?}");
-        let assert_still = |w: &World, name: &str| {
+        let assert_still = |w: &World| {
             assert!(w.issues[&id].pending_command().is_none());
             assert!(
                 w.held_slots()
@@ -499,12 +499,12 @@ mod tests {
                 view.issues[0]
                     .waits
                     .iter()
-                    .any(|wait| wait.words == format!("waits for a person to start {name}")),
+                    .any(|wait| wait.words == "paused"),
                 "{:?}",
                 view.issues[0].waits
             );
         };
-        assert_still(&w, "integration");
+        assert_still(&w);
         assert_eq!(w.steps.len(), before);
         use crate::follow::tests::compare_start;
         use crate::world::tests::named;
@@ -672,7 +672,7 @@ mod tests {
         assert_eq!(started(&w.missing().start), first);
         let finish = done(&id, first, "cafe", 0);
         assert!(w.apply(&finish).is_empty());
-        assert_still(&w, "publish");
+        assert_still(&w);
         let mut w = World::from_loaded(w.objects(), Default::default());
         let second = started(&w.apply(&change(true, 4)));
         assert_ne!(first, second);
@@ -680,14 +680,14 @@ mod tests {
         assert_eq!(w.issues[&id].pending_command().unwrap().stage, "publish");
         assert!(w.apply(&change(false, 5)).is_empty());
         w.apply(&done(&id, second, "cafe", 0));
-        assert_still(&w, "land");
+        assert_still(&w);
         let mut red = w.clone();
         let mut failed = checks(&id);
         if let Event::ChecksFinished { passed, .. } = &mut failed {
             *passed = false;
         }
         assert!(red.apply(&failed).is_empty());
-        assert_still(&red, "implement");
+        assert_still(&red);
         assert!(matches!(
             red.apply(&change(true, 6)).as_slice(),
             [Effect::RequestFix { .. }]
