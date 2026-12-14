@@ -651,7 +651,7 @@ impl World {
             }
             return;
         }
-        if i.selection.deferred.is_some() || !i.merged.is_empty() {
+        if i.selection.deferred.is_some() || i.selection.closing.is_some() || !i.merged.is_empty() {
             return;
         }
         if matches!(

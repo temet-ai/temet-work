@@ -1615,11 +1615,7 @@ impl World {
                     Role::Refiner,
                     state.map(|f| f.generation),
                 );
-                let current = self.one_round()
-                    || !is_default
-                    || state.is_some()
-                    || note.is_some()
-                    || plan.finding().is_some();
+                let current = self.one_round() || !is_default || state.is_some() || note.is_some();
                 let reviews_plan = flow_def
                     .executed_review_stages()
                     .iter()

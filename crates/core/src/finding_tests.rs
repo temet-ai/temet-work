@@ -140,6 +140,13 @@ fn close() -> Effect {
     Effect::CloseFinding { issue: watch_12() }
 }
 
+/// What a recovery pass starts in `w`, beside the agents it stops.
+fn owed(w: &World) -> Vec<Effect> {
+    let mut out = w.missing().start;
+    out.retain(|e| !matches!(e, Effect::StopAgent { .. }));
+    out
+}
+
 fn closes(out: &[Effect]) -> usize {
     out.iter().filter(|e| **e == close()).count()
 }
@@ -200,7 +207,7 @@ fn closes_after_every_approval(names: [&str; 5]) {
     let (second, _) = c.start(Role::Reviewer);
     let out = c.vote(&first, Verdict::Approve);
     assert!(branchless(&out) && closes(&out) == 0, "{out:?}");
-    assert_eq!(closes(&c.w.missing().start), 0);
+    assert_eq!(closes(&owed(&c.w)), 0);
     let out = c.vote(&second, Verdict::Approve);
     assert!(branchless(&out) && closes(&out) == 1, "{out:?}");
     assert_eq!(c.issue().stage, Stage::Merging);
@@ -212,12 +219,12 @@ fn closes_after_every_approval(names: [&str; 5]) {
         c.row(land).start_refusal.as_deref(),
         Some("the issue is already being closed with its finding")
     );
-    assert_eq!(c.w.missing().start, [close()]);
+    assert_eq!(owed(&c.w), [close()]);
     let (replayed, _) = World::replay(&c.log);
     assert_eq!(replayed.issues[&watch_12()], *c.issue());
     let reloaded = World::from_loaded(c.w.objects(), c.w.catalog.clone());
     assert_eq!(reloaded.issues[&watch_12()], *c.issue());
-    assert_eq!(reloaded.missing().start, [close()]);
+    assert_eq!(owed(&reloaded), [close()]);
 
     assert!(c.progress(Comment::Sent, None).is_empty());
     assert!(c.w.may_move(c.issue(), plan).is_err());
@@ -236,7 +243,7 @@ fn closes_after_every_approval(names: [&str; 5]) {
         crate::view::issue_view(&c.w, i).close_kind,
         Some(CloseKind::ClosedWithFinding)
     );
-    assert!(c.w.missing().start.is_empty());
+    assert!(owed(&c.w).is_empty());
     assert!(c.closed().is_empty());
 }
 
@@ -376,7 +383,7 @@ fn a_waiting_workflow_closes_on_a_persons_start() {
         let out = c.vote(&seats[1], Verdict::Approve);
         assert!(branchless(&out) && closes(&out) == 0, "{out:?}");
         for _ in 0..2 {
-            assert!(c.w.missing().start.is_empty());
+            assert!(owed(&c.w).is_empty());
         }
         let kept = c.w.workflows.clone();
         let row = c.row("merge");
@@ -396,10 +403,17 @@ fn a_waiting_workflow_closes_on_a_persons_start() {
             c.w.events(None, &named(&c.w, &watch_12(), "merge")),
             Err("the issue is already being closed with its finding".into())
         );
-        assert_eq!(c.w.missing().start, [close()], "the admission holds");
+        assert_eq!(owed(&c.w), [close()], "the admission holds");
         assert_eq!(c.w.workflows, kept);
         let (replayed, _) = World::replay(&c.log);
         assert_eq!(replayed.issues[&watch_12()], *c.issue());
+        c.progress(Comment::Sent, None);
+        assert_eq!(c.progress(Comment::Posted, None), [close()]);
+        c.progress(Comment::Posted, Some("locked"));
+        assert_eq!(owed(&c.w), [close()], "a waiting workflow keeps the close");
+        c.closed();
+        assert_eq!(c.issue().stage, Stage::Done);
+        assert_eq!(c.w.workflows, kept);
     }
 }
 
@@ -420,7 +434,7 @@ fn a_close_waits_for_dependencies_and_a_person_may_close_it() {
     c.plan(unchanged());
     let out = c.approve();
     assert!(branchless(&out) && closes(&out) == 0, "{out:?}");
-    assert!(c.w.missing().start.is_empty());
+    assert!(owed(&c.w).is_empty());
     let shown = crate::view::issue_view(&c.w, c.issue());
     assert!(
         shown.waits.iter().any(|w| w.words.contains("watch#3")),
@@ -435,14 +449,14 @@ fn a_close_waits_for_dependencies_and_a_person_may_close_it() {
     assert_eq!(closes(&out), 1, "{out:?}");
 
     let held = c.w.apply(&Event::Held);
-    assert!(held.is_empty() && c.w.missing().start.is_empty());
+    assert!(held.is_empty() && owed(&c.w).is_empty());
     let mut unsure = c.w.clone();
     unsure.apply(&Event::Resumed);
-    assert_eq!(unsure.missing().start, [close()]);
+    assert_eq!(owed(&unsure), [close()]);
     c.w = unsure;
     c.progress(Comment::Sent, None);
     c.progress(Comment::Unsure, Some("the line went dead"));
-    assert!(c.w.missing().start.is_empty());
+    assert!(owed(&c.w).is_empty());
     let problems = c.w.finding_problems();
     let why = &problems["finding of watch#12"];
     assert!(why.contains("the line went dead") && why.contains("not sent again"));

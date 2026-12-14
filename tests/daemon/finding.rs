@@ -72,7 +72,8 @@ fn approved(host: &mut Host, starts: &Starts, titled: &Titled, before: Option<Co
         .collect();
     assert_eq!(seats.len(), 2);
     if let Some(command) = before {
-        done(run(host, starts, None, command));
+        let reply = run(host, starts, None, command);
+        assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
     }
     for seat in seats {
         assert!(titled.fake.lock().unwrap().comments.is_empty());
@@ -178,7 +179,7 @@ pub fn a_waiting_finding_closes_once_when_a_person_starts_its_merge() {
         until: None,
         at_ms: 8,
         expect: None,
-        force: false,
+        force: true,
     };
     approved(&mut host, &starts, &titled, Some(wait));
     for now in [2, 61_000, 200_000] {
@@ -190,9 +191,9 @@ pub fn a_waiting_finding_closes_once_when_a_person_starts_its_merge() {
     let kept = host.world().workflows.clone();
     let command = start(&host);
     let reply = run(&mut host, &starts, None, command.clone());
-    assert!(matches!(reply, Reply::Done { .. }), "{reply:?}");
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
     let again = run(&mut host, &starts, None, command);
-    assert!(!matches!(again, Reply::Done { .. }), "{again:?}");
+    assert!(matches!(again, Reply::Refused { .. }), "{again:?}");
     host.advance(200_001).expect("settled");
     assert_eq!(host.world().workflows, kept);
     closed_once(&host, &starts, &titled, &merges);
