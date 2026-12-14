@@ -132,6 +132,11 @@ temet-work experiment start PROJECT --share N --score KEY --better lower|higher 
                                             can overturn. --spend ends it reverted when its issues
                                             cost that much; --cost-percent caps the variant's cost
                                             per issue as a percent of the control's
+temet-work notices [--json]                 what waits on a person now: a start that failed, a
+                                            stage held, a stage file that does not read, a
+                                            problem; each with its id and version
+temet-work notices dismiss ID [--expect VERSION | --force]
+                                            a person's: hide one in every window until it clears
 temet-work experiments                      the running and finished experiments, rule trials among
                                             them as rule-N, with their arms and results
 temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]
@@ -1204,7 +1209,7 @@ pub fn request(
     }
     let (args, guard, client_id) = if matches!(
         args.first().map(String::as_str),
-        Some("set" | "unset" | "move" | "milestone" | "machine")
+        Some("set" | "unset" | "move" | "milestone" | "machine" | "notices")
     ) || (args.first().is_some_and(|s| s == "start")
         && args.iter().any(|s| s == "--stage"))
     {
@@ -1248,7 +1253,7 @@ pub fn request(
     if json
         && !matches!(
             name,
-            "status" | "issue" | "timeline" | "thread" | "settings"
+            "status" | "issue" | "timeline" | "thread" | "settings" | "notices"
         )
     {
         return Err(json_refused());
@@ -1474,6 +1479,18 @@ pub fn request(
                 since,
             }
         }
+        "notices" => match (args.get(1).map(String::as_str), args.len()) {
+            (None, _) | (Some("--json"), 2) => Command::Notices { json },
+            (Some("dismiss"), 3) if !json => Command::DismissNotice {
+                id: arg(2, "ID")?.into(),
+                guard: Default::default(),
+            },
+            _ => {
+                return Err(format!(
+                    "notices takes nothing, --json or dismiss ID\n\n{USAGE}"
+                ));
+            }
+        },
         "experiments" => {
             if let Some(extra) = args.get(1) {
                 return Err(format!("experiments takes nothing, not {extra}"));

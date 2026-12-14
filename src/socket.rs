@@ -2307,6 +2307,14 @@ fn answer_here(
                     why: "health and report_problem are answered by the daemon's loop".into(),
                 }
             }
+            temet_work_core::Command::Notices { json } => Reply::Done {
+                text: temet_work_core::notice::listing(
+                    host.world()
+                        .shown_notices()
+                        .filter(|r| r.issue.as_ref().is_none_or(|i| !hidden.contains(i))),
+                    *json,
+                ),
+            },
             temet_work_core::Command::Experiments => Reply::Done {
                 text: temet_work_core::text::experiments_page(host.world(), None),
             },
@@ -2541,6 +2549,16 @@ fn answer_here(
                             "{project} milestone {milestone} is {state}, with {times} time(s) set"
                         ),
                     ));
+                }
+                temet_work_core::Command::DismissNotice { id, .. } => {
+                    let version = host
+                        .world()
+                        .lasting_notice(id)
+                        .map_or(0, |l| l.notice.version);
+                    return Ok(Reply::Applied {
+                        text: format!("{id} is dismissed until it clears"),
+                        version: temet_work_core::version::Version::Revision(version),
+                    });
                 }
                 temet_work_core::Command::BuildCases { project } => {
                     let w = host.world();

@@ -123,6 +123,10 @@ pub enum Target {
     Workflow {
         issue: IssueId,
     },
+    /// A notice that lasts and is not dismissed.
+    Notice {
+        id: String,
+    },
 }
 
 /// An editable object in a repository.
@@ -230,6 +234,7 @@ impl Command {
                 role: *role,
                 key: key.clone(),
             }),
+            Self::DismissNotice { id, .. } => Some(Target::Notice { id: id.clone() }),
             Self::StartStage { issue, .. } | Self::Move { issue, .. } => Some(Target::Issue {
                 issue: issue.clone(),
             }),
@@ -343,6 +348,7 @@ impl Command {
             | Self::Trial { .. }
             | Self::ExperimentStart { .. }
             | Self::Experiments
+            | Self::Notices { .. }
             | Self::File { .. }
             | Self::Depend { .. }
             | Self::Investigated { .. }
@@ -381,6 +387,7 @@ impl Command {
             | Self::ResumeMilestone { guard, .. }
             | Self::StopMilestone { guard, .. }
             | Self::CancelMilestoneAt { guard, .. }
+            | Self::DismissNotice { guard, .. }
             | Self::Write { guard, .. } => guard.clone(),
             Self::PlanStages { expect, .. } | Self::Order { expect, .. } => Guard {
                 expect: expect.map(Version::Revision),
@@ -410,6 +417,7 @@ impl Command {
             | Self::ResumeMilestone { guard, .. }
             | Self::StopMilestone { guard, .. }
             | Self::CancelMilestoneAt { guard, .. }
+            | Self::DismissNotice { guard, .. }
             | Self::Write { guard, .. } => guard,
             Self::PlanStages { expect, .. } => {
                 let (Some(Version::Revision(version)), false) =
@@ -533,6 +541,12 @@ impl World {
                 }
                 self.workflow_version(issue)
             }
+            Target::Notice { id } => Version::Revision(
+                self.shown_notice(id)
+                    .ok_or_else(|| crate::notice::no_notice(id))?
+                    .1
+                    .version,
+            ),
             Target::Milestone { project, milestone } => {
                 if !self.projects.contains_key(project) && !self.areas.contains_key(project) {
                     return Err(format!("there is no project {project}"));

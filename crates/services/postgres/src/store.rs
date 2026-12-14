@@ -173,7 +173,7 @@ impl Params {
                 p.at_ms.push(i64::try_from(*at).unwrap_or(i64::MAX));
                 p.kinds.push(e.kind().to_string());
                 let (project, issue) = match &s {
-                    Stream::Global => (None, None),
+                    Stream::Global | Stream::Origin(_) => (None, None),
                     Stream::Project(id) => (Some(id.to_string()), None),
                     Stream::Issue(id) => (Some(id.project.to_string()), Some(id.to_string())),
                 };

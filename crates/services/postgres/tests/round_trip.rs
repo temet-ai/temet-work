@@ -1515,8 +1515,14 @@ fn launch_safety_round_trips(db: &Db) {
         },
     )
     .unwrap();
-    h.handle(due, Event::LaunchSettled { agent: id.clone() })
-        .unwrap();
+    h.handle(
+        due,
+        Event::LaunchSettled {
+            agent: id.clone(),
+            up: true,
+        },
+    )
+    .unwrap();
     block_on(store.commit(vec![h.take_batch()])).expect("persist recovery probe");
     w = loaded(&store).expect("reload probe");
     assert_eq!(w.launches[&key][0].phase, Phase::Settled);

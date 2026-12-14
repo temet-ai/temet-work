@@ -419,7 +419,11 @@ impl World {
             if i.stage == Stage::New {
                 for wait in self.stage_waits(i) {
                     if wait.kind == WaitKind::PersonIntake {
-                        held(wait.kind, String::new(), &format!("waits for {}", wait.words));
+                        held(
+                            wait.kind,
+                            String::new(),
+                            &format!("waits for {}", wait.words),
+                        );
                     }
                 }
             }
@@ -477,6 +481,14 @@ impl World {
                 .find(|l| l.notice.id == id && !l.dismissed)
                 .map(|l| (owner, &l.notice))
         })
+    }
+
+    /// The record `id` while its condition lasts, dismissed or not.
+    pub fn lasting_notice(&self, id: &str) -> Option<&Live> {
+        self.notices
+            .values()
+            .flat_map(|o| &o.live)
+            .find(|l| l.notice.id == id)
     }
 
     pub(crate) fn live_notice(&self, source: &Source) -> Option<&Live> {
@@ -594,6 +606,23 @@ pub(crate) fn no_notice(id: &str) -> String {
     format!("there is no notice {id}: it ended or was dismissed")
 }
 
+/// What `temet-work notices` prints of `records`: a line each with the id, version, kind
+/// and text, or a JSON array.
+pub fn listing<'a>(records: impl Iterator<Item = &'a Record>, json: bool) -> String {
+    if json {
+        let records: Vec<&Record> = records.collect();
+        return serde_json::to_string(&records).unwrap_or_default();
+    }
+    let lines: String = records
+        .map(|r| format!("{} v{} {}: {}\n", r.id, r.version, r.kind.words(), r.text))
+        .collect();
+    if lines.is_empty() {
+        "no notices\n".into()
+    } else {
+        lines
+    }
+}
+
 /// The records that last, as the last commits left them, in the order they began.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Board {
@@ -629,9 +658,7 @@ impl Board {
         let gone = |id: &str| Told::Gone(At::Notice(id.to_string()));
         match change {
             Change::Began { notice, .. } => {
-                let held = self
-                    .live
-                    .insert(notice.id.clone(), (notice.clone(), false));
+                let held = self.live.insert(notice.id.clone(), (notice.clone(), false));
                 (held.as_ref().map(|(r, _)| r) != Some(notice))
                     .then(|| Told::Put(Item::Notice(notice.clone())))
             }

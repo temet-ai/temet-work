@@ -547,6 +547,16 @@ impl Failure {
     }
 }
 
+/// What a problem line says of an operation that is tried again.
+fn retried(operation: String, f: &Failure, base: u64) -> String {
+    format!(
+        "{operation}: {}; failed {} time(s), next attempt at {} ms",
+        f.why,
+        f.failures,
+        f.next(base)
+    )
+}
+
 fn remember_failure<K: Ord>(map: &mut BTreeMap<K, Failure>, key: K, now_ms: u64, why: &str) {
     let failures = map.get(&key).map_or(1, |f| f.failures.saturating_add(1));
     map.insert(
@@ -1724,21 +1734,61 @@ impl Runners {
         })
     }
 
-    fn retry_problems(&self) -> impl Iterator<Item = String> + '_ {
-        let describe = |operation: String, f: &Failure, base| {
-            format!(
-                "{operation}: {}; failed {} time(s), next attempt at {} ms",
-                f.why,
-                f.failures,
-                f.next(base)
+    /// What is wrong now in one line, `starts` among it.
+    fn listed(&self, starts: Vec<String>) -> Option<String> {
+        let problems: Vec<String> = self
+            .adapters
+            .iter()
+            .filter_map(|a| a.feed.problem())
+            .chain(self.stop_problems())
+            .chain(starts)
+            .chain(self.retry_problems())
+            .chain(self.checks.problems())
+            .chain(self.plugin_waits.values().map(|w|w.reason.clone()))
+            .chain(self.starting_problems())
+            .chain(self.unreadable.iter().cloned())
+            .chain(self.not_switched.values().cloned())
+            .chain(
+                self.held
+                    .iter()
+                    .filter(|(_, h)| h.count >= deliver::HOLD_POLLS)
+                    .map(|(agent, h)| format!("{agent}{}: {}; automatic input checks paused after {} holds; send the draft or restart the agent", h.issue.as_ref().map_or(String::new(), |i| format!(" on {i}")), h.reason, h.count)),
             )
-        };
-        self.start_failed.iter().map(move |((runner, machine, seat), f)| {
-            describe(format!("start via {} on {}{}", self.adapters[*runner].id, machine.as_deref().unwrap_or("this machine"), seat.as_deref().unwrap_or_default()), f, START_AGAIN_MS)
-        })
-        .chain(self.run_failures.iter().map(move |((issue, step), f)| {
+            .chain(self.send_failures.iter().map(|(agent, f)| {
+                let next = f.again.map_or_else(
+                    || "automatic delivery paused; restart the agent after fixing the runner".to_string(),
+                    |at| format!("next attempt at {at} ms"));
+                format!("{agent}{}: delivery failed {} time(s): {}; {next}", f.issue.as_ref().map_or(String::new(), |i| format!(" on {i}")), f.count, f.reason)
+            }))
+            .chain(self.stuck.values().cloned())
+            .chain(self.sign_in_problems())
+            .collect();
+        (!problems.is_empty()).then(|| problems.join("; "))
+    }
+
+    /// A line for each start whose runner rests after it failed.
+    fn start_problems(&self) -> impl Iterator<Item = String> + '_ {
+        self.start_failed
+            .iter()
+            .map(|((runner, machine, seat), f)| {
+                retried(
+                    format!(
+                        "start via {} on {}{}",
+                        self.adapters[*runner].id,
+                        machine.as_deref().unwrap_or("this machine"),
+                        seat.as_deref().unwrap_or_default()
+                    ),
+                    f,
+                    START_AGAIN_MS,
+                )
+            })
+    }
+
+    fn retry_problems(&self) -> impl Iterator<Item = String> + '_ {
+        let describe = retried;
+        self.run_failures.iter().map(move |((issue, step), f)| {
             describe(format!("run command step {step} of {issue}"), f, START_AGAIN_MS)
-        }))
+        })
         .chain(self.unprepared.iter().map(move |((folder, issue), f)| {
             describe(format!("prepare {folder} for {issue}"), f, PREPARE_AGAIN_MS)
         }))
@@ -2608,9 +2658,10 @@ impl Runners {
             && self.due_ms < f.next(START_AGAIN_MS)
         {
             return Outcome::Failed(format!(
-                "{}; the {} runner starts no terminal on {place} until {} ms after {} failures ({} minute wait)",
+                "{}; the {} runner{}{place} until {} ms after {} failures ({} minute wait)",
                 f.why,
                 self.adapters[chosen].id,
+                temet_work_core::admission::RESTS,
                 f.next(START_AGAIN_MS),
                 f.failures,
                 retry_delay(START_AGAIN_MS, f.failures) / 60_000
@@ -3119,7 +3170,10 @@ impl Runners {
                                 .pending_prompt(&id)
                                 .then(|| Event::PromptDelivered { agent: id.clone() }),
                         )
-                        .chain([Event::LaunchSettled { agent: id.clone() }])
+                        .chain([Event::LaunchSettled {
+                            agent: id.clone(),
+                            up: true,
+                        }])
                         .collect(),
                     effects: Vec::new(),
                 }
@@ -3133,7 +3187,10 @@ impl Runners {
                 if ended {
                     return Outcome::Done {
                         events: (!sent)
-                            .then_some(Event::LaunchSettled { agent: id })
+                            .then_some(Event::LaunchSettled {
+                                agent: id,
+                                up: false,
+                            })
                             .into_iter()
                             .collect(),
                         effects: Vec::new(),
@@ -3144,7 +3201,10 @@ impl Runners {
                         agent: id.clone(),
                         why,
                     })
-                    .chain((!sent).then_some(Event::LaunchSettled { agent: id }))
+                    .chain((!sent).then_some(Event::LaunchSettled {
+                        agent: id,
+                        up: false,
+                    }))
                     .collect(),
                     effects: Vec::new(),
                 }
@@ -3187,11 +3247,10 @@ impl Runners {
                     return Outcome::Done {
                         events: closed
                             .into_iter()
-                            .chain(
-                                world
-                                    .launch_pending(&id)
-                                    .then_some(Event::LaunchSettled { agent: id }),
-                            )
+                            .chain(world.launch_pending(&id).then_some(Event::LaunchSettled {
+                                agent: id,
+                                up: false,
+                            }))
                             .collect(),
                         effects: Vec::new(),
                     };
@@ -3285,11 +3344,10 @@ impl Runners {
             events: closed
                 .into_iter()
                 .chain(idle)
-                .chain(
-                    world
-                        .launch_pending(&id)
-                        .then_some(Event::LaunchSettled { agent: id.clone() }),
-                )
+                .chain(world.launch_pending(&id).then_some(Event::LaunchSettled {
+                    agent: id.clone(),
+                    up: false,
+                }))
                 .chain([Event::AgentChanged {
                     agent: id,
                     state: AgentState::Ended,
@@ -4964,33 +5022,11 @@ impl Part for Runners {
     }
 
     fn problem(&self) -> Option<String> {
-        let problems: Vec<String> = self
-            .adapters
-            .iter()
-            .filter_map(|a| a.feed.problem())
-            .chain(self.stop_problems())
-            .chain(self.retry_problems())
-            .chain(self.checks.problems())
-            .chain(self.plugin_waits.values().map(|w|w.reason.clone()))
-            .chain(self.starting_problems())
-            .chain(self.unreadable.iter().cloned())
-            .chain(self.not_switched.values().cloned())
-            .chain(
-                self.held
-                    .iter()
-                    .filter(|(_, h)| h.count >= deliver::HOLD_POLLS)
-                    .map(|(agent, h)| format!("{agent}{}: {}; automatic input checks paused after {} holds; send the draft or restart the agent", h.issue.as_ref().map_or(String::new(), |i| format!(" on {i}")), h.reason, h.count)),
-            )
-            .chain(self.send_failures.iter().map(|(agent, f)| {
-                let next = f.again.map_or_else(
-                    || "automatic delivery paused; restart the agent after fixing the runner".to_string(),
-                    |at| format!("next attempt at {at} ms"));
-                format!("{agent}{}: delivery failed {} time(s): {}; {next}", f.issue.as_ref().map_or(String::new(), |i| format!(" on {i}")), f.count, f.reason)
-            }))
-            .chain(self.stuck.values().cloned())
-            .chain(self.sign_in_problems())
-            .collect();
-        (!problems.is_empty()).then(|| problems.join("; "))
+        self.listed(self.start_problems().collect())
+    }
+
+    fn untold_problem(&self) -> Option<String> {
+        self.listed(Vec::new())
     }
 
     /// Takes in what each runner's feed has brought, in memory, and starts as work
@@ -5121,7 +5157,10 @@ impl Part for Runners {
                     && !self.unstopped.contains_key(&agent)
                     && world.launch_pending(&id)
                 {
-                    events.push(Event::LaunchSettled { agent: id.clone() });
+                    events.push(Event::LaunchSettled {
+                        agent: id.clone(),
+                        up: true,
+                    });
                 }
                 let first_reply = world.agents[&id].called
                     && self.begun.get(&agent) != Some(&true)
@@ -5281,6 +5320,7 @@ impl Part for Runners {
                     }
                     events.push(Event::LaunchSettled {
                         agent: a.id.clone(),
+                        up: false,
                     });
                     self.unknown.remove(name);
                 }
@@ -5608,7 +5648,10 @@ impl Part for Runners {
                             agent: id.clone(),
                             why,
                         },
-                        Event::LaunchSettled { agent: id },
+                        Event::LaunchSettled {
+                            agent: id,
+                            up: false,
+                        },
                     ],
                     effects: Vec::new(),
                 }
@@ -15330,7 +15373,8 @@ mod tests {
         assert_eq!(
             polled,
             [Event::LaunchSettled {
-                agent: author.clone()
+                agent: author.clone(),
+                up: false,
             }]
         );
         assert!(!w.launch_pending(&author));
@@ -15382,7 +15426,8 @@ mod tests {
                 other => panic!("cancel {cancel}: {other:?}"),
             };
             assert!(events.contains(&Event::LaunchSettled {
-                agent: agent.clone()
+                agent: agent.clone(),
+                up: !cancel,
             }));
             apply(&mut w, &events);
             assert!(!w.launch_pending(&agent));
