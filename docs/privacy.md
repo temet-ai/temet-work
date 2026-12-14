@@ -33,10 +33,24 @@ record is set or loaded, to start a milestone's issues in the order a person kep
 kept anywhere else. The view, `status --json` and the window's watch carry the run of each
 milestone.
 
-The daemon sends the project's flow stage names in status and the issue's view. The list
-of allowed moves includes the `flow:` prefix where needed to distinguish a stage name
-from a loop word. The view also carries the loop state as `loop_word`. A move or milestone
-run accepts a stage name and records the resolved loop state in the event log.
+The CLI, MCP and desktop send the issue, stage name and version guard (`expect` or
+`force`) for a move. The daemon sends the issue’s ordered `moves` with any `flow:`
+prefix, the corresponding `move_lanes`, `loop_word`, skipped stage names and round
+numbers in `skipped`, and the current stage, rounds and waits. A move reply names the
+destination and any detached pull request numbers and repositories.
+
+The issue stream’s `StageMoved` event records the issue, destination name and loop
+phase, round, skipped names and rounds, stages reset, and displaced agent IDs with
+their execution numbers when known. The issue object keeps the last move’s event
+position, destination and round, skipped rounds, displaced assignment cutoffs and
+stage visit counts. A displaced step ends as stopped. Existing `Moved` events keep
+their loop phase. Milestone runs also record the resolved loop state.
+
+`MergeIssued` and `MergeSettled` record the issue, merge execution, attempt serial,
+repository, pull request number and head commit. The issue object keeps the outstanding
+attempt under `selection.issued` until the result is known. While it is outstanding the
+view offers no moves. A recovering daemon checks the pull request before proceeding.
+
 The stored issue keeps completed stage names and each concurrent review's execution,
 seats, verdicts and result note reference. When a rewind or move follows a client
 step, the issue also keeps the step number and target stage name to count rounds.

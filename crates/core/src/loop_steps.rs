@@ -434,6 +434,7 @@ impl World {
         };
         let stage = i.stage;
         match event {
+            Event::StageMoved { change, .. } => self.stop_displaced_steps(&issue, change, at),
             Event::PullRequestReady { .. } | Event::Moved { .. } => {
                 self.close_role(&issue, Some(Role::Author), at)
             }

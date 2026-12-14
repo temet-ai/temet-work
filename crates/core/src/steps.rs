@@ -849,6 +849,31 @@ impl World {
             .filter(|s| s.by_loop.is_none() && s.session.is_some() && !s.is_open())
     }
 
+    pub(crate) fn stop_displaced_steps(
+        &mut self,
+        issue: &IssueId,
+        change: &crate::model::StageMove,
+        at: u64,
+    ) {
+        for (key, step) in self
+            .steps
+            .range_mut((issue.clone(), 0)..=(issue.clone(), u32::MAX))
+        {
+            if step.is_open()
+                && (change.reset.contains(&step.stage)
+                    || change.skipped.contains_key(&step.stage)
+                    || step
+                        .by_loop
+                        .as_ref()
+                        .and_then(|s| s.agent.as_ref())
+                        .is_some_and(|a| change.displaced.contains_key(a)))
+            {
+                step.finish_loop(at, Some(StepResult::Stopped(())));
+                self.leases.remove(key);
+            }
+        }
+    }
+
     pub(crate) fn record_step_rewind(&mut self, issue: &IssueId, stage: &str) {
         let previous = self
             .steps_on(issue)

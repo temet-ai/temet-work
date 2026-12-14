@@ -1042,35 +1042,31 @@ impl Flow {
         self.stage_at(word).map_or(word.name(), |stage| &stage.name)
     }
 
-    /// The command spelling of a stage whose name may also be a loop word.
-    pub(crate) fn stage_input(&self, word: StageWord) -> String {
-        let name = self.stage_name(word);
-        if name.starts_with("flow:")
-            || StageWord::ALL
-                .iter()
-                .any(|&w| w != word && w.name() == name)
-        {
-            format!("flow:{name}")
-        } else {
-            name.to_owned()
-        }
-    }
-
-    pub(crate) fn resolve_stage(&self, name: &str, choices: &[StageWord]) -> Option<StageWord> {
-        StageWord::parse(name).ok().or_else(|| {
-            choices
-                .iter()
-                .copied()
-                .find(|&word| self.stage_input(word) == name)
-        })
-    }
-
     /// The stage and round an issue is at, from the start of planning through merge.
     pub fn place(&self, issue: &Issue) -> Option<Place> {
+        if matches!(issue.stage, LoopStage::New | LoopStage::Merging)
+            && let Some(f) = &issue.flow
+            && f.last_move.as_ref().is_some_and(|m| m.1 == f.stage)
+            && let Some(node) = self.stage_by_name(&f.stage)
+            && (issue.stage == LoopStage::New || node.kind == Kind::Merge)
+        {
+            return Some(Place {
+                stage: f.stage.clone(),
+                kind: node.kind,
+                round: f.current_round(),
+                waiting: issue.stage == LoopStage::New,
+                with_arbiter: false,
+            });
+        }
         if matches!(issue.stage, LoopStage::New | LoopStage::Done) {
             return None;
         }
-        if let Some(job) = issue.pending_command() {
+        if let Some(job) = issue.pending_command()
+            && !issue.flow.as_ref().is_some_and(|f| {
+                f.last_move.as_ref().is_some_and(|m| m.1 == f.stage)
+                    && f.review_for(&f.stage).is_some()
+            })
+        {
             let round = issue
                 .flow
                 .as_ref()?

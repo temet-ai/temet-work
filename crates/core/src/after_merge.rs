@@ -1262,6 +1262,30 @@ on="morpork"
                     .iter()
                     .any(|e| matches!(e, Effect::RunAfterMerge { .. } | Effect::Close { .. }))
             );
+            if repo == &watch {
+                let mut writing = w.clone();
+                let attempt = crate::model::MergeAttempt {
+                    execution: writing.issues[&issue].selection.merge_execution,
+                    serial: writing.applied,
+                    repo: guild.clone(),
+                    number: "2".into(),
+                    head: "fade".into(),
+                };
+                writing.apply(&Event::MergeIssued {
+                    issue: issue.clone(),
+                    attempt: attempt.clone(),
+                });
+                let request = writing.events(None, &named(&writing, &issue, "deploy"));
+                assert_eq!(
+                    writing.apply(&request.unwrap()[0]),
+                    [Effect::RunAfterMerge {
+                        project: watch.clone()
+                    }]
+                );
+                let selection = &writing.issues[&issue].selection;
+                assert_eq!(selection.issued.as_ref(), Some(&attempt));
+                assert_eq!(selection.merge_execution, attempt.execution);
+            }
         }
         assert!(w.workflows[&issue].stages.is_none());
         assert!(w.issue_flow(&issue).stage_by_name("deploy").is_none());

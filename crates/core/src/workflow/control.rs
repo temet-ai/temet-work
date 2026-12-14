@@ -343,7 +343,7 @@ impl Pass {
         let Some(i) = w.issues.get(id) else {
             return true;
         };
-        if i.selection.deferred.is_some() {
+        if i.selection.deferred.is_some() || w.move_blocked(i) {
             return false;
         }
         if !w.request_permits(i, effect) {

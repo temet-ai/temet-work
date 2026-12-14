@@ -50,7 +50,7 @@ impl World {
         i: &Issue,
         pass: &mut crate::workflow::Pass,
     ) -> Option<Effect> {
-        if pass.blocked(self, i) {
+        if pass.blocked(self, i) || self.move_blocked(i) {
             return None;
         }
         let issue = i.id.clone();
@@ -86,6 +86,7 @@ impl World {
                 && self.merge_command(&i.id, &repo).is_some()
                 && !self.person_merges(&i.id)
                 && !pass.blocked(self, i)
+                && !self.move_blocked(i)
                 && !self.paused(i)
             {
                 waiting.entry(repo).or_default().push(i);

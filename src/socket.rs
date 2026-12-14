@@ -2554,6 +2554,11 @@ fn answer_here(
                     });
                 }
                 temet_work_core::Command::Move { issue, .. } => {
+                    let retained = host.world().open_pulls(issue);
+                    let dropped: Vec<_> = dropped
+                        .into_iter()
+                        .filter(|p| !retained.contains(p))
+                        .collect();
                     return Ok(applied(
                         host,
                         temet_work_core::text::moved(host.world(), issue, &dropped),

@@ -768,7 +768,7 @@ fn acting() -> (Entity<Project>, &'static mut VisualTestContext) {
                 .expect("clacks#212 has a pane");
             detail.id = Some(IssueId::new("clacks", "212"));
             detail.version = 12;
-            detail.moves = vec!["new".into(), "ready".into()];
+            detail.moves = vec!["new".into(), "ready".into(), "inspect".into()];
             detail.assignable = vec![agent("refiner-82", "clacks#224")];
             detail.assigned = vec![agent("author-71", "clacks#212")];
             detail.person_checks = vec![
@@ -834,6 +834,7 @@ fn move_to_ready_sends_the_move_and_shows_a_refusal_in_a_danger_toast() {
     click(vcx, "move-to");
     assert!(vcx.debug_bounds("move-to-new").is_some());
     assert!(vcx.debug_bounds("move-to-working").is_none());
+    assert!(vcx.debug_bounds("move-to-inspect").is_some());
     last_click(vcx, "move-to-ready");
     assert_eq!(
         sent.borrow().as_slice(),
@@ -1574,7 +1575,7 @@ fn acting_board() -> (Entity<Project>, &'static mut VisualTestContext) {
                 .expect("clacks#215 has a pane");
             detail.id = Some(IssueId::new("clacks", "215"));
             detail.version = 15;
-            detail.moves = vec!["plan".into(), "flow:ready".into()];
+            detail.moves = vec!["plan".into(), "flow:ready".into(), "inspect".into()];
             view.columns = Some(
                 ["plan", "implement", "ready"]
                     .map(
@@ -1609,7 +1610,7 @@ fn a_cards_menu_moves_its_own_issue() {
     let sent = sending(&page, vcx, Ok("clacks#215 is ready"));
     click(vcx, "card-clacks#215-actions");
     click(vcx, "move-to");
-    click(vcx, "move-to-ready");
+    click(vcx, "move-to-inspect");
     assert_eq!(
         *sent.borrow(),
         [Command::Move {
@@ -1618,7 +1619,7 @@ fn a_cards_menu_moves_its_own_issue() {
                 force: false
             },
             issue: IssueId::new("clacks", "215"),
-            stage: "flow:ready".into(),
+            stage: "inspect".into(),
         }],
         "the card's issue, not the one in the pane"
     );
@@ -1659,7 +1660,12 @@ fn a_card_dragged_to_another_stage_sends_the_move() {
     issue.status = Default::default();
     issue.column = None;
     issue.stages.clear();
-    assert_eq!(issue.moves, ["plan", "implement"]);
+    assert!(issue.moves.iter().any(|m| m == "implement"));
+    issue.moves = vec!["plan".into(), "build".into()];
+    issue.move_lanes = vec![
+        temet_work_core::view::StageWord::New,
+        temet_work_core::view::StageWord::Ready,
+    ];
     let fallback = view_map::project_view(&previous, None, sample::NOW_MS).unwrap();
     assert!(fallback.columns.is_none());
     vcx.simulate_resize(gpui::size(px(1440.), px(900.)));
@@ -1674,8 +1680,8 @@ fn a_card_dragged_to_another_stage_sends_the_move() {
     draw(vcx);
     sent.borrow_mut().clear();
     for (cell, stage) in [
-        ("cell-The Clacks-new", "new"),
-        ("cell-The Clacks-ready", "ready"),
+        ("cell-The Clacks-new", "plan"),
+        ("cell-The Clacks-ready", "build"),
     ] {
         assert!(drag(vcx, "card-watch#4", cell), "drag to {stage}");
         assert_eq!(

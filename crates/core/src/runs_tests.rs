@@ -229,20 +229,19 @@ fn an_issues_place_is_its_flow_stage_and_round() {
                 assert_eq!(shown.stage, p.stage, "{plan}: {event:?}");
                 assert_eq!(shown.loop_word, i.stage.into(), "{plan}: {event:?}");
                 if i.stage == Stage::Working {
-                    assert_eq!(shown.moves, [plan, author], "{plan}");
+                    assert!(
+                        shown.moves.contains(&plan.to_string())
+                            && shown.moves.contains(&review.to_string())
+                    );
+                    assert!(!shown.moves.contains(&author.to_string()));
                     assert_eq!(shown.stage_text, format!("{author}, round 1"), "{plan}");
                     let back = crate::Command::Move {
                         guard: crate::version::Guard::FORCE,
                         issue: issue.clone(),
-                        stage: author.into(),
+                        stage: plan.into(),
                     };
-                    assert_eq!(
-                        live.check(None, &back),
-                        Ok(Some(Event::Moved {
-                            issue: issue.clone(),
-                            stage: Stage::Ready
-                        })),
-                        "{plan}"
+                    assert!(
+                        matches!(live.check(None, &back),Ok(Some(Event::StageMoved{change,..})) if change.target == plan)
                     );
                 }
                 places.push((p.stage, p.kind, p.round, p.waiting));

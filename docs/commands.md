@@ -66,7 +66,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work order PROJECT [--issue N] --milestone M [--before K \| --after K]` | A person moves a milestone or an issue in its saved list (see “Moving an issue or milestone in its saved list”) | On the project owner |
 | `temet-work milestone run\|pause\|resume\|stop PROJECT MILESTONE [--until STAGE] [--at TIME]` | a person only: runs, pauses, resumes or stops one milestone of a project or area (see "Running a milestone"). `--until` goes with `run` and names the last flow stage to run. `--at` sets the action for a time instead of doing it now | no issue: while the milestone's run allows it; a refusal says why |
 | `temet-work milestone PROJECT MILESTONE --cancel run\|pause\|resume\|stop` | a person only: takes back the time set for that action | no issue: while a time is set for it |
-| `temet-work move ISSUE STAGE` | a person only. `STAGE` is the project's planning or author stage (`plan` or `implement` by default). The words `new` and `ready` still work (see "Moving an issue") | to new: refining, ready, working, in review, fixing or with the arbiter; to ready: working, in review, fixing or with the arbiter; either only while none of its pull requests has merged. Every other move is refused with its reason |
+| `temet-work move ISSUE STAGE [--expect VERSION \| --force]` | A person selects a name from the issue’s `moves` list (see “Moving an issue”). | An open issue before a merge write or any merged pull request. |
 | `temet-work stop AGENT` | a person only: the terminal stops. For a workflow agent, no agent starts on its issue until a person runs `temet-work start ISSUE` (see "Stopping one agent") | no issue: while the agent runs, if this daemon started it and no person has stopped it |
 | `temet-work start ISSUE --stage STAGE` | A person starts a session, sends a fix, requests a review, runs a command or opens a discussion on a closed issue. | A due session, review or run stage on an open issue, or a session stage on a closed issue |
 | `temet-work start ISSUE` | a person only: agents start on the issue again; the agent a person stopped stays stopped | any, while a person has stopped an agent of it and not started it since |
@@ -1683,73 +1683,39 @@ change nothing.
 
 ## Moving an issue
 
-`temet-work move ISSUE STAGE` moves an issue back to an earlier stage, as the window's
-Move to does. Use the names in the issue's `moves` list. On the default flow,
-`temet-work move watch#12 plan` sends it back to new and `temet-work move watch#12 implement`
-sends it back to ready. The loop words `new` and `ready` keep their meanings. If the
-planning stage is called `ready`, use `flow:ready` to start planning again. A move to
-`ready` still keeps the plan. For both `move` and `--until`, repeat the prefix if the
-stage name itself starts with `flow:`.
+Run `temet-work move ISSUE STAGE` outside an agent’s terminal. Choose the exact name
+from the issue’s `moves` list, in the order of its effective flow. This includes stages
+defined just for that issue. The desktop Move menu uses the same list. A board drop
+needs an unambiguous destination in that column.
 
-A person runs it from a shell outside any agent's terminal; it is refused
-from an agent, as `overturn` is (see "How the daemon knows who sent a command"). Two moves
-are taken, both backwards, and only while none of the issue's pull requests has merged:
+For example, at version 7 of an issue in planning, run
+`temet-work move watch#12 review --expect 7`. On the default flow this interrupts
+`plan` and records that round and the unfinished `plan-review` and `implement` rounds
+as skipped. With no pull request the reply reads
+`watch#12 is at review, round 1, waiting for a pull request`.
+To return, run `temet-work move watch#12 plan`. Planning opens at round 2.
+Each downstream stage gets its next round when work reaches it. A stage visited
+for the first time starts at round 1. Earlier results and unrelated parallel work stay.
 
-- Back to new, from refining, ready, working, in review, fixing or with the arbiter: the
-  issue is refined again from nothing. It has no group and no plan, and is taken for
-  refining again in its turn, by milestone and tracker order, once its group has a
-  refining slot free, by a fresh refiner.
-- Back to ready, from working, in review, fixing or with the arbiter: a new author does it
-  again from its plan. It keeps its plan and its group, and each of the plan's checks goes
-  back to waiting. A new author, never the old one, starts once a work folder is free in
-  each repository it changes and the issues it depends on are done.
+The CLI and the MCP `move` tool send the issue, stage and version guard. Without an
+explicit version they read the current one first. Use `--force` for an unconditional
+version guard. An agent, a stale version, an unknown name, the current stage, a closed
+issue or a merge already issued or partly complete gets a refusal. A move can still
+cancel a merge during its preflight reads.
 
-Either move:
+`new` and `ready` return the issue to the planning and author queues respectively.
+These aliases also restart a running refiner or author. Use the listed `flow:` spelling
+when a name collides with a loop word, for example `flow:ready` for a planning stage
+named `ready`. A name beginning with `flow:` gets another `flow:` prefix.
 
-- Stops every agent running on the issue: its refiner, author, reviewer and arbiter. Each
-  one's step is over for good, also once a fresh agent works on the issue at the same
-  stage. The loop asks its stop again after each batch until it has ended, after a restart too.
-  It is not reminded, nothing more is typed into it (neither a fix or round queued for it
-  before the move, nor `continue` after a usage limit), its end does not count toward
-  `starts`, and its `plan`, `ready`, `review`, `rule`, `choose` or `set` is refused with a
-  reason that names the move.
-- Releases every work folder the issue held. No author is placed in one while an agent
-  that held it runs, so the new author takes another free folder, or waits until the old
-  author has ended.
-- Drops the issue's pull requests, their branches and the notes of any a person closed,
-  its points to fix, its approval, its check results, a waived review and its review
-  rounds, so its next change starts at round 1. The pull requests stay open on the code
-  host, for the person to close or reuse.
-- Keeps its decisions and its issue-level settings.
+A move stops displaced sessions and releases obsolete folders. Returning to planning
+clears the current plan. Returning to implementation keeps the plan and resets its
+checks. The reply lists detached pull requests, which stay open on the code host.
+A move that keeps implementation’s result also keeps its pull requests.
 
-A move is taken while the daemon is held, since it starts nothing: the issue's agents are
-stopped and its folders released at once, and no refiner or author starts on it until a
-person resumes the daemon.
-
-The reply says the stage the issue is at now, which is the next one when the loop took it
-at once. On the default flow, moving to `plan` gives `watch#12 is new` or
-`watch#12 is at plan, round 1` when a refining slot was free. A move to `implement`
-with a free work folder gives `watch#12 is at implement, round 1`. The reply lists
-each pull request left open on the code host.
-
-Every other move is refused with its reason, and nothing is logged:
-
-| Move | Reason given |
-|---|---|
-| To the loop state the issue is at | it is already there |
-| To ready from new or refining | it has no plan yet: its refiner's plan moves it to ready |
-| To refining | the loop takes an issue at new for refining when its group has a refining slot free: move it to new |
-| To working | the loop starts an author on a ready issue once a work folder is free: move it to ready |
-| To in_review | its author's `ready` puts it in review |
-| To fixing | a reviewer's block, an arbiter's ruling, a failed check or a conflict sends it back to its author |
-| To arbitration | the loop hands it to an arbiter when the reviewer records a block that names a check of the plan with `--failed`; a block that names none is advice and counts as an approve |
-| To merging | the loop merges it once its review and its checks have passed |
-| Any move of an issue merging, or with a pull request merged | the loop cannot undo a merge: the issue finishes, and once it is done a person reopens it in its tracker to have it worked again |
-| To done | close it in its tracker, and the loop takes it as done at the next sync |
-| Out of done | reopen it in its tracker |
-| An unknown stage name | the reply lists the planning and author stage names |
-
-The move is an event in the log, with the issue and the stage, so a restart keeps it.
+Holds, workflow settings, dependencies, stops and machine capacity still govern
+starts. Skipped stages supply no approval, successful check or pull request. The issue
+shows missing inputs. To supply one, return to the stage that produces it.
 
 ## Starting a named stage
 

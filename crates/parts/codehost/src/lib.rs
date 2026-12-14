@@ -2279,6 +2279,7 @@ struct Merge {
     judged: Option<String>,
     checked_main: Option<String>,
     read_commit: bool,
+    issued: Option<temet_work_core::model::MergeAttempt>,
     execution: u32,
 }
 
@@ -2292,7 +2293,7 @@ struct MergeChecked {
 impl Merge {
     /// Reads the pull request's change from the copy at its head, fetched
     /// first, away from the loop; the merge is asked for once it is read
-    /// ([`Merge::start`]).
+    /// ([`Merge::preflight`]).
     fn check(self, copies: Arc<Copies>) -> Outcome {
         let lost = self.clone();
         Outcome::later(Work::blocking_or(
@@ -2308,37 +2309,117 @@ impl Merge {
         ))
     }
 
-    /// Asks the code host to merge the pull request once its state allows
-    /// ([`try_merge`]), only at the head `checked` read, when it was read.
-    fn start(self, checked: Option<Result<Touched, String>>) -> Outcome {
-        let lost = (
-            self.issue.clone(),
-            self.repo.clone(),
-            self.number.clone(),
-            self.execution,
-        );
+    fn preflight(self, checked: Option<Result<Touched, String>>) -> Outcome {
+        let lost = self.clone();
         let reading = self.seen.start(self.route.1, &self.route.2, &self.number);
         Outcome::later(work(
             self.route.0.blocks(),
             async move {
-                let tried = try_merge(&self, checked, reading).await;
-                MergeTried {
-                    execution: self.execution,
-                    issue: self.issue,
-                    repo: self.repo,
-                    number: self.number,
-                    tried,
-                }
+                let result = inspect_merge(&self, checked, reading).await;
+                Inspected(self, result)
             },
-            move |why| MergeTried {
-                execution: lost.3,
-                issue: lost.0,
-                repo: lost.1,
-                number: lost.2,
-                tried: Err(why),
-            },
+            move |why| Inspected(lost, Err(why)),
         ))
     }
+
+    fn current(&self, world: &World) -> bool {
+        world.issues.get(&self.issue).is_some_and(|i| {
+            (i.stage == Stage::Merging || !world.issue_flows_enabled() && i.move_serial().is_none())
+                && i.selection.merge_execution == self.execution
+                && i.selection.issued == self.issued
+                && world.decides(&temet_work_core::Stream::Issue(i.id.clone()))
+                && !world.paused(i)
+                && world.stopped_by(&i.id).is_none()
+                && !world.person_merges(&i.id)
+                && matches!(world.merge_action(i), Some(Effect::Merge { .. }))
+                && i.heads.get(&self.repo) == self.judged.as_ref()
+                && i.pulls.get(&self.repo) == Some(&self.number)
+                && !i.merged.contains(&self.repo)
+                && world
+                    .projects
+                    .get(&self.repo)
+                    .and_then(|p| p.merge_check.as_ref())
+                    .filter(|c| c.issue == i.id)
+                    .and_then(|c| c.main.as_ref())
+                    == self.checked_main.as_ref()
+        })
+    }
+
+    fn result(self, tried: Result<Tried, String>) -> MergeTried {
+        MergeTried {
+            execution: self.execution,
+            issue: self.issue,
+            repo: self.repo,
+            number: self.number,
+            tried,
+        }
+    }
+
+    fn issue_write(self, serial: u64, open: OpenMerge) -> Outcome {
+        let OpenMerge {
+            head,
+            files,
+            expected,
+            source,
+        } = open;
+        let attempt = temet_work_core::model::MergeAttempt {
+            execution: self.execution,
+            serial,
+            repo: self.repo.clone(),
+            number: self.number.clone(),
+            head: head.clone(),
+        };
+        let events = vec![Event::MergeIssued {
+            issue: self.issue.clone(),
+            attempt: attempt.clone(),
+        }];
+        let lost = (self.clone(), attempt.clone());
+        let writing = self.seen.start(self.route.1, &self.route.2, &self.number);
+        let work = work(
+            self.route.0.blocks(),
+            async move {
+                let (host, _, name) = &self.route;
+                let tried = match host
+                    .merge(name, &self.number, &self.how, expected.as_deref())
+                    .await
+                {
+                    Ok(()) => {
+                        writing.accept(PullState::Merged, "");
+                        merge_commit(&self, Tried::Merged(None, head, files, source)).await
+                    }
+                    Err(e)
+                        if ["not mergeable", "merge conflict", "conflicts"]
+                            .iter()
+                            .any(|w| e.to_string().to_lowercase().contains(w)) =>
+                    {
+                        Ok(Tried::Refused(format!(
+                            "pull request {} is not mergeable: {e}",
+                            self.number
+                        )))
+                    }
+                    Err(e) => Err(e.to_string()),
+                };
+                WrittenMerge(attempt, self.result(tried))
+            },
+            move |why| WrittenMerge(lost.1, lost.0.result(Err(why))),
+        );
+        Outcome::Later { events, work }
+    }
+}
+
+struct Inspected(Merge, Result<Inspection, String>);
+struct WrittenMerge(temet_work_core::model::MergeAttempt, MergeTried);
+enum Inspection {
+    Outstanding,
+    Finished(Tried),
+    Open(OpenMerge),
+}
+
+struct OpenMerge {
+    head: String,
+    files: Option<Vec<String>>,
+    expected: Option<String>,
+    source: Option<Box<tidy::Source>>,
 }
 
 /// Why the next repository does not merge yet.
@@ -2426,14 +2507,11 @@ fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Merges pull request `number` of `name` on `host` once its state allows,
-/// refusing a change under `.temet-work/` in `checked`. A head other than `judged` gives
-/// [`Tried::Moved`]; a head that moved after `checked` was read is an error, and it is read again.
-async fn try_merge(
+async fn inspect_merge(
     merge: &Merge,
     checked: Option<Result<Touched, String>>,
     reading: observations::Reading,
-) -> Result<Tried, String> {
+) -> Result<Inspection, String> {
     let (host, _, name) = &merge.route;
     let number = &merge.number;
     let judged = merge.judged.as_deref();
@@ -2444,11 +2522,14 @@ async fn try_merge(
         .await
         .map_err(|e| e.to_string())?;
     reading.read(&pull);
+    if pull.state == PullState::Open && merge.issued.is_some() {
+        return Ok(Inspection::Outstanding);
+    }
     if pull.state == PullState::Open
         && !pull.head.is_empty()
         && judged.is_some_and(|j| j != pull.head)
     {
-        return Ok(Tried::Moved(pull.head));
+        return Ok(Inspection::Finished(Tried::Moved(pull.head)));
     }
     if pull.state == PullState::Open
         && let Some(Ok(touched)) = &checked
@@ -2457,7 +2538,7 @@ async fn try_merge(
             .as_ref()
             .is_some_and(|m| m != &touched.main)
     {
-        return Ok(Tried::MainMoved(touched.main.clone()));
+        return Ok(Inspection::Finished(Tried::MainMoved(touched.main.clone())));
     }
     if pull.state == PullState::Open
         && !pull.conflicting
@@ -2468,7 +2549,9 @@ async fn try_merge(
             format!("pull request {number}'s change could not be read to check it: {e}")
         })?;
         if !touched.files.is_empty() {
-            return Ok(Tried::Refused(config_refusal(&[&touched])));
+            return Ok(Inspection::Finished(Tried::Refused(config_refusal(&[
+                &touched,
+            ]))));
         }
         paths = touched.paths;
         read_at = Some(touched.head.clone());
@@ -2483,7 +2566,7 @@ async fn try_merge(
     }
     let observed = temet_work_core::tidy::full_oid(&pull.head).then_some(pull.head.as_str());
     let expected = read_at.as_deref().or(judged).or(observed);
-    let mut tried = match pull.state {
+    let tried = match pull.state {
         PullState::Merged => Tried::Merged(None, pull.head, None, None),
         PullState::Closed => Tried::Closed,
         PullState::Open if pull.conflicting => Tried::Refused(format!(
@@ -2493,36 +2576,36 @@ async fn try_merge(
             "pull request {number} is a draft: mark it ready for review with \
              `gh pr ready {number} -R {name}`"
         )),
-        PullState::Open => match host.merge(name, number, &merge.how, expected).await {
-            Ok(()) => {
-                reading.accept(PullState::Merged, "");
-                let source = (observed.is_some()
-                    && observed == expected
-                    && !pull.from_fork
-                    && !pull.branch.is_empty()
-                    && pull.number == *number)
-                    .then(|| {
-                        Box::new(tidy::Source {
-                            project: merge.repo.clone(),
-                            host: merge.route.1.into(),
-                            repo: name.clone(),
-                            number: number.clone(),
-                            branch: pull.branch,
-                            head: pull.head.clone(),
-                        })
-                    });
-                Tried::Merged(None, read_at.unwrap_or(pull.head), paths, source)
-            }
-            Err(e)
-                if ["not mergeable", "merge conflict", "conflicts"]
-                    .iter()
-                    .any(|w| e.to_string().to_lowercase().contains(w)) =>
-            {
-                Tried::Refused(format!("pull request {number} is not mergeable: {e}"))
-            }
-            Err(e) => return Err(e.to_string()),
-        },
+        PullState::Open => {
+            let source = (observed.is_some()
+                && observed == expected
+                && !pull.from_fork
+                && !pull.branch.is_empty()
+                && pull.number == *number)
+                .then(|| {
+                    Box::new(tidy::Source {
+                        project: merge.repo.clone(),
+                        host: merge.route.1.into(),
+                        repo: name.clone(),
+                        number: number.clone(),
+                        branch: pull.branch,
+                        head: pull.head.clone(),
+                    })
+                });
+            return Ok(Inspection::Open(OpenMerge {
+                expected: expected.map(str::to_owned),
+                head: read_at.unwrap_or(pull.head),
+                files: paths,
+                source,
+            }));
+        }
     };
+    merge_commit(merge, tried).await.map(Inspection::Finished)
+}
+
+async fn merge_commit(merge: &Merge, mut tried: Tried) -> Result<Tried, String> {
+    let (host, _, name) = &merge.route;
+    let number = &merge.number;
     if let Tried::Merged(commit, ..) = &mut tried
         && merge.read_commit
     {
@@ -3660,13 +3743,42 @@ impl CodeHosts {
             how,
             route,
             judged,
+            issued: i.selection.issued.clone(),
             read_commit: world.needs_merge_commit(issue, &repos[at]),
             execution: i.selection.merge_execution,
         };
         match self.copies.clone() {
             Some(copies) => merge.check(copies),
-            None => merge.start(None),
+            None => merge.preflight(None),
         }
+    }
+
+    fn finish_merge(
+        &mut self,
+        world: &World,
+        attempt: Option<temet_work_core::model::MergeAttempt>,
+        result: MergeTried,
+        now_ms: u64,
+    ) -> Outcome {
+        let issue = result.issue.clone();
+        self.merging.remove(&issue);
+        if !world.decides(&temet_work_core::Stream::Issue(issue.clone()))
+            || world.issues.get(&issue).is_none_or(|i| {
+                i.selection.issued != attempt
+                    || i.selection.merge_execution != result.execution
+                    || i.pulls.get(&result.repo) != Some(&result.number)
+                    || i.merged.contains(&result.repo)
+            })
+        {
+            return Outcome::done();
+        }
+        let mut outcome = self.merge_tried(world, result, now_ms);
+        if let Some(attempt) = attempt
+            && let Outcome::Done { events, .. } = &mut outcome
+        {
+            events.insert(0, Event::MergeSettled { issue, attempt });
+        }
+        outcome
     }
 
     /// Takes in what a try to merge found.
@@ -4504,6 +4616,19 @@ impl Part for CodeHosts {
         true
     }
 
+    fn reloaded(&mut self, before: &World, after: &World) {
+        self.merging.retain(|id| {
+            before
+                .issues
+                .get(id)
+                .and_then(|i| i.selection.issued.as_ref())
+                == after
+                    .issues
+                    .get(id)
+                    .and_then(|i| i.selection.issued.as_ref())
+        });
+    }
+
     fn due(&mut self, world: &World, now_ms: u64) -> Due {
         let waiting: Vec<&Issue> = world
             .issues
@@ -4982,18 +5107,7 @@ impl Part for CodeHosts {
         let note = match note.downcast::<MergeChecked>() {
             Ok(checked) => {
                 let MergeChecked { merge, found } = *checked;
-                let still = world.issues.get(&merge.issue).is_some_and(|i| {
-                    i.stage == Stage::Merging
-                        && i.selection.merge_execution == merge.execution
-                        && world.decides(&temet_work_core::Stream::Issue(i.id.clone()))
-                        && !world.paused(i)
-                        && !world.person_merges(&i.id)
-                        && matches!(world.merge_action(i), Some(Effect::Merge { .. }))
-                        && i.heads.get(&merge.repo) == merge.judged.as_ref()
-                        && i.pulls.get(&merge.repo) == Some(&merge.number)
-                        && !i.merged.contains(&merge.repo)
-                });
-                if !still {
+                if !merge.current(world) {
                     self.merging.remove(&merge.issue);
                     return Outcome::done();
                 }
@@ -5002,24 +5116,36 @@ impl Part for CodeHosts {
                 {
                     self.omitted_paths.insert(t.project.clone());
                 }
-                return merge.start(Some(found));
+                return merge.preflight(Some(found));
             }
             Err(note) => note,
         };
-        let note = match note.downcast::<MergeTried>() {
-            Ok(tried) => {
-                self.merging.remove(&tried.issue);
-                if !world.decides(&temet_work_core::Stream::Issue(tried.issue.clone()))
-                    || world.issues.get(&tried.issue).is_none_or(|i| {
-                        (world.issue_flows_enabled() && i.stage != Stage::Merging)
-                            || i.selection.merge_execution != tried.execution
-                            || i.pulls.get(&tried.repo) != Some(&tried.number)
-                            || i.merged.contains(&tried.repo)
-                    })
-                {
+        let note = match note.downcast::<Inspected>() {
+            Ok(inspected) => {
+                let Inspected(merge, read) = *inspected;
+                if !merge.current(world) {
+                    self.merging.remove(&merge.issue);
                     return Outcome::done();
                 }
-                return self.merge_tried(world, *tried, now_ms);
+                let issued = world.issues[&merge.issue].selection.issued.clone();
+                let result = match read {
+                    Ok(Inspection::Open(open)) if issued.is_none() => {
+                        return merge.issue_write(world.applied, open);
+                    }
+                    Ok(Inspection::Outstanding | Inspection::Open(_)) => {
+                        Err("merge still outstanding on an open pull request".into())
+                    }
+                    Ok(Inspection::Finished(tried)) => Ok(tried),
+                    Err(why) => Err(why),
+                };
+                return self.finish_merge(world, issued, merge.result(result), now_ms);
+            }
+            Err(note) => note,
+        };
+        let note = match note.downcast::<WrittenMerge>() {
+            Ok(written) => {
+                let WrittenMerge(attempt, result) = *written;
+                return self.finish_merge(world, Some(attempt), result, now_ms);
             }
             Err(note) => note,
         };
@@ -5234,9 +5360,14 @@ impl Part for CodeHosts {
 }
 
 #[cfg(test)]
+#[path = "../tests/common/merge.rs"]
+mod merge_fixture;
+
+#[cfg(test)]
 mod tests {
+    use super::merge_fixture::carry_out_here;
     use super::*;
-    use temet_work_core::host::{carry_out_here, due_here};
+    use temet_work_core::host::due_here;
     use temet_work_core::ids::ProjectId;
     use temet_work_core::settings::{Scope, Value};
 
@@ -6162,7 +6293,13 @@ mod tests {
             };
             idle(&mut part, &w, 1);
             save(&mut w, None, 2);
-            let result = part.settled(work.wait(), &w, 2);
+            let mut result = part.settled(work.wait(), &w, 2);
+            while let Outcome::Later { events, work } = result {
+                for e in events {
+                    w.apply(&e);
+                }
+                result = part.settled(work.wait(), &w, 2);
+            }
             assert_eq!(merges.lock().unwrap().len(), usize::from(!person));
             assert_eq!(reads.lock().unwrap().len(), usize::from(commands));
             if missing {
@@ -6193,6 +6330,12 @@ mod tests {
             };
             assert!(merged.next().is_none());
             assert_eq!(commit.as_deref(), commands.then_some("decaf"));
+            for e in events
+                .iter()
+                .filter(|e| matches!(e, Event::MergeSettled { .. }))
+            {
+                w.apply(e);
+            }
             let out = w.apply(event);
             assert_eq!(
                 out.iter()

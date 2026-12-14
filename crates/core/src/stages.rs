@@ -124,6 +124,9 @@ impl World {
     pub(crate) fn stage_waits(&self, issue: &Issue) -> Vec<Wait> {
         let mut waits = Vec::new();
         let mut add = |kind, words| waits.push(Wait { kind, words });
+        if let Some(why) = issue.move_wait() {
+            add(WaitKind::MissingInput, why.into());
+        }
         if !issue.main_red.is_empty()
             && matches!(
                 issue.stage,

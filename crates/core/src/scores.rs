@@ -489,7 +489,7 @@ impl Scorer {
         let t = self.tracks.entry(issue.clone()).or_default();
         t.first_ms.get_or_insert(at_ms);
         match event {
-            Event::Moved { .. } => t.moves += 1,
+            Event::StageMoved { .. } | Event::Moved { .. } => t.moves += 1,
             Event::ChecksFinished {
                 passed: false,
                 failing,

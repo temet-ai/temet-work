@@ -443,6 +443,7 @@ fn flow_card(issue: &CardIssue, read: &[StageRuns], now_ms: u64) -> StagesCardFa
             };
             let end = match (state, row.state) {
                 (Some(state), _) if agent.is_some() => RowEnd::Working { state, since },
+                (_, StageRowState::Skipped) => RowEnd::Problem(s("skipped")),
                 (_, StageRowState::Stopped) => RowEnd::Problem(s("stopped by you")),
                 (_, StageRowState::NeedsPerson) if issue.checks_ok == Some(false) => {
                     RowEnd::Problem(s("checks failed"))

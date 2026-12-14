@@ -381,6 +381,12 @@ pub struct Issue {
 /// Active execution state of an issue moving through its project's flow stages.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FlowState {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub skipped: std::collections::BTreeMap<String, Vec<u8>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub displaced: std::collections::BTreeMap<AgentId, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_move: Option<(u64, String, u8)>,
     /// The current command, including the exact definition to resume after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<crate::stage_run::Pending>,
@@ -498,6 +504,15 @@ pub struct SeatVerdict {
 }
 
 impl FlowState {
+    pub(crate) fn skipped_current(&self, stage: &str) -> bool {
+        self.completed.contains(stage)
+            && self
+                .skipped
+                .get(stage)
+                .and_then(|r| r.last())
+                .is_some_and(|r| self.stage_rounds.get(stage) == Some(r))
+    }
+
     pub fn reviews(&self) -> impl Iterator<Item = &ReviewState> {
         self.review.iter().chain(&self.siblings)
     }
@@ -691,6 +706,25 @@ pub struct Escalation {
     /// it; none while every step was an effort on the group's agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentSpec>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StageMove {
+    pub target: String,
+    pub phase: Stage,
+    pub round: u8,
+    pub skipped: std::collections::BTreeMap<String, u8>,
+    pub reset: std::collections::BTreeSet<String>,
+    pub displaced: std::collections::BTreeMap<AgentId, Option<u32>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MergeAttempt {
+    pub execution: u32,
+    pub serial: u64,
+    pub repo: ProjectId,
+    pub number: String,
+    pub head: String,
 }
 
 /// A person's move of an issue to another stage.

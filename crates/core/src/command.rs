@@ -1086,15 +1086,14 @@ pub enum Command {
         /// The action whose time is taken back.
         action: crate::milestone_run::Action,
     },
-    /// A person moves an issue to another stage: back to new, to be refined
-    /// again, or back to ready, for a new author ([`World::may_move`]).
+    /// A person moves an issue to an effective flow stage.
     Move {
         /// The version read, or explicit last-write-wins.
         #[serde(flatten)]
         guard: crate::version::Guard,
         /// The issue.
         issue: IssueId,
-        /// The project's stage name or a loop word.
+        /// The exact move name or a queue alias.
         stage: String,
     },
     Called {
@@ -3510,18 +3509,9 @@ impl World {
                     .issues
                     .get(issue)
                     .ok_or_else(|| format!("there is no issue {issue}"))?;
-                let flow = self.issue_flow(issue);
-                let targets = crate::moves::TARGETS;
-                let word = flow.resolve_stage(stage, &targets).ok_or_else(|| {
-                    let names = targets.map(|w| flow.stage_input(w)).join(", ");
-                    format!("no stage {stage} for move on {issue}; use {names}")
-                })?;
-                self.may_move(i, word)?;
-                let stage = World::move_target(word)
-                    .ok_or_else(|| format!("{issue} is not moved to {stage}"))?;
-                Event::Moved {
+                Event::StageMoved {
                     issue: issue.clone(),
-                    stage,
+                    change: Box::new(self.stage_move(i, stage)?),
                 }
             }
             Command::Resume => {
@@ -4987,12 +4977,8 @@ mod tests {
                     "{why}"
                 );
             }
-            assert_eq!(
-                w.check(None, &back),
-                Ok(Some(Event::Moved {
-                    issue: issue(),
-                    stage: Stage::Ready
-                }))
+            assert!(
+                matches!(w.check(None, &back),Ok(Some(Event::StageMoved{change,..})) if change.phase == Stage::Ready)
             );
         }
         {
@@ -5016,7 +5002,7 @@ mod tests {
             let line = line.replace("in_review", "sideways");
             let read: Request = serde_json::from_str(&line).expect("a request");
             let why = working().check(None, &read.command).expect_err("refused");
-            assert!(why.contains("plan, implement"), "{why}");
+            assert!(why.contains("plan, plan-review, implement"), "{why}");
         }
     }
 

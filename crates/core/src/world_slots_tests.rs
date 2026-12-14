@@ -842,6 +842,34 @@ fn tidy_proof_is_bound_to_the_completed_issue_and_repository_across_reloads() {
     ] {
         assert_eq!(count(&seed.clone().replay_onto(events).0), 0, "{case}");
     }
+    let mut moved = seed.clone();
+    moved.apply(&created);
+    assert!(moved.owns_branch(&id, &project, &src.branch));
+    for (stage, kept) in [("review", true), ("plan", false)] {
+        let event = moved
+            .check(
+                None,
+                &crate::Command::Move {
+                    issue: id.clone(),
+                    stage: stage.into(),
+                    guard: crate::version::Guard::FORCE,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        moved.apply(&event);
+        moved = World::from_loaded(moved.objects(), Default::default());
+        assert_eq!(
+            moved.owns_branch(&id, &project, &src.branch),
+            kept,
+            "{stage}"
+        );
+        assert_eq!(
+            moved.issues[&id].pulls.contains_key(&project),
+            kept,
+            "{stage}"
+        );
+    }
     let (mut w, effects) = seed.replay_onto([&created, &merged, &finish]);
     assert!(!effects.iter().any(|e| matches!(e, Effect::Tidy { .. })));
     assert_eq!(count(&w), 1);

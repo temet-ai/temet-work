@@ -496,11 +496,11 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "move",
-            description: "A person's: move an issue back to new, so it is refined again from nothing, or back to ready, so a new author does it again from its plan. Its running agents are stopped, its work folders released, and its pull requests, review rounds and fixes dropped; the pull requests stay open on the code host. Any other move is refused with its reason, as is any move once a pull request of the issue has merged. Taken while the daemon is held. Refused from an agent.",
+            description: "Person only. Move an open issue to an effective flow stage. Unfinished predecessors are skipped. Returning opens a fresh round. A merge write in flight or a merged pull prevents a move.",
             acts: true,
             schema: json!({"type": "object", "properties": {
                 "issue": issue_field(),
-                "stage": {"type": "string", "description": "The planning or author stage from the issue's moves. The words new and ready also work."}
+                "stage": {"type": "string", "description": "An exact name from the issue's moves. The words new and ready also work."}
             }, "required": ["issue", "stage"]}),
         },
         Tool {
@@ -1977,7 +1977,7 @@ mod tests {
         call(
             Level::Act,
             "move",
-            json!({"issue": "radar#1", "stage": "build"}),
+            json!({"issue": "radar#1", "stage": "flow:ready", "expect": 4}),
             &mut sent,
         );
         assert_eq!(
@@ -1991,7 +1991,7 @@ mod tests {
                     force: false
                 },
                 issue: IssueId::new("radar", "1"),
-                stage: "build".into()
+                stage: "flow:ready".into()
             }]
         );
         assert!(names(Level::Act).contains(&"move".to_string()));
