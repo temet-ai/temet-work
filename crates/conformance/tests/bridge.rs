@@ -51,6 +51,10 @@ impl temet_work_conformance::tracker::Harness for NightWatch {
     fn writable_issue(&self) -> Option<String> {
         Some("2".into())
     }
+
+    fn edits_comments(&self) -> Option<bool> {
+        Some(true)
+    }
 }
 
 #[test]
@@ -80,6 +84,13 @@ fn the_example_tracker_passes_the_tracker_contract_through_the_bridge() {
         Err(tracker::TrackerError::NotOffered(_))
     ));
     assert!(unguarded.rpc().recorded().is_empty());
+    let unedited = clacks(&["--protocol", "tracker/1.11"]);
+    unedited.rpc().record();
+    assert_eq!(
+        temet_work_conformance::tracker::check_comments(&unedited, "night-watch", "2"),
+        Ok(false)
+    );
+    assert!(unedited.rpc().recorded().is_empty());
     let tracker = clacks(&[]);
     assert_eq!(
         temet_work_conformance::check_changes(

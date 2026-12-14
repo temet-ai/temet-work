@@ -1,12 +1,17 @@
 use super::*;
 use temet_work_core::launch::{Builders, ScheduleBrief};
-use temet_work_core::schedule::{Action, ResultOfRun, Run};
+use temet_work_core::schedule::{Action, Change, ResultOfRun, Run};
+use temet_work_core::schedule_report::{Finder, Made};
 use temet_work_core::schedule_run::{Execution, Key, Phase, Read, Target, Verdict};
 
 #[derive(Default)]
 pub(super) struct Schedules {
     pub builders: Builders,
     pub read: Option<Read>,
+    pub finders: Vec<Finder>,
+    /// The look under way for what each ended run made, by a number of its own.
+    looking: BTreeMap<Key, u64>,
+    looks: u64,
     endpoints: BTreeMap<&'static str, String>,
     remote: BTreeSet<&'static str>,
     pub busy: BTreeSet<Key>,
@@ -31,8 +36,10 @@ struct Seen {
 }
 
 pub(super) struct Reply(Key, u32, Answer);
+/// What an ended run made, with the number of its look.
+pub(super) struct Looked(Key, u64, Made);
 enum Answer {
-    Located(Result<PathBuf, String>),
+    Located(Result<(PathBuf, Option<Made>), String>),
     Prepared(Result<Option<(Start, String)>, String>),
     Started(Result<TerminalId, RunnerError>),
     Stopped(Result<(), RunnerError>),
@@ -75,6 +82,7 @@ impl Schedules {
 
     pub(super) fn reload(&mut self) {
         self.busy.clear();
+        self.looking.clear();
         self.again.clear();
         self.observations.clear();
     }
@@ -566,7 +574,7 @@ impl Runners {
             Err(why) => return Outcome::Failed(why),
         };
         e.server = self.schedules.server(w, &e.target);
-        match self.prepare_schedule(w, &e) {
+        match self.prepare_schedule(w, &e, now) {
             Ok(work) => Outcome::Later {
                 events: vec![e.event()],
                 work,
@@ -583,13 +591,15 @@ impl Runners {
             .filter(|at| *at > now)
     }
 
-    fn prepare_schedule(&mut self, w: &World, e: &Execution) -> Result<Work, String> {
+    fn prepare_schedule(&mut self, w: &World, e: &Execution, now: u64) -> Result<Work, String> {
         let i = self.adapter_for(&e.target)?;
         let p = &e.window.project;
         let m = &e.target.machine;
         if e.scratch.is_empty() {
             let (key, lost, attempt) = (e.key(), e.key(), e.attempt);
             self.schedules.busy.insert(key.clone());
+            let look = w.look_before(e, now);
+            let finders = self.schedules.finders.clone();
             return Ok(self.git_work(
                 i,
                 m,
@@ -615,7 +625,7 @@ printf '%s/temet-work' "$state""#
                         .and_then(|name| {
                             let base = PathBuf::from(name.trim_end_matches('\n'));
                             if base.is_absolute() {
-                                Ok(base)
+                                Ok((base, (!look.is_empty()).then(|| look.read(&finders))))
                             } else {
                                 Err("no state directory on target".into())
                             }
@@ -764,15 +774,16 @@ printf '%s/temet-work' "$state""#
         }
         match reply {
             Answer::Located(result) if e.phase == Phase::Preparing => {
-                let base = match result {
-                    Ok(base) => base,
+                let (base, found) = match result {
+                    Ok(answer) => answer,
                     Err(why) => return retry(e, why, now),
                 };
+                e.found = found.map(|f| w.linked(&key.0, f));
                 w.locate_schedule(&mut e, &base);
                 if !w.may_start_schedule(&e) {
                     return failed(e, "schedule no longer admitted", now);
                 }
-                return match self.prepare_schedule(w, &e) {
+                return match self.prepare_schedule(w, &e, now) {
                     Ok(work) => Outcome::Later {
                         events: vec![e.event()],
                         work,
@@ -927,6 +938,25 @@ printf '%s/temet-work' "$state""#
         changed(&e)
     }
 
+    /// Records what an ended run made, once.
+    pub(super) fn looked(&mut self, w: &World, Looked(key, look, made): Looked) -> Outcome {
+        if self.schedules.looking.get(&key) != Some(&look) {
+            return Outcome::done();
+        }
+        self.schedules.looking.remove(&key);
+        let run = w.schedule_runs.get(&key).filter(|e| e.looking);
+        let Some(e) = run.filter(|e| w.decides(&e.slot.owner)) else {
+            return Outcome::done();
+        };
+        Outcome::Done {
+            events: vec![e.change(Change::Made {
+                id: e.run.id,
+                made: w.linked(&key.0, made),
+            })],
+            effects: Vec::new(),
+        }
+    }
+
     pub(super) fn due_schedules(
         &mut self,
         w: &World,
@@ -935,6 +965,29 @@ printf '%s/temet-work' "$state""#
         work: &mut Vec<Work>,
         next: &mut Next,
     ) {
+        for (key, e) in &w.schedule_runs {
+            if e.looking && w.decides(&e.slot.owner) && !self.schedules.looking.contains_key(key) {
+                self.schedules.looks += 1;
+                let n = self.schedules.looks;
+                self.schedules.looking.insert(key.clone(), n);
+                let (look, finders) = (w.look_after(e), self.schedules.finders.clone());
+                let (key, lost) = (key.clone(), key.clone());
+                work.push(Work::blocking_or(
+                    move || Looked(key, n, look.read(&finders)),
+                    move |why| {
+                        let missed = vec![why.into()];
+                        Looked(
+                            lost,
+                            n,
+                            Made {
+                                links: Vec::new(),
+                                missed,
+                            },
+                        )
+                    },
+                ));
+            }
+        }
         for (key, original) in &w.schedule_runs {
             if original.cleaned
                 || original.server != self.schedules.server(w, &original.target)
@@ -975,7 +1028,7 @@ printf '%s/temet-work' "$state""#
                     next.at(at);
                     continue;
                 }
-                match self.prepare_schedule(w, &e) {
+                match self.prepare_schedule(w, &e, now) {
                     Ok(job) => work.push(job),
                     Err(_) => events.extend(e.finish(failure("cannot prepare checkout"), now)),
                 }
@@ -1408,7 +1461,7 @@ mod tests {
         let mut events = vec![];
         let mut next = Next::after(now);
         part.due_schedules(w, now, &mut events, &mut work, &mut next);
-        assert!(work.len() <= 1);
+        assert!(work.len() <= 2);
         for e in events {
             w.apply(&e);
         }
@@ -1580,6 +1633,74 @@ mod tests {
             );
             assert_eq!(calls.iter().filter(|c|matches!(c,Call::Exec{program,..} if program.argv.last()==Some(&output_path(&run)))).count(),reads,"{case}");
         }
+    }
+
+    #[test]
+    fn schedules_rediscover_marked_artifacts() {
+        use temet_work_core::schedule_report::{Item, Recent};
+        let (mut w, mut part, fake, key) = start("run='ring'", false);
+        let first = w.schedule_runs[&key].clone();
+        assert_eq!(first.phase, Phase::Running);
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (seen, body) = (
+            Arc::clone(&asked),
+            format!("A lamp broke.\n{}", first.marker()),
+        );
+        let finder: Finder = Arc::new(move |source, _| {
+            seen.lock().unwrap().push(source.pull);
+            if source.pull {
+                return Some(Err("the yard is shut".into()));
+            }
+            let item = |key: &str, body: &str| Item {
+                key: key.into(),
+                created_ms: Some(2),
+                body: body.into(),
+            };
+            Some(Ok(Recent {
+                items: vec![item("12", &body), item("13", "A lamp broke.")],
+                more: false,
+            }))
+        });
+        part.set_schedule_finders(&[finder]);
+        let asks = || std::mem::take(&mut *asked.lock().unwrap());
+        let env = |run: usize, name: &str| {
+            let starts = fake.starts().lock().unwrap().clone();
+            let env: BTreeMap<_, _> = starts[run].program.env.iter().cloned().collect();
+            env[name].clone()
+        };
+        assert_eq!(env(0, "TEMET_WORK_RUN_MARKER"), first.marker());
+        assert_eq!(env(0, "TEMET_WORK_MADE"), "");
+        tick(&mut w, &mut part, 2);
+        assert!(asks().is_empty(), "no look while it runs");
+
+        let mut ended = first.clone();
+        for event in ended.finish(ResultOfRun::Passed, 3) {
+            w.apply(&event);
+        }
+        let mut lost = vec![];
+        part.due_schedules(&w, 3, &mut vec![], &mut lost, &mut Next::after(3));
+        part.schedules.reload();
+        tick(&mut w, &mut part, 3);
+        assert_eq!(asks(), [false, true], "one look for what it made");
+        let made = w.schedule_runs[&key].made.clone().unwrap();
+        assert_eq!(made.shown(), "issue #12");
+        assert!(made.missed[0].text().contains("the yard is shut"));
+        for job in lost.into_iter().take(1) {
+            let late = part.settled(job.lose("not started".into()), &w, 4);
+            assert!(settle(&mut w, &mut part, late, 4).is_empty());
+        }
+        assert_eq!(w.schedule_runs[&key].made, Some(made));
+        for at in [4, 5, 100_000] {
+            tick(&mut w, &mut part, at);
+        }
+        assert!(asks().is_empty(), "and no other, however often it wakes");
+
+        let (next, effect) = requested(&mut w, fake.id(), LOCAL, "run='ring'");
+        let result = part.carry_out(&effect, &w, 200_000);
+        settle(&mut w, &mut part, result, 200_000);
+        assert_eq!(asks(), [false, true], "one look before the next run");
+        assert_eq!(w.schedule_runs[&next].phase, Phase::Running);
+        assert_eq!(env(1, "TEMET_WORK_MADE"), "issue #12");
     }
 
     #[test]

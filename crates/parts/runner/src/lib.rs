@@ -4889,6 +4889,9 @@ impl Part for Runners {
     fn set_schedule_builders(&mut self, builders: &temet_work_core::launch::Builders) {
         self.schedules.builders = builders.clone();
     }
+    fn set_schedule_finders(&mut self, finders: &[temet_work_core::schedule_report::Finder]) {
+        self.schedules.finders = finders.to_vec();
+    }
     fn schedule_history(&mut self, read: temet_work_core::schedule_run::Read) {
         self.schedules.read = Some(read);
     }
@@ -5472,6 +5475,10 @@ impl Part for Runners {
     fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
         let note = match note.downcast::<schedule::Reply>() {
             Ok(answer) => return self.schedule_reply(world, now_ms, *answer),
+            Err(note) => note,
+        };
+        let note = match note.downcast::<schedule::Looked>() {
+            Ok(looked) => return self.looked(world, *looked),
             Err(note) => note,
         };
         let note = match note.downcast::<tidy::Progress>() {

@@ -5,8 +5,11 @@
 pub mod channel;
 mod finding;
 mod publish;
+mod report;
 pub mod wire;
 pub use publish::{Document, LineEdit};
+pub use temet_work_core::schedule_report;
+pub use temet_work_core::schedule_report::{Comment, FakeThreads, Item, Recent};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -274,6 +277,60 @@ pub trait Tracker: Send + Sync {
     /// Adds a comment to an issue.
     fn comment<'a>(&'a self, project: &'a str, key: &'a str, text: &'a str) -> Call<'a, ()>;
 
+    /// Adds a comment to an issue and gives the id the service has for it. One that cannot say
+    /// answers that it is not offered.
+    fn post_comment<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        text: &'a str,
+    ) -> Call<'a, String> {
+        let _ = (project, key, text);
+        Box::pin(std::future::ready(Err(TrackerError::NotOffered(
+            "post_comment".into(),
+        ))))
+    }
+
+    /// The comments on an issue that this account wrote and that have `marker` as a line of
+    /// their own, or with `id` that one comment, if it is there. It reads at most four pages
+    /// of a hundred, and fails when an issue has more.
+    fn find_comments<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        marker: &'a str,
+        id: Option<&'a str>,
+    ) -> Call<'a, Vec<Comment>> {
+        let _ = (project, key, marker, id);
+        Box::pin(std::future::ready(Err(TrackerError::NotOffered(
+            "find_comments".into(),
+        ))))
+    }
+
+    /// Replaces the text of the comment `id` of an issue. `NotFound` when the comment is not
+    /// there.
+    fn edit_comment<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        id: &'a str,
+        text: &'a str,
+    ) -> Call<'a, ()> {
+        let _ = (project, key, id, text);
+        Box::pin(std::future::ready(Err(TrackerError::NotOffered(
+            "edit_comment".into(),
+        ))))
+    }
+
+    /// The issues made at or after `since_ms`, open and closed, newest first, in at most
+    /// four pages of a hundred.
+    fn recent<'a>(&'a self, project: &'a str, since_ms: u64) -> Call<'a, Recent> {
+        let _ = (project, since_ms);
+        Box::pin(std::future::ready(Err(TrackerError::NotOffered(
+            "recent".into(),
+        ))))
+    }
+
     /// Closes an issue; one already closed counts as closed. When a close is
     /// refused, the tracker part asks [`Tracker::closed`] and counts a closed
     /// issue as done.
@@ -434,6 +491,43 @@ pub trait BlockingTracker: Send {
 
     /// Adds a comment to an issue.
     fn comment(&mut self, project: &str, key: &str, text: &str) -> Result<(), TrackerError>;
+    /// As [`Tracker::post_comment`].
+    fn post_comment(
+        &mut self,
+        project: &str,
+        key: &str,
+        text: &str,
+    ) -> Result<String, TrackerError> {
+        let _ = (project, key, text);
+        Err(TrackerError::NotOffered("post_comment".into()))
+    }
+    /// As [`Tracker::find_comments`].
+    fn find_comments(
+        &mut self,
+        project: &str,
+        key: &str,
+        marker: &str,
+        id: Option<&str>,
+    ) -> Result<Vec<Comment>, TrackerError> {
+        let _ = (project, key, marker, id);
+        Err(TrackerError::NotOffered("find_comments".into()))
+    }
+    /// As [`Tracker::edit_comment`].
+    fn edit_comment(
+        &mut self,
+        project: &str,
+        key: &str,
+        id: &str,
+        text: &str,
+    ) -> Result<(), TrackerError> {
+        let _ = (project, key, id, text);
+        Err(TrackerError::NotOffered("edit_comment".into()))
+    }
+    /// As [`Tracker::recent`].
+    fn recent(&mut self, project: &str, since_ms: u64) -> Result<Recent, TrackerError> {
+        let _ = (project, since_ms);
+        Err(TrackerError::NotOffered("recent".into()))
+    }
 
     /// As [`Tracker::kept`].
     fn kept(&mut self) -> Vec<(String, Option<String>)> {
@@ -503,6 +597,35 @@ pub trait BlockingTracker: Send {
 }
 
 impl<T: BlockingTracker + ?Sized> BlockingTracker for Box<T> {
+    fn post_comment(
+        &mut self,
+        project: &str,
+        key: &str,
+        text: &str,
+    ) -> Result<String, TrackerError> {
+        (**self).post_comment(project, key, text)
+    }
+    fn find_comments(
+        &mut self,
+        project: &str,
+        key: &str,
+        marker: &str,
+        id: Option<&str>,
+    ) -> Result<Vec<Comment>, TrackerError> {
+        (**self).find_comments(project, key, marker, id)
+    }
+    fn edit_comment(
+        &mut self,
+        project: &str,
+        key: &str,
+        id: &str,
+        text: &str,
+    ) -> Result<(), TrackerError> {
+        (**self).edit_comment(project, key, id, text)
+    }
+    fn recent(&mut self, project: &str, since_ms: u64) -> Result<Recent, TrackerError> {
+        (**self).recent(project, since_ms)
+    }
     fn id(&self) -> &'static str {
         (**self).id()
     }
@@ -605,6 +728,35 @@ impl<T: BlockingTracker + ?Sized> BlockingTracker for Box<T> {
 }
 
 impl<T: BlockingTracker + ?Sized> BlockingTracker for &mut T {
+    fn post_comment(
+        &mut self,
+        project: &str,
+        key: &str,
+        text: &str,
+    ) -> Result<String, TrackerError> {
+        (**self).post_comment(project, key, text)
+    }
+    fn find_comments(
+        &mut self,
+        project: &str,
+        key: &str,
+        marker: &str,
+        id: Option<&str>,
+    ) -> Result<Vec<Comment>, TrackerError> {
+        (**self).find_comments(project, key, marker, id)
+    }
+    fn edit_comment(
+        &mut self,
+        project: &str,
+        key: &str,
+        id: &str,
+        text: &str,
+    ) -> Result<(), TrackerError> {
+        (**self).edit_comment(project, key, id, text)
+    }
+    fn recent(&mut self, project: &str, since_ms: u64) -> Result<Recent, TrackerError> {
+        (**self).recent(project, since_ms)
+    }
     fn id(&self) -> &'static str {
         (**self).id()
     }
@@ -773,6 +925,39 @@ impl<T: BlockingTracker> Tracker for Blocked<T> {
 
     fn comment<'a>(&'a self, project: &'a str, key: &'a str, text: &'a str) -> Call<'a, ()> {
         Box::pin(async move { self.now(|t| t.comment(project, key, text)) })
+    }
+
+    fn post_comment<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        text: &'a str,
+    ) -> Call<'a, String> {
+        Box::pin(async move { self.now(|t| t.post_comment(project, key, text)) })
+    }
+
+    fn find_comments<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        marker: &'a str,
+        id: Option<&'a str>,
+    ) -> Call<'a, Vec<Comment>> {
+        Box::pin(async move { self.now(|t| t.find_comments(project, key, marker, id)) })
+    }
+
+    fn edit_comment<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        id: &'a str,
+        text: &'a str,
+    ) -> Call<'a, ()> {
+        Box::pin(async move { self.now(|t| t.edit_comment(project, key, id, text)) })
+    }
+
+    fn recent<'a>(&'a self, project: &'a str, since_ms: u64) -> Call<'a, Recent> {
+        Box::pin(async move { self.now(|t| t.recent(project, since_ms)) })
     }
 
     fn close<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, ()> {
@@ -965,6 +1150,8 @@ pub struct FakeTracker {
     /// what an issue waits for from its text only, and refuses a link.
     pub links: bool,
     pub plan_issue_gate: Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>,
+    /// The comments it keeps by id, which a test shares.
+    pub threads: Arc<Mutex<FakeThreads>>,
     /// A line a person adds just before the next line edit, which then reads the
     /// text afresh, as an extension does.
     pub line_before_edit: Option<String>,
@@ -997,6 +1184,7 @@ impl FakeTracker {
             conditional: Arc::default(),
             links: true,
             plan_issue_gate: None,
+            threads: Arc::default(),
             line_before_edit: None,
         }
     }
@@ -1012,7 +1200,47 @@ impl FakeTracker {
     }
 }
 
+impl FakeTracker {
+    fn conversation(&self) -> std::sync::MutexGuard<'_, FakeThreads> {
+        self.threads.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 impl BlockingTracker for FakeTracker {
+    fn post_comment(
+        &mut self,
+        project: &str,
+        key: &str,
+        text: &str,
+    ) -> Result<String, TrackerError> {
+        self.find_issue(project, key)?;
+        Ok(self.conversation().create(project, key, text)?)
+    }
+    fn find_comments(
+        &mut self,
+        project: &str,
+        key: &str,
+        marker: &str,
+        id: Option<&str>,
+    ) -> Result<Vec<Comment>, TrackerError> {
+        self.find_issue(project, key)?;
+        Ok(self.conversation().find(project, key, marker, id))
+    }
+    fn edit_comment(
+        &mut self,
+        project: &str,
+        key: &str,
+        id: &str,
+        text: &str,
+    ) -> Result<(), TrackerError> {
+        Ok(self.conversation().edit(project, key, id, text)?)
+    }
+    fn recent(&mut self, project: &str, since_ms: u64) -> Result<Recent, TrackerError> {
+        let _ = (project, since_ms);
+        let mut threads = self.conversation();
+        threads.calls.push("recent");
+        Ok(threads.recent.clone())
+    }
     fn plan_issue(&mut self, project: &str, key: &str) -> Result<Document, TrackerError> {
         if let Some((started, release)) = self.plan_issue_gate.take() {
             started.wait();
@@ -1317,6 +1545,7 @@ impl BlockingTracker for FakeTracker {
 /// closes merged issues, and gives the address of each project's and area's issues.
 #[derive(Default)]
 pub struct Trackers {
+    reports: temet_work_core::schedule_report::Deliveries,
     publishing: BTreeMap<IssueId, Arc<AtomicBool>>,
     plan_errors: BTreeMap<IssueId, String>,
     adapters: Vec<Adapter>,
@@ -2158,6 +2387,7 @@ impl Part for Trackers {
     }
 
     fn claims_changed(&mut self, world: &World) {
+        self.reports.claims_changed(world);
         self.publishing.retain(|id, active| {
             let held = world.decides(&Stream::Issue(id.clone()));
             if !held {
@@ -2352,11 +2582,21 @@ impl Part for Trackers {
             let at = (*at).max(may).max(now_ms + 1);
             next_ms = Some(next_ms.map_or(at, |n| n.min(at)));
         }
-        Due {
+        let mut due = Due {
             events,
             work,
             next_ms,
-        }
+        };
+        self.reports_due(world, now_ms, &mut due);
+        due
+    }
+
+    fn schedule_texts(&mut self, read: temet_work_core::schedule_report::TextOf) {
+        self.reports.texts = Some(read);
+    }
+
+    fn schedule_finder(&self) -> Option<temet_work_core::schedule_report::Finder> {
+        Some(self.finder())
     }
 
     fn problem(&self) -> Option<String> {
@@ -2386,6 +2626,10 @@ impl Part for Trackers {
     }
 
     fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
+        let note = match note.downcast::<temet_work_core::schedule_report::Ended>() {
+            Ok(ended) => return self.reports.settled(*ended, world),
+            Err(note) => note,
+        };
         let note = match note.downcast::<publish::Answer>() {
             Ok(answer) => return self.published(*answer, world, now_ms),
             Err(note) => note,

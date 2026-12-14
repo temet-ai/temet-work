@@ -7,9 +7,13 @@ pub trait Transport: Send {
     /// Runs `glab args…`; the error is what `glab` printed to stderr.
     fn glab(&mut self, args: &[&str]) -> Result<String, String>;
 
-    #[cfg(feature = "codehost")]
-    fn read_within(&mut self, route: &str, _limit: std::time::Duration) -> Result<String, String> {
-        self.glab(&["api", route])
+    /// Runs `glab args…` and stops it once `limit` has passed.
+    fn glab_within(
+        &mut self,
+        args: &[&str],
+        _limit: std::time::Duration,
+    ) -> Result<String, String> {
+        self.glab(args)
     }
 }
 
@@ -17,15 +21,14 @@ pub trait Transport: Send {
 pub struct Cli;
 
 impl Transport for Cli {
-    #[cfg(feature = "codehost")]
-    fn read_within(&mut self, route: &str, limit: std::time::Duration) -> Result<String, String> {
+    fn glab_within(&mut self, args: &[&str], limit: std::time::Duration) -> Result<String, String> {
         use std::io::Read;
         use std::process::{Command, Stdio};
         if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|v| !v.is_empty()) {
             return Err("glab disabled".into());
         }
         let mut child = Command::new("glab")
-            .args(["api", route])
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -42,12 +45,20 @@ impl Transport for Cli {
         }
         let out = read(child.stdout.take().expect("piped"));
         let err = read(child.stderr.take().expect("piped"));
-        if !::codehost::copy::exited_within(&child, limit) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("glab timed out".into());
-        }
-        let status = child.wait().map_err(|e| e.to_string())?;
+        let end = std::time::Instant::now() + limit;
+        let status = loop {
+            match child.try_wait().map_err(|e| e.to_string())? {
+                Some(status) => break status,
+                None if std::time::Instant::now() < end => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                None => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("glab timed out".into());
+                }
+            }
+        };
         let take = |pipe: std::thread::JoinHandle<std::io::Result<String>>| {
             pipe.join()
                 .ok()

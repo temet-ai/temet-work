@@ -3,7 +3,8 @@
 //! JSON through [`Transport`]; in the sandbox the real transport runs nothing.
 
 use ::tracker::{
-    BlockingTracker, TrackedIssue, TrackedMilestone, TrackerError, depends_on, is_date,
+    BlockingTracker, Comment, Item, Recent, TrackedIssue, TrackedMilestone, TrackerError,
+    depends_on, is_date, schedule_report,
 };
 use serde_json::{Value, json};
 
@@ -203,6 +204,14 @@ fn valid_key(key: &str) -> Result<(), TrackerError> {
             Ok(())
         }
         _ => Err(TrackerError::NotFound(format!("issue {key}"))),
+    }
+}
+
+fn valid_comment(id: &str) -> Result<(), TrackerError> {
+    if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
+        Ok(())
+    } else {
+        Err(TrackerError::NotFound(format!("comment {id}")))
     }
 }
 
@@ -550,6 +559,153 @@ impl BlockingTracker for Jira {
             Some(json!({"body": document(text)})),
         )
         .map(|_| ())
+    }
+
+    fn post_comment(
+        &mut self,
+        project: &str,
+        key: &str,
+        text: &str,
+    ) -> Result<String, TrackerError> {
+        let _ = project;
+        valid_key(key)?;
+        self.call(
+            "POST",
+            format!("/rest/api/3/issue/{key}/comment"),
+            Some(json!({"body": document(text)})),
+        )?["id"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| TrackerError::Other("Jira gave the comment no id".into()))
+    }
+
+    fn find_comments(
+        &mut self,
+        project: &str,
+        key: &str,
+        marker: &str,
+        id: Option<&str>,
+    ) -> Result<Vec<Comment>, TrackerError> {
+        let _ = project;
+        valid_key(key)?;
+        let at = format!("/rest/api/3/issue/{key}/comment");
+        let listed = if let Some(id) = id {
+            valid_comment(id)?;
+            match self.call("GET", format!("{at}/{id}"), None) {
+                Ok(one) => vec![one],
+                Err(TrackerError::NotFound(_)) => Vec::new(),
+                Err(e) => return Err(e),
+            }
+        } else {
+            let mut all = Vec::new();
+            for page in 0.. {
+                let from = page * schedule_report::PAGE;
+                let read = self.call(
+                    "GET",
+                    format!(
+                        "{at}?orderBy=-created&maxResults={}&startAt={from}",
+                        schedule_report::PAGE
+                    ),
+                    None,
+                )?;
+                let comments = read["comments"]
+                    .as_array()
+                    .ok_or_else(|| TrackerError::Other("Jira comments: no list".into()))?;
+                all.extend(comments.iter().cloned());
+                if comments.len() < schedule_report::PAGE {
+                    break;
+                }
+                if page + 1 == schedule_report::PAGES {
+                    return Err(TrackerError::Other(format!(
+                        "{key} has more than {} comments",
+                        all.len()
+                    )));
+                }
+            }
+            all
+        };
+        let found: Vec<(Value, String)> = listed
+            .into_iter()
+            .map(|c| {
+                let text = flatten(&c["body"]);
+                (c, text)
+            })
+            .filter(|(_, text)| schedule_report::has_line(text, marker))
+            .collect();
+        if found.is_empty() {
+            return Ok(Vec::new());
+        }
+        let me = self.call("GET", "/rest/api/3/myself".into(), None)?;
+        let me = me["accountId"]
+            .as_str()
+            .ok_or_else(|| TrackerError::Other("Jira did not say whose token it is".into()))?;
+        Ok(found
+            .into_iter()
+            .filter(|(c, _)| c.pointer("/author/accountId").and_then(Value::as_str) == Some(me))
+            .filter_map(|(c, text)| {
+                Some(Comment {
+                    id: c["id"].as_str()?.to_owned(),
+                    text,
+                })
+            })
+            .collect())
+    }
+
+    fn edit_comment(
+        &mut self,
+        project: &str,
+        key: &str,
+        id: &str,
+        text: &str,
+    ) -> Result<(), TrackerError> {
+        let _ = project;
+        valid_key(key)?;
+        valid_comment(id)?;
+        self.call(
+            "PUT",
+            format!("/rest/api/3/issue/{key}/comment/{id}"),
+            Some(json!({"body": document(text)})),
+        )
+        .map(|_| ())
+    }
+
+    fn recent(&mut self, project: &str, since_ms: u64) -> Result<Recent, TrackerError> {
+        valid_project(project)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let minutes = now.saturating_sub(u128::from(since_ms)) / 60_000 + 1;
+        let mut recent = Recent::default();
+        let mut token = Value::Null;
+        for _ in 0..schedule_report::PAGES {
+            let mut body = json!({
+                "jql": format!("project = {project} AND created >= -{minutes}m ORDER BY created DESC"),
+                "fields": ["description", "created"],
+                "maxResults": schedule_report::PAGE,
+            });
+            if !token.is_null() {
+                body["nextPageToken"] = token;
+            }
+            let page = self.call("POST", "/rest/api/3/search/jql".into(), Some(body))?;
+            let issues = page["issues"]
+                .as_array()
+                .ok_or_else(|| TrackerError::Other("Jira search: no issues list".into()))?;
+            recent.items.extend(issues.iter().filter_map(|i| {
+                let fields = &i["fields"];
+                Some(Item {
+                    key: i["key"].as_str()?.to_owned(),
+                    created_ms: ::tracker::listing_meta(None, fields.get("created"))
+                        .and_then(|m| m.opened_ms),
+                    body: flatten(&fields["description"]),
+                })
+            }));
+            token = page["nextPageToken"].clone();
+            recent.more = !token.is_null() && page["isLast"] != true;
+            if !recent.more {
+                break;
+            }
+        }
+        Ok(recent)
     }
 
     fn close(&mut self, project: &str, key: &str) -> Result<(), TrackerError> {

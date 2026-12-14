@@ -560,6 +560,55 @@ impl Tracker for GitHub {
         })
     }
 
+    fn post_comment<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        text: &'a str,
+    ) -> Call<'a, String> {
+        Box::pin(async move {
+            crate::conversation::post(&self.api()?.0, project, key, false, text)
+                .await
+                .map_err(error)
+        })
+    }
+
+    fn find_comments<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        marker: &'a str,
+        id: Option<&'a str>,
+    ) -> Call<'a, Vec<::tracker::Comment>> {
+        Box::pin(async move {
+            crate::conversation::find(&self.api()?.0, project, key, marker, id)
+                .await
+                .map_err(error)
+        })
+    }
+
+    fn edit_comment<'a>(
+        &'a self,
+        project: &'a str,
+        _key: &'a str,
+        id: &'a str,
+        text: &'a str,
+    ) -> Call<'a, ()> {
+        Box::pin(async move {
+            crate::conversation::edit(&self.api()?.0, project, id, text)
+                .await
+                .map_err(error)
+        })
+    }
+
+    fn recent<'a>(&'a self, project: &'a str, since_ms: u64) -> Call<'a, ::tracker::Recent> {
+        Box::pin(async move {
+            crate::conversation::recent(&self.api()?.0, project, false, since_ms)
+                .await
+                .map_err(error)
+        })
+    }
+
     /// Closes an issue. Closing an issue already closed is not an error.
     fn close<'a>(&'a self, project: &'a str, key: &'a str) -> Call<'a, ()> {
         Box::pin(async move {

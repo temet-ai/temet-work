@@ -1579,7 +1579,6 @@ impl World {
                 );
             }
             let mut e = self.live_result(run)?.clone();
-            e.log = Some(e.log_key());
             return Ok(e.finish(crate::schedule::ResultOfRun::Passed, self.clock.now_ms));
         }
         if let Command::Heard { messages } = command {

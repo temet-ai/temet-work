@@ -3,6 +3,7 @@
 
 pub use crate::glab::{Cli, Transport};
 use crate::glab::{Failure, classify, encode, host_name};
+use crate::notes;
 use ::codehost::{
     BlockingCodeHost, CheckRun, Checks, CodeHostError, Pull, PullComment, PullOfCommit, PullState,
     RunState,
@@ -22,6 +23,14 @@ impl Default for GitLab {
     /// it, as `glab` does.
     fn default() -> Self {
         Self::with(Box::new(Cli)).host(&std::env::var("GITLAB_HOST").unwrap_or_default())
+    }
+}
+
+fn error(failure: Failure) -> CodeHostError {
+    match failure {
+        Failure::NotFound(e) => CodeHostError::NotFound(e),
+        Failure::Denied(e) => CodeHostError::Denied(e),
+        Failure::Other(e) => CodeHostError::Other(e),
     }
 }
 
@@ -51,11 +60,7 @@ impl GitLab {
     }
 
     fn run(&mut self, args: &[&str]) -> Result<String, CodeHostError> {
-        self.transport.glab(args).map_err(|e| match classify(e) {
-            Failure::NotFound(e) => CodeHostError::NotFound(e),
-            Failure::Denied(e) => CodeHostError::Denied(e),
-            Failure::Other(e) => CodeHostError::Other(e),
-        })
+        self.transport.glab(args).map_err(|e| error(classify(e)))
     }
 }
 
@@ -283,6 +288,59 @@ impl BlockingCodeHost for GitLab {
             args.extend(["--sha", head]);
         }
         self.run(&args).map(|_| ())
+    }
+
+    fn post_comment(
+        &mut self,
+        repo: &str,
+        number: &str,
+        text: &str,
+    ) -> Result<String, CodeHostError> {
+        notes::post(&mut *self.transport, repo, "merge_requests", number, text).map_err(error)
+    }
+
+    fn find_comments(
+        &mut self,
+        repo: &str,
+        number: &str,
+        marker: &str,
+        id: Option<&str>,
+    ) -> Result<Vec<::codehost::Comment>, CodeHostError> {
+        notes::find(
+            &mut *self.transport,
+            repo,
+            "merge_requests",
+            number,
+            marker,
+            id,
+        )
+        .map_err(error)
+    }
+
+    fn edit_comment(
+        &mut self,
+        repo: &str,
+        number: &str,
+        id: &str,
+        text: &str,
+    ) -> Result<(), CodeHostError> {
+        notes::edit(
+            &mut *self.transport,
+            repo,
+            "merge_requests",
+            number,
+            id,
+            text,
+        )
+        .map_err(error)
+    }
+
+    fn recent_pulls(
+        &mut self,
+        repo: &str,
+        since_ms: u64,
+    ) -> Result<::codehost::Recent, CodeHostError> {
+        notes::recent(&mut *self.transport, repo, "merge_requests", since_ms).map_err(error)
     }
 
     fn comments(

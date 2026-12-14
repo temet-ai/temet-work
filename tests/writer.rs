@@ -5,6 +5,8 @@
 #![cfg(feature = "store")]
 
 mod each;
+#[cfg(feature = "tracker")]
+mod reports;
 mod rota;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -114,6 +116,16 @@ impl Running {
     }
 
     fn with_clock(fake: &Fake, world: World, offset_s: Option<i32>, clock: fn() -> u64) -> Self {
+        Self::with_parts(fake, world, offset_s, clock, Vec::new())
+    }
+
+    fn with_parts(
+        fake: &Fake,
+        world: World,
+        offset_s: Option<i32>,
+        clock: fn() -> u64,
+        more: Vec<Box<dyn Part>>,
+    ) -> Self {
         let (tx, seen) = channel();
         let (starts, scheduled) = channel();
         let held = world.held;
@@ -127,10 +139,10 @@ impl Running {
             notes: Arc::clone(&notes),
             offset_s,
         };
-        let host = Host::new(
-            world,
-            vec![Box::new(watcher), Box::new(rota::Rota::default())],
-        );
+        let mut parts: Vec<Box<dyn Part>> =
+            vec![Box::new(watcher), Box::new(rota::Rota::default())];
+        parts.extend(more);
+        let host = Host::new(world, parts);
         let daemon = Daemon::new(host, Keep::store(Arc::new(fake.clone())), clock);
         let inbox = daemon.inbox();
         let news = daemon.views().news();
@@ -1225,4 +1237,90 @@ fn workflow_news_waits_for_the_whole_commit() {
         );
         assert!(daemon.news.try_recv().is_err() && daemon.progress.try_recv().is_err());
     }
+}
+
+#[cfg(feature = "tracker")]
+#[test]
+fn schedule_report_delivery() {
+    use store::Store;
+    use temet_work_core::schedule::Change;
+    use temet_work_core::schedule_report::SENT_MS;
+    const NOW: u64 = 1_700_000_000_000;
+    let threads = reports::Threads::default();
+    let fake = Fake::default();
+    let mut before = Host::new(World::default(), vec![Box::new(reports::Bells)]);
+    for e in reports::project() {
+        before.handle(NOW, e).unwrap();
+    }
+    let first = reports::ran(&mut before, NOW);
+    store::block_on(fake.commit(vec![before.take_batch()])).unwrap();
+    let start = |clock: fn() -> u64| {
+        let texts = Keep::store(Arc::new(fake.clone())).schedule_texts();
+        let world = store::tests::loaded(&fake).unwrap();
+        let desk = reports::desk(&threads, texts);
+        Running::with_parts(&fake, world, None, clock, vec![desk])
+    };
+    let kept = |wanted: fn(&Change) -> bool| {
+        fake.events()
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::ScheduleChanged { change, .. } if wanted(change)))
+            .count()
+    };
+    let until = |what: &str, seen: &dyn Fn() -> bool| {
+        let began = std::time::Instant::now();
+        while !seen() {
+            assert!(began.elapsed() < AT_ONCE, "{what}");
+            std::thread::yield_now();
+        }
+    };
+    let sending = |c: &Change| matches!(c, Change::Sending { .. });
+    let sent = |c: &Change| matches!(c, Change::Sent { .. });
+
+    threads.lock().unwrap().lose = 1;
+    let commits = fake.commits().len();
+    fake.hold();
+    let daemon = start(|| NOW + 1);
+    called(&fake, commits + 1);
+    std::thread::sleep(A_WHILE);
+    assert!(reports::calls(&threads).is_empty(), "not before its commit");
+    fake.fail_next("the cellar is flooded");
+    fake.release();
+    until("the delivery's end is kept", &|| kept(sent) == 1);
+    assert_eq!(kept(sending), 1);
+    assert_eq!(
+        reports::calls(&threads),
+        ["create"],
+        "once, and not for the commit that failed"
+    );
+    assert!(reports::holds(&threads, &first));
+    drop(daemon);
+
+    let mut between = Host::new(
+        store::tests::loaded(&fake).unwrap(),
+        vec![Box::new(reports::Bells)],
+    );
+    let second = reports::ran(&mut between, NOW + 2);
+    store::block_on(fake.commit(vec![between.take_batch()])).unwrap();
+    let daemon = start(|| NOW + 3);
+    done(&daemon.send(Command::Status));
+    assert!(
+        reports::calls(&threads).is_empty(),
+        "the write whose answer was lost may still be under way"
+    );
+    drop(daemon);
+    let daemon = start(|| NOW + 4 + SENT_MS);
+    until("the newer report is kept", &|| kept(sent) == 2);
+    assert_eq!(
+        reports::calls(&threads),
+        ["find", "edit"],
+        "the comment is found again and takes the newest report"
+    );
+    assert!(reports::holds(&threads, &second));
+    drop(daemon);
+    let daemon = start(|| NOW + 5 + 3 * SENT_MS);
+    done(&daemon.send(Command::Status));
+    assert!(
+        reports::calls(&threads).is_empty(),
+        "nothing is left to send"
+    );
 }

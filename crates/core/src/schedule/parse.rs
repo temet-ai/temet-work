@@ -127,9 +127,26 @@ fn work(t: &Table) -> Result<Work, String> {
             "machine" if t.contains_key("machines") => {
                 return Err("choose machine or machines".into());
             }
-            "machine" | "report_to" => {
+            "machine" => {
                 text(t, key)?;
             }
+            "report_on" | "report_to" => {
+                if t.contains_key("report_on") && t.contains_key("report_to") {
+                    return Err("report_to is another name for report_on, set one".into());
+                }
+                let named = text(t, key)?.unwrap_or_default();
+                if named != "event"
+                    && !named
+                        .strip_prefix("issue:")
+                        .is_some_and(crate::repository_change::number)
+                {
+                    return Err(format!("{key} needs event or issue:KEY"));
+                }
+                options.insert("report_on".into(), named.into());
+                continue;
+            }
+            "keep" if v.as_integer().is_some_and(|n| n > 0) => {}
+            "keep" => return Err("keep needs a whole number of runs, 1 or more".into()),
             _ => return Err(format!("unknown or inapplicable schedule key {key}")),
         }
         options.insert(

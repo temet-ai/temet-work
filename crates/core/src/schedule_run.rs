@@ -1,7 +1,8 @@
 use crate::capacity::Slot;
 use crate::ids::{MachineId, ProjectId};
 use crate::model::Account;
-use crate::schedule::{Action, Cause, Change, ResultOfRun, Run};
+use crate::schedule::{Action, Cause, Change, Reached, ResultOfRun, Run};
+use crate::schedule_report::{Made, Place};
 use crate::settings::Scope;
 use crate::{Event, Stream, World};
 use serde::{Deserialize, Serialize};
@@ -78,6 +79,20 @@ pub struct Execution {
     pub log: Option<String>,
     pub verdict: Option<Verdict>,
     pub cleaned: bool,
+    /// The text key of its report, once it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
+    /// Where its report goes, settled as it was admitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_on: Option<Place>,
+    /// What earlier runs made, as this one was given it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<Made>,
+    /// Whether what it made is still to be looked for.
+    #[serde(default)]
+    pub looking: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Made>,
 }
 
 impl Execution {
@@ -109,6 +124,10 @@ impl Execution {
         self.secret = None;
         let first = self.result.is_none();
         self.result.get_or_insert_with(|| result.clone());
+        if first {
+            self.report = Some(self.report_key());
+            self.looking = self.started_ms.is_some() && result != ResultOfRun::Unavailable;
+        }
         self.ended_ms = Some(now);
         self.phase = if self.phase != Phase::Ended
             && (self.terminal.is_some() || self.phase == Phase::Launching)
@@ -147,6 +166,11 @@ impl Execution {
                 format!("{}/changes", self.scratch),
             ),
             ("TEMET_WORK_RUN".into(), self.id.clone()),
+            ("TEMET_WORK_RUN_MARKER".into(), self.marker()),
+            (
+                "TEMET_WORK_MADE".into(),
+                self.found.as_ref().map(Made::shown).unwrap_or_default(),
+            ),
         ];
         env.extend(self.run.values());
         env
@@ -158,6 +182,7 @@ impl Execution {
             &self.window.date,
             &self.window.repo,
             changes,
+            &made_note(&self.marker(), self.found.as_ref()),
             &self.id,
         )
     }
@@ -178,8 +203,31 @@ impl Execution {
     }
 }
 
-/// The text a session run starts with, its placeholders filled.
-pub(crate) fn prompt(run: &Run, date: &str, repo: &str, changes: &str, id: &str) -> String {
+/// What a session reads of the work earlier runs made and of the marker for its own.
+pub(crate) fn made_note(marker: &str, found: Option<&Made>) -> String {
+    let mut out = String::new();
+    if let Some(found) = found.filter(|f| !f.links.is_empty()) {
+        out.push_str(&format!(
+            "\nEarlier runs of this schedule made {}.",
+            found.shown()
+        ));
+    }
+    out.push_str(&format!(
+        "\nPut this line on its own in the text of each issue and pull request you open. \
+         Later runs find them by it.\n{marker}"
+    ));
+    out
+}
+
+/// The text a session run starts with, its placeholders filled and `made` after them.
+pub(crate) fn prompt(
+    run: &Run,
+    date: &str,
+    repo: &str,
+    changes: &str,
+    made: &str,
+    id: &str,
+) -> String {
     let Action::Session { skill, brief } = &run.work.action else {
         return String::new();
     };
@@ -219,6 +267,7 @@ pub(crate) fn prompt(run: &Run, date: &str, repo: &str, changes: &str, id: &str)
         rest = after;
     }
     out.push_str(rest);
+    out.push_str(made);
     out.push_str(&format!(
         "\nSend your result on standard input to temet-work note --run {id} -"
     ));
@@ -355,7 +404,15 @@ impl World {
                     && e.result.is_some()
                     && e.commit.is_some()
             })
-            .max_by_key(|e| e.run.id);
+            .max_by_key(|e| e.run.id)
+            .map(|e| Reached {
+                run: e.run.id,
+                through: e.window.through.clone(),
+                commit: e.commit.clone(),
+            })
+            .into_iter()
+            .chain(entry.reached.clone())
+            .max_by_key(|r| r.run);
         let retry = run.input.causes.iter().find_map(|c| match c {
             Cause::Retry(id) if run.input.attempt > 0 && *id > entry.activated_after => {
                 self.schedule_runs.get(&(p.clone(), *id))
@@ -364,19 +421,21 @@ impl World {
         });
         let window = retry.map(|e| e.window.clone()).unwrap_or_else(|| Window {
             project: p.clone(),
-            after: previous.map_or_else(|| entry.cursor.clone(), |e| e.window.through.clone()),
+            after: previous
+                .as_ref()
+                .map_or_else(|| entry.cursor.clone(), |r| r.through.clone()),
             through: self
                 .repository_feeds
                 .get(p)
                 .and_then(|f| f.last_change.clone()),
-            from_ms: previous.map_or_else(
+            from_ms: previous.as_ref().map_or_else(
                 || {
                     now.saturating_sub(86_400_000)
                         .max(entry.since.map_or(0, |a| a.at_ms))
                 },
                 |_| 0,
             ),
-            since: previous.and_then(|e| e.commit.clone()),
+            since: previous.and_then(|r| r.commit),
             date,
             repo: self.projects[p].repo.clone(),
         });
@@ -388,6 +447,11 @@ impl World {
             .map(|c| c.path)
             .unwrap_or_default();
         Ok(Execution {
+            report_on: self.report_place(p, run),
+            report: None,
+            found: None,
+            looking: false,
+            made: None,
             run: run.clone(),
             slot: run.slot(p, target.machine.clone()),
             target,
@@ -468,7 +532,7 @@ impl World {
             && (self.disk_short(&e.target.machine).is_none() || e.run.low_disk())
     }
     pub(crate) fn record_execution(&mut self, e: &Execution, _at: u64) {
-        if let Some(key) = &e.log {
+        for key in e.texts() {
             self.keep_text_mark(&e.window.project, key, 1, 0);
         }
         self.schedule_runs.insert(e.key(), e.clone());

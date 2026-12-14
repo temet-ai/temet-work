@@ -5742,7 +5742,7 @@ mod reads {
         let batch = runs.take_batch();
         assert!(!format!("{batch:?}").contains(secret));
         assert!(
-            matches!(batch.changes.put.get(&temet_work_core::ObjectKey::Text(active.window.project.clone(),active.log_key())),Some(temet_work_core::Object::Text(t)) if t.text.as_deref()==Some("lit"))
+            matches!(batch.changes.put.get(&temet_work_core::ObjectKey::Text(active.window.project.clone(),active.report_key())),Some(temet_work_core::Object::Text(t)) if t.text.as_deref()==Some("lit"))
         );
         let note = r#"{"by":null,"person":"PERSON","command":{"command":"note","issue":{"project":"ankh-morpork/watch","key":"12"},"id":"0193a1b2-7c3d-4e4f-8a5b-6c7d8e9f0a1b","kind":"finding","text":"The clock strikes thirteen"}}"#
             .replace("PERSON", super::PERSON);

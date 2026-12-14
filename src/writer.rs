@@ -163,6 +163,23 @@ impl Keep {
         })
     }
 
+    /// The way a part reads a kept text, such as a run's report, off the loop.
+    pub fn schedule_texts(&self) -> temet_work_core::schedule_report::TextOf {
+        #[cfg(feature = "store")]
+        let store = self.store.clone();
+        std::sync::Arc::new(move |_project, _key| {
+            #[cfg(feature = "store")]
+            if let Some(store) = &store {
+                return temet_work_core::work::block_on(
+                    store.text(_project.clone(), _key.to_owned()),
+                )
+                .map(|t| t.and_then(|t| t.text))
+                .map_err(|e| e.to_string());
+            }
+            Err("no store keeps the report".into())
+        })
+    }
+
     /// Recover the steps of issues this daemon owns after it has its claims.
     #[cfg(feature = "store")]
     pub(crate) fn fold_steps(

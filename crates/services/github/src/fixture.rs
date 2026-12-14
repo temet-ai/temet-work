@@ -76,6 +76,99 @@ fn serve(answer: impl Fn(TcpStream) + Send + Sync + 'static) -> String {
     base
 }
 
+/// The account whose token the fakes are asked with.
+pub const ME: &str = "carrot";
+
+/// `query`'s page of `items`.
+fn page(items: Vec<Value>, query: &str) -> Value {
+    let of = |name: &str, or: usize| {
+        query
+            .split('&')
+            .find_map(|q| q.strip_prefix(name)?.strip_prefix('=')?.parse().ok())
+            .unwrap_or(or)
+    };
+    let (size, page) = (of("per_page", 30), of("page", 1));
+    Value::Array(
+        items
+            .into_iter()
+            .skip((page - 1) * size)
+            .take(size)
+            .collect(),
+    )
+}
+
+/// The comments of issues and pull requests, which GitHub keeps under one route.
+#[derive(Clone, Default)]
+pub struct Comments {
+    /// Each comment as GitHub gives it.
+    pub kept: Vec<Value>,
+}
+
+impl Comments {
+    /// Keeps a comment on `number` of `repo` that `login` wrote, and gives it back.
+    pub fn add(&mut self, repo: &str, number: &str, login: &str, body: &str) -> Value {
+        let made = serde_json::json!({
+            "id": 5_000_000_001_u64 + self.kept.len() as u64,
+            "body": body,
+            "user": { "login": login },
+            "issue_url": format!("https://api.github.com/repos/{repo}/issues/{number}"),
+        });
+        self.kept.push(made.clone());
+        made
+    }
+
+    /// The answer to a request for comments; none for a request that is for none.
+    fn answer(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: &Value,
+        has: impl Fn(&str) -> bool,
+    ) -> Option<(u16, Value)> {
+        let missing = (404, serde_json::json!({ "message": "Not Found" }));
+        if (method, path) == ("POST", "/graphql") {
+            return body["query"].as_str()?.contains("viewer").then(|| {
+                (
+                    200,
+                    serde_json::json!({ "data": { "viewer": { "login": ME } } }),
+                )
+            });
+        }
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let (repo, rest) = path.strip_prefix("/repos/")?.split_once("/issues/")?;
+        let on = |c: &Value, n: &str| {
+            c["issue_url"]
+                .as_str()
+                .is_some_and(|u| u.ends_with(&format!("/repos/{repo}/issues/{n}")))
+        };
+        if let Some(id) = rest.strip_prefix("comments/") {
+            let id: Option<u64> = id.parse().ok();
+            let same = |c: &&mut Value| id.is_some() && c["id"].as_u64() == id;
+            let Some(c) = self.kept.iter_mut().find(same) else {
+                return Some(missing);
+            };
+            if method == "PATCH" {
+                c["body"] = body["body"].clone();
+            }
+            return Some((200, c.clone()));
+        }
+        let number = rest.strip_suffix("/comments")?;
+        if !has(number) {
+            return Some(missing);
+        }
+        Some(match method {
+            "POST" => {
+                let text = body["body"].as_str().unwrap_or_default();
+                (201, self.add(repo, number, ME, text))
+            }
+            _ => {
+                let all = self.kept.iter().filter(|c| on(c, number)).cloned();
+                (200, page(all.collect(), query))
+            }
+        })
+    }
+}
+
 #[cfg(feature = "tracker")]
 pub use issues::{Issues, State};
 
@@ -110,6 +203,8 @@ mod issues {
         /// it, by number, for the tracker's read of a text at a time; one not
         /// here is answered as GitHub answers for no such issue.
         pub edits: std::collections::BTreeMap<u64, Value>,
+        /// The comments on its issues.
+        pub comments: Comments,
     }
 
     /// A fake of GitHub's REST API for temet-ai/radar's issues and milestones.
@@ -145,10 +240,16 @@ mod issues {
                 denied: BTreeSet::new(),
                 seen: Vec::new(),
                 edits: Default::default(),
+                comments: Comments::default(),
             }));
             let served = Arc::clone(&state);
             let base = serve(move |stream| answer(stream, &served));
             Self { state, base }
+        }
+
+        /// Its address.
+        pub fn base(&self) -> &str {
+            &self.base
         }
 
         /// The tracker service, reaching this fake.
@@ -226,6 +327,14 @@ mod issues {
 
     /// The answer to one request, with its status.
     fn route(state: &mut State, method: &str, path: &str, body: &Value) -> (u16, Value) {
+        let issues = &state.issues;
+        let has = |n: &str| {
+            let n: Option<u64> = n.parse().ok();
+            n.is_some() && issues.iter().any(|i| i["number"].as_u64() == n)
+        };
+        if let Some(said) = state.comments.answer(method, path, body, has) {
+            return said;
+        }
         if (method, path) == ("POST", "/graphql") {
             return edits(state, body);
         }
@@ -233,7 +342,7 @@ mod issues {
         let Some(rest) = path.strip_prefix("/repos/temet-ai/radar/") else {
             return missing;
         };
-        let (rest, _query) = rest.split_once('?').unwrap_or((rest, ""));
+        let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
         let parts: Vec<&str> = rest.split('/').collect();
         let number = |s: &str| s.parse::<u64>().ok();
         let find = |state: &State, n: u64| {
@@ -251,6 +360,11 @@ mod issues {
             issue
         };
         match (method, parts.as_slice()) {
+            ("GET", ["issues"]) if query.contains("state=all") => {
+                let mut all = state.issues.clone();
+                all.sort_by_key(|i| std::cmp::Reverse(i["created_at"].as_str().map(String::from)));
+                (200, page(all, query))
+            }
             ("GET", ["issues"]) => (
                 200,
                 Value::Array(
@@ -375,10 +489,6 @@ mod issues {
                 listed.push(blocker.clone());
                 (201, blocker)
             }
-            ("POST", ["issues", n, "comments"]) => match number(n).and_then(|n| find(state, n)) {
-                Some(_) => (201, json!({ "body": body["body"] })),
-                None => missing,
-            },
             _ => missing,
         }
     }
@@ -568,6 +678,8 @@ mod pulls {
     #[derive(Clone)]
     pub struct Pulls {
         replies: Arc<Mutex<BTreeMap<String, Reply>>>,
+        /// The comments on its pull requests.
+        pub comments: Arc<Mutex<Comments>>,
         seen: Arc<Mutex<Vec<Seen>>>,
         base: String,
     }
@@ -697,6 +809,7 @@ mod pulls {
             );
             let fake = Self {
                 replies: Arc::new(Mutex::new(replies)),
+                comments: Arc::default(),
                 seen: Arc::new(Mutex::new(Vec::new())),
                 base: String::new(),
             };
@@ -796,7 +909,22 @@ mod pulls {
             } else {
                 path.clone()
             };
-            let reply = self.replies.lock().expect("replies").get(&key).cloned();
+            let reply = {
+                let replies = self.replies.lock().expect("replies");
+                replies.get(&key).cloned().or_else(|| {
+                    let repo = path.split("/issues/").next().unwrap_or_default();
+                    let has = |n: &str| replies.contains_key(&format!("{repo}/pulls/{n}"));
+                    if let Some(n) = path.strip_prefix(&format!("{repo}/issues/"))
+                        && method == "GET"
+                        && has(n)
+                    {
+                        return Some(Reply::Json(200, json!({ "number": n, "pull_request": {} })));
+                    }
+                    let mut comments = self.comments.lock().expect("comments");
+                    let (status, said) = comments.answer(&method, &path, &body, has)?;
+                    Some(Reply::Json(status, said))
+                })
+            };
             let (mut status, kind, text, location) = match reply {
                 Some(Reply::Json(status, v)) => (status, "application/json", v.to_string(), None),
                 Some(Reply::Text(text)) => (200, "text/plain", text, None),

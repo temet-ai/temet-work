@@ -19,6 +19,7 @@ use temet_work_core::{Answer, At, Command, Due, Effect, Event, Note, Outcome, Pa
 mod changes;
 pub mod channel;
 mod observations;
+mod report;
 pub use changes::{Observed, ObservedRun, RangeRead};
 pub mod copy;
 mod functions;
@@ -33,6 +34,8 @@ use copy::{Copies, Point};
 
 pub use channel::{Channel, FakeChannel, Heard, Wake};
 pub use temet_work_core::repository_change as feed;
+pub use temet_work_core::schedule_report;
+pub use temet_work_core::schedule_report::{Comment, FakeThreads, Item, Recent};
 
 /// What a pull request's CI says about its latest commit.
 #[derive(
@@ -199,6 +202,14 @@ pub const NOT_OFFERED: &str = "this code host does not say which pull request cl
 /// The error a code host that does not offer a read gives.
 fn not_offered() -> CodeHostError {
     CodeHostError::Other(NOT_OFFERED.to_string())
+}
+
+/// What a code host that does not take or give its pull requests' comments and recent
+/// pull requests answers, as [`CodeHostError::Other`].
+pub const NO_COMMENTS: &str = "not offered by this code host";
+
+fn no_comments() -> CodeHostError {
+    CodeHostError::Other(NO_COMMENTS.to_string())
 }
 
 /// Whether `e` is [`NOT_OFFERED`].
@@ -414,6 +425,52 @@ pub trait CodeHost: Send + Sync {
         Box::pin(std::future::ready(Err(not_offered())))
     }
 
+    /// Adds a comment to a pull request and gives the id the service has for it. One that cannot say
+    /// answers that it is not offered.
+    fn post_comment<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        text: &'a str,
+    ) -> Call<'a, String> {
+        let _ = (repo, number, text);
+        Box::pin(std::future::ready(Err(no_comments())))
+    }
+
+    /// The comments on a pull request that this account wrote and that have `marker` as a line of
+    /// their own, or with `id` that one comment, if it is there. It reads at most four pages
+    /// of a hundred, and fails when a pull request has more.
+    fn find_comments<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        marker: &'a str,
+        id: Option<&'a str>,
+    ) -> Call<'a, Vec<Comment>> {
+        let _ = (repo, number, marker, id);
+        Box::pin(std::future::ready(Err(no_comments())))
+    }
+
+    /// Replaces the text of the comment `id` of a pull request. `NotFound` when the comment is not
+    /// there.
+    fn edit_comment<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        id: &'a str,
+        text: &'a str,
+    ) -> Call<'a, ()> {
+        let _ = (repo, number, id, text);
+        Box::pin(std::future::ready(Err(no_comments())))
+    }
+
+    /// The pull requests made at or after `since_ms`, open and closed, newest first, in at most
+    /// four pages of a hundred.
+    fn recent_pulls<'a>(&'a self, repo: &'a str, since_ms: u64) -> Call<'a, Recent> {
+        let _ = (repo, since_ms);
+        Box::pin(std::future::ready(Err(no_comments())))
+    }
+
     /// Where the service hears, without asking, that a repository's pull
     /// requests or their CI changed ([`channel`]); none for a service that has
     /// no such channel. The part asks for it once, when the service is added.
@@ -433,6 +490,43 @@ pub trait CodeHost: Send + Sync {
 /// waits on it. The part holds it in a [`Blocked`], which makes one call at a
 /// time, on a thread of the daemon's pool.
 pub trait BlockingCodeHost: Send {
+    /// As [`CodeHost::post_comment`].
+    fn post_comment(
+        &mut self,
+        repo: &str,
+        number: &str,
+        text: &str,
+    ) -> Result<String, CodeHostError> {
+        let _ = (repo, number, text);
+        Err(no_comments())
+    }
+    /// As [`CodeHost::find_comments`].
+    fn find_comments(
+        &mut self,
+        repo: &str,
+        number: &str,
+        marker: &str,
+        id: Option<&str>,
+    ) -> Result<Vec<Comment>, CodeHostError> {
+        let _ = (repo, number, marker, id);
+        Err(no_comments())
+    }
+    /// As [`CodeHost::edit_comment`].
+    fn edit_comment(
+        &mut self,
+        repo: &str,
+        number: &str,
+        id: &str,
+        text: &str,
+    ) -> Result<(), CodeHostError> {
+        let _ = (repo, number, id, text);
+        Err(no_comments())
+    }
+    /// As [`CodeHost::recent_pulls`].
+    fn recent_pulls(&mut self, repo: &str, since_ms: u64) -> Result<Recent, CodeHostError> {
+        let _ = (repo, since_ms);
+        Err(no_comments())
+    }
     fn delete_branch(
         &mut self,
         _repo: &str,
@@ -564,6 +658,35 @@ pub trait BlockingCodeHost: Send {
 }
 
 impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
+    fn post_comment(
+        &mut self,
+        repo: &str,
+        number: &str,
+        text: &str,
+    ) -> Result<String, CodeHostError> {
+        (**self).post_comment(repo, number, text)
+    }
+    fn find_comments(
+        &mut self,
+        repo: &str,
+        number: &str,
+        marker: &str,
+        id: Option<&str>,
+    ) -> Result<Vec<Comment>, CodeHostError> {
+        (**self).find_comments(repo, number, marker, id)
+    }
+    fn edit_comment(
+        &mut self,
+        repo: &str,
+        number: &str,
+        id: &str,
+        text: &str,
+    ) -> Result<(), CodeHostError> {
+        (**self).edit_comment(repo, number, id, text)
+    }
+    fn recent_pulls(&mut self, repo: &str, since_ms: u64) -> Result<Recent, CodeHostError> {
+        (**self).recent_pulls(repo, since_ms)
+    }
     fn delete_branch(
         &mut self,
         repo: &str,
@@ -666,6 +789,35 @@ impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for Box<T> {
 }
 
 impl<T: BlockingCodeHost + ?Sized> BlockingCodeHost for &mut T {
+    fn post_comment(
+        &mut self,
+        repo: &str,
+        number: &str,
+        text: &str,
+    ) -> Result<String, CodeHostError> {
+        (**self).post_comment(repo, number, text)
+    }
+    fn find_comments(
+        &mut self,
+        repo: &str,
+        number: &str,
+        marker: &str,
+        id: Option<&str>,
+    ) -> Result<Vec<Comment>, CodeHostError> {
+        (**self).find_comments(repo, number, marker, id)
+    }
+    fn edit_comment(
+        &mut self,
+        repo: &str,
+        number: &str,
+        id: &str,
+        text: &str,
+    ) -> Result<(), CodeHostError> {
+        (**self).edit_comment(repo, number, id, text)
+    }
+    fn recent_pulls(&mut self, repo: &str, since_ms: u64) -> Result<Recent, CodeHostError> {
+        (**self).recent_pulls(repo, since_ms)
+    }
     fn delete_branch(
         &mut self,
         repo: &str,
@@ -797,6 +949,39 @@ impl<T: BlockingCodeHost> Blocked<T> {
 }
 
 impl<T: BlockingCodeHost> CodeHost for Blocked<T> {
+    fn post_comment<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        text: &'a str,
+    ) -> Call<'a, String> {
+        Box::pin(async move { self.now(|t| t.post_comment(repo, number, text)) })
+    }
+
+    fn find_comments<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        marker: &'a str,
+        id: Option<&'a str>,
+    ) -> Call<'a, Vec<Comment>> {
+        Box::pin(async move { self.now(|t| t.find_comments(repo, number, marker, id)) })
+    }
+
+    fn edit_comment<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        id: &'a str,
+        text: &'a str,
+    ) -> Call<'a, ()> {
+        Box::pin(async move { self.now(|t| t.edit_comment(repo, number, id, text)) })
+    }
+
+    fn recent_pulls<'a>(&'a self, repo: &'a str, since_ms: u64) -> Call<'a, Recent> {
+        Box::pin(async move { self.now(|t| t.recent_pulls(repo, since_ms)) })
+    }
+
     fn delete_branch<'a>(
         &'a self,
         repo: &'a str,
@@ -1008,6 +1193,8 @@ pub struct FakeCodeHost {
     pub comments: Comments,
     /// Each `comments` asked of it, as (repo, number, since), in order.
     pub comments_asked: Arc<Mutex<Vec<(String, String, u64)>>>,
+    /// The comments it keeps by id. Shared, as `closers` is.
+    pub threads: Arc<Mutex<FakeThreads>>,
 }
 
 pub type Comparisons = Arc<Mutex<Vec<(String, String, String)>>>;
@@ -1067,6 +1254,10 @@ impl Default for FakeCodeHost {
 }
 
 impl FakeCodeHost {
+    fn conversation(&self) -> std::sync::MutexGuard<'_, FakeThreads> {
+        self.threads.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// A fake code host with the given id.
     pub fn named(id: &'static str) -> Self {
         Self {
@@ -1103,11 +1294,50 @@ impl FakeCodeHost {
             reran: Arc::default(),
             comments: Arc::default(),
             comments_asked: Arc::default(),
+            threads: Arc::default(),
         }
     }
 }
 
 impl BlockingCodeHost for FakeCodeHost {
+    fn post_comment(
+        &mut self,
+        repo: &str,
+        number: &str,
+        text: &str,
+    ) -> Result<String, CodeHostError> {
+        if !self
+            .pulls
+            .iter()
+            .any(|(r, p)| r == repo && p.number == number)
+        {
+            return Err(CodeHostError::NotFound(format!("{repo} {number}")));
+        }
+        Ok(self.conversation().create(repo, number, text)?)
+    }
+    fn find_comments(
+        &mut self,
+        repo: &str,
+        number: &str,
+        marker: &str,
+        id: Option<&str>,
+    ) -> Result<Vec<Comment>, CodeHostError> {
+        Ok(self.conversation().find(repo, number, marker, id))
+    }
+    fn edit_comment(
+        &mut self,
+        repo: &str,
+        number: &str,
+        id: &str,
+        text: &str,
+    ) -> Result<(), CodeHostError> {
+        Ok(self.conversation().edit(repo, number, id, text)?)
+    }
+    fn recent_pulls(&mut self, repo: &str, since_ms: u64) -> Result<Recent, CodeHostError> {
+        let _ = (repo, since_ms);
+        self.conversation().calls.push("recent");
+        Ok(self.conversation().recent.clone())
+    }
     fn delete_branch(
         &mut self,
         repo: &str,
@@ -1504,6 +1734,7 @@ fn merge_retry_delay(failures: u32) -> u64 {
 /// in plan order, reads each project's file, and refuses `.temet-work/` changes at ready and merge.
 #[derive(Default)]
 pub struct CodeHosts {
+    reports: temet_work_core::schedule_report::Deliveries,
     seen: observations::Pulls,
     reading_branches: BTreeSet<(IssueId, ProjectId)>,
     branches_failed: BTreeMap<(IssueId, ProjectId), (String, u64)>,
@@ -4958,11 +5189,25 @@ impl Part for CodeHosts {
             .chain(main_next)
             .chain(file_next)
             .min();
-        Due {
+        let mut due = Due {
             events,
             work,
             next_ms,
-        }
+        };
+        self.reports_due(world, now_ms, &mut due);
+        due
+    }
+
+    fn schedule_texts(&mut self, read: temet_work_core::schedule_report::TextOf) {
+        self.reports.texts = Some(read);
+    }
+
+    fn schedule_finder(&self) -> Option<temet_work_core::schedule_report::Finder> {
+        Some(self.finder())
+    }
+
+    fn claims_changed(&mut self, world: &World) {
+        self.reports.claims_changed(world);
     }
 
     fn wake_with(&mut self, wake: Wake) {
@@ -5021,6 +5266,10 @@ impl Part for CodeHosts {
     }
 
     fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
+        let note = match note.downcast::<temet_work_core::schedule_report::Ended>() {
+            Ok(ended) => return self.reports.settled(*ended, world),
+            Err(note) => note,
+        };
         let note = match note.downcast::<BranchesRead>() {
             Ok(read) => {
                 let BranchesRead(key, result) = *read;

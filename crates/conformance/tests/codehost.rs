@@ -12,6 +12,7 @@ use gitlab::fixture::{REPO, Recorded};
 use temet_work_conformance::codehost::{
     Closed, Harness, Linked, LinkedCheck, NO_COMMIT, check, check_blocking,
 };
+use temet_work_core::work::block_on;
 
 /// A repository, a pull request to read, one the contract may merge, and the
 /// commit the first one's merge made.
@@ -516,4 +517,140 @@ fn tidy_delete_branch_runs_through_every_fixture() {
     for state in [gh, gl] {
         assert_eq!(state.lock().unwrap().attempts, 1);
     }
+}
+
+#[test]
+fn a_comment_on_a_pull_request_is_edited_in_place_by_each_code_host_that_offers_it() {
+    use temet_work_conformance::codehost::check_comments;
+    assert_eq!(
+        check_comments(&::codehost::Blocked::new(fake()), "city/ankh", "58"),
+        Ok(true)
+    );
+
+    let pulls = Pulls::new();
+    let gh: github::codehost::GitHub = pulls.github();
+    assert_eq!(check_comments(&gh, "temet-ai/radar", "46"), Ok(true));
+    let writes: Vec<_> = pulls
+        .seen()
+        .into_iter()
+        .filter(|s| s.method != "GET" && s.path != "/graphql" && s.status < 300)
+        .map(|s| (s.method, s.path))
+        .collect();
+    let route = "/repos/temet-ai/radar/issues";
+    assert_eq!(
+        writes,
+        [
+            ("POST".into(), format!("{route}/46/comments")),
+            ("PATCH".into(), format!("{route}/comments/5000000001")),
+        ]
+    );
+    let marker = "<!-- temet-work:report project=watch schedule=bell -->";
+    let on_issue = github::fixture::Issues::new();
+    let refused = block_on(::codehost::CodeHost::post_comment(
+        &github::codehost::GitHub::with(
+            github::Api::new(on_issue.base(), Some("a-test-token")).expect("api"),
+        ),
+        "temet-ai/radar",
+        "44",
+        marker,
+    ));
+    assert!(
+        matches!(refused, Err(::codehost::CodeHostError::NotFound(_))),
+        "{refused:?}"
+    );
+    assert!(
+        on_issue
+            .state
+            .lock()
+            .expect("state")
+            .comments
+            .kept
+            .is_empty()
+    );
+    {
+        let mut comments = pulls.comments.lock().expect("comments");
+        comments.kept.clear();
+        comments.add("temet-ai/radar", "46", "nobby", marker);
+        comments.add("temet-ai/radar", "47", github::fixture::ME, marker);
+    }
+    let found = |gh: &github::codehost::GitHub| {
+        block_on(::codehost::CodeHost::find_comments(
+            gh,
+            "temet-ai/radar",
+            "46",
+            marker,
+            None,
+        ))
+    };
+    assert_eq!(found(&gh), Ok(vec![]), "another account's, and another's");
+    let mut comments = pulls.comments.lock().expect("comments");
+    for _ in 0..400 {
+        comments.add("temet-ai/radar", "46", "nobby", "ring");
+    }
+    drop(comments);
+    let before = pulls.seen().len();
+    assert!(found(&gh).is_err(), "more than it reads");
+    assert_eq!(pulls.seen().len() - before, 4);
+
+    let notes = gitlab::fixture::Notes::on(vec![serde_json::json!({ "iid": 7 })]);
+    let host = ::codehost::Blocked::new(GitLab::with(Box::new(notes.clone())));
+    assert_eq!(check_comments(&host, REPO, "7"), Ok(true));
+    let writes: Vec<_> = notes
+        .seen()
+        .into_iter()
+        .filter(|a| a[1] == "-X" && !a[3].contains("999999999"))
+        .map(|a| (a[2].clone(), a[3].clone(), a[4].clone()))
+        .collect();
+    let path = "projects/example-group%2Fexample-project/merge_requests/7/notes";
+    assert_eq!(
+        writes,
+        [
+            ("POST".into(), path.into(), "--raw-field".into()),
+            ("PUT".into(), format!("{path}/9001"), "--raw-field".into()),
+        ]
+    );
+
+    let local = ::codehost::Blocked::new(local::codehost::Local::default());
+    assert_eq!(check_comments(&local, "ankh", "58"), Ok(false));
+}
+
+#[test]
+fn schedules_rediscover_marked_artifacts() {
+    use ::codehost::{BlockingCodeHost, CodeHost};
+    use serde_json::json;
+    let marker = "<!-- temet-work:made project=watch schedule=bell run=0193a1b2 -->";
+    let at = "2026-12-14T10:00:00Z";
+    let since: u64 = 1_797_200_000_000;
+    let pulls = Pulls::new();
+    pulls.reply(
+        "/repos/temet-ai/radar/pulls?state=all&sort=created&direction=desc&per_page=100&page=1",
+        github::fixture::Reply::Json(
+            200,
+            json!([
+                {"number": 90, "state": "closed", "created_at": at, "body": marker},
+                {"number": 7, "state": "open", "created_at": "2026-11-01T10:00:00Z", "body": marker},
+            ]),
+        ),
+    );
+    let found = block_on(pulls.github().recent_pulls("temet-ai/radar", since)).expect("pulls");
+    let made = ::codehost::Item {
+        key: "90".into(),
+        created_ms: Some(1_797_242_400_000),
+        body: marker.into(),
+    };
+    assert_eq!((&found.items, found.more), (&vec![made.clone()], false));
+    assert_eq!(pulls.seen().len(), 1);
+
+    let notes = gitlab::fixture::Notes::on(vec![
+        json!({"iid": 90, "state": "merged", "created_at": at, "description": marker}),
+    ]);
+    let mut glab = GitLab::with(Box::new(notes.clone()));
+    let found = glab.recent_pulls(REPO, since).expect("merge requests");
+    assert_eq!((found.items, found.more), (vec![made], false));
+    let seen = notes.seen();
+    assert_eq!(seen.len(), 1);
+    assert!(
+        seen[0][1].contains("/merge_requests?scope=all&state=all&created_after=2026-12-1"),
+        "{seen:?}"
+    );
 }

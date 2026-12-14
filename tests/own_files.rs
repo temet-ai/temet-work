@@ -99,6 +99,9 @@ fn schedules_in_the_examples_belong_to_their_project() {
     assert_eq!(check.list("machines"), ["tower", "yard"]);
     assert_eq!(check.option("checkout"), Some("worktree"));
     assert_eq!(check.timeout_ms(), 900_000);
+    assert_eq!(check.option("report_on"), Some("issue:12"));
+    assert_eq!(check.keep(), 14);
+    assert_eq!(book.entries["report"].work.keep(), 50);
     let example = section
         .split_once("### Starting a schedule on a change")
         .unwrap()
@@ -120,15 +123,20 @@ fn schedules_in_the_examples_belong_to_their_project() {
     assert_eq!(session.option("effort"), Some("high"));
     assert_eq!(session.option("checkout"), Some("readers"));
     assert_eq!(session.timeout_ms(), 2_700_000);
+    assert_eq!(session.option("report_on"), Some("event"));
     assert!(read("docs/commands.md").contains(r#"temet-work note --run "$TEMET_WORK_RUN" -"#));
-    assert!(read("docs/privacy.md").contains("schedule/RUN/log"));
+    for key in ["schedule/RUN/log", "schedule/RUN/report"] {
+        assert!(read("docs/privacy.md").contains(key), "{key}");
+    }
     let (_, mine) = documented()
         .into_iter()
         .find(|(_, b)| b.contains("[[schedule]]"))
         .unwrap();
     let config = Config::parse(&mine).unwrap();
     let rota = ProjectId::new("rota");
-    assert!(config.schedules[&rota].contains_key("morning"));
+    let morning = &config.schedules[&rota]["morning"].work;
+    assert_eq!(morning.option("report_on"), Some("issue:12"));
+    assert_eq!(morning.keep(), 14);
     assert!(
         matches!(&config.schedules[&rota]["space"].timing, Timing::On(t) if t.kind == Kind::LowDisk)
     );

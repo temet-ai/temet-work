@@ -4,6 +4,8 @@
 #![cfg(feature = "store")]
 
 mod each;
+#[cfg(feature = "tracker")]
+mod reports;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -2207,6 +2209,112 @@ fn unchanged_workflows_still_guard_the_commit() {
             "{case}"
         );
     }
+}
+
+/// Ends a batch at `at`, commits it and runs its work when the commit is kept; the notes
+/// of that work come back, not yet settled.
+#[cfg(feature = "tracker")]
+fn worked(d: &mut Daemon, at: u64) -> Result<Vec<temet_work_core::host::Finished>, String> {
+    let mut out = d.host.flush(at)?;
+    d.shared.mark(&mut out.batch);
+    block_on(d.store.commit(vec![out.batch])).map_err(|e| e.0)?;
+    Ok(out.jobs.into_iter().map(|job| job.run()).collect())
+}
+
+#[cfg(feature = "tracker")]
+#[test]
+fn schedule_report_delivery() {
+    use temet_work_core::schedule_report::SENT_MS;
+    let threads = reports::Threads::default();
+    let fake = Fake::default();
+    let mut lone = Host::new(World::default(), Vec::new());
+    for e in reports::project() {
+        lone.handle(NOW, e).unwrap();
+    }
+    block_on(fake.commit(vec![lone.take_batch()])).unwrap();
+    let [mut vimes, mut carrot, mut angua] = ["vimes", "carrot", "angua"].map(|name| {
+        let mut d = Daemon::start(fake.daemon(name), Wants::of);
+        let texts = temet_work::Keep::store(Arc::new(fake.clone())).schedule_texts();
+        let desk = reports::desk(&threads, texts);
+        d.host = Host::new(d.host.world().clone(), vec![desk, Box::new(reports::Bells)]).defer();
+        d
+    });
+    let project = Stream::Project(watch());
+    assert!(vimes.host.world().decides(&project));
+    let first = reports::ran(&mut vimes.host, NOW);
+    vimes.commit().unwrap();
+    let from = Cursor {
+        xid: 2,
+        position: 0,
+    };
+    for d in [&mut carrot, &mut angua] {
+        d.follow(from);
+        assert_eq!(
+            d.host.world().schedule_reports,
+            vimes.host.world().schedule_reports
+        );
+        worked(d, NOW + 1).unwrap();
+    }
+    assert_eq!(vimes.host.world().schedule_reports.len(), 1);
+    assert!(
+        reports::calls(&threads).is_empty(),
+        "a follower writes nothing"
+    );
+
+    let take_over = |d: &mut Daemon| {
+        fake.advance(store::LEASE_MS + 1);
+        d.turn();
+        CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
+        d.turn();
+        assert!(d.host.world().decides(&project));
+    };
+    take_over(&mut carrot);
+    worked(&mut vimes, NOW + 2)
+        .map(|_| ())
+        .expect_err("the previous holder lost its lease");
+    assert!(
+        reports::calls(&threads).is_empty(),
+        "a commit that is refused starts no write"
+    );
+    threads.lock().unwrap().lose = 1;
+    let unsettled = worked(&mut carrot, NOW + 2).unwrap();
+    assert_eq!(reports::calls(&threads), ["create"]);
+    assert!(reports::holds(&threads, &first));
+
+    angua.follow(from);
+    take_over(&mut angua);
+    let second = reports::ran(&mut angua.host, NOW + 3);
+    for note in worked(&mut angua, NOW + 3).unwrap() {
+        angua.host.settle(NOW + 3, note).unwrap();
+    }
+    assert!(
+        reports::calls(&threads).is_empty(),
+        "the new holder waits until the lost write has ended"
+    );
+    let late = NOW + 2 + SENT_MS;
+    for note in worked(&mut angua, late).unwrap() {
+        angua.host.settle(late, note).unwrap();
+    }
+    worked(&mut angua, late + 1).unwrap();
+    assert_eq!(reports::calls(&threads), ["find", "edit"]);
+    assert!(
+        reports::holds(&threads, &second),
+        "one comment, the newest report"
+    );
+    for note in unsettled {
+        carrot.host.settle(late + 2, note).unwrap();
+    }
+    worked(&mut carrot, late + 2)
+        .map(|_| ())
+        .expect_err("the answer comes back to a daemon without the claim");
+    let w = store::tests::loaded(&fake).unwrap();
+    let kept = w.schedule_reports.values().next().unwrap();
+    assert_eq!(
+        (kept.comment.as_deref(), kept.settled),
+        (Some("c1"), kept.wanted)
+    );
+    worked(&mut angua, late + 2 * SENT_MS).unwrap();
+    assert!(reports::calls(&threads).is_empty());
 }
 
 /// A store that counts the calls its daemon makes.

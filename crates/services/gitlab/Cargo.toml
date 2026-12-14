@@ -11,7 +11,7 @@ publish.workspace = true
 [features]
 default = ["codehost", "tracker"]
 codehost = ["dep:codehost", "dep:jiff"]
-tracker = ["dep:tracker"]
+tracker = ["dep:tracker", "dep:jiff"]
 # The recorded `glab` the service's tests and the conformance crate run the
 # code host and the tracker against (src/fixture.rs). Never on in a build of
 # temet-work.

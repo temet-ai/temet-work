@@ -125,7 +125,7 @@ fn bounded(field: &str) -> bool {
     !field.trim().is_empty() && field.len() <= 256 && !field.chars().any(char::is_control)
 }
 
-fn number(key: &str) -> bool {
+pub(crate) fn number(key: &str) -> bool {
     bounded(key)
         && key != "0"
         && key
@@ -147,6 +147,20 @@ impl Detail {
             Self::CheckPassed(_) => Kind::CheckPassed,
             Self::CheckFailed(_) => Kind::CheckFailed,
             Self::LowDisk { .. } => Kind::LowDisk,
+        }
+    }
+
+    /// The issue, or with true the pull request, it happened to.
+    pub fn subject(&self) -> Option<(bool, &str)> {
+        match self {
+            Self::PullOpened { number }
+            | Self::Merged { number, .. }
+            | Self::PullClosed { number } => Some((true, number)),
+            Self::Opened(t) | Self::Closed(t) | Self::Reopened(t) => Some((false, &t.number)),
+            Self::Labelled { number, .. } => Some((false, number)),
+            Self::Push(_) | Self::CheckPassed(_) | Self::CheckFailed(_) | Self::LowDisk { .. } => {
+                None
+            }
         }
     }
 

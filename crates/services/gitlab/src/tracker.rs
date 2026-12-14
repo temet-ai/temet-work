@@ -4,6 +4,7 @@
 
 pub use crate::glab::{Cli, Transport};
 use crate::glab::{Failure, classify, encode, host_name};
+use crate::notes;
 use ::tracker::{
     BlockingTracker, TrackedIssue, TrackedMilestone, TrackerError, depends_on, is_date,
 };
@@ -76,6 +77,14 @@ fn parse_issue(issue: &Value) -> Option<TrackedIssue> {
     })
 }
 
+fn error(failure: Failure) -> TrackerError {
+    match failure {
+        Failure::NotFound(e) => TrackerError::NotFound(e),
+        Failure::Denied(e) => TrackerError::Denied(e),
+        Failure::Other(e) => TrackerError::Other(e),
+    }
+}
+
 impl GitLab {
     /// A GitLab tracker that runs `glab` through `transport`, on gitlab.com.
     pub fn with(transport: Box<dyn Transport>) -> Self {
@@ -96,11 +105,7 @@ impl GitLab {
     }
 
     fn run(&mut self, args: &[&str]) -> Result<String, TrackerError> {
-        self.transport.glab(args).map_err(|e| match classify(e) {
-            Failure::NotFound(e) => TrackerError::NotFound(e),
-            Failure::Denied(e) => TrackerError::Denied(e),
-            Failure::Other(e) => TrackerError::Other(e),
-        })
+        self.transport.glab(args).map_err(|e| error(classify(e)))
     }
 
     /// Runs `glab api args…` and reads the JSON it printed.
@@ -269,6 +274,39 @@ impl BlockingTracker for GitLab {
         let path = format!("{}/notes", Self::issue_path(project, key)?);
         self.api(&["-X", "POST", &path, "--raw-field", &format!("body={text}")])
             .map(|_| ())
+    }
+
+    fn post_comment(
+        &mut self,
+        project: &str,
+        key: &str,
+        text: &str,
+    ) -> Result<String, TrackerError> {
+        notes::post(&mut *self.transport, project, "issues", key, text).map_err(error)
+    }
+
+    fn find_comments(
+        &mut self,
+        project: &str,
+        key: &str,
+        marker: &str,
+        id: Option<&str>,
+    ) -> Result<Vec<::tracker::Comment>, TrackerError> {
+        notes::find(&mut *self.transport, project, "issues", key, marker, id).map_err(error)
+    }
+
+    fn edit_comment(
+        &mut self,
+        project: &str,
+        key: &str,
+        id: &str,
+        text: &str,
+    ) -> Result<(), TrackerError> {
+        notes::edit(&mut *self.transport, project, "issues", key, id, text).map_err(error)
+    }
+
+    fn recent(&mut self, project: &str, since_ms: u64) -> Result<::tracker::Recent, TrackerError> {
+        notes::recent(&mut *self.transport, project, "issues", since_ms).map_err(error)
     }
 
     /// GitLab answers a close of a closed issue as it does any other, so one

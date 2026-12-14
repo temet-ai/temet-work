@@ -1,14 +1,25 @@
 use super::{Overlap, Payload, Schedule, Tick, Timing, Work};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Queue {
     pub serial: u64,
     pub entries: BTreeMap<String, Entry>,
+    /// The runs that ended in the last day, whose issues and pull requests are still looked for.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recent: BTreeMap<u64, crate::schedule_report::Past>,
     /// What a person set with `schedule on` and `schedule off`, by schedule name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub switches: BTreeMap<String, Switch>,
+}
+
+/// How far the newest run no longer kept had read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reached {
+    pub run: u64,
+    pub through: Option<String>,
+    pub commit: Option<String>,
 }
 
 /// A person's setting of one schedule and how often it was set.
@@ -82,6 +93,14 @@ pub struct Entry {
     pub target: Option<crate::schedule_run::Target>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reached: Option<Reached>,
+    /// The newest run that passed.
+    #[serde(default)]
+    pub passed: u64,
+    /// The runs that failed or were missed since, each told by a notice.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub went_wrong: BTreeSet<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<Activation>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -188,9 +207,83 @@ pub enum Change {
         id: u64,
         result: ResultOfRun,
     },
+    /// What an ended run made, as its sources list it.
+    Made {
+        id: u64,
+        made: crate::schedule_report::Made,
+    },
+    /// A report is about to be put in its comment.
+    Sending {
+        to: String,
+        sent: crate::schedule_report::Sent,
+    },
+    Sent {
+        to: String,
+        sent: crate::schedule_report::Sent,
+        outcome: crate::schedule_report::Delivered,
+    },
+    /// Ended runs no longer kept, with their texts.
+    Pruned {
+        runs: Vec<u64>,
+    },
+}
+
+impl Missed {
+    /// What was missed, in words.
+    pub(crate) fn words(&self) -> String {
+        let at = |ms: u64| {
+            i64::try_from(ms)
+                .ok()
+                .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+                .map_or_else(String::new, |t| {
+                    t.strftime("%Y-%m-%d %H:%M UTC").to_string()
+                })
+        };
+        if self.count == 1 {
+            return format!("its run at {}", at(self.first_ms));
+        }
+        format!(
+            "{} runs from {} to {}",
+            self.count,
+            at(self.first_ms),
+            at(self.last_ms)
+        )
+    }
 }
 
 impl Entry {
+    /// Records that the run `id` passed, which sets the older ones right.
+    fn went_right(&mut self, id: u64) {
+        self.passed = self.passed.max(id);
+        let newest = self.passed;
+        self.went_wrong.retain(|run| *run > newest);
+    }
+
+    /// Records that the run `id` failed or was missed, and keeps the newest `keep` of those.
+    fn went_bad(&mut self, id: u64, keep: usize) {
+        if id > self.passed {
+            self.went_wrong.insert(id);
+        }
+        while self.went_wrong.len() > keep {
+            self.went_wrong.pop_first();
+        }
+    }
+
+    /// Keeps how far a run had read once its row goes.
+    pub(crate) fn keep_place(&mut self, e: &crate::schedule_run::Execution) {
+        if e.definition == self.key
+            && e.run.id > self.activated_after
+            && e.commit.is_some()
+            && self.reached.as_ref().is_none_or(|r| r.run < e.run.id)
+        {
+            self.reached = Some(Reached {
+                run: e.run.id,
+                through: e.window.through.clone(),
+                commit: e.commit.clone(),
+            });
+        }
+    }
+
     /// An entry that starts counting after `serial`, with the admitted runs and recent
     /// starts of the dormant entry of the same definition it replaces.
     pub(super) fn activated(key: &str, serial: u64, old: Option<Self>) -> Self {
@@ -212,6 +305,7 @@ impl Entry {
         self.next = None;
         self.waiting = None;
         self.retry_inputs.clear();
+        self.went_wrong.clear();
     }
 
     fn asked(&mut self, s: &Schedule, at: u64, arrival: u64) {
@@ -388,6 +482,10 @@ impl Queue {
                 }
                 return None;
             }
+            Change::Made { .. }
+            | Change::Sending { .. }
+            | Change::Sent { .. }
+            | Change::Pruned { .. } => return None,
             _ => {}
         }
         let def = definitions.entries.get(name)?;
@@ -410,6 +508,7 @@ impl Queue {
                 e.next = *next;
                 if missed.is_some() {
                     e.missed = *missed;
+                    e.went_bad(arrival, s.work.keep());
                 }
                 if let Some(t) = ready {
                     e.push(s, at, arrival, Cause::Time(*t), 0);
@@ -428,6 +527,11 @@ impl Queue {
             }
             Change::Finished { id, result } => {
                 let attempt = e.active.remove(id)?;
+                if *result == ResultOfRun::Passed {
+                    e.went_right(*id);
+                } else {
+                    e.went_bad(*id, s.work.keep());
+                }
                 let input = e.retry_inputs.remove(id);
                 let passed = match result {
                     ResultOfRun::Unavailable | ResultOfRun::Refused(_) => {
@@ -483,7 +587,11 @@ impl Queue {
             Change::Execution(_)
             | Change::Enabled { .. }
             | Change::Switched { .. }
-            | Change::Removed => unreachable!(),
+            | Change::Removed
+            | Change::Made { .. }
+            | Change::Sending { .. }
+            | Change::Sent { .. }
+            | Change::Pruned { .. } => unreachable!(),
         }
         self.serial = arrival;
         None

@@ -918,6 +918,108 @@ pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
     check(again.as_ref(), "after the store is opened again")
 }
 
+/// The third run of a schedule that keeps two takes the oldest run away with its log and
+/// report in one commit, and a commit that fails takes nothing away.
+pub fn pruned(harness: &mut dyn Harness) -> Result<(), String> {
+    use temet_work_core::records::Text;
+    use temet_work_core::schedule::{Cause, Change, ResultOfRun};
+    use temet_work_core::schedule_report::fake::{Bells, begin, changed, end};
+
+    let store = harness.empty();
+    let ankh = ankh();
+    let mut host = Host::new(World::default(), vec![Box::new(Bells)]);
+    host.handle(
+        1,
+        Event::ProjectAdded {
+            project: ankh.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        },
+    )?;
+    let bell = "[[schedule]]\nname='bell'\non='closed'\nrun='ring'\nkeep=2\nreport_on='issue:12'";
+    host.handle(
+        1,
+        Event::ProjectFileRead {
+            project: ankh.clone(),
+            commit: "abc123def4567890".into(),
+            text: None,
+            briefs: [(temet_work_core::flow::FILE.into(), bell.into())].into(),
+        },
+    )?;
+    let mut runs = Vec::new();
+    let mut last = Batch::default();
+    for at in 2..=4 {
+        let cause = Cause::Signal(format!("yard-{at}"));
+        host.handle(at, changed(&ankh, "bell", Change::Triggered { cause }))?;
+        let run = begin(&mut host, &ankh, "bell", at)?;
+        let mut batch = host.take_batch();
+        batch.changes.put.insert(
+            ObjectKey::Text(ankh.clone(), run.log_key()),
+            Object::Text(Text {
+                project: ankh.clone(),
+                key: run.log_key(),
+                version: 1,
+                at_ms: at,
+                text: Some(format!("{at} lamps")),
+            }),
+        );
+        block_on(store.commit(vec![batch])).map_err(|e| format!("a commit failed: {e}"))?;
+        runs.push(end(&mut host, run, ResultOfRun::Passed, at)?);
+        last = host.take_batch();
+        if at < 4 {
+            block_on(store.commit(vec![std::mem::take(&mut last)]))
+                .map_err(|e| format!("a commit failed: {e}"))?;
+        }
+    }
+    let kept = |store: &dyn Store| -> Result<Vec<(bool, bool, bool)>, String> {
+        let world = loaded(store)?;
+        let text = |key| {
+            block_on(store.text(ankh.clone(), key))
+                .map(|t| t.is_some())
+                .map_err(|e| format!("a text: {e}"))
+        };
+        let ended = |r: &temet_work_core::schedule_run::Execution| {
+            let row = world.schedule_runs.get(&r.key());
+            Ok((
+                row.is_some_and(|row| row.result.is_some()),
+                text(r.log_key())?,
+                text(r.report_key())?,
+            ))
+        };
+        runs.iter().map(ended).collect()
+    };
+    let (whole, running, gone) = (
+        (true, true, true),
+        (false, true, false),
+        (false, false, false),
+    );
+    harness.fail_next();
+    ensure(
+        block_on(store.commit(vec![last.clone()])).is_err(),
+        "a commit the harness made fail returned Ok",
+    )?;
+    ensure(
+        kept(store.as_ref())? == [whole, whole, running],
+        "a commit that failed took a run, a log or a report away",
+    )?;
+    block_on(store.commit(vec![last])).map_err(|e| format!("a commit failed: {e}"))?;
+    drop(store);
+    let again = harness.again();
+    ensure(
+        kept(again.as_ref())? == [gone, whole, whole],
+        "the oldest of three runs is not gone with its log and report",
+    )?;
+    let world = loaded(again.as_ref())?;
+    ensure(
+        world.schedule_reports == host.world().schedule_reports
+            && world.schedule_reports.len() == 1
+            && world.schedule_queues == host.world().schedule_queues,
+        "the schedule's comment and queue are not read back as they were",
+    )
+}
+
 /// A project's eval cases read back through `cases` and `case` with their issue's plan,
 /// rounds, rulings and notes; a load restores each case's state and slot; a diff or text
 /// put alone keeps the other; and all of it holds when the store is opened again.

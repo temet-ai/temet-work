@@ -25,6 +25,14 @@ impl Work {
             .filter_map(|v| v.as_str().map(|s| s.trim().to_owned()))
             .collect()
     }
+    /// How many ended runs are kept with their logs and reports.
+    pub fn keep(&self) -> usize {
+        self.options
+            .get("keep")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(50)
+    }
     pub fn timeout_ms(&self) -> u64 {
         self.option("timeout")
             .and_then(|s| {
@@ -105,11 +113,12 @@ mod queue;
 mod summary;
 mod verb;
 pub use control::with_log;
+pub(crate) use plan::LAST_RUN;
 pub use plan::Plan;
 pub use plan::{Resolved, ZoneRequest};
 pub use queue::{
-    Activation, Alarm, Cause, Change, Diagnostic, Entry, Missed, Problem, Queue, ResultOfRun, Run,
-    Start, Switch, Waiting,
+    Activation, Alarm, Cause, Change, Diagnostic, Entry, Missed, Problem, Queue, Reached,
+    ResultOfRun, Run, Start, Switch, Waiting,
 };
 pub(crate) use summary::placement_key;
 pub use summary::{Kind, Last, MATCH_PAGE, Source, State, Summary, Waits, match_text};

@@ -190,6 +190,9 @@ pub struct World {
     pub plans: crate::plans::Index,
     pub personal_schedules: crate::schedule::Personal,
     pub schedule_runs: BTreeMap<(ProjectId, u64), crate::schedule_run::Execution>,
+    /// The comment each schedule keeps on each issue and pull request it reported on.
+    pub schedule_reports:
+        BTreeMap<crate::schedule_report::ReportKey, crate::schedule_report::Delivery>,
     pub schedule_queues: BTreeMap<ProjectId, crate::schedule::Queue>,
     pub schedule_plans: BTreeMap<ProjectId, crate::schedule::Plan>,
     pub schedule_zones: crate::schedule::Resolved,
@@ -4152,6 +4155,8 @@ impl World {
                 self.schedule_plans.remove(&p);
                 self.schedule_queues.remove(&p);
                 self.schedule_runs.retain(|(project, _), _| project != &p);
+                self.schedule_reports
+                    .retain(|(project, _, _), _| project != &p);
                 self.order_bodies.retain(|(project, _), _| *project != p);
                 self.order_lists.retain(|(project, _), _| *project != p);
                 self.gone.insert(p.clone(), left);

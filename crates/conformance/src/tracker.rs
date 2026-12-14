@@ -19,6 +19,44 @@ pub trait Harness {
     fn may_create(&self) -> bool {
         self.writable_issue().is_some()
     }
+
+    /// Whether the tracker edits its comments; none when either will do.
+    fn edits_comments(&self) -> Option<bool> {
+        None
+    }
+}
+
+/// Runs the steps of a comment that is edited in place on an issue. Returns whether the
+/// tracker offers them, all or none.
+pub fn check_comments(tracker: &dyn Tracker, project: &str, key: &str) -> Result<bool, String> {
+    use ::tracker::TrackerError::NotOffered;
+    if let Err(NotOffered(_)) = block_on(tracker.find_comments(project, key, "", None)) {
+        ensure(
+            matches!(
+                block_on(tracker.edit_comment(project, key, "999999999", "")),
+                Err(NotOffered(_))
+            ) && matches!(
+                block_on(tracker.post_comment(project, key, "")),
+                Err(NotOffered(_))
+            ),
+            "a tracker that finds no comment offers to edit and post none either",
+        )?;
+        return Ok(false);
+    }
+    crate::comments::check(&crate::comments::Thread {
+        post: &|text| block_on(tracker.post_comment(project, key, text)).map_err(|e| e.to_string()),
+        find: &|marker, id| {
+            block_on(tracker.find_comments(project, key, marker, id)).map_err(|e| e.to_string())
+        },
+        edit: &|id, text| {
+            block_on(tracker.edit_comment(project, key, id, text)).map_err(|e| e.to_string())
+        },
+    })?;
+    ensure(
+        block_on(tracker.post_comment(project, "999999999", "lost")).is_err(),
+        "a comment on an issue the tracker does not have is an error",
+    )?;
+    Ok(true)
 }
 
 fn ensure(ok: bool, what: &str) -> Result<(), String> {
@@ -255,6 +293,11 @@ pub fn check(tracker: &dyn Tracker, harness: &dyn Harness) -> Result<(), String>
         }
         block_on(tracker.comment(&project, &key, "contract check"))
             .map_err(|e| format!("comment: {e}"))?;
+        let edits = check_comments(tracker, &project, &key)?;
+        ensure(
+            harness.edits_comments().is_none_or(|want| want == edits),
+            "a tracker edits its comments when its harness says so, and only then",
+        )?;
         block_on(tracker.close(&project, &key)).map_err(|e| format!("close: {e}"))?;
         let after =
             block_on(tracker.issues(&project)).map_err(|e| format!("issues after close: {e}"))?;

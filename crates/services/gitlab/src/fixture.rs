@@ -7,6 +7,134 @@ pub use code::{NO_COMMIT, REPO, Recorded, Tidy};
 #[cfg(feature = "tracker")]
 pub use issues::{BASE, Issues, LIST, MILESTONES, PROJECT};
 
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+/// The account `glab` is signed in as.
+pub const ME: &str = "carrot";
+const NOT_FOUND: &str = "glab: 404 Not found (HTTP 404)";
+
+/// A `glab api` call, read back from its arguments.
+struct Call {
+    method: String,
+    path: String,
+    fields: BTreeMap<String, String>,
+}
+
+fn read(args: &[&str]) -> Call {
+    assert_eq!(args.first(), Some(&"api"), "{args:?}");
+    let mut call = Call {
+        method: "GET".into(),
+        path: String::new(),
+        fields: BTreeMap::new(),
+    };
+    let mut rest = args[1..].iter();
+    while let Some(a) = rest.next() {
+        match *a {
+            "-X" => call.method = rest.next().expect("a method").to_string(),
+            "--raw-field" | "--field" => {
+                let (k, v) = rest
+                    .next()
+                    .and_then(|f| f.split_once('='))
+                    .expect("key=value");
+                call.fields.insert(k.into(), v.into());
+            }
+            path => call.path = path.into(),
+        }
+    }
+    call
+}
+
+/// The notes of a project's issues or merge requests, and what a list of all of them, open
+/// and closed, gives. Every run is noted.
+#[derive(Clone)]
+pub struct Notes {
+    seen: Arc<Mutex<Vec<Vec<String>>>>,
+    /// Each note, with the path of what it is on.
+    pub kept: Arc<Mutex<Vec<(String, Value)>>>,
+    /// The issues or merge requests there are, newest first.
+    pub all: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Notes {
+    /// No notes on `all`.
+    pub fn on(all: Vec<Value>) -> Self {
+        Self {
+            seen: Arc::default(),
+            kept: Arc::default(),
+            all: Arc::new(Mutex::new(all)),
+        }
+    }
+
+    /// Every `glab` run so far, each as its arguments.
+    pub fn seen(&self) -> Vec<Vec<String>> {
+        self.seen.lock().expect("lock").clone()
+    }
+
+    /// Keeps a note that `author` wrote on `at`, such as `projects/P/issues/3`.
+    pub fn add(&self, at: &str, author: &str, body: &str) -> Value {
+        let mut kept = self.kept.lock().expect("lock");
+        let note = json!({"id": 9001 + kept.len(), "body": body, "author": {"username": author}});
+        kept.push((at.into(), note.clone()));
+        note
+    }
+
+    /// The answer to a call for notes or for a list of all; none for another call.
+    fn answer(&self, call: &Call) -> Option<Result<String, String>> {
+        if call.path == "user" {
+            return Some(Ok(json!({ "username": ME }).to_string()));
+        }
+        let (path, query) = call.path.split_once('?').unwrap_or((&call.path, ""));
+        let page = |items: Vec<Value>| {
+            let of = |name: &str| {
+                query
+                    .split('&')
+                    .find_map(|q| q.strip_prefix(name)?.parse::<usize>().ok())
+                    .unwrap_or(1)
+            };
+            let size = of("per_page=");
+            let from = (of("page=") - 1) * size;
+            Value::from_iter(items.into_iter().skip(from).take(size)).to_string()
+        };
+        if query.contains("created_after=") {
+            return Some(Ok(page(self.all.lock().expect("lock").clone())));
+        }
+        let (at, id) = path.split_once("/notes")?;
+        let has = |v: &Value| at.ends_with(&format!("/{}", v["iid"]));
+        if !self.all.lock().expect("lock").iter().any(has) {
+            return Some(Err(NOT_FOUND.into()));
+        }
+        if call.method == "POST" {
+            return Some(Ok(self.add(at, ME, &call.fields["body"]).to_string()));
+        }
+        let mut kept = self.kept.lock().expect("lock");
+        let mut here = kept.iter_mut().filter(|(on, _)| on == at).map(|(_, n)| n);
+        let Some(id) = id.strip_prefix('/') else {
+            return Some(Ok(page(here.map(|n| n.clone()).collect())));
+        };
+        let id: Option<u64> = id.parse().ok();
+        let Some(note) = here.find(|n| id.is_some() && n["id"].as_u64() == id) else {
+            return Some(Err(NOT_FOUND.into()));
+        };
+        if call.method == "PUT" {
+            note["body"] = call.fields["body"].clone().into();
+        }
+        Some(Ok(note.to_string()))
+    }
+}
+
+impl crate::glab::Transport for Notes {
+    fn glab(&mut self, args: &[&str]) -> Result<String, String> {
+        self.seen
+            .lock()
+            .expect("lock")
+            .push(args.iter().map(ToString::to_string).collect());
+        self.answer(&read(args))
+            .unwrap_or_else(|| Err(NOT_FOUND.into()))
+    }
+}
+
 #[cfg(feature = "codehost")]
 mod code {
     use crate::glab::Transport;
@@ -125,9 +253,9 @@ mod code {
 
 #[cfg(feature = "tracker")]
 mod issues {
+    use super::{NOT_FOUND, Notes, read};
     use crate::glab::Transport;
     use serde_json::{Value, json};
-    use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
     pub const PROJECT: &str = "ankh-morpork/watch";
@@ -138,46 +266,14 @@ mod issues {
     const ISSUES_PAGE_1: &str = include_str!("../tests/fixtures/tracker-issues-page-1.json");
     const MILESTONES_FIXTURE: &str = include_str!("../tests/fixtures/tracker-milestones.json");
 
-    type Seen = Arc<Mutex<Vec<Vec<String>>>>;
-
-    /// A `glab api` call, read back from its arguments.
-    struct Call {
-        method: String,
-        path: String,
-        fields: BTreeMap<String, String>,
-    }
-
-    fn read(args: &[&str]) -> Call {
-        assert_eq!(args.first(), Some(&"api"), "{args:?}");
-        let mut call = Call {
-            method: "GET".into(),
-            path: String::new(),
-            fields: BTreeMap::new(),
-        };
-        let mut rest = args[1..].iter();
-        while let Some(a) = rest.next() {
-            match *a {
-                "-X" => call.method = rest.next().expect("a method").to_string(),
-                "--raw-field" | "--field" => {
-                    let (k, v) = rest
-                        .next()
-                        .and_then(|f| f.split_once('='))
-                        .expect("key=value");
-                    call.fields.insert(k.into(), v.into());
-                }
-                path => call.path = path.into(),
-            }
-        }
-        call
-    }
-
     /// GitLab issues replayed for the made-up project `ankh-morpork/watch`: open
     /// issues 3, 5 and 8, a closed issue 1, and its milestones and its group's. A write
     /// changes what later reads give, and every run is noted.
     #[derive(Clone)]
     pub struct Issues {
-        seen: Seen,
         issues: Arc<Mutex<Vec<Value>>>,
+        /// The notes on its issues.
+        pub notes: Notes,
     }
 
     impl Issues {
@@ -188,15 +284,16 @@ mod issues {
                 json!({"iid": 1, "title": "Find the dragon", "description": "",
             "state": "closed", "milestone": null}),
             );
+            let notes = Notes::on(issues);
             Self {
-                seen: Seen::default(),
-                issues: Arc::new(Mutex::new(issues)),
+                issues: Arc::clone(&notes.all),
+                notes,
             }
         }
 
         /// Every `glab` run so far, each as its arguments.
         pub fn seen(&self) -> Vec<Vec<String>> {
-            self.seen.lock().expect("lock").clone()
+            self.notes.seen()
         }
 
         fn issue(&self, key: &str) -> Option<usize> {
@@ -209,15 +306,17 @@ mod issues {
         }
     }
 
-    const NOT_FOUND: &str = "glab: 404 Not found (HTTP 404)";
-
     impl Transport for Issues {
         fn glab(&mut self, args: &[&str]) -> Result<String, String> {
-            self.seen
+            self.notes
+                .seen
                 .lock()
                 .expect("lock")
                 .push(args.iter().map(ToString::to_string).collect());
             let call = read(args);
+            if let Some(said) = self.notes.answer(&call) {
+                return said;
+            }
             let Some(rest) = call.path.strip_prefix(&format!("{BASE}/")) else {
                 return Err("glab: 404 Project Not Found (HTTP 404)".into());
             };
@@ -264,21 +363,14 @@ mod issues {
                     Ok(made.to_string())
                 }
                 (method, _) => {
-                    let (key, notes) = match rest.strip_prefix("issues/") {
-                        Some(k) => match k.strip_suffix("/notes") {
-                            Some(k) => (k, true),
-                            None => (k, false),
-                        },
-                        None => return Err(format!("unrecorded: {args:?}")),
+                    let Some(key) = rest.strip_prefix("issues/") else {
+                        return Err(format!("unrecorded: {args:?}"));
                     };
                     let i = self.issue(key).ok_or_else(|| NOT_FOUND.to_string())?;
                     let mut issues = self.issues.lock().expect("lock");
-                    match (method, notes) {
-                        ("GET", false) => Ok(issues[i].to_string()),
-                        ("POST", true) => {
-                            Ok(json!({"id": 9001, "body": call.fields["body"]}).to_string())
-                        }
-                        ("PUT", false) => {
+                    match method {
+                        "GET" => Ok(issues[i].to_string()),
+                        "PUT" => {
                             for (k, v) in &call.fields {
                                 match (k.as_str(), v.as_str()) {
                                     ("title", t) => issues[i]["title"] = t.into(),

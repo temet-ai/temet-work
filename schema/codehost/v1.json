@@ -808,7 +808,11 @@
     "merged_pull",
     "main_ci",
     "rerun",
-    "comments"
+    "comments",
+    "post_comment",
+    "find_comments",
+    "edit_comment",
+    "recent_pulls"
   ],
   "reply": {
     "$ref": "#/$defs/Reply"
@@ -817,5 +821,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work codehost contract",
-  "version": "1.8"
+  "version": "1.9"
 }

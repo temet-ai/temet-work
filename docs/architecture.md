@@ -1077,6 +1077,15 @@ the terminal starts. A successor follows that attempt by its labels and
 collects the saved output. The run keeps its place through terminal shutdown.
 Completed runs and their text belong to the project stream.
 
+A finished run's report goes to one comment for each schedule and issue or pull
+request. The project keeps the comment's id, the newest run it should hold and
+any write under way, apart from the runs, so pruning a run keeps the comment.
+The claimant commits the intent to write before the tracker or code-host part
+makes the call. After a lost answer, a restart or a change of claimant, the
+holder waits for the write's deadline and reads the comment back by its marker
+before it writes again. The parts also give the runner a bounded read of recent
+issues and pull requests, which it compares with the runs' markers.
+
 Project followers receive each committed change separately from the summary
 snapshot. The store resolves a history cursor by project and change ID, then
 filters by kind and reads in project stream order (`docs/commands.md`, “Repository

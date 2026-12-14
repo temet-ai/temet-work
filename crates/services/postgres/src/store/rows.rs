@@ -115,6 +115,9 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ObjectKey::PersonalSchedules(p) => fact("personal_schedule", p.to_string()),
         ObjectKey::ScheduleRun(p, id) => fact("schedule_run", format!("{p} {id}")),
         ObjectKey::ScheduleQueue(p) => fact("schedule_queue", p.to_string()),
+        ObjectKey::ScheduleReport(p, name, to) => {
+            fact("schedule_report", format!("{p} {name} {to}"))
+        }
         ObjectKey::Variant(name) => fact("variant", name),
         ObjectKey::Group(g) => row("groups", g),
         ObjectKey::Investigation(g) => fact("investigation", g),
@@ -257,6 +260,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::PersonalSchedules(v) => to(v)?,
         Object::ScheduleRun(v) => to(v)?,
         Object::ScheduleQueue(v) => to(v)?,
+        Object::ScheduleReport(v) => to(v)?,
         Object::Variant(v) => to(v)?,
         Object::Group(v) => to(v)?,
         Object::Investigation(v) => to(v)?,
@@ -432,6 +436,17 @@ pub(crate) fn get(
                     id.parse().map_err(|_| "invalid schedule run id")?,
                 ),
                 Object::ScheduleRun(from(v)?),
+            )
+        }
+        ("facts", "schedule_report") => {
+            let mut parts = key.rsplitn(3, ' ');
+            let (Some(to), Some(name), Some(project)) = (parts.next(), parts.next(), parts.next())
+            else {
+                return Err("schedule report key without its parts".into());
+            };
+            (
+                ObjectKey::ScheduleReport(ProjectId::new(project), name.into(), to.into()),
+                Object::ScheduleReport(from(v)?),
             )
         }
         ("facts", "schedule_queue") => (
@@ -1112,6 +1127,26 @@ mod tests {
         objects.push((
             ObjectKey::ScheduleRun(run.window.project.clone(), run.run.id),
             Object::ScheduleRun(Box::new(run)),
+        ));
+        objects.push((
+            ObjectKey::ScheduleReport(ProjectId::new("night watch"), "bell".into(), "5f1c".into()),
+            Object::ScheduleReport(
+                serde_json::from_value(json!({
+                    "place": {
+                        "source": {"pull": true, "service": "fake", "name": "ankh-morpork/watch"},
+                        "key": "12"
+                    },
+                    "comment": "9001",
+                    "wanted": 7,
+                    "settled": 5,
+                    "failed": 6,
+                    "sent": {"run": 7, "until_ms": 180_000, "again": true},
+                    "unsure": true,
+                    "absent": true,
+                    "problem": "the answer was lost"
+                }))
+                .unwrap(),
+            ),
         ));
         let slot = ::store::core::capacity::Slot {
             machine: MachineId::new("sto-lat"),

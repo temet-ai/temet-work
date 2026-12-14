@@ -10,7 +10,9 @@ use common::Db;
 use postgres::store::PgStore;
 use store::Store;
 use store::core::Stream;
-use store::tests::{Harness, cases, experiments, history, kept, notes, records, runs, shared};
+use store::tests::{
+    Harness, cases, experiments, history, kept, notes, pruned, records, runs, shared,
+};
 
 struct Server<'a> {
     db: &'a Db,
@@ -94,6 +96,10 @@ fn postgres_keeps_the_store_contract() {
         (
             "reads one kind of records from a prefix and keeps them and texts over a restart",
             records,
+        ),
+        (
+            "takes a schedule's oldest run away with its log and report in one commit",
+            pruned,
         ),
         (
             "keeps eval cases with their diffs and texts apart from the load",

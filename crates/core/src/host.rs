@@ -579,7 +579,9 @@ impl Host {
     /// A host over `world`, as its store last kept it.
     pub fn new(mut world: World, mut parts: Vec<Box<dyn Part>>) -> Self {
         let builders = parts.iter().flat_map(|p| p.schedule_builders()).collect();
+        let finders: Vec<_> = parts.iter().filter_map(|p| p.schedule_finder()).collect();
         for part in &mut parts {
+            part.set_schedule_finders(&finders);
             part.set_schedule_builders(&builders);
         }
         world.catalog = catalog(&parts);
@@ -2266,7 +2268,9 @@ impl Host {
                 }
                 Step::Followed(at_ms, e) => {
                     self.note_applied(&e);
+                    let wrong = self.wrong_before(&e);
                     let effects = self.world.apply_redacted_at(at_ms, &e);
+                    self.tell_runs_set_right(&wrong, &mut stack);
                     self.dispatch_granted_discussion(&e, &mut stack);
                     self.invalidate_held_schedules(&e, &mut stack);
                     self.lists.applied(&self.world, &e, at_ms);
@@ -2292,7 +2296,12 @@ impl Host {
                         stack.push(Step::Event(used));
                         continue;
                     }
+                    self.drop_pruned_texts(&e);
+                    let wrong = self.wrong_before(&e);
                     self.log_event(now_ms, &e, &mut stack);
+                    self.tell_runs_set_right(&wrong, &mut stack);
+                    self.after_schedule_change(now_ms, &e, &mut stack);
+                    self.tell_run_gone_wrong(&e, &mut stack);
                     if let Event::RepositoryChanged { change } = &e {
                         stack.extend(
                             self.world
@@ -3161,8 +3170,52 @@ impl Host {
         Ok(false)
     }
 
+    /// Removes the texts of pruned runs in the batch that removes the runs.
+    fn drop_pruned_texts(&mut self, event: &Event) {
+        if let Event::ScheduleChanged {
+            project, change, ..
+        } = event
+            && let crate::schedule::Change::Pruned { runs } = &**change
+        {
+            for key in self.world.pruned_texts(project, runs) {
+                self.record_removed(crate::ObjectKey::Text(project.clone(), key));
+            }
+        }
+    }
+
+    /// Keeps the report of a run that wrote none, and prunes the schedule's older runs.
+    fn after_schedule_change(&mut self, now_ms: u64, event: &Event, stack: &mut Vec<Step>) {
+        use crate::schedule::Change;
+        let Event::ScheduleChanged {
+            project,
+            name,
+            change,
+        } = event
+        else {
+            return;
+        };
+        match &**change {
+            Change::Finished { id, .. } => {
+                if let Some(e) = self.world.schedule_runs.get(&(project.clone(), *id))
+                    && !e.noted()
+                    && let Some(key) = e.report.clone()
+                {
+                    let text = e.summary();
+                    self.put_text(project, key, text, now_ms);
+                }
+            }
+            Change::Execution(e) if e.cleaned => {}
+            Change::Made { .. } | Change::Sent { .. } => {}
+            _ => return,
+        }
+        stack.extend(self.world.schedule_prune(project, name).map(Step::Event));
+    }
+
     pub(crate) fn advance_schedules(&mut self, now_ms: u64) -> Result<(), String> {
         if self.schedules_changed {
+            for e in self.world.schedule_prunes() {
+                self.handle(now_ms, e)?;
+            }
             self.schedule_zones = self.world.schedule_zones_needed();
             for e in self.world.configure_schedules(now_ms) {
                 self.handle(now_ms, e)?;

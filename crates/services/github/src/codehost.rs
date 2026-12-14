@@ -1144,6 +1144,55 @@ impl CodeHost for GitHub {
         })
     }
 
+    fn post_comment<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        text: &'a str,
+    ) -> Call<'a, String> {
+        Box::pin(async move {
+            crate::conversation::post(&self.api()?.0, repo, number, true, text)
+                .await
+                .map_err(error)
+        })
+    }
+
+    fn find_comments<'a>(
+        &'a self,
+        repo: &'a str,
+        number: &'a str,
+        marker: &'a str,
+        id: Option<&'a str>,
+    ) -> Call<'a, Vec<::codehost::Comment>> {
+        Box::pin(async move {
+            crate::conversation::find(&self.api()?.0, repo, number, marker, id)
+                .await
+                .map_err(error)
+        })
+    }
+
+    fn edit_comment<'a>(
+        &'a self,
+        repo: &'a str,
+        _number: &'a str,
+        id: &'a str,
+        text: &'a str,
+    ) -> Call<'a, ()> {
+        Box::pin(async move {
+            crate::conversation::edit(&self.api()?.0, repo, id, text)
+                .await
+                .map_err(error)
+        })
+    }
+
+    fn recent_pulls<'a>(&'a self, repo: &'a str, since_ms: u64) -> Call<'a, ::codehost::Recent> {
+        Box::pin(async move {
+            crate::conversation::recent(&self.api()?.0, repo, true, since_ms)
+                .await
+                .map_err(error)
+        })
+    }
+
     fn main_pipeline<'a>(&'a self, repo: &'a str, number: &'a str) -> Call<'a, Checks> {
         Box::pin(async move {
             let api = self.api()?;

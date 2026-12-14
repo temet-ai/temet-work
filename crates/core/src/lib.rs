@@ -68,6 +68,7 @@ mod resume;
 pub mod review_requests;
 pub mod runs;
 pub mod schedule;
+pub mod schedule_report;
 pub mod schedule_run;
 pub mod scores;
 pub mod search;
@@ -175,6 +176,13 @@ pub trait Part: Send {
     }
     fn set_schedule_builders(&mut self, _builders: &launch::Builders) {}
     fn schedule_history(&mut self, _read: schedule_run::Read) {}
+    /// Takes the way to read a run's report from the store.
+    fn schedule_texts(&mut self, _read: schedule_report::TextOf) {}
+    /// The way to read the recent entries of the sources this part reaches.
+    fn schedule_finder(&self) -> Option<schedule_report::Finder> {
+        None
+    }
+    fn set_schedule_finders(&mut self, _finders: &[schedule_report::Finder]) {}
     fn schedule_candidate(
         &mut self,
         _w: &World,

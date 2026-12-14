@@ -6,7 +6,7 @@ impl GitLab {
     fn read_source(&mut self, route: &str) -> Result<Value, CodeHostError> {
         let text = self
             .transport
-            .read_within(route, std::time::Duration::from_secs(30))
+            .glab_within(&["api", route], std::time::Duration::from_secs(30))
             .map_err(|err| {
                 if err.contains("HTTP 404") || err.contains("404 Not Found") {
                     CodeHostError::NotFound(err)
