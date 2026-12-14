@@ -5,22 +5,32 @@ use crate::launch::{Launch, Resume};
 use crate::model::{Agent, AgentState, Role};
 use crate::world::World;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The agents that decide whether an ended session may be resumed.
+pub(crate) struct Roster<'a> {
+    roles: BTreeMap<(&'a IssueId, Role), Candidates<'a>>,
+    discussed: BTreeSet<&'a IssueId>,
+}
 
 #[derive(Default)]
-pub(crate) struct Candidates<'a> {
+struct Candidates<'a> {
     last: Option<&'a Agent>,
     live: Vec<&'a Agent>,
 }
 
 impl World {
-    pub(crate) fn candidates(&self) -> BTreeMap<(&IssueId, Role), Candidates<'_>> {
+    pub(crate) fn roster(&self) -> Roster<'_> {
         let mut roles = BTreeMap::new();
+        let mut discussed = BTreeSet::new();
         for a in self.agents.values() {
+            let Some(issue) = &a.issue else { continue };
             if a.discussion.is_some() {
+                if a.works_on(issue) {
+                    discussed.insert(issue);
+                }
                 continue;
             }
-            let Some(issue) = &a.issue else { continue };
             let group = roles
                 .entry((issue, a.role))
                 .or_insert_with(Candidates::default);
@@ -33,14 +43,10 @@ impl World {
                 group.live.push(a)
             }
         }
-        roles
+        Roster { roles, discussed }
     }
 
-    pub(crate) fn may_resume(
-        &self,
-        id: &AgentId,
-        roles: &BTreeMap<(&IssueId, Role), Candidates<'_>>,
-    ) -> Result<(), String> {
+    pub(crate) fn may_resume(&self, id: &AgentId, roster: &Roster<'_>) -> Result<(), String> {
         if self.held {
             return Err("the daemon is held; resume the loop first".into());
         }
@@ -77,14 +83,11 @@ impl World {
                 .start
                 .as_ref()
                 .is_some_and(|r| r.discussion.is_some())
-        }) || self
-            .agents
-            .values()
-            .any(|a| a.discussion.is_some() && a.works_on(issue))
+        }) || roster.discussed.contains(issue)
         {
             return Err("a discussion is pending or live".into());
         }
-        let candidates = &roles[&(issue, old.role)];
+        let candidates = &roster.roles[&(issue, old.role)];
         let current = self.issues.get(issue);
         if let Some(live) = candidates.live.iter().find(|live| {
             if old.stage.is_none() && old.seat.is_none() {
@@ -180,7 +183,7 @@ impl World {
     }
 
     pub fn launch_resume(&self, id: &AgentId) -> Result<Launch, String> {
-        self.may_resume(id, &self.candidates())?;
+        self.may_resume(id, &self.roster())?;
         let old = &self.agents[id];
         let issue = old.issue.as_ref().unwrap();
         let session = old.session_id.clone().unwrap();

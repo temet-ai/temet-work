@@ -624,6 +624,9 @@ impl World {
                 role.name()
             ));
         }
+        if by_person {
+            return Ok(last);
+        }
         let chosen = self.chosen_for(
             &last.group,
             role,
@@ -632,7 +635,7 @@ impl World {
             last.seat.as_deref(),
         );
         let same_runtime = chosen.runtime.is_none() || chosen.runtime == last.runtime;
-        if !by_person && (!same_runtime || chosen.model != last.model) {
+        if !same_runtime || chosen.model != last.model {
             return refused(format!(
                 "its runtime or model setting changed since {} ran",
                 last.id

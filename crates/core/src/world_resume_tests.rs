@@ -940,3 +940,135 @@ fn agent_resume_view_and_point_resume_share_the_guard() {
     let old: crate::view::Agent = serde_json::from_value(json).unwrap();
     assert!(!old.may_resume && old.resume_reason.is_none() && old.terminal.is_none());
 }
+
+/// A world of one project with its own stage file, a readers' folder and a session limit:
+/// `ended` ended reviewers spread over `open` issues in review, and `closed` done issues.
+fn staffed(ended: usize, open: usize, closed: usize) -> World {
+    let mut w = planned();
+    let project = ProjectId::new("ankh-morpork/watch");
+    w.apply(&Event::SettingSet {
+        scope: Scope::Project(project),
+        role: None,
+        key: crate::flow::FLOW_SETTING.into(),
+        value: Value::Text(crate::flow::DEFAULT_FLOW.into()),
+        by: "person".into(),
+    });
+    w.readers = Some("/srv/readers".into());
+    let local = MachineId::new(LOCAL);
+    let folder = w.folders.get_mut(&FolderId::new("w1")).unwrap();
+    folder.machine = local.clone();
+    folder.kind = crate::model::FolderKind::Main;
+    w.slots
+        .insert(local.clone(), crate::machine::Limits::sessions(Some(9)));
+    w.apply(&author("carrot", None, Some(SESSION)));
+    w.apply(&self::ended("carrot"));
+    let issue = w.issues[&rota12()].clone();
+    for n in 0..open + closed {
+        let mut i = issue.clone();
+        i.id = IssueId::new("ankh-morpork/watch", format!("{}", 100 + n));
+        i.folder = None;
+        i.stage = match n % 4 {
+            _ if n >= open => Stage::Done,
+            0 => Stage::InReview { round: 1 },
+            1 => Stage::Ready,
+            2 => Stage::Working,
+            _ => Stage::Refining,
+        };
+        w.issues.insert(i.id.clone(), i);
+    }
+    let old = w.agents[&agent("carrot")].clone();
+    for n in 0..ended {
+        let mut a = old.clone();
+        a.id = agent(&format!("reviewer-{n:05}"));
+        a.role = Role::Reviewer;
+        a.issue = Some(IssueId::new(
+            "ankh-morpork/watch",
+            format!("{}", 100 + n % open),
+        ));
+        a.machine = local.clone();
+        a.folder = None;
+        a.location = None;
+        a.started += n as u64;
+        w.agents.insert(a.id.clone(), a);
+    }
+    w
+}
+
+#[test]
+fn a_view_parses_flows_and_counts_slots_as_often_for_thousands_of_ended_agents_as_for_a_few() {
+    let counts = |w: &World| {
+        crate::flow::PARSES.set(0);
+        crate::capacity::SCANS.set(0);
+        let view = crate::View::new(w, &Default::default());
+        let built = (crate::flow::PARSES.get(), crate::capacity::SCANS.get());
+        crate::follow::Snapshot::for_followers(&view, w, 1);
+        let followed = (crate::flow::PARSES.get(), crate::capacity::SCANS.get());
+        assert_eq!(view.agents.len(), w.agents.len());
+        (built, followed)
+    };
+    let few = counts(&staffed(8, 4, 4));
+    let many = counts(&staffed(3000, 40, 40));
+    assert_eq!(
+        many, few,
+        "flow parses and slot scans, by view and by snapshot"
+    );
+}
+
+#[test]
+fn a_view_of_mixed_agents_gives_the_answers_worked_out_for_each_alone() {
+    let mut w = staffed(6, 4, 1);
+    let podium = MachineId::new("pseudopolis");
+    w.slots
+        .insert(podium.clone(), crate::machine::Limits::sessions(Some(0)));
+    let mut far = w.folders[&FolderId::new("w1")].clone();
+    far.id = FolderId::new("w2");
+    far.machine = podium.clone();
+    w.folders.insert(far.id.clone(), far);
+    let reviewer = |n: usize| agent(&format!("reviewer-{n:05}"));
+    w.agents.get_mut(&reviewer(1)).unwrap().machine = podium;
+    w.agents.get_mut(&reviewer(3)).unwrap().session_id = None;
+    w.agents.get_mut(&reviewer(5)).unwrap().folder = Some(FolderId::new("lost"));
+    let mut live = w.agents[&reviewer(2)].clone();
+    live.id = agent("vimes");
+    live.role = Role::Refiner;
+    live.discussion = Some(Default::default());
+    live.state = crate::model::AgentState::Idle;
+    w.agents.insert(live.id.clone(), live);
+
+    let view = crate::View::new(&w, &Default::default());
+    let reasons: Vec<_> = view
+        .agents
+        .iter()
+        .map(|a| (a.id.0.as_str(), a.resume_reason.as_deref()))
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            ("carrot", Some("carrot's folder w1 is unavailable")),
+            (
+                "reviewer-00000",
+                Some("reviewer-00004 ran later as reviewer; only its session can be resumed")
+            ),
+            (
+                "reviewer-00001",
+                Some("no free session slot on pseudopolis")
+            ),
+            ("reviewer-00002", Some("a discussion is pending or live")),
+            (
+                "reviewer-00003",
+                Some("reviewer-00003's session id is unknown")
+            ),
+            ("reviewer-00004", None),
+            ("reviewer-00005", Some("its folder is gone")),
+            ("vimes", Some("start a fresh discussion by stage")),
+        ]
+    );
+    for a in &view.agents {
+        let alone = w.may_resume(&a.id, &w.roster()).err();
+        assert_eq!(a.resume_reason, alone, "{}", a.id);
+    }
+    for i in &view.issues {
+        let id = IssueId::parse(&i.id).unwrap();
+        assert_eq!(*i, crate::view::issue_view(&w, &w.issues[&id]), "{id}");
+    }
+}

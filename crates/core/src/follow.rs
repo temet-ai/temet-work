@@ -355,6 +355,7 @@ impl Snapshot {
     /// Adds open stage editors and closed stage rows to subscription details.
     pub fn for_followers(view: &View, world: &crate::World, version: u64) -> Self {
         let _graphs = crate::milestone_run::GraphPass::begin();
+        let _memo = crate::memo::ReadPass::begin(world);
         let mut pass = crate::workflow::Pass::default();
         let mut snapshot = Self::of(view, version);
         let mut projects = BTreeMap::new();
