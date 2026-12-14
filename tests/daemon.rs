@@ -7331,6 +7331,9 @@ agent = "clerk"
 #[path = "daemon/review_facts.rs"]
 mod review_facts;
 
+#[cfg(feature = "store")]
+#[path = "daemon/schedules.rs"]
+mod schedules;
 #[path = "daemon/work_health.rs"]
 mod work_health;
 

@@ -70,7 +70,10 @@ impl Reads {
             let detail = match p.state {
                 PullState::Open => feed::Detail::PullOpened { number },
                 PullState::Closed => feed::Detail::PullClosed { number },
-                PullState::Merged => feed::Detail::Merged { number },
+                PullState::Merged => feed::Detail::Merged {
+                    number,
+                    branch: Some(p.branch.clone()).filter(|b| !b.is_empty()),
+                },
             };
             if offered.reads.contains(&detail.kind()) {
                 r.pulls.push(detail);

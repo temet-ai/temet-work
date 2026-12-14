@@ -27,6 +27,12 @@ pub enum Command {
         project: Option<ProjectId>,
         dry_run: bool,
     },
+    /// A project's schedules, read, tested or changed.
+    Schedule {
+        project: ProjectId,
+        #[serde(flatten)]
+        verb: crate::schedule::Verb,
+    },
     /// A page of changes to one repository.
     Changes {
         project: ProjectId,
@@ -1374,6 +1380,7 @@ impl Command {
             | Self::ReadTracker { .. }
             | Self::Tidy { .. }
             | Self::Hold
+            | Self::Schedule { .. }
             | Self::Changes { .. }
             | Self::Emit { .. }
             | Self::RunMilestone { .. }
@@ -2606,6 +2613,7 @@ impl World {
             ));
         }
         let event = match command {
+            Command::Schedule { project, verb } => return self.schedule_event(by, project, verb),
             Command::Changes { project, after, .. } => {
                 self.configured(project)?;
                 if after

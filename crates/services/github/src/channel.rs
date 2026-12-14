@@ -806,7 +806,13 @@ fn change(event: &str, body: &Value) -> Option<Value> {
             let number = item["number"]
                 .as_u64()
                 .or_else(|| body["number"].as_u64())?;
-            Some(json!({"kind":kind,"number":number.to_string()}))
+            let mut change = json!({"kind":kind,"number":number.to_string()});
+            if kind == "merged"
+                && let Some(branch) = item["head"]["ref"].as_str()
+            {
+                change["branch"] = json!(branch);
+            }
+            Some(change)
         }
         "check_run" if body["check_run"]["status"] == "completed" => {
             check_change(&body["check_run"], None)
@@ -1190,6 +1196,15 @@ mod tests {
                     want.map(|s| (s, "issue-12".into())),
                     "{action} {from}"
                 );
+                if merged {
+                    assert!(
+                        heard.changes.iter().any(|change| matches!(&change.detail,
+                            feed::Detail::Merged { number, branch: Some(branch) }
+                            if number == "57" && branch == "issue-12")),
+                        "{:?}",
+                        heard.changes
+                    );
+                }
                 assert!(code.take(repo).sources.is_empty());
                 assert_eq!(received.try_iter().count(), 1);
             }

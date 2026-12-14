@@ -1485,6 +1485,10 @@ impl World {
             C::Text { project, key } if !self.text_for_analyst(project, key) => refuse(format!(
                 "the text {key}, which no step outside the holdout names"
             )),
+            C::Schedule {
+                verb: crate::schedule::Verb::Report { .. },
+                ..
+            } => refuse("a schedule's log".into()),
             C::Cases { holdout: true, .. } => refuse("the holdout list".into()),
             C::Cases {
                 project,

@@ -70,6 +70,17 @@ pub fn edit(text: &str, change: &MachineChange) -> Result<Edited, String> {
             }
             format!("changed machine {id} {key}")
         }
+        MachineChange::ScheduleAdd { project, id, block } => {
+            if entries(&table, "schedule")
+                .any(|e| string(e, "project") == Some(project) && string(e, "name") == Some(id))
+            {
+                return Err(format!(
+                    "the machine file already has a [[schedule]] {id} for {project}"
+                ));
+            }
+            doc.append_block(block);
+            format!("added schedule {id} to your schedules for {project}")
+        }
         MachineChange::ProjectRemove { id } => {
             if !listed("project", id) {
                 return Err(missing("project", id));
@@ -578,6 +589,14 @@ impl Doc {
             end += 1;
         }
         self.lines.drain(span.first..end);
+    }
+
+    /// Adds `block` at the end of the file.
+    fn append_block(&mut self, block: &str) {
+        if self.lines.last().is_some_and(|l| !l.trim().is_empty()) {
+            self.lines.push(String::new());
+        }
+        self.lines.extend(block.lines().map(str::to_string));
     }
 
     /// Adds `[[kind]]` with `keys` at the end of the file, each with the comment the file's

@@ -410,6 +410,20 @@ pub trait Store: Send + Sync {
         Box::pin(read_runs(self, issue))
     }
 
+    /// The newest `limit` changes of one kind on a project's stream, newest first.
+    fn recent_changes(
+        &self,
+        _project: ProjectId,
+        _kind: temet_work_core::repository_change::Kind,
+        _limit: usize,
+    ) -> Call<'_, Result<Vec<temet_work_core::repository_change::Change>, StoreError>> {
+        Box::pin(async {
+            Err(StoreError(
+                "this store does not offer repository changes".into(),
+            ))
+        })
+    }
+
     /// One page after a public id on a project's stream, filtered after resolving the cursor.
     fn repository_changes(
         &self,

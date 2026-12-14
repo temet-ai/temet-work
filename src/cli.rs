@@ -32,6 +32,19 @@ temet-work tell ISSUE ROLE -                an agent's: sends a message to the a
 temet-work notes --search WORDS [--project P] [--kind K]  the notes on any issue holding WORDS
 temet-work changes PROJECT [--after ID] [--kind KIND]           one page of committed repository changes
 temet-work emit PROJECT KIND KEY=VALUE...                      a person records a repository change
+temet-work schedule PROJECT                 the project's schedules and yours for it, with their runs
+temet-work schedule PROJECT test NAME [--event KIND KEY=VALUE...]
+                                            what a run would do, starting none
+temet-work schedule PROJECT match KIND KEY PATTERN
+                                            which of the last 40 changes of KIND a filter accepts
+temet-work schedule PROJECT report NAME RUN one run's outcome and log
+temet-work schedule PROJECT run NAME        a person's: asks for a run now
+temet-work schedule PROJECT on|off NAME [--expect VERSION|--force]
+                                            a person's: turns a schedule on or off
+temet-work schedule PROJECT gallery         the schedules temet-work ships
+temet-work schedule PROJECT copy NAME       a shipped schedule's table, for .temet/flow.toml
+temet-work schedule PROJECT add NAME [-]    a person's: adds a shipped schedule to your own, or with -
+                                            the [[schedule]] table on standard input
 temet-work thread ISSUE [--after N|--json [--before N]]         the issue's recorded activity (also: timeline)
 temet-work brief ISSUE --stage S [--json]  preview the stage prompt, sources and sizes without starting it
 temet-work brief print ISSUE [--stage S] [--json]  what each stage of the issue's workflow tells a session, each
@@ -1207,6 +1220,8 @@ pub fn request(
         Some("set" | "unset" | "move" | "milestone" | "machine")
     ) || (args.first().is_some_and(|s| s == "start")
         && args.iter().any(|s| s == "--stage"))
+        || (args.first().is_some_and(|s| s == "schedule")
+            && args.get(2).is_some_and(|s| s == "on" || s == "off"))
     {
         let (mut args, expect) = take(args, "--expect")?;
         let force = args.iter().position(|arg| arg == "--force");
@@ -1402,6 +1417,19 @@ pub fn request(
                 project: ProjectId::new(project),
                 after,
                 kind,
+            }
+        }
+        "schedule" => {
+            use temet_work_core::schedule::{USAGE, Verb};
+            let [_, project, verb @ ..] = args else {
+                return Err(USAGE.into());
+            };
+            if project.is_empty() || project.starts_with('-') {
+                return Err(USAGE.into());
+            }
+            Command::Schedule {
+                project: ProjectId::new(project),
+                verb: Verb::parse(verb, || read(Path::new("-")))?,
             }
         }
         "emit" => {
@@ -2026,9 +2054,131 @@ pub(crate) mod tests {
         }
     }
 
+    fn schedule_lines_are_read_as_they_are_sent() {
+        use temet_work_core::repository_change::{Detail, Kind};
+        use temet_work_core::schedule::Verb;
+        use temet_work_core::version::{Guard, Version};
+        let block = "[[schedule]]\nname='bells'\nevery='hour'\nrun='ring'";
+        let parse = |s: &str| {
+            request(&args(s), None, |path| {
+                assert_eq!(path, Path::new("-"));
+                Ok(block.into())
+            })
+        };
+        let name = || "bells".to_owned();
+        let switch = |on, guard| Verb::Switch {
+            name: name(),
+            on,
+            guard,
+        };
+        let expect = Guard {
+            expect: Some(Version::Token("v1-ab".into())),
+            force: false,
+        };
+        for (line, verb) in [
+            ("schedule watch", Verb::List),
+            (
+                "schedule watch test bells --event low_disk machine=ankh free_bytes=1 disk_free_min=2",
+                Verb::Test {
+                    name: name(),
+                    event: Some(Detail::LowDisk {
+                        machine: MachineId::new("ankh"),
+                        free_bytes: 1,
+                        disk_free_min: 2,
+                    }),
+                },
+            ),
+            (
+                r#"schedule watch match merged branch ["release/*","!release/old"]"#,
+                Verb::Match {
+                    kind: Kind::Merged,
+                    key: "branch".into(),
+                    patterns: vec!["release/*".into(), "!release/old".into()],
+                },
+            ),
+            (
+                "schedule watch match opened number [1-3]?",
+                Verb::Match {
+                    kind: Kind::Opened,
+                    key: "number".into(),
+                    patterns: vec!["[1-3]?".into()],
+                },
+            ),
+            ("schedule watch run bells", Verb::Run { name: name() }),
+            (
+                "schedule watch report bells 4",
+                Verb::Report {
+                    name: name(),
+                    run: 4,
+                },
+            ),
+            (
+                "schedule watch on bells --expect v1-ab",
+                switch(true, expect),
+            ),
+            (
+                "schedule watch off bells --force",
+                switch(false, Guard::FORCE),
+            ),
+            ("schedule watch gallery", Verb::Gallery),
+            (
+                "schedule watch add triage",
+                Verb::Add {
+                    name: "triage".into(),
+                    block: None,
+                },
+            ),
+            (
+                "schedule watch add bells -",
+                Verb::Add {
+                    name: name(),
+                    block: Some(block.into()),
+                },
+            ),
+            (
+                "schedule watch copy triage",
+                Verb::Copy {
+                    name: "triage".into(),
+                },
+            ),
+        ] {
+            let sent = parse(line).unwrap_or_else(|why| panic!("{line}: {why}"));
+            let wanted = Command::Schedule {
+                project: ProjectId::new("watch"),
+                verb,
+            };
+            assert_eq!(sent.command, wanted, "{line}");
+            let json = serde_json::to_string(&sent).unwrap();
+            let back: Request = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.command, wanted, "{json}");
+        }
+        for bad in [
+            "schedule",
+            "schedule --force",
+            "schedule watch ring bells",
+            "schedule watch test",
+            "schedule watch test bells --event",
+            "schedule watch test bells --event opened number",
+            "schedule watch test bells --event opened number=1 number=2",
+            "schedule watch test bells --event rung number=1",
+            "schedule watch match rung number 1",
+            "schedule watch match opened number",
+            "schedule watch report bells",
+            "schedule watch report bells 0",
+            "schedule watch report bells last",
+            "schedule watch run",
+            "schedule watch run bells --force",
+            "schedule watch on --force",
+            "schedule watch off bells --force --expect v1-ab",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn the_reads_and_a_bad_command_line_are_parsed_as_they_are_sent() {
         use temet_work_core::repository_change::{Detail, Kind};
+        schedule_lines_are_read_as_they_are_sent();
         let parse = |s: &str| request(&args(s), None, no_files).map(|r| r.command);
         assert!(
             matches!(parse("emit watch opened number=12"), Ok(Command::Emit{detail:Detail::Opened(t),..}) if t.number == "12")

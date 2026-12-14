@@ -1309,7 +1309,26 @@ from its machine file. A personal schedule is shared with daemons following
 that configuration. Its name, command, session instructions or issue template
 can appear in saved events, snapshots and database backups. Keep credentials
 out of those fields. Removing an entry stops new requests and leaves the
-event history intact.
+event history intact. `temet-work schedule PROJECT add` writes one entry to the
+machine file and changes nothing else in it.
+
+Turning a schedule on or off with a command saves the project, the schedule's
+name, the setting and how often it was set. Asking for a run saves a person as
+its cause, without a name. Both are in the project's event log and queue, which
+daemons sharing the database read.
+
+The project view and its followers receive each schedule's name, source, timing,
+kind of work, setting, version, next time, last run number with its time and
+outcome, active run numbers, the waiting run's due time and reason, and the name
+of the daemon that decides it. Commands, briefs, change fields, logs and reports
+stay out of them.
+
+`schedule test` shows the command or the expanded brief to the person or agent
+who asks. The daemon uses a change given with `--event` for that answer and keeps
+no copy. `schedule match` reads the last 40 changes of one kind from the
+project's event log and shows the tested field. `schedule report` reads one run's
+facts and its saved text. These reads call no outside service, and an analyst's
+session cannot read a report.
 
 Event schedules store the filter text, activation time and project feed position.
 The event log keeps each match with the change's fields and named captures.
@@ -1357,8 +1376,10 @@ The runner puts a fresh credential in `TEMET_WORK_AGENT_TOKEN` for a
 session. Processes started by that session can inherit it. The terminal
 service receives it as environment data. tmux uses a private launch
 script. The client sends the credential with `note --run` over the local
-socket or through the SSH relay. The log records its digest. The daemon
-accepts the credential only for that live run's result and clears the
+socket or through the SSH relay. The log records its digest. While the run
+is live the daemon accepts the credential for its result, for commands that only
+read and are open to agents, and for `temet-work tidy` on its own project when
+its schedule names the skill `temet-work:morning-cleanup`. It clears the
 active digest on completion. Terminal labels contain the server fingerprint,
 machine name, run id and attempt number. Keep credentials out of labels
 and results.

@@ -205,6 +205,78 @@ fn a_summary_holds_a_line_per_project_and_a_change_names_only_what_changed() {
         view,
         "a whole snapshot reads back as its view"
     );
+    followers_hear_each_change_of_a_schedule();
+}
+
+fn followers_hear_each_change_of_a_schedule() {
+    use crate::schedule::{self, Change as Queued, ResultOfRun, State};
+    use crate::{Claims, Host, Stream};
+    let watch = ProjectId::new("watch");
+    let definitions = |text: &str| Event::PersonalSchedulesSet {
+        definitions: schedule::personal(&text.parse().expect("toml")).expect("schedules"),
+    };
+    let mut host = schedule::tests::Runs::default().host(World::replay(&events()).0);
+    host.flush(0).unwrap();
+    let mut all = Snapshot::default();
+    let mut version = 0;
+    let mut hears = |host: &Host, case: &str, changed: bool| {
+        version += 1;
+        let next = Snapshot::of(&host.view(), version).heard_by(&Following::default());
+        let changes = all.diff(&next);
+        let mut keys: Vec<_> = changes.iter().map(Change::key).collect();
+        if changed {
+            keys.retain(|key| *key != Key::Daemon);
+        }
+        if version > 1 {
+            let wanted = vec![Key::Project(watch.clone()); usize::from(changed)];
+            assert_eq!(keys, wanted, "{case}");
+        }
+        let wire = serde_json::to_string(&changes).unwrap();
+        assert!(!wire.contains("ring the"), "{case}: {wire}");
+        all.apply(&serde_json::from_str::<Vec<Change>>(&wire).unwrap());
+        let view = all.view();
+        let line = view.projects.iter().find(|p| p.id == watch).unwrap();
+        assert_eq!(
+            line.schedules,
+            host.world().schedule_summaries(&watch, host.problems()),
+            "{case}"
+        );
+        line.schedules.first().cloned()
+    };
+    let queued = |change| Event::ScheduleChanged {
+        project: watch.clone(),
+        name: "bells".into(),
+        change: Box::new(change),
+    };
+    assert_eq!(hears(&host, "none", true), None);
+    let bells = "[[schedule]]\nproject='watch'\nname='bells'\nevery='hour'\nrun='ring the bells'";
+    host.handle(1, definitions(bells)).unwrap();
+    host.flush(1).unwrap();
+    let line = hears(&host, "added", true).unwrap();
+    assert_eq!((line.state, line.next_ms), (State::On, Some(3_600_000)));
+    host.flush(2).unwrap();
+    hears(&host, "idle", false);
+    host.handle(3, queued(Queued::Asked)).unwrap();
+    assert!(hears(&host, "asked", true).unwrap().waiting.is_some());
+    let id = host.world().schedule_queues[&watch].serial + 1;
+    host.handle(4, queued(Queued::Requested { id })).unwrap();
+    assert_eq!(hears(&host, "started", true).unwrap().running, [id]);
+    let result = ResultOfRun::Passed;
+    host.handle(5, queued(Queued::Finished { id, result }))
+        .unwrap();
+    assert!(hears(&host, "ended", true).unwrap().running.is_empty());
+    host.handle(6, queued(Queued::Switched { off: true }))
+        .unwrap();
+    assert_eq!(hears(&host, "off", true).unwrap().state, State::Off);
+    let mut claims = Claims::default();
+    claims
+        .others
+        .insert(Stream::Project(watch.clone()), "yard".into());
+    host.set_claims(Some(claims));
+    let line = hears(&host, "moved", true).unwrap();
+    assert_eq!(line.decided_by.as_deref(), Some("yard"));
+    host.follow(7, &definitions("")).unwrap();
+    assert_eq!(hears(&host, "removed", true), None);
 }
 
 #[test]

@@ -1038,6 +1038,15 @@ named captures through debounce and retry. The writer releases the work after
 commit. Followers and replay apply the recorded queue decisions without matching
 again. Event schedules use the existing feed and the schedule queue's next wake.
 
+A person's `on`, `off` and run requests are events on the project's stream, so the
+claimant orders them with its other queue decisions. The queue keeps each switch
+with a revision beside the entry. An entry that is off takes no arrival and keeps
+its active runs. A run request joins the one waiting run and is due at once. The
+list, the view and followers share one summary per schedule, built from the plan,
+the queue and the run records. `schedule test` uses the matcher, the prompt and the
+placement rules of a real run and applies no event. The gallery is text
+in the core that the flow file's own reader checks.
+
 The project claimant places a ready run through the machine slot requests.
 It commits the run and its history boundaries before starting preparation.
 The runner uses the checkout lock and reads the committed changes through

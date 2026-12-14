@@ -44,6 +44,8 @@ pub const NOTES: &str = include_str!("../../sql/notes.sql");
 pub const SEARCH_NOTES: &str = include_str!("../../sql/search_notes.sql");
 /// Repository changes after a project's public cursor.
 pub const REPOSITORY_CHANGES: &str = include_str!("../../sql/repository_changes.sql");
+/// The newest repository changes of one kind in a project.
+pub const RECENT_CHANGES: &str = include_str!("../../sql/recent_changes.sql");
 /// One issue's events, a page at a time.
 pub const TIMELINE: &str = include_str!("../../sql/timeline.sql");
 /// One issue's events before a cursor, newest first.
@@ -68,6 +70,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("notes", NOTES),
     ("search_notes", SEARCH_NOTES),
     ("repository_changes", REPOSITORY_CHANGES),
+    ("recent_changes", RECENT_CHANGES),
     ("timeline", TIMELINE),
     ("timeline_before", TIMELINE_BEFORE),
     ("runs", RUNS),

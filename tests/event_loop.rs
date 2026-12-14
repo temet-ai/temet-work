@@ -305,11 +305,12 @@ fn line_within(follower: &mut BufReader<UnixStream>, wait: Duration) -> Option<S
     }
 }
 
+/// One line within `wait`. macOS refuses a timeout on a socket whose peer has closed, and a
+/// read of one never waits.
 fn raw_line(follower: &mut BufReader<UnixStream>, wait: Duration) -> Option<String> {
-    follower
-        .get_ref()
-        .set_read_timeout(Some(wait))
-        .expect("timeout");
+    if let Err(e) = follower.get_ref().set_read_timeout(Some(wait)) {
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{e}");
+    }
     let mut line = String::new();
     match follower.read_line(&mut line) {
         Ok(n) if n > 0 => Some(line),
@@ -610,6 +611,14 @@ fn a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole
             repo: None,
         },
         &synced,
+        &Event::PersonalSchedulesSet {
+            definitions: temet_work_core::schedule::personal(
+                &"[[schedule]]\nproject='ankh'\nname='bells'\non='opened'\nrun='ring'"
+                    .parse()
+                    .expect("toml"),
+            )
+            .expect("a schedule"),
+        },
     ]);
     start_on(&at, world, vec![]);
     let mut whole = watch(&at);
@@ -671,10 +680,40 @@ fn a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole
         panic!("{line}")
     };
     assert!(
-        matches!(changes.as_slice(), [Change::Put(Item::Daemon(d)), Change::Put(Item::Issue(row))]
-            if d.held && row.issue.id == "ankh#12"
+        matches!(changes.as_slice(), [Change::Put(Item::Daemon(d)), Change::Put(Item::Project(p)), Change::Put(Item::Issue(row))]
+            if d.held
+                && p.project.schedules[0].blocked.as_deref() == Some("the daemon is held") && row.issue.id == "ankh#12"
                 && row.issue.waits.iter().any(|w| w.kind == temet_work_core::view::WaitKind::Held)),
-        "the hold changed the daemon and the followed issue's waits: {changes:?}"
+        "the hold changed the daemon, its schedule and the followed issue's waits: {changes:?}"
+    );
+    both_quiet(&mut whole, &mut follower, line_within);
+    let off = Command::Schedule {
+        project: ProjectId::new("ankh"),
+        verb: temet_work_core::schedule::Verb::Switch {
+            name: "bells".into(),
+            on: false,
+            guard: temet_work_core::version::Guard::FORCE,
+        },
+    };
+    let (reply, _) = timed(&at, off);
+    assert!(matches!(reply, Reply::Applied { .. }), "{reply:?}");
+    assert!(line_within(&mut whole, AT_ONCE).is_some(), "one whole view");
+    let line = line_within(&mut follower, AT_ONCE).expect("the change");
+    let Reply::Changed { changes, .. } = serde_json::from_str::<Reply>(&line).expect("a reply")
+    else {
+        panic!("{line}")
+    };
+    let projects: Vec<_> = changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::Put(Item::Project(p)) => Some(&p.project),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(projects.as_slice(), [p] if p.schedules.len() == 1
+            && p.schedules[0].state == temet_work_core::schedule::State::Off),
+        "{changes:?}"
     );
     both_quiet(&mut whole, &mut follower, line_within);
 }
@@ -1705,6 +1744,7 @@ fn repository_changes_are_committed_followed_and_resumed() {
             emit(
                 &watch,
                 Detail::Merged {
+                    branch: None,
                     number: "57".into()
                 }
             )
