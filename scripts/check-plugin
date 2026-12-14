@@ -291,13 +291,14 @@ def release_faults(plugin, scratch):
              "issue": {"labels": [{"name": "area: clocks", "color": "#d94fb0"}]}},
             {"number": 61, "title": "Open", "state": "open", "issue": None}])}],
         [["temet-work", "merged", "watch"], {"out": json.dumps([
+            {"pull": "14", "commit": None, "title": "The clock is late", "labels": ["area: hours"]},
             {"pull": "12", "commit": bell, "title": "Ring the bell", "labels": ["area: bells"]}])}],
     ]
     absent = [["gh", "release", "view"], {"code": 1, "err": "release not found\n"}]
     made = [["gh", "release", "create"], {"out": "https://example.com/v1.4\n"}]
     there = [["gh", "release", "view"], {"out": '{"isDraft":true,"url":"https://example.com"}'}]
     locked = [["gh", "release", "view"], {"code": 4, "err": "gh auth login\n"}]
-    gap = [[known[0][0], page([57])], *known[1:2], [known[2][0], {"out": "[]"}], known[3]]
+    gap = [[known[0][0], page([57])], known[1], *[[ask, {"out": "[]"}] for ask, _ in known[2:]]]
     stuck = [[known[0][0], page([14], "d-12")], *known[1:]]
     cases = {
         "draft": ([*known, absent, made], [], 0, (1, 1), "with 2 pull requests"),
