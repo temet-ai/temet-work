@@ -502,3 +502,73 @@ fn plugin_mcp_permissions() {
         assert_eq!((code, said.len(), sent.len()), (Some(2), 0, 0), "{wrong:?}");
     }
 }
+
+/// A skill's `temet-work` lines from its `sh` blocks: the line, its words and its heredoc.
+fn skill_lines(text: &str) -> Vec<(String, Vec<String>, String)> {
+    let mut found = Vec::new();
+    let mut lines = text.lines();
+    while let Some(fence) = lines.find(|l| l.trim() == "```sh") {
+        let indent = fence.len() - fence.trim_start().len();
+        let cut = |l: &str| l.get(indent..).unwrap_or("").to_string();
+        let mut block = lines.by_ref().take_while(|l| l.trim() != "```").map(cut);
+        while let Some(line) = block.next() {
+            if !line.contains("temet-work ") {
+                continue;
+            }
+            let (command, heredoc) = line.split_once("<<").unwrap_or((&line, ""));
+            let end = heredoc.trim().trim_matches('\'');
+            let mut input = String::new();
+            if !end.is_empty() {
+                for body in block.by_ref().take_while(|l| l != end) {
+                    input.push_str(&body);
+                    input.push('\n');
+                }
+            }
+            let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
+            for c in command.chars() {
+                match (quote, c) {
+                    (Some(q), c) if c == q => quote = None,
+                    (None, '"' | '\'') => {
+                        quote = Some(c);
+                        word.get_or_insert_default();
+                    }
+                    (None, ' ') => words.extend(word.take()),
+                    _ => word.get_or_insert_default().push(c),
+                }
+            }
+            words.extend(word);
+            found.push((line, words, input));
+        }
+    }
+    found
+}
+
+#[test]
+fn plugin_skill_lines_parse() {
+    let skills = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin/skills");
+    let (mut read, mut wrong) = (0, Vec::new());
+    for skill in std::fs::read_dir(skills).unwrap() {
+        let skill = skill.unwrap().path();
+        let text = std::fs::read_to_string(skill.join("SKILL.md")).unwrap();
+        for (line, words, input) in skill_lines(&text) {
+            read += 1;
+            let said = match words.split_first() {
+                Some((first, args)) if first == "temet-work" => {
+                    match temet_work::labels::Ask::parse(args) {
+                        Some(ask) => ask.map(drop),
+                        None => {
+                            temet_work::cli::request(args, None, |_| Ok(input.clone())).map(drop)
+                        }
+                    }
+                }
+                _ => Err("does not start with temet-work".into()),
+            };
+            if let Err(why) = said {
+                let name = skill.file_name().unwrap().to_string_lossy();
+                wrong.push(format!("{name}: {line}: {why}"));
+            }
+        }
+    }
+    assert!(read > 0, "the skills show no temet-work line");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
