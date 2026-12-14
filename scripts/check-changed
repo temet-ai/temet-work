@@ -44,6 +44,8 @@ SHARED_DIRS = (".cargo/", ".config/")
 # daemon they start keeps its state there.
 DATABASE_CRATE = "postgres"
 DATABASE_SCRIPTS = ("scripts/test-postgres", "scripts/postgres-server")
+# The setup those scripts share with the installed command, in the root package.
+DATABASE_SETUP = "src/database/provision.sh"
 ROOT_INPUTS = ("src/", "tests/", "build.rs")
 # The families' committed contracts, which the conformance crate's tests check.
 SCHEMA_DIR = "schema/"
@@ -115,6 +117,8 @@ def plan(files, crates, integration=False):
         if owner is None:
             continue
         touched.add(owner)
+        if f == DATABASE_SETUP and DATABASE_CRATE in crates:
+            touched.add(DATABASE_CRATE)
         if f.startswith(EXAMPLES_DIR):
             touched |= {n for n, c in crates.items() if c["folder"] in EXAMPLE_USERS}
         if f.endswith("/Cargo.toml"):

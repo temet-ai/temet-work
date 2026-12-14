@@ -253,6 +253,13 @@ fn database_file_is_a_daemon_fallback() {
     };
     migrate(&[], None, true);
     assert!(!file.exists());
+    let round = isolated(env!("CARGO_BIN_EXE_temet-workd"), &home)
+        .env("HOME", &home)
+        .env("TEMET_WORK_SANDBOX", "1")
+        .arg("--once")
+        .output()
+        .unwrap();
+    assert!(round.status.success(), "{round:?}");
     migrate(&["--config", "other.toml"], None, false);
     fs::write(home.join("other.toml"), "").unwrap();
     migrate(&["--config", "other.toml"], None, false);
