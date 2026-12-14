@@ -156,6 +156,7 @@ fn closed_discussions_preserve_the_original_workflow() {
             },
             Event::LaunchSettled {
                 agent: l.agent.clone(),
+                up: true,
             },
         ]);
         let mut replay = World::replay(&log).0;

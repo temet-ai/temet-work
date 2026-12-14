@@ -188,6 +188,7 @@ impl Shared {
             Stream::Issue(i) => {
                 claims.issues.remove(i);
             }
+            Stream::Origin(_) => claims.origin = false,
         }
         claims
             .others
@@ -225,6 +226,7 @@ impl Shared {
                 Stream::Global => self.claims.global,
                 Stream::Project(p) => self.claims.projects.contains(p),
                 Stream::Issue(i) => self.claims.issues.contains(i),
+                Stream::Origin(daemon) => *daemon == self.claims.daemon,
             };
             if !mine && !self.claims.others.contains_key(&f.stream) {
                 self.claims
@@ -246,6 +248,7 @@ impl Shared {
                 Stream::Global => host.world().projects.keys().cloned().collect(),
                 Stream::Project(p) => vec![p.clone()],
                 Stream::Issue(i) => vec![i.project.clone()],
+                Stream::Origin(_) => Vec::new(),
             };
             let why = format!(
                 "another daemon kept an event of kind {} on {} that this build cannot read \
@@ -314,6 +317,7 @@ impl Shared {
                 | Command::Merged { .. }
                 | Command::Scores { .. }
                 | Command::Experiments
+                | Command::Notices { .. }
                 | Command::Decisions { .. }
                 | Command::Cases { .. }
                 | Command::Offerings
@@ -374,6 +378,19 @@ impl Shared {
                      daemon"
                 ));
             }
+        }
+        if let Command::DismissNotice { id, .. } = command {
+            let (on, _) = world.shown_notice(id)?;
+            if !world.writes(on) {
+                let holder = match on {
+                    Stream::Origin(daemon) => daemon.as_str(),
+                    _ => self.claims.others.get(on).map_or("another daemon", |d| d),
+                };
+                return Some(format!(
+                    "the notice {id} is {holder}'s, which keeps it: send this to that daemon"
+                ));
+            }
+            return None;
         }
         let global = matches!(
             command,

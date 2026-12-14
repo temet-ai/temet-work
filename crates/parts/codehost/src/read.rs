@@ -319,6 +319,35 @@ fn file_at(copy: &Copy<'_>, commit: &str, path: &str) -> Result<Option<String>, 
         .map(|b| Some(text(b)))
 }
 
+/// What a commit holds at a project's stage file's path.
+enum FlowFile {
+    /// No such path.
+    Absent,
+    /// The file's text.
+    Text(String),
+    /// Something is there and could not be read, with why, without what git printed.
+    Unread(&'static str),
+}
+
+/// Reads the stage file at `commit`, in as many git calls as [`file_at`]. The error is a
+/// failure to look the path up, which says nothing of the file.
+fn flow_at(copy: &Copy<'_>, commit: &str) -> Result<FlowFile, String> {
+    let path = temet_work_core::flow::FILE;
+    let listed = text(copy.read(&["ls-tree", "-z", "--full-tree", commit, "--", path])?);
+    let mut entry = listed.split(['\t', '\0']).next().unwrap_or("").split(' ');
+    let (_, kind, object) = (entry.next(), entry.next(), entry.next());
+    let (Some(kind), Some(object)) = (kind, object) else {
+        return Ok(FlowFile::Absent);
+    };
+    if kind != "blob" {
+        return Ok(FlowFile::Unread("it is not a file"));
+    }
+    let Ok(bytes) = copy.read(&["cat-file", "blob", object]) else {
+        return Ok(FlowFile::Unread("git could not read it"));
+    };
+    Ok(String::from_utf8(bytes).map_or(FlowFile::Unread("it is not UTF-8 text"), FlowFile::Text))
+}
+
 /// A project's own file and the brief files it names, as read at one commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectFile {
@@ -327,6 +356,8 @@ pub struct ProjectFile {
     /// The text of each brief file it names that is at the commit, by its
     /// path as the file writes it.
     pub briefs: BTreeMap<String, String>,
+    /// Why the stage file could not be read, though the commit has one.
+    pub flow_unread: Option<String>,
 }
 
 /// What a read of a project's own file at its default branch's head found.
@@ -394,12 +425,13 @@ pub struct NewCommit {
 }
 
 /// Reads `repo`'s own file (`.temet-work/config.toml`) and the brief files it
-/// names at the head of its default branch, unless that head is still `last`,
-/// and lists the commits since `since` under the same fetch.
+/// names at the head of its default branch, unless that head is still `last` and it is
+/// not asked `again`, and lists the commits since `since` under the same fetch.
 pub fn project_file(
     copies: Arc<Copies>,
     repo: Repo,
     last: Option<String>,
+    again: bool,
     since: Since,
     cap: usize,
 ) -> Result<ProjectFileAt, String> {
@@ -408,7 +440,7 @@ pub fn project_file(
         let commit = copy.resolve(&Point::Default, &what)?;
         let mut ids = Vec::new();
         let landed = landed_since(copy, &commit, &since, cap, &mut ids);
-        if last.as_deref() == Some(commit.as_str()) {
+        if !again && last.as_deref() == Some(commit.as_str()) {
             return Ok(ProjectFileAt {
                 push: None,
                 commit,
@@ -428,7 +460,16 @@ pub fn project_file(
                 }
             }
         }
-        if let Some(flow) = file_at(copy, &commit, temet_work_core::flow::FILE)? {
+        let mut flow_unread = None;
+        let flow = match flow_at(copy, &commit)? {
+            FlowFile::Absent => None,
+            FlowFile::Text(flow) => Some(flow),
+            FlowFile::Unread(why) => {
+                flow_unread = Some(why.to_string());
+                None
+            }
+        };
+        if let Some(flow) = flow {
             let named = temet_work_core::flow::parse(&flow)
                 .map(|f| f.agent_paths())
                 .unwrap_or_default();
@@ -440,7 +481,7 @@ pub fn project_file(
             }
         }
         let push = last
-            .filter(|id| crate::feed::commit(id))
+            .filter(|id| crate::feed::commit(id) && *id != commit)
             .and_then(|before| {
                 let branch = self::text(copy.read(&["symbolic-ref", "--quiet", "HEAD"]).ok()?);
                 let branch = branch.trim().strip_prefix("refs/heads/")?.to_string();
@@ -463,7 +504,11 @@ pub fn project_file(
         Ok(ProjectFileAt {
             push,
             commit,
-            file: Some(ProjectFile { text, briefs }),
+            file: Some(ProjectFile {
+                text,
+                briefs,
+                flow_unread,
+            }),
             landed,
         })
     })

@@ -2126,14 +2126,17 @@ posts one message:
   entered (with the round, for review and fixing);
 - each time an agent records a decision with `choose` on one of its issues, with the question
   and the option taken;
-- each time one of its issues starts waiting on a person to merge a pull request (`[merge] by
-  = "person"` in the project file, "CI and merging"), with that pull request's address: once
-  when the issue enters merging, and again for the next repository's after one merged;
-- each time a problem line appears, except for unheld pulls and worktrees, with its key and its line cut to 300 characters, to every
-  distinct webhook any project names. A line that stays, or only changes its text, sends
-  nothing more; one that is cleared and comes back sends again.
+- each time a notice begins (`docs/commands.md`, "Notices"), with the notice's text alone: a
+  start that failed, a stage held for a person, such as a pull request to merge, a stage file
+  that does not read, a problem line, or a scheduled run that failed or was missed. A notice
+  about a project goes to that project's webhook. One about no project goes once to every
+  distinct webhook any project names. A notice that stays, changes its text, is dismissed or
+  ends sends nothing more; a condition that clears and comes back sends again.
 
-An issue's message holds the project, the issue's id, title and address, and the address of
+The daemon whose change began the notice posts it, once the change is in the database. A
+restart, or another daemon that hears of the notice, posts nothing.
+
+A stage or decision message holds the project, the issue's id, title and address, and the address of
 each of its pull requests, where the tracker and the code host give one. It holds no issue
 text, review point, plan, brief or reason. A replay of the event log at start, and an issue
 first seen by a sync, send nothing.
@@ -2178,7 +2181,8 @@ message dropped, never the address. A variable that is not set, or a file that i
 that others may read, drops the message at once with the same line. The next post that works
 clears it, and so does a change that leaves no project naming that reference: `notify` set to
 another, unset, or its project taken out. At most 100 messages wait for one webhook; past that the oldest is dropped with the
-same line. Messages not yet posted are lost when the daemon restarts. None of this holds up the
+same line. Messages not yet posted are lost when the daemon restarts; the notice itself stays in
+`temet-work notices`. A post whose answer was lost may arrive twice. None of this holds up the
 loop: posts run away from it, and nothing waits on them.
 
 ## Changing the machine file while the daemon runs

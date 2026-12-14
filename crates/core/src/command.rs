@@ -914,6 +914,20 @@ pub enum Command {
     /// The running and finished experiments, with their results, and the
     /// rule trials among them. Anyone may ask; it changes nothing.
     Experiments,
+    /// The notices that last and no person dismissed. Anyone may ask; it changes nothing.
+    Notices {
+        /// Whether to answer with them as JSON.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
+    },
+    /// A person hides a notice in every window until its condition clears.
+    DismissNotice {
+        /// The notice's id.
+        id: String,
+        /// The version the person read.
+        #[serde(flatten)]
+        guard: crate::version::Guard,
+    },
     /// A person or investigator files an issue, or a refiner files a piece of its issue.
     /// The reply names the new issue.
     File {
@@ -1370,6 +1384,8 @@ impl Command {
             | Self::Trial { .. }
             | Self::ExperimentStart { .. }
             | Self::Experiments
+            | Self::Notices { .. }
+            | Self::DismissNotice { .. }
             | Self::Investigated { .. }
             | Self::Offer { .. }
             | Self::Analysed { .. }
@@ -2841,7 +2857,16 @@ impl World {
                 }
                 return Ok(None);
             }
-            Command::Experiments => return Ok(None),
+            Command::Experiments | Command::Notices { .. } => return Ok(None),
+            Command::DismissNotice { id, .. } => {
+                if let Some(by) = by {
+                    return Err(format!(
+                        "{} is a person's: {by} is an agent",
+                        command.name()
+                    ));
+                }
+                self.notice_dismissed(id)?
+            }
             Command::Cases { project, .. } => {
                 self.case_project(project)?;
                 return Ok(None);

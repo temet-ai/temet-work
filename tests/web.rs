@@ -437,6 +437,8 @@ fn index(c: &Command) -> usize {
         Command::Tidy { .. } => 111,
         Command::Functions { .. } => 114,
         Command::Schedule { .. } => 115,
+        Command::Notices { .. } => 116,
+        Command::DismissNotice { .. } => 117,
     }
 }
 
@@ -825,6 +827,11 @@ fn commands() -> Vec<Command> {
             }),
         },
         Command::Experiments,
+        Command::Notices { json: false },
+        Command::DismissNotice {
+            id: "c0ffee-1".into(),
+            guard: Default::default(),
+        },
         Command::BuildCases { project: watch() },
         Command::Cases {
             project: watch(),

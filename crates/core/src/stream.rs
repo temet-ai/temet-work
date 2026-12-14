@@ -19,25 +19,30 @@ pub enum Stream {
     Project(ProjectId),
     /// One issue's events, and those of the agents that work on it.
     Issue(IssueId),
+    /// What only one daemon observes, by the daemon's name: the problems of its own
+    /// machine and services. No other daemon takes it over.
+    Origin(String),
 }
 
 impl Stream {
-    /// The kind of stream in one word: `global`, `project` or `issue`.
+    /// The kind of stream in one word: `global`, `project`, `issue` or `origin`.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Global => "global",
             Self::Project(_) => "project",
             Self::Issue(_) => "issue",
+            Self::Origin(_) => "origin",
         }
     }
 
     /// Its key within its kind: empty for the global stream, the project's id,
-    /// or the issue as `project#key`.
+    /// the issue as `project#key`, or the daemon's name.
     pub fn key(&self) -> String {
         match self {
             Self::Global => String::new(),
             Self::Project(p) => p.to_string(),
             Self::Issue(i) => i.to_string(),
+            Self::Origin(daemon) => daemon.clone(),
         }
     }
 
@@ -53,6 +58,7 @@ impl Stream {
                 (!project.is_empty() && !number.is_empty())
                     .then(|| Self::Issue(IssueId::new(project, number)))
             }
+            "origin" => Some(Self::Origin(key.to_string())),
             _ => None,
         }
     }
@@ -73,6 +79,7 @@ impl std::fmt::Display for Stream {
             Self::Global => f.write_str("global"),
             Self::Project(p) => write!(f, "project {p}"),
             Self::Issue(i) => write!(f, "issue {i}"),
+            Self::Origin(daemon) => write!(f, "origin {daemon}"),
         }
     }
 }
@@ -94,7 +101,7 @@ impl World {
         match event {
             E::PromptDelivered { agent: a }
             | E::LaunchPending { agent: a }
-            | E::LaunchSettled { agent: a }
+            | E::LaunchSettled { agent: a, .. }
             | E::AgentStage { agent: a, .. } => agent(a),
             E::IssueFiled {
                 part_of: Some(parent),
@@ -102,6 +109,7 @@ impl World {
             } => issue(parent),
             E::Tidied { report } => crate::tidy::stream(&report.project),
             E::TidyStarted { .. } | E::TidyFinished { .. } => Stream::Global,
+            E::NoticeChanged { owner, .. } => owner.clone(),
             E::PromptRecorded { issue: i, .. }
             | E::TidyProof { issue: i, .. }
             | E::FolderPrepared { issue: i, .. }
@@ -220,6 +228,7 @@ impl World {
             E::RepositoryObserved { project: p, .. }
             | E::AfterMergeRan { project: p, .. }
             | E::ProjectFileRead { project: p, .. }
+            | E::FlowFileUnread { project: p, .. }
             | E::Landed { project: p, .. }
             | E::ProjectRemoved { project: p }
             | E::ProjectAdded { project: p, .. }
@@ -320,6 +329,7 @@ mod tests {
             Stream::Project(ProjectId::new("ankh")),
             Stream::Issue(IssueId::new("ankh", "12")),
             Stream::Issue(IssueId::new("ankh", "nowhere#5")),
+            Stream::Origin("omit".into()),
         ] {
             assert_eq!(Stream::parse(s.kind(), &s.key()), Some(s));
         }

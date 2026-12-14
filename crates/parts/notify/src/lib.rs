@@ -1,6 +1,6 @@
-//! The notify part: posts each [`Effect::Notify`] as one text, through its
-//! [`Poster`], to the address the project's `notify` setting refers to as
-//! `env:NAME` or `file:PATH`; a problem line names the reference, never the address.
+//! The notify part: posts each [`Effect::Notify`] and each record a committed batch began
+//! as one text, through its [`Poster`], to the address the project's `notify` setting refers
+//! to as `env:NAME` or `file:PATH`; a problem line names the reference, never the address.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
 
-use temet_work_core::notice::Notice;
+use temet_work_core::notice::{Notice, Record};
 use temet_work_core::{Due, Effect, Note, Outcome, Part, Work, World};
 
 pub mod contract;
@@ -333,32 +333,16 @@ pub fn text(notice: &Notice, world: &World) -> String {
             lines.push(format!("Decision recorded: {question}"));
             lines.push(format!("Took: {took}"));
         }
-        Notice::ToMerge {
-            issue,
-            title,
-            repo,
-            number,
-        } => {
-            lines.push(about(issue, title));
-            let pull = world
-                .addresses
-                .get(repo)
-                .and_then(|a| a.pull(number))
-                .unwrap_or_else(|| format!("pull request {number} of {repo}"));
-            lines.push(format!("Waits on a person to merge {pull}"));
-        }
-        Notice::Problem { key, line } => lines.push(format!("Problem {key}: {line}")),
     }
-    if let Some(issue) = notice.issue() {
-        let at = |project: &temet_work_core::ids::ProjectId| world.addresses.get(project);
-        if let Some(address) = at(&issue.project).and_then(|a| a.issue(&issue.key)) {
-            lines.push(format!("Issue: {address}"));
-        }
-        if let Some(i) = world.issues.get(issue) {
-            for (repo, number) in &i.pulls {
-                if let Some(address) = at(repo).and_then(|a| a.pull(number)) {
-                    lines.push(format!("Pull request: {address}"));
-                }
+    let issue = notice.issue();
+    let at = |project: &temet_work_core::ids::ProjectId| world.addresses.get(project);
+    if let Some(address) = at(&issue.project).and_then(|a| a.issue(&issue.key)) {
+        lines.push(format!("Issue: {address}"));
+    }
+    if let Some(i) = world.issues.get(issue) {
+        for (repo, number) in &i.pulls {
+            if let Some(address) = at(repo).and_then(|a| a.pull(number)) {
+                lines.push(format!("Pull request: {address}"));
             }
         }
     }
@@ -381,23 +365,41 @@ impl Part for Notices {
         if self.poster.is_none() {
             return Outcome::NotMine;
         }
-        let references: BTreeSet<String> = match notice.issue() {
-            Some(issue) => world.notify_reference(&issue.project).into_iter().collect(),
-            None => world
-                .projects
-                .keys()
-                .filter_map(|p| world.notify_reference(p))
-                .collect(),
-        };
-        if references.is_empty() {
+        let Some(reference) = world.notify_reference(&notice.issue().project) else {
             return Outcome::done();
-        }
+        };
         let message = Message {
             summary: notice.summary(),
             text: text(notice, world),
         };
-        for reference in &references {
-            self.queue(reference, message.clone());
+        self.queue(&reference, message);
+        self.go_on(now_ms)
+    }
+
+    /// Queues each record's text once for its project's reference, or once for every
+    /// distinct reference when it is about no project.
+    fn announce(&mut self, records: &[Record], world: &World, now_ms: u64) -> Outcome {
+        if self.poster.is_none() {
+            return Outcome::NotMine;
+        }
+        for record in records {
+            let references: BTreeSet<String> = match &record.project {
+                Some(project) => world.notify_reference(project).into_iter().collect(),
+                None => world
+                    .projects
+                    .keys()
+                    .filter_map(|p| world.notify_reference(p))
+                    .collect(),
+            };
+            for reference in &references {
+                self.queue(
+                    reference,
+                    Message {
+                        summary: format!("the notice {}", record.id),
+                        text: record.text.clone(),
+                    },
+                );
+            }
         }
         self.go_on(now_ms)
     }

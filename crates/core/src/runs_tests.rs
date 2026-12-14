@@ -347,6 +347,7 @@ fn an_issue_refined_worked_reviewed_twice_fixed_and_merged_lists_each_stage_and_
             },
             Event::LaunchSettled {
                 agent: agent.clone(),
+                up: true,
             },
             ended(&agent.0),
         ] {

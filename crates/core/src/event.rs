@@ -156,6 +156,16 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         briefs: std::collections::BTreeMap<String, String>,
     },
+    /// The stage file of a project is in the commit just read and could not be read: the
+    /// project runs on the default stages until it is.
+    FlowFileUnread {
+        /// The project.
+        project: ProjectId,
+        /// The commit.
+        commit: String,
+        /// Why, without what git printed.
+        why: String,
+    },
     /// The commits that reached a project's default branch since the last report, each with its pull
     /// request, the issues it closes and the commits it reverts. Reported only once every pull
     /// request lookup of the range succeeded, so the commits and the cursor move together.
@@ -615,6 +625,17 @@ pub enum Event {
     /// A terminal start or cancellation has a definite outcome.
     LaunchSettled {
         agent: AgentId,
+        /// Whether the agent's terminal is up; false in older logs and for a start that
+        /// failed or was cancelled.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        up: bool,
+    },
+    /// A notice began, changed, was dismissed or ended ([`crate::notice::Record`]).
+    NoticeChanged {
+        /// The stream whose claimant keeps it.
+        owner: crate::Stream,
+        /// What happened to it.
+        change: Box<crate::notice::Change>,
     },
     /// The one start admitted to test a failing account after its cooldown.
     AccountProbe {
@@ -1782,6 +1803,7 @@ kinds!(
     FolderClones,
     FolderPrepared,
     ProjectFileRead,
+    FlowFileUnread,
     Landed,
     FolderRemoved,
     WorktreeRemoved,
@@ -1823,6 +1845,7 @@ kinds!(
     PromptDelivered,
     LaunchPending,
     LaunchSettled,
+    NoticeChanged,
     AccountProbe,
     UsageRead,
     AgentResumeAsked,

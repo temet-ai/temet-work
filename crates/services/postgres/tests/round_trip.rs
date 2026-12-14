@@ -1515,8 +1515,14 @@ fn launch_safety_round_trips(db: &Db) {
         },
     )
     .unwrap();
-    h.handle(due, Event::LaunchSettled { agent: id.clone() })
-        .unwrap();
+    h.handle(
+        due,
+        Event::LaunchSettled {
+            agent: id.clone(),
+            up: true,
+        },
+    )
+    .unwrap();
     block_on(store.commit(vec![h.take_batch()])).expect("persist recovery probe");
     w = loaded(&store).expect("reload probe");
     assert_eq!(w.launches[&key][0].phase, Phase::Settled);
@@ -1643,7 +1649,8 @@ fn launch_safety_upgrade(db: &Db, installed: bool) {
     ]]);
     block_on(store.commit(legacy)).unwrap();
     db.run("DELETE FROM temet_work.facts WHERE kind IN ('quota', 'launches');
-ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_schedule_runs_check TO facts_kind_with_milestone_run_check;
+ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_notices_check TO facts_kind_with_milestone_run_check;
+ALTER TABLE temet_work.claims RENAME CONSTRAINT claims_kind_with_origin_check TO claims_kind_check;
         DELETE FROM public.temet_work_migrations WHERE version >= '20261211180000'");
     let boundary = MIGRATIONS
         .iter()

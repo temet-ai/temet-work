@@ -82,6 +82,8 @@ pub enum Input {
         origin: String,
         transitions: Vec<CommandProgress>,
     },
+    /// The notices a batch this daemon committed began, for the parts that deliver them.
+    Announce(Vec<temet_work_core::notice::Record>),
     /// A guarded write's baseline read completed off the loop.
     MirrorRead { pending: Box<Pending>, reply: Reply },
 }
@@ -185,6 +187,11 @@ impl Views {
         self.snapshots.subscribe()
     }
 
+    /// The committed notices shown now, and each change after them.
+    pub(crate) fn notices(&self) -> crate::notices::Listening {
+        self.news.notices.listen()
+    }
+
     /// Ordered command progress from now on.
     pub fn progress(&self) -> broadcast::Receiver<Option<Arc<str>>> {
         self.progress.listen()
@@ -209,6 +216,7 @@ impl Views {
 
 #[derive(Clone)]
 pub(crate) struct News {
+    pub(crate) notices: crate::notices::Hub,
     pub(crate) lists: crate::listeners::Hub,
     lines: broadcast::Sender<Arc<str>>,
     projects: broadcast::Sender<ProjectLine>,
@@ -281,6 +289,8 @@ pub struct Daemon {
     snapshot_viewed: Option<Viewed>,
     /// The news every follower hears ([`Views::news`]).
     news: News,
+    /// The notice changes other daemons committed, for the writer to publish in order.
+    followed_notices: Vec<temet_work_core::notice::Change>,
     progress: crate::progress::Feed,
     /// What the last view was built from: the events applied and the problems.
     viewed: Option<Viewed>,
@@ -472,10 +482,12 @@ impl Daemon {
             snapshot_out: None,
             snapshot_viewed: None,
             news: News {
+                notices: crate::notices::Hub::new(),
                 lists: crate::listeners::Hub::default(),
                 lines: broadcast::Sender::new(NEWS),
                 projects: broadcast::Sender::new(NEWS),
             },
+            followed_notices: Vec::new(),
             progress: crate::progress::Feed::default(),
             viewed: None,
             public: watch::Sender::new(None),
@@ -962,6 +974,9 @@ impl Daemon {
         {
             self.progress.share(store, self.tx.clone());
         }
+        self.news
+            .notices
+            .reset(temet_work_core::notice::Board::of(self.host.world()));
         let (to_writer, batches) = mpsc::unbounded_channel();
         let writer = tokio::spawn(
             Writer {
@@ -971,6 +986,7 @@ impl Daemon {
                 views: Arc::clone(&self.views),
                 snapshots: Arc::clone(&self.snapshots),
                 news: self.news.clone(),
+                announces: self.host.announces(),
                 progress: self.progress.clone(),
                 dead: None,
                 #[cfg(feature = "store")]
@@ -1042,6 +1058,7 @@ impl Daemon {
             view,
             snapshot: self.snapshot_out.take(),
             lists: self.host.take_listing_changes(),
+            notices: std::mem::take(&mut self.followed_notices),
         };
         if !sent.is_empty() {
             let _ = to_writer.send(sent);
@@ -1218,6 +1235,10 @@ impl Daemon {
         });
         let world = World::from_loaded(loaded, self.host.world().catalog.clone());
         self.news.lists.invalidate();
+        self.followed_notices.clear();
+        self.news
+            .notices
+            .reset(temet_work_core::notice::Board::of(&world));
         let jobs = self.host.reload(world);
         self.host.rows_left_in_store();
         #[cfg(feature = "store")]
@@ -1592,6 +1613,7 @@ impl Daemon {
                     }
                 }
             }
+            Input::Announce(records) => self.host.announce(now_ms, &records)?,
             Input::ExperimentScores(scores) => self.experiments_scored(now_ms, scores)?,
             Input::ScheduleZones { request, zones } => {
                 self.reading_zones = false;
@@ -1645,6 +1667,11 @@ impl Daemon {
                 if let Some(shared) = &mut self.shared {
                     let applied = shared.followed(&mut self.host, page);
                     tell(&self.news, &applied);
+                    self.followed_notices
+                        .extend(applied.into_iter().filter_map(|e| match e {
+                            temet_work_core::Event::NoticeChanged { change, .. } => Some(*change),
+                            _ => None,
+                        }));
                 }
             }
         }

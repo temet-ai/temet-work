@@ -325,6 +325,8 @@ impl Command {
             Self::Trial { .. } => "trial",
             Self::ExperimentStart { .. } => "experiment",
             Self::Experiments => "experiments",
+            Self::Notices { .. } => "notices",
+            Self::DismissNotice { .. } => "notices dismiss",
             Self::File { .. } => "file",
             Self::Depend { .. } => "depend",
             Self::Investigated { .. } => "investigated",
@@ -405,6 +407,7 @@ impl Command {
                 | Self::Merged { .. }
                 | Self::Scores { .. }
                 | Self::Experiments
+                | Self::Notices { .. }
                 | Self::Questions { .. }
                 | Self::Decisions { .. }
                 | Self::Cases { .. }

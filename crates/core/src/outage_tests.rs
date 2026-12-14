@@ -190,7 +190,10 @@ fn every_launch_counts_across_roles_cancellation_replay_and_machine_or_account_b
                     .reason
                     .contains("unresolved")
             );
-            let settled = Event::LaunchSettled { agent: id.clone() };
+            let settled = Event::LaunchSettled {
+                agent: id.clone(),
+                up: true,
+            };
             w.apply_at(AT + n as u64, &settled);
             log.push((AT + n as u64, settled));
             w.apply_at(AT + n as u64, &Event::LaunchPending { agent: id });
@@ -859,7 +862,7 @@ fn starts_that_wait_take_no_slot_until_the_wait_ends() {
         if case == "pending" {
             for id in ["refiner-1", "refiner-2"] {
                 let agent = AgentId::new(id);
-                host.handle(AT + MINUTE, Event::LaunchSettled { agent })
+                host.handle(AT + MINUTE, Event::LaunchSettled { agent, up: true })
                     .unwrap();
             }
         }

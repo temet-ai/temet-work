@@ -1,6 +1,6 @@
 //! The claims of a daemon that shares its store with other daemons: each turn it
 //! renews what it holds once [`RENEW_AFTER_MS`] have passed, takes over lapsed claims,
-//! the free global stream and its share of open issues, and sends what it holds to the loop.
+//! the free global stream, its own origin stream and its share of open issues, and sends what it holds to the loop.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -136,7 +136,8 @@ impl Claimer {
             .filter(|h| h.daemon != self.daemon)
             .map(|h| &h.claim.on)
             .collect();
-        let free = std::iter::once(Stream::Global)
+        let free = [Stream::Global, Stream::Origin(self.daemon.clone())]
+            .into_iter()
             .chain(wants.projects.iter().cloned().map(Stream::Project))
             .filter(|on| !listed.contains(on) && !self.held.contains(on))
             .collect::<Vec<_>>();
@@ -193,6 +194,9 @@ impl Claimer {
                 continue;
             }
             let on = &h.claim.on;
+            if matches!(on, Stream::Origin(_)) {
+                continue;
+            }
             let first = match self.watching.get(on) {
                 Some((epoch, until, at))
                     if *epoch == h.claim.epoch && *until == h.claim.until_ms =>
@@ -229,6 +233,7 @@ impl Claimer {
         let mut out = Claims {
             daemon: self.daemon.clone(),
             global: self.held.contains(&Stream::Global),
+            origin: self.held.contains(&Stream::Origin(self.daemon.clone())),
             ..Claims::default()
         };
         for on in &self.held {
@@ -239,7 +244,7 @@ impl Claimer {
                 Stream::Issue(i) => {
                     out.issues.insert(i.clone());
                 }
-                Stream::Global => {}
+                Stream::Global | Stream::Origin(_) => {}
             }
         }
         out.others = holders
@@ -301,8 +306,8 @@ mod tests {
         );
         assert_eq!(
             second.others.len(),
-            6,
-            "global, the project and four issues"
+            7,
+            "global, the project, four issues and the origin of vimes"
         );
     }
 

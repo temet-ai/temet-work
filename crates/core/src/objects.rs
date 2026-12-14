@@ -21,6 +21,8 @@ use crate::write::WriteRecord;
 /// for each single value.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ObjectKey {
+    /// The notices one stream's claimant keeps ([`World::notices`]).
+    Notices(crate::Stream),
     Tidy(crate::Stream),
     SummaryHistory(IssueId),
     SummaryInput(IssueId),
@@ -151,6 +153,8 @@ pub enum ObjectKey {
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Object {
+    /// [`ObjectKey::Notices`].
+    Notices(crate::notice::Owned),
     Tidy(crate::tidy::Ledger),
     SummaryHistory(crate::summary::History),
     SummaryInput(crate::summary::Input),
@@ -578,6 +582,7 @@ impl World {
             person_stops: _,
             stopped_issues: _,
             tidy: _,
+            notices: _,
             slots: _,
             legacy_slot_holders: _,
             requests: _,
@@ -728,6 +733,9 @@ impl World {
                 ObjectKey::StoppedIssue(k.clone()),
                 Object::StoppedIssue(v.clone()),
             )
+        });
+        each(&self.notices, &mut o, |k, v| {
+            (ObjectKey::Notices(k.clone()), Object::Notices(v.clone()))
         });
         each(&self.tidy, &mut o, |k, v| {
             (ObjectKey::Tidy(k.clone()), Object::Tidy(v.clone()))
@@ -922,6 +930,9 @@ impl World {
         let mut tracks = BTreeMap::new();
         for (key, object) in loaded.objects {
             match (key, object) {
+                (ObjectKey::Notices(k), Object::Notices(v)) => {
+                    w.notices.insert(k, v);
+                }
                 (ObjectKey::Tidy(k), Object::Tidy(v)) => {
                     w.tidy.insert(k, v);
                 }
@@ -1170,9 +1181,9 @@ impl Snapshot {
         self.0.with_held_out(id, read);
     }
 
-    /// [`Snapshot::diff`] of only the objects a client's lease, record or text
-    /// write changes: the count of events applied, the counters, the time of the
-    /// last event and the client leases.
+    /// [`Snapshot::diff`] of only what changes without the view showing it: the count of
+    /// events applied, the counters, the time of the last event, the client leases and the
+    /// notices.
     pub fn diff_client_writes(&mut self, now: &World) -> Changes {
         let mut c = Changes::default();
         let old = &mut self.0;
@@ -1204,6 +1215,13 @@ impl Snapshot {
             &now.client_leases,
             |(p, kind, key)| ObjectKey::Lease(p.clone(), kind.clone(), key.clone()),
             |v| Object::Lease(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.notices,
+            &now.notices,
+            |k| ObjectKey::Notices(k.clone()),
+            |v| Object::Notices(v.clone()),
         );
         c
     }
@@ -1385,6 +1403,13 @@ impl Snapshot {
             &now.stopped_issues,
             |k| ObjectKey::StoppedIssue(k.clone()),
             |v| Object::StoppedIssue(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.notices,
+            &now.notices,
+            |k| ObjectKey::Notices(k.clone()),
+            |v| Object::Notices(v.clone()),
         );
         walk(
             &mut c,

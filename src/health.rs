@@ -279,12 +279,11 @@ mod tests {
         use std::sync::{Arc, Mutex};
         use temet_work_core::ids::{AgentId, GroupId, IssueId, MachineId};
         use temet_work_core::model::{Reading, Role, SessionRequests};
-        use temet_work_core::{Effect, Event, Outcome, Part, World};
+        use temet_work_core::{Event, Part, World};
 
         #[derive(Clone, Default)]
         struct Meter {
             reading: Arc<Mutex<Option<SessionRequests>>>,
-            notices: Arc<Mutex<Vec<String>>>,
         }
 
         impl Part for Meter {
@@ -304,24 +303,6 @@ mod tests {
                     },
                 )]
                 .into()
-            }
-
-            fn delivers_notices(&self) -> bool {
-                true
-            }
-
-            fn carry_out(&mut self, effect: &Effect, _: &World, _: u64) -> Outcome {
-                use temet_work_core::notice::Notice;
-                let Effect::Notify {
-                    notice: Notice::Problem { key, .. },
-                } = effect
-                else {
-                    return Outcome::NotMine;
-                };
-                if key.starts_with(temet_work_core::work_health::KEY) {
-                    self.notices.lock().unwrap().push(key.clone());
-                }
-                Outcome::done()
             }
         }
 
@@ -366,7 +347,16 @@ mod tests {
                 .filter(|k| k.starts_with(temet_work_core::work_health::KEY))
                 .count()
         };
-        let count = || meter.notices.lock().unwrap().len();
+        let told = |host: &Host| {
+            host.logged()
+                .iter()
+                .filter(|(_, e)| {
+                    matches!(e, Event::NoticeChanged { change, .. }
+                    if matches!(&**change, temet_work_core::notice::Change::Began { notice, .. }
+                        if notice.text.starts_with(temet_work_core::work_health::KEY)))
+                })
+                .count()
+        };
         let sample = |hour, at_ms| {
             *meter.reading.lock().unwrap() = Some(SessionRequests {
                 total: 201,
@@ -383,7 +373,7 @@ mod tests {
         assert_eq!(problems(&host), 1);
         host.advance(60_001).unwrap();
         watch.update(60_001, &mut host);
-        assert_eq!(count(), 1);
+        assert_eq!(told(&host), 1);
         assert_eq!(watch.computed(), 2);
 
         sample(200, 60_002);
@@ -402,7 +392,7 @@ mod tests {
         watch.update(120_000, &mut host);
         assert_eq!(problems(&host), 0);
         host.advance(120_001).unwrap();
-        assert_eq!(count(), 1);
+        assert_eq!(told(&host), 1);
 
         let old = Reply::Health {
             readings: Vec::new(),

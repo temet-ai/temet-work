@@ -66,6 +66,7 @@ pub(crate) fn issue_id(text: &str) -> Result<IssueId, String> {
 /// Where `key` is kept.
 pub(crate) fn place(key: &ObjectKey) -> Place {
     match key {
+        ObjectKey::Notices(k) => fact("notices", serde_json::to_string(k).unwrap_or_default()),
         ObjectKey::Tidy(k) => fact("tidy", serde_json::to_string(k).unwrap_or_default()),
         ObjectKey::SummaryBudget => fact("summary_budget", ""),
         ObjectKey::SummaryBody(i) => fact("summary_body", i),
@@ -217,6 +218,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         at.kind = kind;
     }
     let body = match object {
+        Object::Notices(v) => to(v)?,
         Object::Tidy(v) => to(v)?,
         Object::SummaryBudget(v) => to(v)?,
         Object::SummaryBody(v) => to(v)?,
@@ -306,6 +308,10 @@ pub(crate) fn get(
     let v: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
     let bad = || format!("a row of {table} ({kind} {key}) is of no kind this build keeps");
     Ok(match (table, kind) {
+        ("facts", "notices") => (
+            ObjectKey::Notices(serde_json::from_str(key).map_err(|e| format!("{e}"))?),
+            Object::Notices(from(v)?),
+        ),
         ("facts", "tidy") => (
             ObjectKey::Tidy(serde_json::from_str(key).map_err(|e| format!("{e}"))?),
             Object::Tidy(from(v)?),
@@ -614,6 +620,32 @@ mod tests {
     use ::store::core::model::{Outcome, Stage, WorkflowStages};
     use ::store::core::settings::Value as SettingValue;
 
+    /// A count that outlived its first two records, and a hidden third one.
+    fn notices() -> ::store::core::notice::Owned {
+        use ::store::core::notice::{Kind, Live, Owned, Record, Source};
+        let owner = ::store::core::Stream::Origin("omit".into());
+        Owned {
+            begun: 3,
+            live: vec![Live {
+                source: Source::Problem {
+                    owner,
+                    key: "tracker".into(),
+                },
+                notice: Record {
+                    id: "c0ffee-3".into(),
+                    kind: Kind::Problem,
+                    project: None,
+                    issue: None,
+                    text: "tracker: the clacks are down".into(),
+                    version: 2,
+                    began_ms: 1_000,
+                    ended_ms: None,
+                },
+                dismissed: true,
+            }],
+        }
+    }
+
     /// One object of every kind with values in it, as a world keeps them.
     pub(crate) fn every_kind() -> Vec<(ObjectKey, Object)> {
         let ankh = ProjectId::new("ankh");
@@ -773,6 +805,10 @@ mod tests {
                 }),
             ),
             (
+                ObjectKey::Notices(::store::core::Stream::Origin("omit".into())),
+                Object::Notices(notices()),
+            ),
+            (
                 ObjectKey::Tidy(::store::core::Stream::Global),
                 Object::Tidy(Default::default()),
             ),
@@ -802,6 +838,7 @@ mod tests {
             (
                 ObjectKey::ProjectFile(ankh.clone()),
                 Object::ProjectFile(ProjectFileState {
+                    flow_unread: Some("it is not a file".into()),
                     history_from: None,
                     commit: "abc".into(),
                     applied: Some("abc".into()),

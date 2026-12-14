@@ -17,6 +17,9 @@ pub const BURST_MS: u64 = 60_000;
 /// The most launches on a machine or account within [`BURST_MS`].
 pub const BURST: usize = 30;
 
+/// What a runner says when it refuses a start because an earlier one failed.
+pub const RESTS: &str = " starts no terminal on ";
+
 /// The work whose launch attempts share a limit and an in-flight slot.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Key {
@@ -252,7 +255,7 @@ impl World {
                     key.name = Some(account.name.clone());
                 }
             }
-            Event::LaunchPending { agent } | Event::LaunchSettled { agent } => {
+            Event::LaunchPending { agent } | Event::LaunchSettled { agent, .. } => {
                 if let Some(a) = self
                     .launches
                     .values_mut()

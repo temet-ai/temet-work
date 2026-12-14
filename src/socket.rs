@@ -523,13 +523,14 @@ fn other_build(host: Option<&str>, build: Option<&str>, daemon: &str) -> String 
     )
 }
 
-/// Writes each new view from `views`, and between them each line of `news` in order,
-/// to `writer` until the connection or the daemon goes; `sent` is the first view,
+/// Writes each new view from `views`, and between them each line of `notices` and `news`
+/// in order, to `writer` until the connection or the daemon goes; `sent` is the first view,
 /// already written. A slow follower gets the latest view, and is let go if it misses news.
 fn follow(
     writer: &mut impl Write,
     mut views: tokio::sync::watch::Receiver<Option<Arc<str>>>,
     mut news: tokio::sync::broadcast::Receiver<Arc<str>>,
+    mut notices: tokio::sync::broadcast::Receiver<Arc<str>>,
     mut progress: tokio::sync::broadcast::Receiver<Option<Arc<str>>>,
     sent: String,
 ) {
@@ -548,6 +549,7 @@ fn follow(
                     Ok(Some(line)) => Next::News(line),
                     _ => Next::Gone,
                 },
+                line = notices.recv() => line.map_or(Next::Gone, Next::News),
                 heard = news.recv() => match heard {
                     Ok(line) => Next::News(line),
                     Err(RecvError::Lagged(_) | RecvError::Closed) => Next::Gone,
@@ -683,14 +685,37 @@ fn serve(
                 reply
             }
         };
+        let mut reply = reply;
+        let notices = views
+            .as_ref()
+            .filter(|_| following.is_some() || summary.is_some())
+            .map(crate::daemon::Views::notices);
+        if let (Some(heard), Reply::Changed { changes, .. }) = (&notices, &mut reply) {
+            changes.extend(heard.shown.iter().cloned());
+        }
         let Ok(text) = serde_json::to_string(&reply) else {
             return;
         };
         if writeln!(writer, "{text}").is_err() {
             return;
         }
+        let Some(notices) = notices else {
+            continue;
+        };
         if let (Some((views, news, progress)), Reply::View { .. }) = (following, &reply) {
-            follow(writer, views, news, progress, text);
+            if !notices.shown.is_empty() {
+                let first = Reply::Changed {
+                    version: notices.cursor,
+                    changes: notices.shown,
+                };
+                let Ok(line) = serde_json::to_string(&first) else {
+                    return;
+                };
+                if writeln!(writer, "{line}").is_err() {
+                    return;
+                }
+            }
+            follow(writer, views, news, notices.lines, progress, text);
             return;
         }
         if let (Some((snapshots, progress, projects)), Reply::Changed { changes, .. }) =
@@ -700,7 +725,13 @@ fn serve(
             sent.apply(changes);
             let mut asker = |request: Request| ask(request, relayed, person, tx);
             follow_summary(
-                writer, lines, snapshots, progress, projects, sent, &mut asker,
+                writer,
+                lines,
+                snapshots,
+                (progress, notices.lines),
+                projects,
+                sent,
+                &mut asker,
             );
             return;
         }
@@ -721,7 +752,8 @@ fn write_changed(
 
 /// What a connection that sent `watch_summary` hears and sends after its first answer.
 enum Heard {
-    Progress(Arc<str>),
+    /// A line to pass on as it is: a command's progress or a notice change.
+    Told(Arc<str>),
     Project(crate::daemon::ProjectLine),
     List(temet_work_core::list::Frame),
     /// The daemon built a newer snapshot.
@@ -739,7 +771,10 @@ fn follow_summary(
     writer: &mut impl Write,
     lines: impl Iterator<Item = std::io::Result<String>> + Send + 'static,
     mut snapshots: tokio::sync::watch::Receiver<Option<Arc<Snapshot>>>,
-    mut progress: tokio::sync::broadcast::Receiver<Option<Arc<str>>>,
+    (mut progress, mut notices): (
+        tokio::sync::broadcast::Receiver<Option<Arc<str>>>,
+        tokio::sync::broadcast::Receiver<Arc<str>>,
+    ),
     (mut projects, mut lists): (
         tokio::sync::broadcast::Receiver<crate::daemon::ProjectLine>,
         crate::listeners::Listener,
@@ -762,9 +797,10 @@ fn follow_summary(
             tokio::select! {
                 biased;
                 line = progress.recv() => match line {
-                    Ok(Some(line)) => Heard::Progress(line),
+                    Ok(Some(line)) => Heard::Told(line),
                     _ => Heard::Gone,
                 },
+                line = notices.recv() => line.map_or(Heard::Gone, Heard::Told),
                 item = projects.recv() => match item {
                     Ok(change) => Heard::Project(change),
                     Err(_) => Heard::Gone,
@@ -800,7 +836,7 @@ fn follow_summary(
                     return;
                 }
             }
-            Heard::Progress(line) => {
+            Heard::Told(line) => {
                 if writeln!(writer, "{line}").is_err() {
                     return;
                 }
@@ -2310,6 +2346,14 @@ fn answer_here(
                     why: "health and report_problem are answered by the daemon's loop".into(),
                 }
             }
+            temet_work_core::Command::Notices { json } => Reply::Done {
+                text: temet_work_core::notice::listing(
+                    host.world()
+                        .shown_notices()
+                        .filter(|r| r.issue.as_ref().is_none_or(|i| !hidden.contains(i))),
+                    *json,
+                ),
+            },
             temet_work_core::Command::Experiments => Reply::Done {
                 text: temet_work_core::text::experiments_page(host.world(), None),
             },
@@ -2544,6 +2588,16 @@ fn answer_here(
                             "{project} milestone {milestone} is {state}, with {times} time(s) set"
                         ),
                     ));
+                }
+                temet_work_core::Command::DismissNotice { id, .. } => {
+                    let version = host
+                        .world()
+                        .lasting_notice(id)
+                        .map_or(0, |l| l.notice.version);
+                    return Ok(Reply::Applied {
+                        text: format!("{id} is dismissed until it clears"),
+                        version: temet_work_core::version::Version::Revision(version),
+                    });
                 }
                 temet_work_core::Command::BuildCases { project } => {
                     let w = host.world();
@@ -3525,9 +3579,68 @@ mod tests {
         );
     }
 
+    fn a_notice_is_dismissed_at_the_version_read_and_never_sent_again() {
+        use temet_work_core::{Command, version::Version};
+        let parse = |line: &str| {
+            let args: Vec<String> = line.split_whitespace().map(String::from).collect();
+            crate::cli::request(&args, None, |_| unreachable!())
+        };
+        assert_eq!(
+            parse("notices").unwrap().command,
+            Command::Notices { json: false }
+        );
+        assert_eq!(
+            parse("notices --json").unwrap().command,
+            Command::Notices { json: true }
+        );
+        for bad in ["notices dismiss", "notices dismiss a b", "notices clear a"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        for stale in [false, true] {
+            let mut sent = Vec::new();
+            let reply = send_prepared(&parse("notices dismiss c0ffee-3").unwrap(), |r| {
+                sent.push(r.clone());
+                Ok(match &r.command {
+                    Command::Version {
+                        target: temet_work_core::version::Target::Notice { id },
+                    } if id == "c0ffee-3" => Reply::Version {
+                        version: Version::Revision(4),
+                    },
+                    Command::DismissNotice { .. } if stale => {
+                        Reply::version_refused(temet_work_core::version::Refusal {
+                            why: "the record changed since it was read".into(),
+                            current: Some(Version::Revision(5)),
+                        })
+                    }
+                    Command::DismissNotice { .. } => Reply::Applied {
+                        text: "c0ffee-3 is dismissed until it clears".into(),
+                        version: Version::Revision(5),
+                    },
+                    other => panic!("{other:?}"),
+                })
+            });
+            assert_eq!(sent.len(), 2, "one read and one write");
+            assert!(sent[1].client_id.is_some(), "its progress can be followed");
+            assert_eq!(
+                serde_json::to_value(&sent[1].command).unwrap(),
+                serde_json::json!({"command": "dismiss_notice", "id": "c0ffee-3", "expect": 4})
+            );
+            match reply.unwrap() {
+                Reply::Applied { version, .. } if !stale => {
+                    assert_eq!(version, Version::Revision(5));
+                }
+                Reply::Refused {
+                    conflict: Some(c), ..
+                } if stale => assert_eq!(c.current, Version::Revision(5)),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn a_versioned_cli_request_reads_once_or_uses_the_supplied_guard() {
         workflow_transport();
+        a_notice_is_dismissed_at_the_version_read_and_never_sent_again();
         the_plan_writer_sends_the_version_it_read_or_stops_without_a_write();
         use temet_work_core::Command;
         let args = "start ankh#1 --stage survey"

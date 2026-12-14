@@ -752,11 +752,13 @@ fn variant(command: &Command) -> usize {
         Command::Tidy { .. } => 110,
         Command::Functions { .. } => 113,
         Command::Schedule { .. } => 114,
+        Command::Notices { .. } => 115,
+        Command::DismissNotice { .. } => 116,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 115;
+const VARIANTS: usize = 117;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -1334,6 +1336,11 @@ fn one_of_each() -> Vec<Command> {
         Command::Schedule {
             project: ProjectId::new("ankh"),
             verb: temet_work_core::schedule::Verb::List,
+        },
+        Command::Notices { json: false },
+        Command::DismissNotice {
+            id: "c0ffee-1".into(),
+            guard: Default::default(),
         },
     ];
     assert_eq!(

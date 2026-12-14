@@ -54,6 +54,8 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work proposal RULE trial` | a person only: the rule goes on trial in the group that started its issue (below, "Rules on trial") | the rule is proposed, its issue was started by a group, no other rule of that group is on trial, no experiment runs on a project the group takes, and the group has merged at least `trial_issues` issues |
 | `temet-work experiment start PROJECT --share N --score KEY --better lower\|higher --issues N [--spend CENTS] [--cost-percent P] [--gate ID [--replay FILE]] [--role ROLE] (--brief FILE \| --corpus NAME \| --stages FILE \| [--runtime R] [--model M] [--effort E])` | a person only: tries a variant on N percent of PROJECT's new issues, and keeps or reverts it by the score KEY once each arm has `--issues` done; the outcome is a decision a person can overturn (see "Experiments") | no issue: while no other experiment, and no rule on trial, runs over PROJECT's issues |
 | `temet-work experiments` | anyone: the running and finished experiments, rule trials among them as `rule-N`, with their arms and results (see "Experiments") | no issue |
+| `temet-work notices [--json]` | anyone: what waits on a person now, each with its id, version, kind and text (see "Notices"). An analyst is not told of a holdout case's issue | no issue |
+| `temet-work notices dismiss ID [--expect VERSION \| --force]` | a person only, at the daemon that keeps the notice: hides it in every window until it clears. Without `--expect` the command reads the version and sends it | no issue: while the notice lasts and is not dismissed |
 | `temet-work offer -` | only the analyst of a group's running analysis, once per analysis: one change to try, as JSON on standard input, with the working-set cases it expects to fix or break (see "The analyst and its offerings") | no issue: while the analysis runs |
 | `temet-work analysed GROUP` | only the analyst of GROUP's running analysis: the analysis ends and the analyst's session is stopped | no issue: while GROUP's analysis runs |
 | `temet-work offerings` | anyone: each change an analyst offered, with each gate it went through and where it stands (see "The analyst and its offerings") | no issue |
@@ -588,7 +590,7 @@ and the decisions waiting on a person), `{"group":ID}`, `{"agent":ID}`, `{"issue
 (the issue's line, including its status, board column, `waits`, `open_blockers` and decision counts) and
 `{"detail":"project#key"}` (the issue's stage rows, dependency chain, choices, runtime offers, notes, steps,
 messages, reviews, checks, use and decisions). The project item includes its ordered flow
-columns. Its at-work lines include their status and board column. The first answer holds
+columns. Its at-work lines include their status and board column. Each notice sits at `{"notice":ID}` ("Notices", below). The first answer holds
 the summary keys. It omits `issue`, `detail` and `list`. The daemon builds the view at most once a second and
 sends each connection the changes to the items it holds.
 
@@ -607,6 +609,48 @@ changes to them follow. `unfollow` with the same `what` answers with a `changed`
 for what had been sent and stops sending it. A connection that follows nothing is sent no issue.
 A line that is not `follow` or `unfollow` is refused. Workflow, step, note, record, text and
 lease news are sent to `watch` followers only. Command progress goes to both watch forms.
+
+### Notices
+
+A notice tells of one condition that waits on a person, from when it began until it clears:
+
+| `kind` | What it tells |
+|---|---|
+| `start_failed` | An agent's terminal did not start. It clears when a later start of the same role, stage and reviewer seat is up, or when the issue no longer needs that agent |
+| `stage_held` | A person stopped the issue, its workflow stops or waits for a person before the next stage, an outside issue waits to be taken in, or a pull request waits for a person to merge it. Issues that wait for another issue, a slot, a check or a paused milestone give none |
+| `flow_file` | A project's `.temet/flow.toml` cannot be read or has a problem. It clears when the file reads or is removed, or the project leaves |
+| `problem` | Any other line of the Problems list, except unheld pulls and worktrees, the notify part's own line, and a start that only waits its turn |
+| `schedule_failed`, `schedule_missed` | A scheduled run failed or was missed |
+
+The id stays the same while the condition lasts, through a daemon's restart and when another
+daemon takes the work over. A condition that comes back after it cleared gets a new id. The
+`version` grows with each change. `project` and `issue` are there when the notice is about
+one. `text` is one line of at most 300 characters. A problem line whose numbers alone change,
+such as a count of failed attempts, is no change.
+
+Both watch forms carry the notices. `watch` sends a `changed` reply with every current notice
+after its first view, or nothing when there is none. `watch_summary` has them in its first
+answer. After that each kept change is one `changed` reply on both, in the order the
+changes were kept, however seldom the view is built:
+
+```jsonl
+{"reply":"changed","version":7,"changes":[{"put":{"notice":{"id":"5f0c1a2b3c4d-3","kind":"start_failed","project":"watch","issue":{"project":"watch","key":"12"},"text":"watch#12 author did not start: cannot reach herdr-core","version":1,"began_ms":1797240111997}}}]}
+{"reply":"changed","version":8,"changes":[{"gone":{"notice":"5f0c1a2b3c4d-3"}}]}
+```
+
+A notice that ended and one that was dismissed are both `gone`. The outer `version` counts the
+notice changes this daemon sent. A connection that falls 1,024 changes behind is closed. It
+starts again from the notices that last then, and does not hear of those that began and ended
+in between.
+
+`temet-work notices dismiss ID` sends
+`{"command":"dismiss_notice","id":"5f0c1a2b3c4d-3","expect":1}`. A version that has changed is
+refused with the current one, and the command line does not send it again. The notice stays
+hidden, also when its text changes, until the condition clears. On a database several daemons
+share, the daemon that holds the issue, the project or the global claim keeps the notice, and
+a daemon keeps those of the problems only it sees. Any other daemon refuses a dismissal and
+names the one to send it to. The notices of a daemon that is gone for good last until a
+daemon of that name starts again.
 
 To follow the rows from `list watch`, start a summary connection. After the first
 summary reply, send the second request on the same connection. These examples

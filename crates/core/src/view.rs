@@ -1285,6 +1285,7 @@ pub fn shows(event: &crate::event::Event) -> bool {
             | Event::RecordSet { .. }
             | Event::RecordRemoved { .. }
             | Event::TextKept { .. }
+            | Event::NoticeChanged { .. }
     )
 }
 

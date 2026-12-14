@@ -174,6 +174,8 @@ impl World {
 /// Everything the loop knows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct World {
+    /// The notices each stream's claimant keeps ([`crate::notice`]).
+    pub notices: BTreeMap<crate::Stream, crate::notice::Owned>,
     pub tidy: BTreeMap<crate::Stream, crate::tidy::Ledger>,
     pub history: BTreeMap<crate::history::Key, crate::history::Record>,
     pub gathered: BTreeMap<(IssueId, String), crate::prompt::Gather>,
@@ -1044,6 +1046,18 @@ impl World {
                 text,
                 briefs,
             } => self.read_project_file(project, commit, text.as_deref(), briefs),
+            Event::FlowFileUnread {
+                project,
+                commit,
+                why,
+            } => {
+                if let Some(state) = self.project_files.get_mut(project)
+                    && state.commit == *commit
+                {
+                    state.flow_unread = Some(why.clone());
+                }
+            }
+            Event::NoticeChanged { owner, change } => self.change_notice(owner, change),
             Event::Landed {
                 project,
                 upto,

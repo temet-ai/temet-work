@@ -474,10 +474,28 @@ pub trait Part: Send {
     }
 
     /// Whether this part delivers notices ([`crate::notice`]), carrying out
-    /// [`Effect::Notify`]. The host works notices out only when one does, and
-    /// never makes one of such a part's own problem.
+    /// [`Effect::Notify`]. The host works stage and decision notices out only when one
+    /// does, and never makes one of such a part's own problem.
     fn delivers_notices(&self) -> bool {
         false
+    }
+
+    /// Delivers the records a batch this daemon committed began.
+    fn announce(&mut self, records: &[notice::Record], world: &World, now_ms: u64) -> Outcome {
+        let _ = (records, world, now_ms);
+        Outcome::NotMine
+    }
+
+    /// [`Part::problem`] without what a notice of another kind already tells: a start that
+    /// failed, or a stage file that does not read.
+    fn untold_problem(&self) -> Option<String> {
+        self.problem()
+    }
+
+    /// Whether the part has heard from every service it reads since it started, so that no
+    /// [`Part::problem`] means nothing is wrong.
+    fn heard_all(&self) -> bool {
+        true
     }
 
     /// What the part keeps of its services' last answers for a daemon that
