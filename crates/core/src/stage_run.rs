@@ -603,8 +603,9 @@ mod tests {
         assert!(rewound.apply(&Event::Resumed).is_empty());
         compare_start(&rewound, &id, "integration", "head is missing");
         let mut ahead = inherited.clone();
-        assert!(ahead.apply(&person_moves(&ahead, "build")).is_empty());
-        started(&start(&mut ahead, "build"));
+        assert!(ahead.apply(&person_moves(&ahead, "integration")).is_empty());
+        compare_start(&ahead, &id, "build", "not due");
+        started(&start(&mut ahead, "integration"));
         let build = started(&start(&mut inherited, "build"));
         assert_eq!(
             inherited.issues[&id].pending_command().unwrap().stage,
@@ -1067,6 +1068,14 @@ mod tests {
         );
         ready(&mut w, &id, "cafe");
         w.apply(&checks(&id));
+        let mut later = w.clone();
+        let change = later.stage_move(&later.issues[&id], "deploy").unwrap();
+        later.apply(&Event::StageMoved {
+            issue: id.clone(),
+            change: Box::new(change),
+        });
+        let refused = later.may_move(&later.issues[&id], "deploy");
+        assert!(refused.unwrap_err().contains("already at deploy"));
         for target in ["merge", "integration"] {
             let mut jumped = w.clone();
             let event = jumped
@@ -1083,6 +1092,7 @@ mod tests {
             let mut effects = jumped.apply(&event);
             if target == "integration" {
                 let step = started(&effects);
+                assert!(jumped.may_move(&jumped.issues[&id], target).is_err());
                 effects.extend(jumped.apply(&done(&id, step, "cafe", 0)));
             }
             let loaded = World::from_loaded(jumped.objects(), jumped.catalog.clone());

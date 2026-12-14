@@ -111,9 +111,11 @@ fn allowed(i: &Issue, flow: &Flow, target: &Node, queue: bool) -> Result<(), Str
     let active = i.active_reviews().any(|r| r.stage == *name)
         || i.pending_command().is_some_and(|job| job.stage == *name)
         || (i.stage == Stage::New && flow.stage_of(Step::Refine) == Some(target))
-        || flow
-            .place(i)
-            .is_some_and(|p| p.stage == *name && !(i.review_ok && p.kind == Kind::Review));
+        || flow.place(i).is_some_and(|p| {
+            p.stage == *name
+                && (p.kind != Kind::Run || !flow.before_merge(name))
+                && !(i.review_ok && p.kind == Kind::Review)
+        });
     if active
         && !(queue
             && matches!(
