@@ -267,6 +267,32 @@ pub fn loaded(store: &dyn Store) -> Result<World, String> {
     Ok(World::from_loaded(objects, Default::default()))
 }
 
+/// The tracker problem daemon `vimes` began to tell of.
+fn clacks_down() -> Event {
+    use temet_work_core::notice::{Change, Kind, Record, Source};
+    let owner = Stream::Origin("vimes".into());
+    Event::NoticeChanged {
+        change: Box::new(Change::Began {
+            begun: 1,
+            source: Source::Problem {
+                owner: owner.clone(),
+                key: "tracker".into(),
+            },
+            notice: Record {
+                id: "c0ffee-1".into(),
+                kind: Kind::Problem,
+                project: None,
+                issue: None,
+                text: "tracker: the clacks are down".into(),
+                version: 1,
+                began_ms: 5,
+                ended_ms: None,
+            },
+        }),
+        owner,
+    }
+}
+
 /// Runs the contract. Returns the first step that failed, in words.
 pub fn check(harness: &mut dyn Harness) -> Result<(), String> {
     kept(harness)?;
@@ -307,6 +333,14 @@ pub fn kept(harness: &mut dyn Harness) -> Result<(), String> {
             by: "person".into(),
         },
         set,
+        clacks_down(),
+        Event::NoticeChanged {
+            owner: Stream::Origin("vimes".into()),
+            change: Box::new(temet_work_core::notice::Change::Dismissed {
+                id: "c0ffee-1".into(),
+                version: 2,
+            }),
+        },
         Event::WriteAsked {
             repo: "fake:ankh-morpork/watch".into(),
             id: "vimes-12".into(),
@@ -1486,7 +1520,24 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
     )?;
     block_on(a.commit(vec![setup_batch]))
         .map_err(|e| format!("a commit under a held claim failed: {e}"))?;
+    let origin = Stream::Origin("vimes".into());
+    let (told, _) = made(vec![vec![clacks_down()]]);
+    block_on(a.claim(origin.clone()))
+        .map_err(|e| format!("a claim failed: {e}"))?
+        .ok_or("a daemon was not granted its own origin")?;
+    match block_on(b.commit(told.clone())) {
+        Ok(()) => return Err("a commit on another daemon's origin was kept".into()),
+        Err(e) => ensure(
+            e.0.contains(&origin.to_string()),
+            &format!("the refusal does not name the origin: {e}"),
+        )?,
+    }
+    block_on(a.commit(told)).map_err(|e| format!("a commit on its own origin failed: {e}"))?;
     let kept = loaded(a.as_ref())?;
+    ensure(
+        kept.notices.get(&origin).map(|o| (o.begun, o.live.len())) == Some((1, 1)),
+        "the notice and its owner's count are not kept together",
+    )?;
 
     harness.expire(&project);
     ensure(

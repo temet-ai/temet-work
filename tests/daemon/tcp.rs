@@ -751,6 +751,8 @@ fn variant(command: &Command) -> usize {
         Command::RunNote { .. } => 109,
         Command::Tidy { .. } => 110,
         Command::Functions { .. } => 113,
+        Command::Notices { .. } => 114,
+        Command::DismissNotice { .. } => 115,
     }
 }
 
@@ -1094,6 +1096,11 @@ fn one_of_each() -> Vec<Command> {
             }),
         },
         Command::Experiments,
+        Command::Notices { json: false },
+        Command::DismissNotice {
+            id: "c0ffee-1".into(),
+            guard: Default::default(),
+        },
         Command::BuildCases {
             project: ProjectId::new("ankh"),
         },

@@ -838,6 +838,7 @@ mod tests {
             (
                 ObjectKey::ProjectFile(ankh.clone()),
                 Object::ProjectFile(ProjectFileState {
+                    flow_unread: Some("it is not a file".into()),
                     history_from: None,
                     commit: "abc".into(),
                     applied: Some("abc".into()),

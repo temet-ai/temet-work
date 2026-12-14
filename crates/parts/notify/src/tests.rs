@@ -194,11 +194,11 @@ fn a_problem_goes_to_every_distinct_reference_once() {
     let mut w = world();
     project(&mut w, "guild", Some("env:GUILD_HOOK"));
     project(&mut w, "night", Some("env:WATCH_HOOK"));
-    let notice = Notice::problem("tracker", "the tracker cannot be reached");
-    carry_out_here(&mut part, &Effect::Notify { notice }, &w, 0);
+    let record = record("tracker: the tracker cannot be reached", None);
+    announce(&mut part, &[record], &w, 0);
     let mut taken = poster.taken();
     taken.sort();
-    let text = "Problem tracker: the tracker cannot be reached".to_string();
+    let text = "tracker: the tracker cannot be reached".to_string();
     assert_eq!(
         taken,
         [(GUILD.to_string(), text.clone()), (WATCH.to_string(), text)]
@@ -305,25 +305,105 @@ fn at_most_a_hundred_wait_for_one_reference_and_the_oldest_is_dropped() {
     assert_eq!(part.hooks["env:WATCH_HOOK"].waiting.len(), MOST_WAITING);
 }
 
+fn record(text: &str, project: Option<&str>) -> Record {
+    Record {
+        id: "c0ffee-1".into(),
+        kind: temet_work_core::notice::Kind::Problem,
+        project: project.map(ProjectId::new),
+        issue: None,
+        text: text.into(),
+        version: 1,
+        began_ms: 1,
+        ended_ms: None,
+    }
+}
+
+/// Hands `records` to the part as the host does, and runs its posts here to their end.
+fn announce(part: &mut Notices, records: &[Record], world: &World, now_ms: u64) {
+    let mut outcome = part.announce(records, world, now_ms);
+    while let Outcome::Later { work, .. } = outcome {
+        outcome = part.settled(work.wait(), world, now_ms);
+    }
+}
+
 #[test]
-fn a_wait_on_a_person_names_the_pull_request_to_merge() {
+fn notice_delivery() {
     let poster = fake();
-    let mut part = part(&poster, [0; 3]);
-    let notice = Notice::ToMerge {
-        issue: twelve(),
-        title: "Mend the clock".into(),
-        repo: ProjectId::new("clocks"),
-        number: "3".into(),
+    let mut part = part(&poster, [1_000, 2_000, 3_000]);
+    let mut w = world();
+    project(&mut w, "guild", Some("env:GUILD_HOOK"));
+    project(&mut w, "night", Some("env:WATCH_HOOK"));
+    let merge = record(
+        "watch#12 Mend the clock: waits for a person to merge",
+        Some("watch"),
+    );
+    let quiet = record(
+        "clocks's .temet/flow.toml: it is not a file",
+        Some("clocks"),
+    );
+    let shared = record("tracker: the clacks are down", None);
+    let batch = [merge.clone(), quiet, shared.clone()];
+    announce(&mut part, &batch, &w, 0);
+    let sent = |poster: &FakePoster, to: &str| -> Vec<String> {
+        let taken = poster.taken().into_iter();
+        taken.filter(|(at, _)| at == to).map(|(_, t)| t).collect()
     };
-    carry_out_here(&mut part, &Effect::Notify { notice }, &world(), 0);
-    let (_, text) = &poster.taken()[0];
     assert_eq!(
-        text,
-        "watch: watch#12 Mend the clock\n\
-         Waits on a person to merge https://git.example.com/clocks/pull/3\n\
-         Issue: https://tracker.example.com/watch/issues/12\n\
-         Pull request: https://git.example.com/clocks/pull/3\n\
-         Pull request: https://git.example.com/watch/pull/57"
+        sent(&poster, WATCH),
+        [merge.text.clone(), shared.text.clone()],
+        "once for the two projects that share an address"
+    );
+    assert_eq!(sent(&poster, GUILD), [shared.text.clone()]);
+    assert_eq!(poster.attempts().len(), 3);
+    for now_ms in 1..5 {
+        assert!(
+            part.due(&w, now_ms).work.is_empty(),
+            "nothing is posted again"
+        );
+    }
+
+    let Outcome::Later { work, .. } = part.announce(&[shared.clone()], &w, 10) else {
+        panic!("a post in flight");
+    };
+    let behind: Vec<Record> = (0..MOST_WAITING + 5)
+        .map(|n| record(&format!("lamp {n} is out"), Some("watch")))
+        .collect();
+    assert_eq!(
+        part.announce(&behind, &w, 10),
+        Outcome::done(),
+        "one post at a time for an address"
+    );
+    assert_eq!(part.hooks["env:WATCH_HOOK"].waiting.len(), MOST_WAITING);
+    assert!(
+        part.problem()
+            .expect("a full queue is a problem")
+            .contains("more than 100 notices waited")
+    );
+    let mut outcome = part.settled(work.wait(), &w, 10);
+    while let Outcome::Later { work, .. } = outcome {
+        outcome = part.settled(work.wait(), &w, 10);
+    }
+    assert_eq!(
+        sent(&poster, WATCH).len(),
+        2 + MOST_WAITING,
+        "the one in flight and those that waited"
+    );
+
+    let before = poster.attempts().len();
+    poster.refuse(GUILD);
+    let lost = record("guild's .temet/flow.toml: it is not a file", Some("guild"));
+    announce(&mut part, &[lost], &w, 20);
+    for (n, at) in [1_020, 3_020, 6_020].into_iter().enumerate() {
+        assert_eq!(poster.attempts().len(), before + n + 1);
+        assert_eq!(part.due(&w, at - 1).next_ms, Some(at));
+        due_here(&mut part, &w, at);
+    }
+    assert_eq!(poster.attempts().len(), before + ATTEMPTS);
+    assert_eq!(part.due(&w, 100_000).next_ms, None);
+    assert!(
+        part.problem()
+            .expect("exhausted")
+            .contains("dropped the notice c0ffee-1")
     );
 }
 

@@ -2076,3 +2076,260 @@ fn step_session_read_rates_and_point_resume() {
         }
     }
 }
+
+/// Lists the problem it is set to when the loop is woken for it.
+#[derive(Clone, Default)]
+struct Lamp(Arc<Mutex<Option<String>>>);
+
+impl Part for Lamp {
+    fn id(&self) -> &'static str {
+        "lamp"
+    }
+    fn problem(&self) -> Option<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// A poster whose first post waits until the test lets it go.
+#[cfg(all(feature = "store", feature = "notify"))]
+struct SlowPost {
+    go: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    sent: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+#[cfg(all(feature = "store", feature = "notify"))]
+impl notify::Poster for SlowPost {
+    fn id(&self) -> &'static str {
+        "slow"
+    }
+    fn post<'a>(
+        &'a self,
+        reference: &'a str,
+        text: &'a str,
+    ) -> notify::Call<'a, Result<(), notify::PostError>> {
+        let wait = self.go.lock().unwrap().take();
+        self.sent
+            .lock()
+            .unwrap()
+            .push((reference.into(), text.into()));
+        Box::pin(async move {
+            if let Some(wait) = wait {
+                let _ = wait.await;
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(all(feature = "store", feature = "notify"))]
+#[test]
+fn notice_followers() {
+    use temet_work_core::follow::{Item, Key};
+    use temet_work_core::notice::Record;
+    use temet_work_core::settings::{Scope, Value};
+    use temet_work_core::version::{Guard, Version};
+
+    let at = path("notices");
+    let mut world = ankh_added();
+    world.apply(&Event::SettingSet {
+        scope: Scope::Project(temet_work_core::ids::ProjectId::new("ankh")),
+        role: None,
+        key: "notify".into(),
+        value: Value::Text("env:WATCH_HOOK".into()),
+        by: "person".into(),
+    });
+    let store = store::Fake::holding(world.objects());
+    let lamp = Lamp::default();
+    let (go, wait) = tokio::sync::oneshot::channel();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let mut posts = notify::Notices::default();
+    posts.add(Arc::new(SlowPost {
+        go: Mutex::new(Some(wait)),
+        sent: Arc::clone(&sent),
+    }));
+    let inbox = start_every(
+        &at,
+        world,
+        vec![Box::new(lamp.clone()), Box::new(posts)],
+        temet_work::Keep::store(Arc::new(store.clone())),
+        3_600_000,
+    );
+    let mut whole = watch(&at);
+    let (mut brief, _, first) = summary(&at);
+    let listed = |changes: &[Change]| -> Vec<Record> {
+        let records = changes.iter().filter_map(|c| match c {
+            Change::Put(Item::Notice(r)) => Some(r.clone()),
+            _ => None,
+        });
+        records.collect()
+    };
+    assert_eq!(listed(&first), [], "nothing is wrong yet");
+    let say = |what: Option<&str>| {
+        *lamp.0.lock().unwrap() = what.map(String::from);
+        inbox
+            .blocking_send(temet_work::daemon::Input::Wake("lamp"))
+            .unwrap();
+    };
+    let change = |follower: &mut BufReader<UnixStream>| -> (u64, Change) {
+        let line = raw_line(follower, AT_ONCE).expect("a notice change");
+        let Ok(Reply::Changed {
+            version,
+            mut changes,
+        }) = serde_json::from_str(&line)
+        else {
+            panic!("only notice changes are sent: {line}");
+        };
+        assert_eq!(changes.len(), 1, "{line}");
+        (version, changes.remove(0))
+    };
+    let put = |c: &Change| listed(std::slice::from_ref(c)).pop().expect("a put");
+
+    say(Some("out"));
+    let (cursor, began) = change(&mut whole);
+    assert_eq!(
+        change(&mut brief),
+        (cursor, began.clone()),
+        "one line for both"
+    );
+    let out = put(&began);
+    assert_eq!((out.text.as_str(), out.version), ("lamp: out", 1));
+    say(None);
+    let gone = Change::Gone(Key::Notice(out.id.clone()));
+    assert_eq!(change(&mut whole), (cursor + 1, gone.clone()));
+    assert_eq!(
+        change(&mut brief),
+        (cursor + 1, gone),
+        "within one view interval"
+    );
+    say(Some("smoking"));
+    let smoking = put(&change(&mut whole).1);
+    assert_eq!(put(&change(&mut brief).1), smoking);
+    assert_ne!(smoking.id, out.id);
+
+    let stream = UnixStream::connect(&*at).expect("connect");
+    let mut late = BufReader::new(stream);
+    let ask = serde_json::to_string(&request(Command::Watch)).unwrap();
+    writeln!(late.get_mut(), "{ask}").unwrap();
+    let view = raw_line(&mut late, AT_ONCE).expect("the view");
+    assert!(view.starts_with(r#"{"reply":"view","#));
+    let (at_cursor, held) = change(&mut late);
+    assert_eq!((at_cursor, put(&held)), (cursor + 2, smoking.clone()));
+    let (mut late_brief, _, first) = summary(&at);
+    assert_eq!(listed(&first), [smoking.clone()]);
+    say(Some("burning"));
+    for follower in [&mut whole, &mut brief, &mut late, &mut late_brief] {
+        let (version, told) = change(follower);
+        assert_eq!(version, cursor + 3, "the first change after each start");
+        assert_eq!((put(&told).id, put(&told).version), (smoking.id.clone(), 2));
+    }
+    drop((late, late_brief));
+
+    let dismiss = |expect: Option<u64>, client: &str| {
+        let mut request = request(Command::DismissNotice {
+            id: smoking.id.clone(),
+            guard: Guard {
+                expect: expect.map(Version::Revision),
+                force: false,
+            },
+        });
+        request.client_id = Some(client.into());
+        socket::send_prepared(&request, |r| socket::send(&at, r)).unwrap()
+    };
+    let Reply::Refused {
+        conflict: Some(conflict),
+        ..
+    } = dismiss(Some(1), "vimes-1")
+    else {
+        panic!("a stale dismissal");
+    };
+    assert_eq!(conflict.current, Version::Revision(2));
+    assert!(
+        matches!(dismiss(None, "vimes-2"), Reply::Applied { version, .. }
+        if version == Version::Revision(3))
+    );
+    assert!(matches!(dismiss(Some(3), "vimes-3"), Reply::Refused { .. }));
+    let words = |line: String| -> String {
+        match serde_json::from_str::<Reply>(&line).expect("a reply") {
+            Reply::Progress { progress } => {
+                let state = serde_json::to_value(&progress).unwrap()["state"].clone();
+                format!("{} {}", progress.id, state.as_str().unwrap())
+            }
+            Reply::Changed { changes, .. } => {
+                assert_eq!(changes, [Change::Gone(Key::Notice(smoking.id.clone()))]);
+                "gone".into()
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    for follower in [&mut whole, &mut brief] {
+        let mut heard: Vec<String> = (0..7)
+            .map(|_| words(raw_line(follower, AT_ONCE).expect("a line")))
+            .collect();
+        let gone = heard.iter().position(|w| w == "gone").expect("dismissed");
+        assert!(heard[..gone].contains(&"vimes-2 pending".to_string()));
+        heard.remove(gone);
+        assert_eq!(
+            heard,
+            [
+                "vimes-1 pending",
+                "vimes-1 refused",
+                "vimes-2 pending",
+                "vimes-2 done",
+                "vimes-3 pending",
+                "vimes-3 refused",
+            ]
+        );
+    }
+    let Reply::Done { text } = timed(&at, Command::Notices { json: false }).0 else {
+        panic!("a list");
+    };
+    assert_eq!(text, "no notices\n");
+
+    let ended = |(_, e): &(u64, Event)| {
+        matches!(e, Event::NoticeChanged { change, .. }
+            if matches!(&**change, temet_work_core::notice::Change::Ended { id, .. } if *id == smoking.id))
+    };
+    say(None);
+    let began = Instant::now();
+    while !store.events().iter().any(ended) {
+        assert!(began.elapsed() < AT_ONCE, "a hidden notice ends too");
+        std::thread::yield_now();
+    }
+    store.hold();
+    let commits = store.commits().len();
+    say(Some("never kept"));
+    let began = Instant::now();
+    while store.commits().len() == commits {
+        assert!(began.elapsed() < AT_ONCE, "a commit that waits");
+        std::thread::yield_now();
+    }
+    *lamp.0.lock().unwrap() = None;
+    store.fail_next("no ink");
+    store.release();
+    while store.loads() == 0 {
+        assert!(began.elapsed() < AT_ONCE, "the store is loaded again");
+        std::thread::yield_now();
+    }
+    say(Some("lit"));
+    for follower in [&mut whole, &mut brief] {
+        let told = change(follower).1;
+        assert_eq!(
+            put(&told).text,
+            "lamp: lit",
+            "and nothing of the refused one"
+        );
+    }
+    go.send(()).unwrap();
+    let posted = || sent.lock().unwrap().clone();
+    while posted().len() < 3 {
+        assert!(began.elapsed() < 2 * AT_ONCE, "{:?}", posted());
+        std::thread::yield_now();
+    }
+    let hook = |text: &str| ("env:WATCH_HOOK".to_string(), text.to_string());
+    assert_eq!(
+        posted(),
+        [hook("lamp: out"), hook("lamp: smoking"), hook("lamp: lit")],
+        "one post each, and none for an edit, a dismissal or a refused commit"
+    );
+    both_quiet(&mut whole, &mut brief, raw_line);
+}

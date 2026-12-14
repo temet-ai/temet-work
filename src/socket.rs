@@ -3576,9 +3576,68 @@ mod tests {
         );
     }
 
+    fn a_notice_is_dismissed_at_the_version_read_and_never_sent_again() {
+        use temet_work_core::{Command, version::Version};
+        let parse = |line: &str| {
+            let args: Vec<String> = line.split_whitespace().map(String::from).collect();
+            crate::cli::request(&args, None, |_| unreachable!())
+        };
+        assert_eq!(
+            parse("notices").unwrap().command,
+            Command::Notices { json: false }
+        );
+        assert_eq!(
+            parse("notices --json").unwrap().command,
+            Command::Notices { json: true }
+        );
+        for bad in ["notices dismiss", "notices dismiss a b", "notices clear a"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        for stale in [false, true] {
+            let mut sent = Vec::new();
+            let reply = send_prepared(&parse("notices dismiss c0ffee-3").unwrap(), |r| {
+                sent.push(r.clone());
+                Ok(match &r.command {
+                    Command::Version {
+                        target: temet_work_core::version::Target::Notice { id },
+                    } if id == "c0ffee-3" => Reply::Version {
+                        version: Version::Revision(4),
+                    },
+                    Command::DismissNotice { .. } if stale => {
+                        Reply::version_refused(temet_work_core::version::Refusal {
+                            why: "the record changed since it was read".into(),
+                            current: Some(Version::Revision(5)),
+                        })
+                    }
+                    Command::DismissNotice { .. } => Reply::Applied {
+                        text: "c0ffee-3 is dismissed until it clears".into(),
+                        version: Version::Revision(5),
+                    },
+                    other => panic!("{other:?}"),
+                })
+            });
+            assert_eq!(sent.len(), 2, "one read and one write");
+            assert!(sent[1].client_id.is_some(), "its progress can be followed");
+            assert_eq!(
+                serde_json::to_value(&sent[1].command).unwrap(),
+                serde_json::json!({"command": "dismiss_notice", "id": "c0ffee-3", "expect": 4})
+            );
+            match reply.unwrap() {
+                Reply::Applied { version, .. } if !stale => {
+                    assert_eq!(version, Version::Revision(5));
+                }
+                Reply::Refused {
+                    conflict: Some(c), ..
+                } if stale => assert_eq!(c.current, Version::Revision(5)),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn a_versioned_cli_request_reads_once_or_uses_the_supplied_guard() {
         workflow_transport();
+        a_notice_is_dismissed_at_the_version_read_and_never_sent_again();
         the_plan_writer_sends_the_version_it_read_or_stops_without_a_write();
         use temet_work_core::Command;
         let args = "start ankh#1 --stage survey"

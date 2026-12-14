@@ -413,15 +413,9 @@ fn stages_held_for_a_person_are_told_and_ordinary_waits_are_not() {
 fn each_pull_request_a_person_merges_is_an_occurrence_of_its_own() {
     let mut w = planned();
     w.apply(&setting("merged_by", "person"));
-    w.apply(&added("clocks"));
     let i = w.issues.get_mut(&one()).expect("issue 1");
     i.stage = Stage::Merging;
     i.pulls.insert(ankh(), "57".into());
-    i.pulls.insert(ProjectId::new("clocks"), "3".into());
-    i.plan = Some(Plan {
-        repos: vec![ankh(), ProjectId::new("clocks")],
-        ..Plan::default()
-    });
     let mut h = host(w, &Clacks::default());
     let first = began(&changes(&mut h, 1));
     assert_eq!(
@@ -429,22 +423,24 @@ fn each_pull_request_a_person_merges_is_an_occurrence_of_its_own() {
         ["ankh#1 Mend clock 1: waits for a person to merge pull request 57 of ankh"]
     );
     assert_eq!(first[0].kind, Kind::StageHeld);
-    let merged = |repo: ProjectId| Event::Merged {
-        snapshot: None,
-        commit: None,
-        issue: one(),
-        repo: Some(repo),
-    };
-    h.handle(2, merged(ankh())).expect("merged");
+    let mut w = loaded(&h);
+    let i = w.issues.get_mut(&one()).expect("issue 1");
+    i.pulls.insert(ankh(), "58".into());
+    let mut h = host(w, &Clacks::default());
     let next = changes(&mut h, 2);
     assert!(
         matches!(&next[..], [Change::Began { notice, .. }, Change::Ended { id, .. }]
             if *id == first[0].id && notice.id != first[0].id
-                && notice.text.ends_with("pull request 3 of clocks")),
+                && notice.text.ends_with("pull request 58 of ankh")),
         "{next:?}"
     );
-    h.handle(3, merged(ProjectId::new("clocks")))
-        .expect("merged");
+    let merged = Event::Merged {
+        snapshot: None,
+        commit: None,
+        issue: one(),
+        repo: Some(ankh()),
+    };
+    h.handle(3, merged).expect("merged");
     assert!(matches!(&changes(&mut h, 3)[..], [Change::Ended { .. }]));
     assert_eq!(h.world().shown_notices().count(), 0);
 }

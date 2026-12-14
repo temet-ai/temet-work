@@ -130,7 +130,10 @@ struct Daemon {
 
 impl Daemon {
     fn start(store: Fake, wants: impl Fn(&World) -> Wants) -> Self {
-        let store: Arc<dyn Store> = Arc::new(store);
+        Self::start_on(Arc::new(store), wants)
+    }
+
+    fn start_on(store: Arc<dyn Store>, wants: impl Fn(&World) -> Wants) -> Self {
         let loaded = block_on(store.load()).expect("a load");
         let after = loaded.after.clone();
         let world = World::from_loaded(loaded, Default::default());
@@ -2203,4 +2206,258 @@ fn unchanged_workflows_still_guard_the_commit() {
             "{case}"
         );
     }
+}
+
+/// A store that counts the calls its daemon makes.
+struct Counted {
+    fake: Fake,
+    calls: Arc<Mutex<std::collections::BTreeMap<&'static str, usize>>>,
+}
+
+impl Counted {
+    fn count(&self, call: &'static str) {
+        *self.calls.lock().unwrap().entry(call).or_default() += 1;
+    }
+}
+
+impl Store for Counted {
+    fn daemon(&self) -> String {
+        Store::daemon(&self.fake)
+    }
+    fn load(&self) -> store::Call<'_, Result<temet_work_core::Loaded, store::StoreError>> {
+        self.count("load");
+        self.fake.load()
+    }
+    fn commit(
+        &self,
+        batches: Vec<temet_work_core::Batch>,
+    ) -> store::Call<'_, Result<(), store::StoreError>> {
+        self.count("commit");
+        self.fake.commit(batches)
+    }
+    fn events_after(
+        &self,
+        after: Cursor,
+        kinds: Vec<String>,
+        limit: usize,
+    ) -> store::Call<'_, Result<store::contract::Page, store::StoreError>> {
+        self.fake.events_after(after, kinds, limit)
+    }
+    fn claim(
+        &self,
+        on: Stream,
+    ) -> store::Call<'_, Result<Option<store::contract::Claim>, store::StoreError>> {
+        self.count("claim");
+        self.fake.claim(on)
+    }
+    fn take_over(
+        &self,
+        seen: store::contract::Claim,
+    ) -> store::Call<'_, Result<Option<store::contract::Claim>, store::StoreError>> {
+        self.count("take over");
+        self.fake.take_over(seen)
+    }
+    fn claims(&self) -> store::Call<'_, Result<store::contract::Holders, store::StoreError>> {
+        self.count("claims");
+        self.fake.claims()
+    }
+    fn renew(&self) -> store::Call<'_, Result<Vec<store::contract::Claim>, store::StoreError>> {
+        self.count("renew");
+        self.fake.renew()
+    }
+}
+
+#[test]
+fn notice_replication() {
+    use temet_work_core::notice::{Change, RunOutcome};
+    use temet_work_core::version::Guard;
+    use temet_work_core::{Command, Peer, Sender};
+    let fake = store();
+    let calls = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
+    let counted = Counted {
+        fake: fake.daemon("vimes"),
+        calls: Arc::clone(&calls),
+    };
+    let taken = |call| calls.lock().unwrap().get(call).copied().unwrap_or(0);
+    let mut vimes = Daemon::start_on(Arc::new(counted), |w| Wants {
+        open: vec![issue("1")],
+        ..Wants::of(w)
+    });
+    assert_eq!(
+        taken("claim"),
+        4,
+        "global, its origin, the project, an issue"
+    );
+    let mut carrot = Daemon::start(fake.daemon("carrot"), Wants::of);
+    assert!(vimes.shared.claims().origin && carrot.shared.claims().origin);
+
+    let shown = |d: &Daemon| -> Vec<(String, String)> {
+        let records = d.host.world().shown_notices();
+        records
+            .filter(|r| !r.text.contains("start a"))
+            .map(|r| (r.id.clone(), r.text.clone()))
+            .collect()
+    };
+    let written = |fake: &Fake| {
+        let events = fake.events();
+        let changes = events.iter().filter_map(|(_, e)| match e {
+            Event::NoticeChanged { change, .. } => Some((**change).clone()),
+            _ => None,
+        });
+        changes
+            .filter(
+                |c| !matches!(c, Change::Began { notice, .. } if notice.text.contains("start a")),
+            )
+            .collect::<Vec<_>>()
+    };
+    let pass = |d: &mut Daemon| {
+        d.host.advance(NOW).expect("advanced");
+        d.commit()
+    };
+    let gossip = |vimes: &mut Daemon, carrot: &mut Daemon| {
+        vimes.follow(Cursor::default());
+        carrot.follow(Cursor::default());
+    };
+    vimes
+        .host
+        .set_problem("store-sample", Some("vimes's lamp is out".into()));
+    carrot
+        .host
+        .set_problem("store-sample", Some("carrot's lamp is out".into()));
+    vimes
+        .host
+        .run_went_wrong(NOW, &watch(), 7, RunOutcome::Failed, "run 7 failed")
+        .expect("told");
+    pass(&mut vimes).expect("kept");
+    pass(&mut carrot).expect("kept");
+    gossip(&mut vimes, &mut carrot);
+    let both = shown(&vimes);
+    assert_eq!(both.len(), 3, "{both:?}");
+    assert_eq!(shown(&carrot), both, "the same ids on each");
+    let ids: std::collections::BTreeSet<_> = both.iter().map(|(id, _)| id).collect();
+    assert_eq!(ids.len(), 3, "each origin has ids of its own");
+    let began = written(&fake).len();
+    let commits = taken("commit");
+    for _ in 0..3 {
+        gossip(&mut vimes, &mut carrot);
+        vimes.host.advance(NOW).expect("advanced");
+        carrot.host.advance(NOW).expect("advanced");
+        for d in [&mut vimes, &mut carrot] {
+            let events = d.host.take_batch().events;
+            assert!(
+                !events
+                    .iter()
+                    .any(|(_, e)| matches!(e, Event::NoticeChanged { .. })),
+                "{events:?}"
+            );
+        }
+    }
+    assert_eq!(shown(&vimes), both, "its own events change nothing again");
+    assert_eq!(written(&fake).len(), began);
+    assert_eq!(taken("commit"), commits);
+    let (claims, listings, renewals) = (taken("claim"), taken("claims"), taken("renew"));
+    let wants = Wants::of(vimes.host.world());
+    block_on(vimes.claimer.turn_when_due(&wants)).expect("a turn");
+    assert_eq!(
+        (taken("claim"), taken("claims"), taken("renew")),
+        (claims, listings + 1, renewals),
+        "an idle turn only lists the claims"
+    );
+    CLOCK.fetch_add(temet_work::claimer::RENEW_AFTER_MS, Ordering::SeqCst);
+    block_on(vimes.claimer.turn_when_due(&wants)).expect("a turn");
+    assert_eq!(
+        (taken("claim"), taken("claims"), taken("renew")),
+        (claims, listings + 2, renewals + 1),
+        "one renewal for every claim it holds"
+    );
+
+    let id_of = |text: &str| {
+        let found = both.iter().find(|(_, t)| t.contains(text));
+        found.expect("a notice").0.clone()
+    };
+    let (run, lamp) = (id_of("run 7"), id_of("vimes's lamp"));
+    let person = Sender {
+        by: None,
+        proof: None,
+        peer: Peer::Person,
+    };
+    let dismiss = |id: &str| Command::DismissNotice {
+        id: id.into(),
+        guard: Guard::FORCE,
+    };
+    for id in [&run, &lamp] {
+        let refused = carrot
+            .shared
+            .refusal(carrot.host.world(), &person, &dismiss(id))
+            .expect("not carrot's to change");
+        assert!(refused.contains("vimes"), "{refused}");
+        assert_eq!(
+            vimes
+                .shared
+                .refusal(vimes.host.world(), &person, &dismiss(id)),
+            None
+        );
+        let events = vimes
+            .host
+            .world()
+            .events(None, &dismiss(id))
+            .expect("dismissed");
+        for e in events {
+            vimes.host.handle(NOW, e).expect("handled");
+        }
+    }
+    vimes.commit().expect("kept");
+    gossip(&mut vimes, &mut carrot);
+    assert_eq!(shown(&vimes).len(), 1);
+    assert_eq!(shown(&carrot), shown(&vimes));
+
+    drop(vimes);
+    let mut vimes = Daemon::start(fake.daemon("vimes"), |w| Wants {
+        open: vec![issue("1")],
+        ..Wants::of(w)
+    });
+    assert!(vimes.shared.claims().origin, "its own claim again at once");
+    let kept = |d: &Daemon, id: &str| {
+        let live = d.host.world().lasting_notice(id);
+        live.map(|l| l.dismissed)
+    };
+    for d in [&vimes, &carrot] {
+        assert_eq!((kept(d, &run), kept(d, &lamp)), (Some(true), Some(true)));
+    }
+
+    fake.advance(store::LEASE_MS + 1);
+    carrot.turn();
+    CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
+    carrot.turn();
+    let held = carrot.shared.claims();
+    assert!(held.global && held.projects.contains(&watch()));
+    assert!(
+        held.others.contains_key(&Stream::Origin("vimes".into())),
+        "no daemon takes another's origin: {held:?}"
+    );
+    carrot
+        .host
+        .run_went_wrong(NOW, &watch(), 7, RunOutcome::Failed, "run 7 failed")
+        .expect("told");
+    assert_eq!(
+        kept(&carrot, &run),
+        Some(true),
+        "still the same, and hidden"
+    );
+    vimes
+        .host
+        .run_set_right(NOW, &watch(), 7)
+        .expect("decided on a claim it lost");
+    let refused = vimes.commit().expect_err("a stale owner writes nothing");
+    assert!(refused.contains("another daemon"), "{refused}");
+    carrot.host.run_set_right(NOW, &watch(), 7).expect("ended");
+    pass(&mut carrot).expect("kept");
+
+    let mut vimes = Daemon::start(fake.daemon("vimes"), |_| Wants::default());
+    assert_eq!(kept(&vimes, &run), None);
+    assert_eq!(kept(&vimes, &lamp), Some(true), "until it looks for itself");
+    pass(&mut vimes).expect("kept");
+    assert_eq!(kept(&vimes, &lamp), None, "the lamp burns again");
+    carrot.follow(Cursor::default());
+    assert_eq!((kept(&carrot, &run), kept(&carrot, &lamp)), (None, None));
 }
