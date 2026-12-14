@@ -58,7 +58,7 @@ The project is `$TEMET_WORK_PROJECT` in a scheduled run. Otherwise ask for its i
    BODY
    ```
 
-   Give each stale name its path and line, and what the code has now.
+   Give each stale name its path and line, and what the code has now. In a scheduled run, put the marker line your prompt gives, the value of `$TEMET_WORK_RUN_MARKER`, on a line of its own at the end of the text.
 
 7. Report the issue's id and how many lines it lists.
 
