@@ -117,6 +117,57 @@ pub struct Writing {
     pub edits: Arc<Mutex<BTreeMap<String, Value>>>,
     /// The issues a transition closed.
     pub closed: Arc<Mutex<BTreeSet<String>>>,
+    /// Each comment, with the key of the issue it is on.
+    pub comments: Arc<Mutex<Vec<(String, Value)>>>,
+    /// What a search by when an issue was made answers, page by page.
+    pub recent: Arc<Mutex<Vec<Value>>>,
+}
+
+/// The account whose token the requests carry.
+pub const ME: &str = "712020:carrot";
+
+impl Writing {
+    /// Keeps a comment that `author` wrote on `key`, and gives it back.
+    pub fn comment(&self, key: &str, author: &str, body: &Value) -> Value {
+        let mut all = self.comments.lock().expect("lock");
+        let made = json!({
+            "id": (20_001 + all.len()).to_string(),
+            "author": { "accountId": author },
+            "body": body,
+        });
+        all.push((key.into(), made.clone()));
+        made
+    }
+
+    /// The answer to a request for a comment on `key`, whose path has `rest` after it.
+    fn commented(&self, r: &Request, key: &str, rest: &str) -> Result<Reply, TrackerError> {
+        let body: Value = serde_json::from_str(r.body.as_deref().unwrap_or("{}")).expect("json");
+        if r.method == "POST" {
+            return reply(201, &self.comment(key, ME, &body["body"]).to_string());
+        }
+        let mut all = self.comments.lock().expect("lock");
+        let mut here = all.iter_mut().filter(|(k, _)| k == key).map(|(_, c)| c);
+        let Some(id) = rest.strip_prefix('/') else {
+            let of = |name: &str| {
+                rest.split(['?', '&'])
+                    .find_map(|q| q.strip_prefix(name)?.parse::<usize>().ok())
+                    .unwrap_or(0)
+            };
+            let (from, size) = (of("startAt="), of("maxResults="));
+            let page: Vec<_> = here.map(|c| c.clone()).skip(from).take(size).collect();
+            return reply(200, &json!({ "comments": page }).to_string());
+        };
+        let Some(one) = here.find(|c| c["id"] == id) else {
+            return reply(
+                404,
+                r#"{"errorMessages":["Can not find a comment for the id"]}"#,
+            );
+        };
+        if r.method == "PUT" {
+            one["body"] = body["body"].clone();
+        }
+        reply(200, &one.to_string())
+    }
 }
 
 impl Transport for Writing {
@@ -129,7 +180,32 @@ impl Transport for Writing {
             .to_string();
         let known = ["DEMO-41", "DEMO-12", "DEMO-20"].contains(&key.as_str());
         let closed = self.closed.lock().expect("lock").contains(&key);
+        let comment = r.path.split_once("/comment").filter(|_| known);
+        if r.path == "/rest/api/3/myself" || comment.is_some() {
+            self.recorded.sent.lock().expect("lock").push(r.clone());
+            return match comment {
+                Some((_, rest)) => self.commented(r, &key, rest),
+                None => reply(200, &json!({ "accountId": ME }).to_string()),
+            };
+        }
         match (r.method, r.path.as_str()) {
+            ("POST", "/rest/api/3/search/jql")
+                if r.body.as_deref().is_some_and(|b| b.contains("created >=")) =>
+            {
+                self.recorded.sent.lock().expect("lock").push(r.clone());
+                let body: Value =
+                    serde_json::from_str(r.body.as_deref().unwrap_or("{}")).expect("json");
+                let at = body["nextPageToken"]
+                    .as_str()
+                    .and_then(|t| t.parse().ok())
+                    .unwrap_or(0_usize);
+                let pages = self.recent.lock().expect("lock");
+                let mut page = json!({ "issues": pages.get(at).cloned().unwrap_or(json!([])) });
+                if at + 1 < pages.len() {
+                    page["nextPageToken"] = json!((at + 1).to_string());
+                }
+                reply(200, &page.to_string())
+            }
             ("PUT", _) => {
                 self.recorded.sent.lock().expect("lock").push(r.clone());
                 if !known {

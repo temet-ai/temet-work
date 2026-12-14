@@ -1895,7 +1895,7 @@ impl Daemon {
         let Ok(execution) = self.host.world().schedule_run_of(project, name, run) else {
             return Answered::now(Reply::Done { text });
         };
-        let Some(key) = execution.log.clone() else {
+        let Some(key) = execution.shown_text().cloned() else {
             return Answered::now(Reply::Done { text });
         };
         if !self.keep.has_store() {

@@ -807,6 +807,7 @@ mod tests {
     #[test]
     fn the_fake_keeps_records_and_texts() {
         assert_eq!(crate::tests::records(&mut Harness(Fake::default())), Ok(()));
+        assert_eq!(crate::tests::pruned(&mut Harness(Fake::default())), Ok(()));
     }
 
     #[test]

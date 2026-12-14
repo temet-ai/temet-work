@@ -800,6 +800,7 @@ pub fn start_after(
     let mut parts = parts;
     for part in &mut parts {
         part.schedule_history(keep.schedule_history());
+        part.schedule_texts(keep.schedule_texts());
     }
     let catalog = temet_work_core::host::catalog(&parts);
     let loaded = temet_work_core::work::block_on(keep.load())?;

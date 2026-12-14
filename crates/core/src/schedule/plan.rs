@@ -138,6 +138,9 @@ impl Definition {
     }
 }
 
+/// Ends the key of a problem that says how a schedule's last run went.
+pub(crate) const LAST_RUN: &str = ", last run";
+
 impl World {
     pub(crate) fn schedule_inputs(&mut self, project: &ProjectId, at: u64) {
         let mut plan = Plan::default();
@@ -148,7 +151,13 @@ impl World {
             let mut add = |name: String, schedule: Schedule, mine: bool| {
                 let raw = match &schedule.timing {
                     Timing::On(trigger) => serde_json::to_string(&(project, &name, mine, trigger)),
-                    _ => serde_json::to_string(&(project, &name, mine, &schedule)),
+                    _ => {
+                        let mut runs = schedule.clone();
+                        runs.work
+                            .options
+                            .retain(|k, _| !matches!(k.as_str(), "report_on" | "keep"));
+                        serde_json::to_string(&(project, &name, mine, &runs))
+                    }
                 }
                 .expect("schedule input");
                 let key = crate::records::text_key(&raw);
@@ -308,7 +317,7 @@ impl World {
     }
 
     pub(crate) fn schedule_problems(&self) -> Vec<(String, String)> {
-        let mut out = Vec::new();
+        let mut out = self.report_problems();
         for (p, plan) in &self.schedule_plans {
             let stamp = self
                 .project_files
@@ -352,7 +361,7 @@ impl World {
                     .filter(|e| e.key == d.key)
                     .and_then(|e| e.problem.as_ref())
                 {
-                    out.push((key, problem.description()));
+                    out.push((format!("{key}{LAST_RUN}"), problem.description()));
                 }
             }
         }
@@ -519,6 +528,7 @@ impl World {
             self.record_execution(run, at);
             return;
         }
+        self.apply_report(p, name, at, change);
         let empty = Plan::default();
         let plan = self.schedule_plans.get(p).unwrap_or(&empty);
         let queue = self.schedule_queues.entry(p.clone()).or_default();

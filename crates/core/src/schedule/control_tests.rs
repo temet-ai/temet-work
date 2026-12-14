@@ -323,7 +323,7 @@ fn schedule_gallery_lists_and_copies_six_entries() {
     h.flush(4).unwrap();
     let [run]: [Run; 1] = runs.take().try_into().expect("the release branch alone");
     assert_eq!(run.name, "release-notes");
-    let text = crate::schedule_run::prompt(&run, "", "ankh-morpork/watch", "", "r");
+    let text = crate::schedule_run::prompt(&run, "", "ankh-morpork/watch", "", "", "r");
     assert!(
         text.contains("Draft release 4.1 of ankh-morpork/watch, merged by pull request 57."),
         "{text}"

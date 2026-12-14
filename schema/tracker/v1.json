@@ -1,5 +1,23 @@
 {
   "$defs": {
+    "Comment": {
+      "description": "A comment as its service gives it back.",
+      "properties": {
+        "id": {
+          "description": "The service's id of the comment.",
+          "type": "string"
+        },
+        "text": {
+          "description": "Its text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "type": "object"
+    },
     "IssueMeta": {
       "properties": {
         "assignees": {
@@ -232,6 +250,56 @@
           "properties": {
             "method": {
               "const": "comment",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The id of the comment added.",
+          "properties": {
+            "method": {
+              "const": "post_comment",
+              "type": "string"
+            },
+            "result": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The comments found.",
+          "properties": {
+            "method": {
+              "const": "find_comments",
+              "type": "string"
+            },
+            "result": {
+              "items": {
+                "$ref": "#/$defs/Comment"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The comment has its new text.",
+          "properties": {
+            "method": {
+              "const": "edit_comment",
               "type": "string"
             }
           },
@@ -625,6 +693,126 @@
               "required": [
                 "project",
                 "key",
+                "text"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Adds a comment to an issue and gives its id. Added in 1.12.",
+          "properties": {
+            "method": {
+              "const": "post_comment",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "key": {
+                  "description": "The issue's key.",
+                  "type": "string"
+                },
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                },
+                "text": {
+                  "description": "The comment.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "key",
+                "text"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The comments on an issue that the tracker's own account wrote and that have\n`marker` as a line of their own, or the one with `id`. It fails when it cannot\nread them all. Added in 1.12.",
+          "properties": {
+            "method": {
+              "const": "find_comments",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "id": {
+                  "description": "The id of the one comment asked for.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "key": {
+                  "description": "The issue's key.",
+                  "type": "string"
+                },
+                "marker": {
+                  "description": "The line that marks the comments asked for.",
+                  "type": "string"
+                },
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "key",
+                "marker"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Replaces a comment's text, or answers `NotFound` when the issue has no such\ncomment. Added in 1.12.",
+          "properties": {
+            "method": {
+              "const": "edit_comment",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "id": {
+                  "description": "The comment's id, as `post_comment` or `find_comments` gave it.",
+                  "type": "string"
+                },
+                "key": {
+                  "description": "The issue's key.",
+                  "type": "string"
+                },
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                },
+                "text": {
+                  "description": "The whole new text.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "key",
+                "id",
                 "text"
               ],
               "type": "object"
@@ -1033,7 +1221,8 @@
     "sets_labels",
     "create_labelled",
     "issue_text_at",
-    "plan_issue"
+    "plan_issue",
+    "recent"
   ],
   "reply": {
     "$ref": "#/$defs/Reply"
@@ -1042,5 +1231,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work tracker contract",
-  "version": "1.11"
+  "version": "1.12"
 }

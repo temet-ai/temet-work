@@ -273,6 +273,35 @@ pub fn check(host: &dyn CodeHost, harness: &dyn Harness) -> Result<(), String> {
     Ok(())
 }
 
+/// Runs the steps of a comment that is edited in place on a pull request. Returns whether
+/// the code host offers them, all or none.
+pub fn check_comments(host: &dyn CodeHost, repo: &str, number: &str) -> Result<bool, String> {
+    use ::codehost::{CodeHostError, NO_COMMENTS};
+    let refused = |e: CodeHostError| e == CodeHostError::Other(NO_COMMENTS.into());
+    if block_on(host.find_comments(repo, number, "", None)).is_err_and(refused) {
+        ensure(
+            block_on(host.edit_comment(repo, number, "999999999", "")).is_err_and(refused)
+                && block_on(host.post_comment(repo, number, "")).is_err_and(refused),
+            "a code host that finds no comment offers to edit and post none either",
+        )?;
+        return Ok(false);
+    }
+    crate::comments::check(&crate::comments::Thread {
+        post: &|text| block_on(host.post_comment(repo, number, text)).map_err(|e| e.to_string()),
+        find: &|marker, id| {
+            block_on(host.find_comments(repo, number, marker, id)).map_err(|e| e.to_string())
+        },
+        edit: &|id, text| {
+            block_on(host.edit_comment(repo, number, id, text)).map_err(|e| e.to_string())
+        },
+    })?;
+    ensure(
+        block_on(host.post_comment(repo, "999999999", "lost")).is_err(),
+        "a comment on a pull request the code host does not have is an error",
+    )?;
+    Ok(true)
+}
+
 /// The listing of the merged pull requests that closed an issue, and the read
 /// of each of them.
 fn check_closed(host: &dyn CodeHost, closed: &Closed) -> Result<(), String> {

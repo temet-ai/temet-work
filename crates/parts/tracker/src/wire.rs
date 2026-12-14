@@ -2,7 +2,7 @@
 //! each [`Tracker`] method answered outside this process, its
 //! [`Reply`], and [`TrackerError`]; [`schema`] writes them as one JSON Schema.
 
-use crate::{TrackedIssue, TrackedMilestone, Tracker, TrackerError};
+use crate::{Comment, TrackedIssue, TrackedMilestone, Tracker, TrackerError};
 
 /// The family, as its schema folder names it.
 pub const FAMILY: &str = "tracker";
@@ -13,7 +13,7 @@ pub const MAJOR: u32 = 1;
 
 /// The contract's minor version, raised for any change that is not major, such as an added
 /// method or optional field or a changed description.
-pub const MINOR: u32 = 11;
+pub const MINOR: u32 = 12;
 
 /// The trait methods no request names, which stay in this process: the id, the channel, change offers, whether
 /// calls block, the kept answers and their seed, whether it links issues, and an issue's text at
@@ -31,6 +31,7 @@ pub const IN_PROCESS: &[&str] = &[
     "create_labelled",
     "issue_text_at",
     "plan_issue",
+    "recent",
 ];
 
 /// A call to a tracker, by its method's name.
@@ -92,6 +93,40 @@ pub enum Request {
         /// The issue's key.
         key: String,
         /// The comment.
+        text: String,
+    },
+    /// Adds a comment to an issue and gives its id. Added in 1.12.
+    PostComment {
+        /// The tracker's name for the project.
+        project: String,
+        /// The issue's key.
+        key: String,
+        /// The comment.
+        text: String,
+    },
+    /// The comments on an issue that the tracker's own account wrote and that have
+    /// `marker` as a line of their own, or the one with `id`. It fails when it cannot
+    /// read them all. Added in 1.12.
+    FindComments {
+        /// The tracker's name for the project.
+        project: String,
+        /// The issue's key.
+        key: String,
+        /// The line that marks the comments asked for.
+        marker: String,
+        /// The id of the one comment asked for.
+        id: Option<String>,
+    },
+    /// Replaces a comment's text, or answers `NotFound` when the issue has no such
+    /// comment. Added in 1.12.
+    EditComment {
+        /// The tracker's name for the project.
+        project: String,
+        /// The issue's key.
+        key: String,
+        /// The comment's id, as `post_comment` or `find_comments` gave it.
+        id: String,
+        /// The whole new text.
         text: String,
     },
     /// Closes an issue.
@@ -171,6 +206,12 @@ pub enum Reply {
     Issue(Option<TrackedIssue>),
     /// The comment was added.
     Comment,
+    /// The id of the comment added.
+    PostComment(String),
+    /// The comments found.
+    FindComments(Vec<Comment>),
+    /// The comment has its new text.
+    EditComment,
     /// The issue is closed.
     Close,
     /// The issue is open again.
@@ -224,6 +265,28 @@ pub async fn answer(adapter: &dyn Tracker, request: Request) -> Result<Reply, Tr
         Request::Comment { project, key, text } => {
             adapter.comment(&project, &key, &text).await?;
             Reply::Comment
+        }
+        Request::PostComment { project, key, text } => {
+            Reply::PostComment(adapter.post_comment(&project, &key, &text).await?)
+        }
+        Request::FindComments {
+            project,
+            key,
+            marker,
+            id,
+        } => Reply::FindComments(
+            adapter
+                .find_comments(&project, &key, &marker, id.as_deref())
+                .await?,
+        ),
+        Request::EditComment {
+            project,
+            key,
+            id,
+            text,
+        } => {
+            adapter.edit_comment(&project, &key, &id, &text).await?;
+            Reply::EditComment
         }
         Request::Close { project, key } => {
             adapter.close(&project, &key).await?;

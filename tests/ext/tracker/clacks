@@ -21,7 +21,7 @@ Flags, for temet-work's own tests:
                       variables in its environment
   --drop-milestones   lists no milestones
   --protocol VERSION  says it speaks VERSION, such as tracker/1.1, instead of
-                      tracker/1.11, as an older extension does
+                      tracker/1.12, as an older extension does
 """
 
 import json
@@ -42,7 +42,7 @@ LEAK = "--leak" in args
 EXIT_AFTER = int(flag("--exit-after")) if "--exit-after" in args else None
 PRINT_ENV = "--print-env" in args
 DROP_MILESTONES = "--drop-milestones" in args
-PROTOCOL = flag("--protocol") or "tracker/1.11"
+PROTOCOL = flag("--protocol") or "tracker/1.12"
 
 SOURCE = FILE or os.path.join(os.path.dirname(os.path.abspath(__file__)), "watch.json")
 with open(SOURCE, encoding="utf-8") as f:
@@ -125,6 +125,25 @@ def answer(method, params, sent):
         found.setdefault("comments", {}).setdefault(params["key"], []).append(params["text"])
         save()
         return None
+    if method in ("tracker.post_comment", "tracker.find_comments", "tracker.edit_comment"):
+        issue(found, params["key"])
+        threads = found.setdefault("threads", {}).setdefault(params["key"], [])
+        if method == "tracker.post_comment":
+            made = {"id": f"{params['key']}-{len(threads) + 1}", "text": params["text"]}
+            threads.append(made)
+            save()
+            return made["id"]
+        if method == "tracker.find_comments":
+            if params.get("id") is not None:
+                return [c for c in threads if c["id"] == params["id"]]
+            return [c for c in threads
+                    if params["marker"] in [line.strip() for line in c["text"].splitlines()]]
+        for comment in threads:
+            if comment["id"] == params["id"]:
+                comment["text"] = params["text"]
+                save()
+                return None
+        raise Refused("NotFound", f"no comment {params['id']}")
     if method in ("tracker.close", "tracker.reopen"):
         issue(found, params["key"])["closed"] = method == "tracker.close"
         save()

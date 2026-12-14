@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::Value;
 use tracker::wire::{self, Reply, Request};
-use tracker::{Call, TrackedIssue, TrackedMilestone, Tracker, TrackerError};
+use tracker::{Call, Comment, TrackedIssue, TrackedMilestone, Tracker, TrackerError};
 
 use crate::rpc::{self, Failed, Rpc};
 
@@ -170,6 +170,13 @@ impl Bridged {
                 self.rpc.id()
             ))
         })
+    }
+
+    fn keeps_comments(&self, method: &str) -> Result<(), TrackerError> {
+        if self.minor < 12 {
+            return Err(TrackerError::NotOffered(method.into()));
+        }
+        Ok(())
     }
 
     /// Asks for `project`'s addresses once, and keeps them, so the loop reads
@@ -397,6 +404,74 @@ impl Tracker for Bridged {
                     text: text.into(),
                 },
                 |r| matches!(r, Reply::Comment).then_some(()),
+            )
+        })
+    }
+
+    /// Asked only of a program that speaks tracker 1.12 or later, as are the next two.
+    fn post_comment<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        text: &'a str,
+    ) -> Call<'a, String> {
+        Box::pin(async move {
+            self.keeps_comments("post_comment")?;
+            self.ask_for(
+                &Request::PostComment {
+                    project: project.into(),
+                    key: key.into(),
+                    text: text.into(),
+                },
+                |r| match r {
+                    Reply::PostComment(id) => Some(id),
+                    _ => None,
+                },
+            )
+        })
+    }
+
+    fn find_comments<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        marker: &'a str,
+        id: Option<&'a str>,
+    ) -> Call<'a, Vec<Comment>> {
+        Box::pin(async move {
+            self.keeps_comments("find_comments")?;
+            self.ask_for(
+                &Request::FindComments {
+                    project: project.into(),
+                    key: key.into(),
+                    marker: marker.into(),
+                    id: id.map(String::from),
+                },
+                |r| match r {
+                    Reply::FindComments(found) => Some(found),
+                    _ => None,
+                },
+            )
+        })
+    }
+
+    fn edit_comment<'a>(
+        &'a self,
+        project: &'a str,
+        key: &'a str,
+        id: &'a str,
+        text: &'a str,
+    ) -> Call<'a, ()> {
+        Box::pin(async move {
+            self.keeps_comments("edit_comment")?;
+            self.ask_for(
+                &Request::EditComment {
+                    project: project.into(),
+                    key: key.into(),
+                    id: id.into(),
+                    text: text.into(),
+                },
+                |r| matches!(r, Reply::EditComment).then_some(()),
             )
         })
     }

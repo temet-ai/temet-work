@@ -464,3 +464,79 @@ fn a_line_stays_while_its_reference_is_still_named() {
     carry_out_here(&mut part, &moved(Stage::New, Stage::Refining), &w, 0);
     assert!(due_here(&mut part, &w, 1).problem.is_some());
 }
+
+#[test]
+fn failed_and_missed_runs_raise_notices() {
+    use temet_work_core::Host;
+    use temet_work_core::notice::Change as Told;
+    use temet_work_core::schedule::{Cause, Change, ResultOfRun};
+    use temet_work_core::schedule_report::fake::{Bells, begin, changed, end};
+
+    const HOUR: u64 = 3_600_000;
+    let start = 1_700_000_000_000 / HOUR * HOUR;
+    let poster = fake();
+    let mut w = world();
+    let bell = "[[schedule]]\nname='bell'\nevery='hour'\nrun='ring'\nretries=0";
+    for id in ["watch", "clocks"] {
+        w.apply(&Event::ProjectFileRead {
+            project: ProjectId::new(id),
+            commit: "abc123def4567890".into(),
+            text: None,
+            briefs: [(temet_work_core::flow::FILE.into(), bell.into())].into(),
+        });
+    }
+    let mut h = Host::new(w, vec![Box::new(part(&poster, [0; 3])), Box::new(Bells)]);
+    let commit = |h: &mut Host, at: u64| {
+        let batch = h.flush(at).unwrap().batch;
+        let records: Vec<Record> = batch
+            .events
+            .iter()
+            .filter_map(|(_, e)| match e {
+                Event::NoticeChanged { change, .. } => match &**change {
+                    Told::Began { notice, .. } => Some(notice.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .filter(|n| n.text.starts_with("schedule "))
+            .collect();
+        h.announce(at, &records).unwrap();
+        records.len()
+    };
+    let posted = || -> Vec<(String, String)> { poster.taken() };
+    commit(&mut h, start + 1);
+    let before = posted().len();
+
+    for id in ["watch", "clocks"] {
+        let p = ProjectId::new(id);
+        let cause = Cause::Signal("yard".into());
+        h.handle(start + 2, changed(&p, "bell", Change::Triggered { cause }))
+            .unwrap();
+        let run = begin(&mut h, &p, "bell", start + 2).unwrap();
+        let why = ResultOfRun::Failed("the rope broke\nprivate output".to_string().into());
+        end(&mut h, run, why, start + 3).unwrap();
+    }
+    assert_eq!(commit(&mut h, start + 3), 2, "one for each project");
+    assert_eq!(
+        posted()[before..],
+        [(
+            WATCH.to_string(),
+            "schedule bell of watch failed: the rope broke".to_string()
+        )],
+        "only the project that names an address is posted"
+    );
+    let late = start + 2 * HOUR + HOUR / 2;
+    assert_eq!(commit(&mut h, late), 2);
+    let all = posted();
+    assert_eq!(all.len(), before + 2);
+    assert!(
+        all[before + 1]
+            .1
+            .starts_with("schedule bell of watch missed 2 runs from "),
+        "{all:?}"
+    );
+    for at in [late + 1, late + 2] {
+        assert_eq!(commit(&mut h, at), 0);
+    }
+    assert_eq!(poster.attempts().len(), all.len(), "each is posted once");
+}

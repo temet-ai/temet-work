@@ -793,6 +793,8 @@ run = "scripts/check-rota"
 machines = ["tower", "yard"]
 checkout = "worktree"
 timeout = "15m"
+report_on = "issue:12"
+keep = 14
 
 [[schedule]]
 name = "report"
@@ -823,6 +825,8 @@ at = "06:30"  # a local time or a window that ends before the closing minute
 zone = "Africa/Johannesburg"  # a time zone name such as Africa/Johannesburg
 jitter = "2m"  # the most time to add to a scheduled start
 run = "scripts/check-patrol"  # a command for this run
+report_on = "issue:12"  # the issue or pull request that gets the report
+keep = 14  # how many ended runs keep their logs and reports
 
 [[schedule]]
 project = "rota"  # the id of the project for this personal schedule
@@ -895,6 +899,7 @@ program = "codex"
 effort = "high"
 checkout = "readers"
 timeout = "45m"
+report_on = "event"
 ```
 
 Each change carries `id`, `kind`, `project`, `source` and `at_ms`. A schedule
@@ -1005,6 +1010,78 @@ runs using the same runner and machine wait too. The wait starts at one
 minute and doubles up to thirty minutes. A started session holds its
 place until the terminal stops. After a claim changes hands, a daemon
 needs access to the original terminal server to finish the run.
+
+### Where a run reports
+
+Each finished run keeps a report. A session's report is the text of its run
+note, word for word. For a command, and for a session that ended without a
+note, the daemon writes the outcome, the reason for a failure and the exit
+status, processor time and memory when the run measured them.
+
+`report_on` also puts the report in a comment.
+
+| Value | Where the comment goes |
+| --- | --- |
+| `"event"` | The issue or pull request of the change that started the run. With `debounce` it is the last matching change. A change about neither, such as a `push`, gets no comment. |
+| `"issue:12"` | That issue of the project's tracker, under the key the tracker uses, such as `"issue:WATCH-12"`. |
+
+Without `report_on` the report stays with the daemon. `report_to` is another
+name for the same setting.
+
+The first run writes the comment and later runs of the same schedule edit it,
+so an issue or pull request has one comment for each schedule that reports on
+it. When runs overlap, the comment holds the report of the one that started
+last. A comment is at most 16 KiB and says where the daemon keeps the whole
+report. GitHub, GitLab and Jira take these comments, as does a tracker
+extension that speaks tracker 1.12 or later. The comment carries two marker
+lines by which the daemon finds it again. GitHub and GitLab hide them, and
+Jira shows them as text.
+
+A comment that could not be written is listed under Problems with the reason
+and leaves the run's own outcome as it was. The daemon tries again with the
+schedule's next run. When an answer was lost on the way, it first waits three
+minutes and looks for the comment.
+
+### When a run fails or is missed
+
+Each run that fails, cannot start or is missed raises one
+[notice](commands.md#notices) with an id of its own. Runs missed during one
+stretch of downtime share a notice, which gives their count and the first and
+last times. At most `keep` notices of a schedule stay at once, the newest ones.
+A failure's notice gives the first line of the reason, and the
+project's `notify` address gets the same text. The notice ends when a later run
+of the schedule passes, when the run is no longer kept or when the schedule is
+turned off, removed or changed.
+
+### What a run made
+
+Every run gets a marker line of its own, in the brief of a session and in
+`TEMET_WORK_RUN_MARKER` for both kinds. Put it on a line by itself in the text
+of each issue and pull request the run opens:
+
+```sh
+printf 'The bell rope is worn.\n\n%s\n' "$TEMET_WORK_RUN_MARKER" > body.md
+gh issue create --title "Replace the bell rope" --body-file body.md
+```
+
+When the run ends, the daemon looks for its marker in the issues and pull
+requests opened since the run started, closed ones included, and names those
+it finds in the comment. Before the next run of the schedule it looks for the
+markers of the runs that ended in the last 24 hours. A session reads what they
+made in its brief, and a command in `TEMET_WORK_MADE`. Titles, branches and
+authors are not compared.
+
+Each look reads at most four pages of 100 from the tracker and four from the
+code host. When there were more, or a read failed, the report says that the
+list may be incomplete and Problems gives the reason.
+
+### How many runs are kept
+
+`keep` is the number of finished runs a schedule keeps, 50 by default. Once
+another run finishes, the oldest goes with its log and its report. Lowering
+`keep` removes the extra runs at once. Runs that are still going, or whose
+comment is still to be written, stay. The comments themselves stay where they
+are, and a later run still edits them.
 
 ### What waits in the queue
 

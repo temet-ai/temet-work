@@ -10,6 +10,9 @@ pub mod rest;
 #[cfg(any(feature = "codehost", feature = "mirror"))]
 mod actions;
 
+#[cfg(any(feature = "codehost", feature = "tracker"))]
+mod conversation;
+
 #[cfg(feature = "codehost")]
 pub mod codehost;
 #[cfg(feature = "mirror")]

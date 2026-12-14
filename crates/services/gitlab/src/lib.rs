@@ -2,6 +2,9 @@
 
 pub mod glab;
 
+#[cfg(any(feature = "codehost", feature = "tracker"))]
+mod notes;
+
 #[cfg(feature = "codehost")]
 pub mod codehost;
 #[cfg(feature = "tracker")]

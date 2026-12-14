@@ -13,7 +13,7 @@ pub const MAJOR: u32 = 1;
 
 /// The contract's minor version, raised for any change that is not major, such as an added
 /// method or optional field or a changed description.
-pub const MINOR: u32 = 8;
+pub const MINOR: u32 = 9;
 
 /// The trait methods no request names: the id, the channel, change observations, whether calls block, the
 /// clone address for the loop, and the eval-case, default-branch and handover reads, which
@@ -34,6 +34,10 @@ pub const IN_PROCESS: &[&str] = &[
     "main_ci",
     "rerun",
     "comments",
+    "post_comment",
+    "find_comments",
+    "edit_comment",
+    "recent_pulls",
 ];
 
 /// A call to a code host, by its method's name.

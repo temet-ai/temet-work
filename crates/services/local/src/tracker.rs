@@ -108,6 +108,27 @@ impl BlockingTracker for Local {
         Err(self.refused("comment", project, key))
     }
 
+    fn post_comment(
+        &mut self,
+        project: &str,
+        key: &str,
+        _text: &str,
+    ) -> Result<String, TrackerError> {
+        self.folder.refuse("post_comment", project, key);
+        Err(TrackerError::NotOffered("post_comment".into()))
+    }
+
+    fn edit_comment(
+        &mut self,
+        project: &str,
+        key: &str,
+        _id: &str,
+        _text: &str,
+    ) -> Result<(), TrackerError> {
+        self.folder.refuse("edit_comment", project, key);
+        Err(TrackerError::NotOffered("edit_comment".into()))
+    }
+
     fn close(&mut self, project: &str, key: &str) -> Result<(), TrackerError> {
         Err(self.refused("close", project, key))
     }

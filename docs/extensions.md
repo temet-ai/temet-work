@@ -204,7 +204,7 @@ family's `Request` tags it:
 | any | `discover` |
 | runtime (`harness`) | `harness.program`, `harness.takes`, `harness.takes_session_id`, `harness.trust`, `harness.trust_program`, `harness.resume_program`, `harness.has_session`, `harness.has_session_program`, `harness.usage`, `harness.usage_program`, `harness.found_session_id` |
 | runner | `runner.start`, `runner.exec`, `runner.send`, `runner.enter`, `runner.screen`, `runner.stop`, `runner.follow`, `runner.updates`, `runner.listed`, `runner.latest`, `runner.problem`, `runner.following` |
-| tracker | `tracker.issues`, `tracker.milestones`, `tracker.closed`, `tracker.issue`, `tracker.comment`, `tracker.close`, `tracker.reopen`, `tracker.retitle`, `tracker.block`, `tracker.plan_block`, `tracker.unblock`, `tracker.add_labels`, `tracker.edit_lines`, `tracker.create`, `tracker.address`, `tracker.issue_address` |
+| tracker | `tracker.issues`, `tracker.milestones`, `tracker.closed`, `tracker.issue`, `tracker.comment`, `tracker.post_comment`, `tracker.find_comments`, `tracker.edit_comment`, `tracker.close`, `tracker.reopen`, `tracker.retitle`, `tracker.block`, `tracker.plan_block`, `tracker.unblock`, `tracker.add_labels`, `tracker.edit_lines`, `tracker.create`, `tracker.address`, `tracker.issue_address` |
 
 `tracker.issue`, one issue open or closed, came in tracker 1.1; the bridge does not ask it
 of an extension that speaks tracker 1.0, and that extension's issues closed before the
@@ -227,6 +227,20 @@ contains any line named there, change nothing and answer an `Other` error. The d
 every line it adds, so that a line a person wrote since its last read is never taken for
 its own. It refuses to add a line through an extension that announces 1.10, without a call
 and with `NotOffered`; removing lines still works there.
+
+Tracker 1.12 adds three calls for a comment that is edited in place. Each takes `project`
+and `key`, and the bridge returns `NotOffered` without a call for an earlier minor version.
+
+| Method | Additional parameters | Result |
+|---|---|---|
+| `tracker.post_comment` | `text` | the new comment's id, a string |
+| `tracker.find_comments` | `marker`, a whole line; optional `id` | an array of `{"id", "text"}` |
+| `tracker.edit_comment` | `id`, and `text` to put in place of the whole comment | empty |
+
+`tracker.find_comments` gives the comments its own account wrote that have `marker` as a
+line, or only the one with `id` when it is given. Answer with an error when some comments
+could not be read, because the daemon writes a new comment when the list is empty.
+`tracker.edit_comment` answers `NotFound` for a comment that is gone.
 
 Apply line changes to the current document, preserving unrelated text and rich
 content. Skip existing additions. Report conflicts so the daemon can read again.

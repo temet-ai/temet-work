@@ -332,6 +332,7 @@ impl World {
             | ObjectKey::Milestones(p)
             | ObjectKey::Channel(p)
             | ObjectKey::ScheduleRun(p, _)
+            | ObjectKey::ScheduleReport(p, _, _)
             | ObjectKey::ScheduleQueue(p)
             | ObjectKey::MilestoneRun(p, _)
             | ObjectKey::Lease(p, _, _)

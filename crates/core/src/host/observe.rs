@@ -204,17 +204,52 @@ impl Host {
         project: &ProjectId,
         run: u64,
     ) -> Result<(), String> {
-        let ended = [RunOutcome::Missed, RunOutcome::Failed]
-            .into_iter()
-            .map(|outcome| {
-                Step::Tell(Observed::cleared(Source::Run {
-                    project: project.clone(),
-                    run,
-                    outcome,
-                }))
-            })
-            .collect();
+        let ended = Source::of_run(project, run)
+            .map(|source| Step::Tell(Observed::cleared(source)))
+            .into();
         self.run(now_ms, ended)
+    }
+
+    /// The runs that have gone wrong before `event`, when it can change which have.
+    pub(super) fn wrong_before(&self, event: &Event) -> BTreeSet<(ProjectId, u64)> {
+        match event {
+            Event::ScheduleChanged { project, .. } => self.world.runs_gone_wrong(Some(project)),
+            e if Self::changes_schedule_inputs(e) => self.world.runs_gone_wrong(None),
+            _ => BTreeSet::new(),
+        }
+    }
+
+    /// Ends the notices of those of `before` that are right now, or of no schedule any more.
+    pub(super) fn tell_runs_set_right(
+        &self,
+        before: &BTreeSet<(ProjectId, u64)>,
+        stack: &mut Vec<Step>,
+    ) {
+        if before.is_empty() {
+            return;
+        }
+        for (project, run) in before.difference(&self.world.runs_gone_wrong(None)) {
+            let told = Source::of_run(project, *run).map(|s| Step::Tell(Observed::cleared(s)));
+            stack.extend(told);
+        }
+    }
+
+    /// Begins the notice of the run that went wrong by `event`, now applied.
+    pub(super) fn tell_run_gone_wrong(&self, event: &Event, stack: &mut Vec<Step>) {
+        if let Event::ScheduleChanged {
+            project,
+            name,
+            change,
+        } = event
+            && let Some((run, outcome, text)) = self.world.run_gone_wrong(project, name, change)
+        {
+            let source = Source::Run {
+                project: project.clone(),
+                run,
+                outcome,
+            };
+            stack.push(Step::Tell(Observed::seen(source, text)));
+        }
     }
 
     /// Whether a part delivers notices, so the records a batch began are worth handing on.

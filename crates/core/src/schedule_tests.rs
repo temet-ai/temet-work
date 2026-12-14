@@ -1515,6 +1515,6 @@ fn matched_session_ends_with_its_run_note() {
     let batch = h.take_batch();
     assert!(!format!("{:?}", batch.events).contains("Burns blue"));
     assert!(
-        matches!(batch.changes.put.get(&crate::ObjectKey::Text(watch(),e.log_key())),Some(crate::Object::Text(t)) if t.text.as_deref()==Some("Burns blue"))
+        matches!(batch.changes.put.get(&crate::ObjectKey::Text(watch(),e.report_key())),Some(crate::Object::Text(t)) if t.text.as_deref()==Some("Burns blue"))
     );
 }

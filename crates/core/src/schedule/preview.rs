@@ -155,7 +155,9 @@ impl World {
                     })
                     .unwrap_or_default();
                 let repo = self.projects.get(project).map_or("", |p| p.repo.as_str());
-                let text = prompt(run, &date, repo, CHANGES, RUN);
+                let marker = crate::schedule_report::made_marker(project, &run.name, RUN);
+                let made = crate::schedule_run::made_note(&marker, None);
+                let text = prompt(run, &date, repo, CHANGES, &made, RUN);
                 out.push_str("it would start a session with this prompt\n");
                 for line in text.lines() {
                     out.push_str(&format!("  {line}\n"));

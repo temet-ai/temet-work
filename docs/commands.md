@@ -2377,7 +2377,8 @@ printf '%s\n' 'All three lamps are lit.' | temet-work note --run "$TEMET_WORK_RU
 
 The client reads the session credential from its environment. Only the
 live session can finish that run. The first nonempty result (up to
-1,000,000 bytes) ends the run and becomes its saved text. The daemon
+1,000,000 bytes) ends the run and becomes its report, which the schedule's
+[`report_on`](configuration.md#where-a-run-reports) can put in a comment. The daemon
 refuses a second result, a missing credential or another run's id.
 While it is live the session can also use the commands that only read, except
 those that are a person's. A session whose schedule names the skill

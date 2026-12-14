@@ -155,6 +155,15 @@ pub enum Source {
 }
 
 impl Source {
+    /// Both ways the scheduled run `run` of `project` can go wrong.
+    pub(crate) fn of_run(project: &ProjectId, run: u64) -> [Self; 2] {
+        [RunOutcome::Missed, RunOutcome::Failed].map(|outcome| Self::Run {
+            project: project.clone(),
+            run,
+            outcome,
+        })
+    }
+
     /// The stream whose claimant keeps the record.
     pub fn owner(&self) -> Stream {
         match self {
@@ -316,7 +325,9 @@ fn id(owner: &Stream, n: u64) -> String {
 /// Whether the problem under `key` is told by a notice of its own kind, or says only that a
 /// start is still under way.
 pub(crate) fn told_otherwise(key: &str) -> bool {
-    key.starts_with("launch ") || key.contains(&format!("'s {} at ", crate::flow::FILE))
+    key.starts_with("launch ")
+        || key.contains(&format!("'s {} at ", crate::flow::FILE))
+        || key.ends_with(crate::schedule::LAST_RUN)
 }
 
 impl World {
@@ -329,8 +340,8 @@ impl World {
             if let Some(on) = rest.split_once(": ").and_then(|(id, _)| issue(id)) {
                 return on;
             }
-        } else if let Some(p) = key.strip_prefix("schedules of ") {
-            return project(p);
+        } else if let Some(rest) = key.strip_prefix("schedules of ") {
+            return project(rest.split_once(", ").map_or(rest, |(p, _)| p));
         } else if let Some(rest) = key.strip_prefix("after merge of ") {
             return project(rest.split_once(" (").map_or(rest, |(p, _)| p));
         } else if let Some((_, id)) = key

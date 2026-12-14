@@ -1377,10 +1377,52 @@ the terminal server and machine, the turn of a pending reminder, retry
 state and outcome. Command outcomes can include exit status, CPU
 milliseconds, peak memory in bytes, a timeout flag and whether the log
 was truncated. The project stores the last
-1,000,000 bytes of combined command output or the session's submitted
-text separately under `schedule/RUN/log`. Recognized credential shapes
+1,000,000 bytes of combined command output under `schedule/RUN/log`, and the
+run's report under `schedule/RUN/report`. The report is the text a session
+submitted, or the daemon's own lines with the outcome, the reason, the exit
+status and the measured usage. Recognized credential shapes
 are redacted. Avoid printing secrets. Removing the definition leaves
 these records and any backups in place.
+
+A schedule keeps its last `keep` finished runs, 50 by default. An older run's
+record, log and report are deleted from the database in the commit that records
+the newer run. The events that led to them stay in the event log and in backups.
+They hold the run's definition, matched fields, outcome and times, without the
+text of the log or the report.
+
+With `report_on` set, the daemon sends the report to the project's tracker or
+code host as a comment on the issue or pull request it names. It sends the
+first 16 KiB of that comment: the schedule's name, the run id, whether the run
+passed, the project id, the keys and addresses of the issues and pull requests
+the run made, the reason a search for those was incomplete, and the report.
+Command output, the transcript, environment variables and credentials are left
+out. A session's text goes out as it was written after the redaction above, so
+whoever can read the issue can read it. The comment stays when the run or the
+schedule is removed. Delete it on the tracker or code host.
+
+The notice of a failed or missed run holds the schedule's name, the project id
+and the first line of the failure's reason, up to 300 characters with
+recognized credential shapes redacted, or the count and times of the missed
+runs. It goes to clients of the daemon's socket and to the project's `notify`
+address (see [Notices](#notices)). The log and the report are left out.
+
+For each comment the database keeps the service, the project's name there, the
+issue or pull request, the comment's id, which run it holds, a write under way
+with its deadline and the last reason a write failed. That row goes when the
+project is removed.
+
+| Service | What is sent | When |
+| --- | --- | --- |
+| GitHub | `GET /repos/R/issues/N` and `POST .../issues/N/comments` for a first comment, `PATCH .../issues/comments/ID` for a later one. After a lost answer, `GET .../issues/comments/ID` or up to four pages of `.../issues/N/comments`, and the token's login through GraphQL. | Once for each finished run that reports, and once more after a lost answer |
+| GitLab, through `glab api` | `POST`, then `PUT`, on `projects/P/issues/N/notes` or `projects/P/merge_requests/N/notes`. After a lost answer, the note or up to four pages of notes, and `GET user`. | The same |
+| Jira Cloud | `POST`, then `PUT`, on `/rest/api/3/issue/KEY/comment`. After a lost answer, the comment or up to four pages of comments, and `GET /rest/api/3/myself`. | The same |
+| A tracker extension | `tracker.post_comment`, `tracker.edit_comment` and `tracker.find_comments` with the project, the key, the comment's text, id or marker | The same |
+| GitHub, GitLab and Jira, to find what a run made | Up to four pages of 100 recent issues and of recent pull requests, open and closed. The daemon compares their texts with the markers and keeps the keys that match. It drops the texts. | When a run ends, and before a run that follows one that ended in the last 24 hours |
+
+The marker in an issue or pull request a run opens names the project id, the
+schedule and the run id, and anyone who can read the text can read it. The
+daemon keeps the run ids and times of the last 24 hours for that search and
+drops older ones when the next run ends.
 
 The runner sends the command or expanded instructions, account settings,
 schedule name, project id, repository name, working directory, event fields

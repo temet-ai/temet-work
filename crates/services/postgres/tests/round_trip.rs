@@ -1649,7 +1649,7 @@ fn launch_safety_upgrade(db: &Db, installed: bool) {
     ]]);
     block_on(store.commit(legacy)).unwrap();
     db.run("DELETE FROM temet_work.facts WHERE kind IN ('quota', 'launches');
-ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_notices_check TO facts_kind_with_milestone_run_check;
+ALTER TABLE temet_work.facts RENAME CONSTRAINT facts_kind_with_schedule_reports_check TO facts_kind_with_milestone_run_check;
 ALTER TABLE temet_work.claims RENAME CONSTRAINT claims_kind_with_origin_check TO claims_kind_check;
         DELETE FROM public.temet_work_migrations WHERE version >= '20261211180000'");
     let boundary = MIGRATIONS
@@ -1786,7 +1786,7 @@ fn schedules_round_trip(db: &Db) {
         w.schedule_runs[&run.key()].result,
         Some(schedule::ResultOfRun::Passed)
     );
-    let saved = block_on(store.text(project.clone(), run.log_key()))
+    let saved = block_on(store.text(project.clone(), run.report_key()))
         .unwrap()
         .unwrap();
     assert_eq!(saved.text.as_deref(), Some("Three lamps"));

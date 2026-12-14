@@ -74,6 +74,27 @@ impl BlockingCodeHost for Local {
         Err(CodeHostError::Denied(REFUSED.into()))
     }
 
+    fn post_comment(
+        &mut self,
+        repo: &str,
+        number: &str,
+        _text: &str,
+    ) -> Result<String, CodeHostError> {
+        self.folder.refuse("post_comment", repo, number);
+        Err(CodeHostError::Other(::codehost::NO_COMMENTS.into()))
+    }
+
+    fn edit_comment(
+        &mut self,
+        repo: &str,
+        number: &str,
+        _id: &str,
+        _text: &str,
+    ) -> Result<(), CodeHostError> {
+        self.folder.refuse("edit_comment", repo, number);
+        Err(CodeHostError::Other(::codehost::NO_COMMENTS.into()))
+    }
+
     fn main_pipeline(&mut self, repo: &str, number: &str) -> Result<Checks, CodeHostError> {
         if self.find(repo, number)?.merged {
             Ok(Checks::None)

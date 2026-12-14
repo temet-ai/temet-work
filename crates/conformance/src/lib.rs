@@ -3,6 +3,7 @@
 //! whether a change to a family's schema is major or minor ([`schema`]).
 
 pub mod codehost;
+pub mod comments;
 
 use temet_work_core::repository_change::{CODE, ISSUES, Offers, Source};
 

@@ -90,6 +90,9 @@ pub enum ObjectKey {
     PersonalSchedules(ProjectId),
     ScheduleQueue(ProjectId),
     ScheduleRun(ProjectId, u64),
+    /// A schedule's comment on one issue or pull request
+    /// ([`World::schedule_reports`]).
+    ScheduleReport(ProjectId, String, String),
     /// A group.
     Group(GroupId),
     /// A group's investigation.
@@ -225,6 +228,7 @@ pub enum Object {
     PersonalSchedules(crate::schedule::Definitions),
     ScheduleQueue(crate::schedule::Queue),
     ScheduleRun(Box<crate::schedule_run::Execution>),
+    ScheduleReport(Box<crate::schedule_report::Delivery>),
     /// [`ObjectKey::Group`].
     Group(Group),
     /// [`ObjectKey::Investigation`].
@@ -574,6 +578,7 @@ impl World {
             milestone_runs: _,
             personal_schedules: _,
             schedule_runs: _,
+            schedule_reports: _,
             schedule_queues: _,
             schedule_plans: _,
             schedule_zones: _,
@@ -780,6 +785,12 @@ impl World {
             (
                 ObjectKey::ScheduleRun(p.clone(), *id),
                 Object::ScheduleRun(Box::new(v.clone())),
+            )
+        });
+        each(&self.schedule_reports, &mut o, |(p, name, to), v| {
+            (
+                ObjectKey::ScheduleReport(p.clone(), name.clone(), to.clone()),
+                Object::ScheduleReport(Box::new(v.clone())),
             )
         });
         each(&self.schedule_queues, &mut o, |p, v| {
@@ -1037,6 +1048,9 @@ impl World {
                 }
                 (ObjectKey::ScheduleRun(p, id), Object::ScheduleRun(v)) => {
                     w.schedule_runs.insert((p, id), *v);
+                }
+                (ObjectKey::ScheduleReport(p, name, to), Object::ScheduleReport(v)) => {
+                    w.schedule_reports.insert((p, name, to), *v);
                 }
                 (ObjectKey::ScheduleQueue(p), Object::ScheduleQueue(v)) => {
                     w.schedule_queues.insert(p, v);
@@ -1380,6 +1394,13 @@ impl Snapshot {
             &now.schedule_runs,
             |(p, id)| ObjectKey::ScheduleRun(p.clone(), *id),
             |v| Object::ScheduleRun(Box::new(v.clone())),
+        );
+        walk(
+            &mut c,
+            &mut old.schedule_reports,
+            &now.schedule_reports,
+            |(p, name, to)| ObjectKey::ScheduleReport(p.clone(), name.clone(), to.clone()),
+            |v| Object::ScheduleReport(Box::new(v.clone())),
         );
         walk(
             &mut c,

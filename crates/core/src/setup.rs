@@ -86,7 +86,7 @@ impl crate::Host {
     pub fn keep_run_note(&mut self, run: &str, text: &str, now: u64) -> Result<(), String> {
         let e = self.world().live_result(run)?;
         let p = e.window.project.clone();
-        let key = e.log_key();
+        let key = e.report_key();
         self.put_text(&p, key, crate::redact::text(text).into_owned(), now);
         Ok(())
     }
