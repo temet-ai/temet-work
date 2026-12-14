@@ -119,6 +119,7 @@ impl World {
             | Effect::Merge { issue: i }
             | Effect::Reopen { issue: i }
             | Effect::Close { issue: i }
+            | Effect::CloseFinding { issue: i }
             | Effect::Brief { issue: i, .. }
             | Effect::Tell { issue: i, .. }
             | Effect::ReadIssueBranches { issue: i, .. }

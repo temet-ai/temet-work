@@ -712,6 +712,8 @@ pub(crate) fn discussion(
     let id = &issue.id;
     let closure = if issue.has_merged || !issue.merged.is_empty() {
         "merged"
+    } else if issue.closed_by_loop && issue.selection.closing.is_some() {
+        "closed with the finding that nothing changes"
     } else if issue.closed_by_loop {
         "closed by the loop"
     } else {
@@ -1146,6 +1148,10 @@ fn role_parts(
                     "It was refined before. The plan yours replaces had these checks:\n".into(),
                 ));
                 parts.push(checks(issue, false, &pointer));
+                parts.extend(finding(
+                    issue,
+                    "It changed nothing (change: none), with this finding:\n",
+                ));
                 if !plan.labels.is_empty()
                     || !plan.functions.is_empty()
                     || !plan.depends_on.is_empty()
@@ -1200,6 +1206,11 @@ fn role_parts(
                  bug_test: cargo nextest run -p watch rota_rings_at_midnight. Before each review round the \
                  daemon runs it at the merge base and at the head, and tells the reviewer whether it fails \
                  without the fix and passes with it.\n\
+                 When nothing needs to change, add change: none and the finding beside checks:\n\
+                 change: none\n\
+                 finding: |\n  Why nothing changes, in Markdown.\n\
+                 The plan review judges the finding. Approved, it is posted on the issue as it \
+                 stands and the issue is closed, with no author, branch or pull request.\n\
                  A settings: map beside checks: sets the author's effort, such as effort: low, or a model \
                  its runtime takes; they are recorded as yours and a person can overturn them. \
                  A model you set is the author's only: the models of reviewers, arbiters and refiners are \
@@ -1258,6 +1269,7 @@ fn role_parts(
                     ));
                     parts.push(list(id, &issue.fix, false, TO_FIX, &pointer));
                 }
+                parts.extend(finding(issue, FINDING_JUDGED));
                 parts.push(Part::Whole("The plan's checks:\n".into()));
                 parts.push(checks(issue, false, &pointer));
                 parts.extend(person_checks(issue, "The person's checks:\n", &pointer));
@@ -1341,6 +1353,7 @@ fn role_parts(
                     )),
                     checks(issue, false, &pointer),
                 ];
+                parts.extend(finding(issue, FINDING_JUDGED));
                 parts.extend(open_questions(issue));
                 parts.extend(person_checks(issue, "The person's checks:\n", &pointer));
                 if let Some(points) = issue
@@ -1371,7 +1384,8 @@ fn role_parts(
                      {id} \"1 upheld: <why>\" \"2 rejected: <why>\" ...\n\
                      With no point upheld the plan passes; upheld points return to the revision \
                      target and pass this review once its updated result is recorded, with no \
-                     further reviewer round.{questions}"
+                     further reviewer round, unless the new plan takes up or drops change: \
+                     none.{questions}"
                 )));
                 return parts;
             }
@@ -1660,6 +1674,29 @@ fn checks(issue: &Issue, numbered: bool, pointer: &str) -> Part {
         .collect();
     Part::acted_on(entries, left_out(&issue.id, ("check", "checks"), numbered))
 }
+
+/// The finding of a plan that changes nothing, under `heading`; nothing for any other plan.
+fn finding(issue: &Issue, heading: &str) -> Vec<Part> {
+    let Some(text) = issue.finding() else {
+        return Vec::new();
+    };
+    vec![
+        Part::Whole(heading.to_string()),
+        Part::Cut(
+            Rank::ActedOn,
+            format!("{text}\n"),
+            format!(
+                "[The rest of the finding is left out here; temet-work issue {} prints it whole.]\n",
+                issue.id
+            ),
+        ),
+    ]
+}
+
+/// What a reader of a plan review is told before a finding.
+const FINDING_JUDGED: &str = "The plan changes nothing (change: none). Judge its finding against \
+                              the issue. Once it is approved it is posted on the issue as it \
+                              stands, and the issue is closed with no branch or pull request:\n";
 
 /// The checks a person holds `issue` to, under `heading`, as a list a reader
 /// acts on, each cut with `pointer` as the plan's checks are; nothing when the
@@ -2526,6 +2563,7 @@ fn round_parts(
         let mut parts = vec![Part::Whole(format!(
             "Updated plan for {id} ({stage_name}, round {round}).\n{source_line}"
         ))];
+        parts.extend(finding(issue, FINDING_JUDGED));
         parts.push(Part::Whole("The plan's checks:\n".into()));
         parts.push(checks(issue, false, &cut_pointer(id)));
         parts.push(Part::Whole(format!(

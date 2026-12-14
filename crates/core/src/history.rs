@@ -65,6 +65,7 @@ fn plan(mut p: Plan) -> Plan {
         check.proven_by = clean(&check.proven_by);
     }
     p.bug_test = p.bug_test.as_deref().map(clean);
+    p.finding = p.finding.as_deref().map(clean);
     for value in p.settings.values_mut() {
         if let crate::settings::Value::Text(s) = value {
             *s = clean(s);

@@ -431,6 +431,17 @@ impl World {
         ))
     }
 
+    /// The flow of the issue once `command`, a plan with stages, is applied.
+    pub(crate) fn planned_flow(
+        &self,
+        issue: &IssueId,
+        stages: &[serde_json::Value],
+    ) -> Result<crate::flow::Flow, String> {
+        let (workflow, _) = self.planned_workflow(issue, stages)?;
+        let stages = workflow.stages.as_ref().and_then(WorkflowStages::checked);
+        Ok(self.proposed_flow(issue, stages.unwrap_or_default()))
+    }
+
     pub(crate) fn validate_initial_workflow(&self, command: &Command) -> Result<(), String> {
         self.workflow_draft(command).map(|_| ())
     }

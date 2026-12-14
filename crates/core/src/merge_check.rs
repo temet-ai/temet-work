@@ -80,7 +80,7 @@ impl World {
         i: &Issue,
         pass: &mut crate::workflow::Pass,
     ) -> Option<Effect> {
-        if pass.blocked(self, i) || self.move_blocked(i) {
+        if i.finding().is_some() || pass.blocked(self, i) || self.move_blocked(i) {
             return None;
         }
         let issue = i.id.clone();

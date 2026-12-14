@@ -174,7 +174,12 @@ impl World {
             return StopState::Past;
         }
         if let Some(state) = &i.flow {
-            if state.completed.iter().any(|s| policy.outside(s)) {
+            let skips = i.finding().is_some();
+            if state
+                .completed
+                .iter()
+                .any(|s| policy.outside(s) && !(skips && state.skipped_current(s)))
+            {
                 return StopState::Past;
             }
             if state.stage_rounds.contains_key(target) || state.completed.contains(target) {
@@ -341,6 +346,12 @@ impl Pass {
             | Effect::Merge { issue }
             | Effect::RunMergeCheck { issue, .. }
             | Effect::RunStage { issue, .. } => issue,
+            Effect::CloseFinding { issue } => {
+                return w
+                    .issues
+                    .get(issue)
+                    .is_some_and(|i| w.close_owed(i).is_some());
+            }
             _ => return true,
         };
         let Some(i) = w.issues.get(id) else {
@@ -502,7 +513,7 @@ impl World {
     }
 
     pub(crate) fn workflow_waits(&self, i: &Issue, flow: &Flow, out: &mut Vec<Wait>) {
-        if !self.controlled(&i.id) {
+        if !self.controlled(&i.id) || i.selection.closing.is_some() {
             return;
         }
         let mut add = |name: &str| {

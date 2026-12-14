@@ -1151,6 +1151,17 @@ pub enum Event {
         issue: IssueId,
         attempt: crate::model::MergeAttempt,
     },
+    /// How far the close of an issue with its finding has come.
+    FindingProgress {
+        issue: IssueId,
+        closing: crate::finding::Closing,
+    },
+    /// The tracker closed an issue after it took the finding.
+    FindingClosed {
+        issue: IssueId,
+        plan: u64,
+        execution: u32,
+    },
     Moved {
         /// The issue.
         issue: IssueId,
@@ -1868,6 +1879,8 @@ kinds!(
     StageMoved,
     MergeIssued,
     MergeSettled,
+    FindingProgress,
+    FindingClosed,
     Moved,
     AgentStoppedByPerson,
     IssueStartedByPerson,

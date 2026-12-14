@@ -233,6 +233,12 @@ pub enum Effect {
         /// The issue.
         issue: IssueId,
     },
+    /// Do the next tracker write of an issue that closes with its finding
+    /// ([`crate::World::close_owed`]).
+    CloseFinding {
+        /// The issue.
+        issue: IssueId,
+    },
     /// Read one issue from its tracker and take it in as the tracker has it,
     /// closed or open ([`crate::World::unread_issue`]).
     ReadIssue {
@@ -555,6 +561,7 @@ impl Effect {
             Self::RunAfterMerge { project } => format!("run after merge of {project}"),
             Self::Reopen { issue } => format!("reopen {issue} in its tracker"),
             Self::Close { issue } => format!("close {issue} in its tracker"),
+            Self::CloseFinding { issue } => format!("close {issue} with its finding"),
             Self::ReadIssue { issue } => format!("read {issue} from its tracker"),
             Self::ReleaseFolder { folder } => format!("release folder {folder}"),
             Self::Discuss { issue, stage, .. } => format!("discuss {issue} at {stage}"),

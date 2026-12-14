@@ -145,10 +145,23 @@ macro_rules! fields {
                 $visit(reason);
                 $visit(overturn_reason);
             }
+            Event::FindingProgress {
+                closing:
+                    crate::finding::Closing {
+                        problem: Some(text),
+                        ..
+                    },
+                ..
+            } => $visit(text),
             Event::PlanWritten {
-                plan: Plan { checks, .. },
+                plan: Plan {
+                    checks, finding, ..
+                },
                 ..
             } => {
+                if let Some(finding) = finding {
+                    $visit(finding);
+                }
                 for Check {
                     done_when,
                     proven_by,

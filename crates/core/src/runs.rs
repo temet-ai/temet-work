@@ -112,6 +112,8 @@ pub const KINDS: &[&str] = &[
     "ChecksFinished",
     "DecisionMade",
     "Merged",
+    "FindingProgress",
+    "FindingClosed",
     "StageMoved",
     "Moved",
     "PullHead",
@@ -427,6 +429,11 @@ impl Fold {
                 self.fixing(at, self.round.max(1));
             }
             Event::Merged { .. } if self.stage() == Stage::Merging => {
+                self.leave_merging(at);
+                self.set(Stage::Done);
+            }
+            Event::FindingProgress { .. } if self.stage() != Stage::Merging => self.merging(at),
+            Event::FindingClosed { .. } => {
                 self.leave_merging(at);
                 self.set(Stage::Done);
             }

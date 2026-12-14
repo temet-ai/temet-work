@@ -1008,6 +1008,9 @@ pub fn case_text(whole: &CaseWhole) -> String {
             if let Some(b) = &p.bug_test {
                 out.push_str(&format!("bug test: {b}\n"));
             }
+            if let Some(f) = p.finding() {
+                out.push_str(&format!("changes nothing: {f}\n"));
+            }
         }
         None => out.push_str("--- plan: none recorded\n"),
     }

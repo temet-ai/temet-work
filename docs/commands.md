@@ -423,6 +423,51 @@ The reviewer's brief also lists the tests the change removes or skips and the as
 removes, which the ready check reads from the pull request's diff (`docs/architecture.md`,
 the `codehost` row).
 
+#### A plan that changes nothing
+
+When the refiner finds that nothing needs to change, the plan says so with `change: none`
+and gives the reason in `finding`, as Markdown of at most 32,000 bytes:
+
+```yaml
+checks:
+  - done_when: ...
+    proven_by: ...
+change: none
+finding: |
+  The clock already strikes on time.
+
+  Tuesday's log shows it.
+```
+
+The two keys go together, and a plan with neither works as before. The daemon refuses
+`change: none` beside `bug_test` or `repos`, on an issue with pieces or a pull request,
+and where the workflow has no merge stage or no review between the plan and the first
+worktree stage.
+
+The plan review judges the finding, in the readers folder. A block, or an arbiter's fix,
+sends the issue back to the plan as it does for any plan. After an arbiter's fix, a new
+plan passes without another review only if the old and the new plan both say
+`change: none`, or neither does. An approved finding gets no author, worktree or pull
+request. The worktree stage and the stages after it show as skipped, apart from the merge
+stage, which posts the finding on the issue as one comment and then closes the issue in
+its tracker. `merged_by` and the merge check do not apply. The merge stage waits for the
+issue's dependencies, a hold and the milestone's run as any other does. The closed issue's
+`close_kind` is `closed_with_finding`.
+
+Under `workflow ISSUE wait`, or `--until plan-review`, the approved finding waits. A person
+closes the issue with `temet-work start ISSUE --stage merge`, which leaves the workflow as
+it is. The command is refused, and the stage row says why, while the finding is not
+approved, while a dependency is open and once the close has begun. An issue with a finding
+moves only to the plan, or to the merge once the finding is approved.
+
+Problems names each write the tracker did not take. A comment it refused, because the
+issue is missing or the sign-in is not allowed, is sent again after `sync_every`, and so is
+a close it refused. The comment is never repeated once the tracker took it, also after a
+restart or on another machine. When the answer to the comment was lost, as after a timeout,
+the daemon cannot tell whether it is on the issue and sends nothing more. Check the issue
+in the tracker, add the finding if it is missing, and close it there. The next sync takes
+the close in.
+
 A command for an issue at another step is refused, with the step the issue is at. The
 command line exits 0 when the daemon did it, 1 when the daemon refused it, and 2 when the
 command was not understood or no daemon answered. It also exits 2 when its
@@ -1786,7 +1831,8 @@ Run `temet-work start ankh#12 --stage merge` to merge an approved issue whose
 workflow waits. Use the name of the merge stage in the issue's stage list, such as
 `land`. The daemon runs the stage's check on its configured machine, as it does for
 an automatic merge, then merges the reviewed head. Starting the stage does not
-count as a check result.
+count as a check result. An issue whose plan changes nothing has no pull request: the
+same command closes it with its finding (see "A plan that changes nothing").
 
 The stage row and the command refuse the start for the same reasons:
 

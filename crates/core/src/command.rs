@@ -1615,7 +1615,11 @@ impl World {
                     Role::Refiner,
                     state.map(|f| f.generation),
                 );
-                let current = self.one_round() || !is_default || state.is_some() || note.is_some();
+                let current = self.one_round()
+                    || !is_default
+                    || state.is_some()
+                    || note.is_some()
+                    || plan.finding().is_some();
                 let reviews_plan = flow_def
                     .executed_review_stages()
                     .iter()
@@ -3103,6 +3107,10 @@ impl World {
                             .into());
                     }
                 }
+                self.check_finding(issue, &mut plan, || match command {
+                    Command::PlanStages { stages, .. } => self.planned_flow(issue, stages),
+                    _ => Ok(self.selected_flow(issue)),
+                })?;
                 for c in &mut plan.checks {
                     c.state = Some(CheckState::Waiting);
                 }
