@@ -599,10 +599,12 @@ mod tests {
         rewound.apply(&person_moves(&rewound, "plan"));
         assert_eq!(rewound.issues[&id].stage, Stage::New);
         assert!(rewound.issues[&id].selection.start.is_none());
+        rewound.apply(&person_moves(&rewound, "integration"));
+        assert!(rewound.apply(&Event::Resumed).is_empty());
+        compare_start(&rewound, &id, "integration", "head is missing");
         let mut ahead = inherited.clone();
-        assert!(ahead.apply(&person_moves(&ahead, "integration")).is_empty());
-        compare_start(&ahead, &id, "build", "not due");
-        started(&start(&mut ahead, "integration"));
+        assert!(ahead.apply(&person_moves(&ahead, "build")).is_empty());
+        started(&start(&mut ahead, "build"));
         let build = started(&start(&mut inherited, "build"));
         assert_eq!(
             inherited.issues[&id].pending_command().unwrap().stage,
