@@ -6,7 +6,7 @@ The run took place on 14 December 2026, from 22:15:55 to 22:24:06 UTC, on temet-
 
 The project, its issues and its people are made up. They lived on a GitLab server made for the run, on the same machine and reached only from there. The agents were Claude Code sessions on Sonnet.
 
-The board is the desktop app itself, following the changes the daemon sent during the run. They come in the run's order, with the waits between them shortened, and changes up to half a minute apart can appear together. The app's clock stands at the time of each change, so ages such as "3 min ago" are the run's own.
+The board is the desktop app itself, following the changes the daemon sent during the run. They come in the run's order, with the waits between them shortened, and changes up to half a minute apart can appear together. The live board also showed a Problems panel for some seconds while a new agent session was starting; the clip moves past those moments. The app's clock stands at the time of each change, so ages such as "3 min ago" are the run's own.
 
 | Issue | Title | Merged (UTC) |
 |---|---|---|
