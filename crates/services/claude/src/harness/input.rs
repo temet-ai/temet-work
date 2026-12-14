@@ -52,16 +52,24 @@ pub fn input_box(screen: &str) -> InputBox {
     }
 }
 
-/// The text of the box at the bottom of `lines`: the lines between its last two
-/// rules, when at most [`UNDER`] lines follow the lower one and the first starts
-/// with a prompt mark. `None` when no such box is there.
+/// Whether `line` is a rule with a name in it, such as `──── code-reviewer ─`,
+/// above a `next` line that starts with a prompt mark.
+fn names_box(line: &str, next: &str) -> bool {
+    line.starts_with('─')
+        && line.ends_with('─')
+        && MARKS.iter().any(|m| after_mark(next, *m).is_some())
+}
+
+/// The text of the box at the bottom of `lines`, between its last two rules, the upper
+/// one plain or named ([`names_box`]): at most [`UNDER`] lines follow the lower one and
+/// the first starts with a prompt mark. `None` when no such box is there.
 fn boxed(lines: &[&str]) -> Option<String> {
-    let rules: Vec<usize> = (0..lines.len()).filter(|&i| is_rule(lines[i])).collect();
-    let close = *rules.last()?;
+    let close = lines.iter().rposition(|l| is_rule(l))?;
     if lines.len() - 1 - close > UNDER {
         return None;
     }
-    let Some(open) = rules.len().checked_sub(2).map(|i| rules[i]) else {
+    let opens = |i: &usize| is_rule(lines[*i]) || names_box(lines[*i], lines[*i + 1]);
+    let Some(open) = (0..close).rev().find(opens) else {
         let shown = &lines[..close];
         let dialog = shows_any(bottom(lines), &TRUST) || shows_any(bottom(lines), &CHOICE);
         return (!shown.is_empty() && !dialog).then(|| box_text(shown[0], &shown[1..]));
@@ -92,10 +100,27 @@ mod tests {
 
     #[test]
     fn an_empty_box_is_empty() {
-        assert_eq!(
-            input_box(include_str!("screens/empty.txt")),
-            InputBox::Empty
-        );
+        for (name, screen) in [
+            ("plain", include_str!("screens/empty.txt")),
+            ("named agent", include_str!("screens/agent.txt")),
+        ] {
+            assert_eq!(input_box(screen), InputBox::Empty, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_draft_under_a_named_rule_is_read_whole() {
+        let screen = include_str!("screens/agent.txt");
+        for (typed, read) in [
+            ("check the clacks tower", "check the clacks tower"),
+            (
+                "check\n  ── Tump Tower ──\n  first",
+                "check Tump Tower first",
+            ),
+        ] {
+            let shown = screen.replace("\n❯\n", &format!("\n❯ {typed}\n"));
+            assert_eq!(input_box(&shown), draft(read, false), "{typed}");
+        }
     }
 
     #[test]
