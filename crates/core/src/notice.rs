@@ -234,6 +234,7 @@ pub struct Owned {
 }
 
 /// One step of a record's life.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
     /// The condition appeared.
