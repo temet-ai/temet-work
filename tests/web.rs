@@ -435,7 +435,7 @@ fn index(c: &Command) -> usize {
         Command::StartStage { .. } => 109,
         Command::RunNote { .. } => 110,
         Command::Tidy { .. } => 111,
-        Command::Functions { .. } => 112,
+        Command::Functions { .. } => 114,
     }
 }
 
