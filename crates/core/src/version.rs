@@ -127,6 +127,11 @@ pub enum Target {
     Notice {
         id: String,
     },
+    /// A schedule's definition and whether a person turned it off.
+    Schedule {
+        project: ProjectId,
+        name: String,
+    },
 }
 
 /// An editable object in a repository.
@@ -221,6 +226,13 @@ impl Command {
     /// The target whose version should be read before sending this command.
     pub fn version_target(&self) -> Option<Target> {
         match self {
+            Self::Schedule { project, verb } => match verb {
+                crate::schedule::Verb::Switch { name, .. } => Some(Target::Schedule {
+                    project: project.clone(),
+                    name: name.clone(),
+                }),
+                _ => None,
+            },
             Self::Machine {
                 change: crate::machine::MachineChange::MachineSet { id, .. },
             } => Some(Target::Machine { id: id.clone() }),
@@ -378,6 +390,10 @@ impl Command {
             Self::Machine {
                 change: crate::machine::MachineChange::MachineSet { guard, .. },
             }
+            | Self::Schedule {
+                verb: crate::schedule::Verb::Switch { guard, .. },
+                ..
+            }
             | Self::Set { guard, .. }
             | Self::Unset { guard, .. }
             | Self::StartStage { guard, .. }
@@ -407,6 +423,10 @@ impl Command {
         let guard = match self {
             Self::Machine {
                 change: crate::machine::MachineChange::MachineSet { guard, .. },
+            }
+            | Self::Schedule {
+                verb: crate::schedule::Verb::Switch { guard, .. },
+                ..
             }
             | Self::Set { guard, .. }
             | Self::Unset { guard, .. }
@@ -534,6 +554,7 @@ impl World {
                 }
                 Version::Revision(self.updated.revision(issue))
             }
+            Target::Schedule { project, name } => self.schedule_version(project, name)?,
             Target::Order { project, milestone } => self.order_version(by, project, *milestone)?,
             Target::Workflow { issue } => {
                 if !self.issues.contains_key(issue) {

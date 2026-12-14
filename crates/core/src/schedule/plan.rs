@@ -10,13 +10,38 @@ pub type Resolved = BTreeMap<String, Result<TimeZone, String>>;
 pub(crate) struct Definition {
     pub key: String,
     pub schedule: Schedule,
-    personal: bool,
+    pub personal: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
     pub(crate) entries: BTreeMap<String, Definition>,
+    /// Definitions their own file disables.
+    pub(crate) disabled: BTreeMap<String, Definition>,
     problems: Vec<String>,
+}
+
+impl Plan {
+    /// A definition by name, and whether its file enables it.
+    pub(crate) fn named(&self, name: &str) -> Option<(&Definition, bool)> {
+        let on = self.entries.get(name).map(|d| (d, true));
+        on.or_else(|| self.disabled.get(name).map(|d| (d, false)))
+    }
+
+    /// Every definition in name order, and whether its file enables it.
+    pub(crate) fn all(&self) -> Vec<(&String, &Definition, bool)> {
+        let on = self.entries.iter().map(|(name, d)| (name, d, true));
+        let mut all: Vec<_> = on
+            .chain(self.disabled.iter().map(|(name, d)| (name, d, false)))
+            .collect();
+        all.sort_by_key(|(name, ..)| *name);
+        all
+    }
+
+    /// What is wrong with the definitions.
+    pub fn problems(&self) -> &[String] {
+        &self.problems
+    }
 }
 
 impl Definition {
@@ -43,7 +68,13 @@ impl Definition {
                 .map_or(time, |end| time.min(end.saturating_sub(1))),
         }
     }
-    fn initial(&self, project: &ProjectId, name: &str, zone: &TimeZone, now: u64) -> Option<Alarm> {
+    pub(crate) fn initial(
+        &self,
+        project: &ProjectId,
+        name: &str,
+        zone: &TimeZone,
+        now: u64,
+    ) -> Option<Alarm> {
         let tick = self.schedule.timing.next(zone, now, true)?;
         Some(if tick.nominal_ms < now {
             Alarm { tick, wake_ms: now }
@@ -115,16 +146,18 @@ impl World {
             let personal = self.personal_schedules.get(project);
             let mut problems = book.problems;
             let mut add = |name: String, schedule: Schedule, mine: bool| {
-                if !schedule.enabled {
-                    return;
-                }
                 let raw = match &schedule.timing {
                     Timing::On(trigger) => serde_json::to_string(&(project, &name, mine, trigger)),
                     _ => serde_json::to_string(&(project, &name, mine, &schedule)),
                 }
                 .expect("schedule input");
                 let key = crate::records::text_key(&raw);
-                plan.entries.insert(
+                let entries = if schedule.enabled {
+                    &mut plan.entries
+                } else {
+                    &mut plan.disabled
+                };
+                entries.insert(
                     name,
                     Definition {
                         key,
@@ -148,7 +181,7 @@ impl World {
             plan.problems = problems;
         }
         self.install_triggers(project, &plan, at);
-        if plan.entries.is_empty() && plan.problems.is_empty() {
+        if plan.entries.is_empty() && plan.disabled.is_empty() && plan.problems.is_empty() {
             self.schedule_plans.remove(project);
         } else {
             self.schedule_plans.insert(project.clone(), plan);
@@ -176,11 +209,12 @@ impl World {
                 continue;
             }
             let queue = self.schedule_queues.entry(project.clone()).or_default();
+            if queue.off(name) {
+                continue;
+            }
             let e = queue.entries.entry(name.clone()).or_default();
-            if e.key != d.key || e.since.is_none() {
-                *e = super::Entry::default();
-                e.key.clone_from(&d.key);
-                e.activated_after = queue.serial;
+            if e.key != d.key || e.since.is_none() || e.dormant {
+                *e = super::Entry::activated(&d.key, queue.serial, Some(std::mem::take(e)));
                 e.since = Some(super::Activation { at_ms, position });
                 e.cursor = self
                     .repository_feeds
@@ -209,6 +243,7 @@ impl World {
             if let Timing::On(trigger) = &d.schedule.timing
                 && let Some(e) = queue.entries.get(name)
                 && e.key == d.key
+                && !e.dormant
                 && e.since.is_some_and(|a| feed.position() > a.position)
                 && let Some(payload) = trigger.matches(input)
             {
@@ -352,7 +387,9 @@ impl World {
             let q = self.schedule_queues.get(project);
             for (name, d) in &plan.entries {
                 let active = q.and_then(|q| q.entries.get(name));
-                if active.is_some_and(|e| e.key == d.key) {
+                if q.is_some_and(|q| q.off(name))
+                    || active.is_some_and(|e| e.key == d.key && !e.dormant)
+                {
                     continue;
                 }
                 if let Some(zone) = d.zone(&self.schedule_zones) {
@@ -382,7 +419,10 @@ impl World {
                 continue;
             };
             for (name, e) in &q.entries {
-                if let Some(d) = plan.entries.get(name).filter(|d| e.key == d.key)
+                if let Some(d) = plan
+                    .entries
+                    .get(name)
+                    .filter(|d| e.key == d.key && !e.dormant)
                     && d.zone(&self.schedule_zones).is_some()
                 {
                     f(p, name, d, e);
@@ -502,10 +542,13 @@ impl World {
                 run: Box::new(run),
             });
         }
+        if matches!(change, Change::Switched { .. }) {
+            self.schedule_inputs(p, at);
+        }
     }
 }
 
-fn event(project: &ProjectId, name: &str, change: Change) -> Event {
+pub(super) fn event(project: &ProjectId, name: &str, change: Change) -> Event {
     Event::ScheduleChanged {
         project: project.clone(),
         name: name.to_owned(),

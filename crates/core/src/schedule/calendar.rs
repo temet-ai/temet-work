@@ -295,6 +295,72 @@ impl Timing {
     }
 }
 
+impl Timing {
+    /// When it starts, in a few words.
+    pub fn words(&self) -> String {
+        let clock = |m: u16| format!("{:02}:{:02}", m / 60, m % 60);
+        match self {
+            Self::Every { minutes, window } => {
+                let mut out = match minutes {
+                    m if m % 60 == 0 => format!("every {}h", m / 60),
+                    m => format!("every {m}m"),
+                };
+                if let Some((a, b)) = window {
+                    out.push_str(&format!(" {}-{}", clock(*a), clock(*b)));
+                }
+                out
+            }
+            Self::Days { mask, minute, end } => {
+                let days = match mask {
+                    127 => "every day".into(),
+                    31 => "every weekday".into(),
+                    mask => ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+                        .iter()
+                        .enumerate()
+                        .filter(|(n, _)| mask & (1 << n) != 0)
+                        .map(|(_, day)| *day)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                };
+                let until = end.map(|end| format!("-{}", clock(end)));
+                format!("{days} {}{}", clock(*minute), until.unwrap_or_default())
+            }
+            Self::Cron(c) => format!(
+                "cron {} {} {} {} {}",
+                span(c.minutes, 0, 59),
+                span(c.hours, 0, 23),
+                span(c.days, 1, 31),
+                span(c.months, 1, 12),
+                span(c.weekdays & 0x7f, 0, 6)
+            ),
+            Self::After(name) => format!("after {name}"),
+            Self::On(trigger) => format!("on {}", trigger.kind.name()),
+        }
+    }
+}
+
+/// The set bits from `first` to `last` as a cron field.
+fn span(bits: u64, first: u32, last: u32) -> String {
+    let set: Vec<u32> = (first..=last).filter(|n| bits & (1 << n) != 0).collect();
+    if set.len() as u32 == last - first + 1 {
+        return "*".into();
+    }
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for n in set {
+        match out.last_mut() {
+            Some((_, end)) if *end + 1 == n => *end = n,
+            _ => out.push((n, n)),
+        }
+    }
+    out.iter()
+        .map(|(a, b)| match b - a {
+            0 => a.to_string(),
+            _ => format!("{a}-{b}"),
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 fn forward_gap_minutes(zone: &TimeZone, date: Date) -> u16 {
     let midnight = |day: Date| {
         zone.to_timestamp(day.at(0, 0, 0, 0))

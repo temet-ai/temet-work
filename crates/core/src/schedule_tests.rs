@@ -3,6 +3,9 @@ use crate::{Claims, Effect, Event, Host, Outcome, Part, World};
 use jiff::tz::TimeZone;
 use std::sync::{Arc, Mutex};
 
+#[path = "schedule/control_tests.rs"]
+mod control;
+
 fn watch() -> ProjectId {
     ProjectId::new("watch")
 }
@@ -1122,7 +1125,10 @@ fn event_schedules_match_changes() {
             "merged",
             "merged",
             "number='!7'",
-            Detail::Merged { number: "7".into() },
+            Detail::Merged {
+                number: "7".into(),
+                branch: None,
+            },
             false,
         ),
         (

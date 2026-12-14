@@ -965,6 +965,25 @@ async fn read_history(
             }
             text::notes_page(&page.rows, &again, page.next)
         }
+        Command::Schedule {
+            project,
+            verb:
+                temet_work_core::schedule::Verb::Match {
+                    kind,
+                    key,
+                    patterns,
+                },
+        } => {
+            let newest = store
+                .recent_changes(
+                    project.clone(),
+                    *kind,
+                    temet_work_core::schedule::MATCH_PAGE,
+                )
+                .await
+                .map_err(err)?;
+            temet_work_core::schedule::match_text(*kind, key, patterns, &newest)?
+        }
         Command::Changes {
             project,
             after,
@@ -1148,6 +1167,7 @@ mod retry_tests {
             at_ms: n,
             source: Source::Channel,
             detail: Detail::Merged {
+                branch: None,
                 number: n.to_string(),
             },
         };

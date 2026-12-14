@@ -81,12 +81,19 @@ impl World {
             };
         }
         if let Some(proof) = &sender.proof
-            && self
+            && let Some(run) = self
                 .schedule_runs
                 .values()
-                .any(|e| e.secret.as_ref() == Some(proof))
+                .find(|e| e.secret.as_ref() == Some(proof))
         {
-            return Err("a scheduled session can only send its own run result".into());
+            if sender.by.is_none() && run.may_send(command) && self.decides(&run.slot.owner) {
+                return Ok(());
+            }
+            return Err(
+                "a scheduled session can only read and send its own run result, and tidy its \
+                 project when its schedule names temet-work:morning-cleanup"
+                    .into(),
+            );
         }
         let carried = sender.proof.as_ref().and_then(|p| self.holder(p));
         if command.changes()
@@ -133,6 +140,11 @@ impl World {
                 ) {
                     return Err(format!(
                         "only a person can change workflow controls: {by} is an agent"
+                    ));
+                }
+                if matches!(command, Command::Schedule { .. }) {
+                    return Err(format!(
+                        "changing a schedule is a person's: {by} is an agent"
                     ));
                 }
                 if matches!(command, Command::Emit { .. }) {
@@ -298,6 +310,7 @@ impl Command {
             Self::RenewLease { .. } => "renew_lease",
             Self::GiveLease { .. } => "give_lease",
             Self::Leases { .. } => "leases",
+            Self::Schedule { .. } => "schedule",
             Self::Changes { .. } => "changes",
             Self::Emit { .. } => "emit",
             Self::Timeline { .. } => "timeline",
@@ -345,6 +358,9 @@ impl Command {
     /// Whether the command changes anything; `status`, `view`, `issue`, `closed`,
     /// `screen`, `change`, `show`, `search`, `code`, `ci` and `settings` only read.
     pub fn changes(&self) -> bool {
+        if let Self::Schedule { verb, .. } = self {
+            return verb.changes();
+        }
         !matches!(
             self,
             Self::Status
@@ -405,6 +421,9 @@ impl Command {
 
     /// Whether this command needs a person token even for a read.
     pub fn person_only(&self) -> bool {
+        if let Self::Schedule { verb, .. } = self {
+            return verb.changes();
+        }
         matches!(
             self,
             Self::Preview { .. }
@@ -699,6 +718,83 @@ mod tests {
         );
     }
 
+    fn a_scheduled_session_reads_and_tidies_its_project_for_the_cleanup_alone(
+        w: &World,
+        run: &crate::schedule_run::Execution,
+    ) {
+        use crate::schedule::{Action, ResultOfRun, Verb};
+        let session = sender(None, Some("a"), Peer::NONE);
+        let watch = run.window.project.clone();
+        let tidy = |project: Option<&str>| Command::Tidy {
+            project: project.map(crate::ids::ProjectId::new),
+            dry_run: false,
+        };
+        let schedule = |verb| Command::Schedule {
+            project: watch.clone(),
+            verb,
+        };
+        let ring = || Verb::Run {
+            name: "bell".into(),
+        };
+        let mut cleanup = w.clone();
+        let e = cleanup.schedule_runs.get_mut(&run.key()).unwrap();
+        e.run.work.action = Action::Session {
+            skill: Some("temet-work:morning-cleanup".into()),
+            brief: None,
+        };
+        let mut ended = cleanup.clone();
+        ended.schedule_runs.get_mut(&run.key()).unwrap().result = Some(ResultOfRun::Passed);
+        let mut away = cleanup.clone();
+        away.claims = Some(crate::Claims::default());
+        for (case, w, command, taken) in [
+            ("a read", w, schedule(Verb::List), true),
+            ("a report", w, Command::Status, true),
+            (
+                "a person's read",
+                w,
+                Command::Docs {
+                    project: watch.clone(),
+                },
+                false,
+            ),
+            ("a run now", &cleanup, schedule(ring()), false),
+            ("another skill", w, tidy(Some("watch")), false),
+            ("the cleanup", &cleanup, tidy(Some("watch")), true),
+            ("another project", &cleanup, tidy(Some("yard")), false),
+            ("every project", &cleanup, tidy(None), false),
+            ("an ended run", &ended, tidy(Some("watch")), false),
+            (
+                "another daemon's project",
+                &away,
+                tidy(Some("watch")),
+                false,
+            ),
+        ] {
+            assert_eq!(w.admit(&session, &command).is_ok(), taken, "{case}");
+        }
+        for (who, command, taken) in [
+            (
+                sender(Some("author-1"), Some("a"), Peer::NONE),
+                Verb::List,
+                true,
+            ),
+            (
+                sender(Some("author-1"), Some("a"), Peer::NONE),
+                ring(),
+                false,
+            ),
+            (sender(None, None, Peer::NONE), ring(), false),
+            (sender(None, None, Peer::Person), ring(), true),
+        ] {
+            let command = schedule(command);
+            assert_eq!(
+                world().admit(&who, &command).is_ok(),
+                taken,
+                "{who:?} {command:?}"
+            );
+        }
+    }
+
     #[test]
     fn an_agent_is_taken_by_its_secret_or_older_id_refused_once_ended_and_its_refine_refused_by_the_loop()
      {
@@ -721,7 +817,8 @@ mod tests {
         let session = sender(None, Some("a"), Peer::NONE);
         assert!(scheduled.admit(&session, &result("wrong".into())).is_err());
         assert!(scheduled.admit(&session, &Command::Hold).is_err());
-        assert!(scheduled.admit(&session, &result(run.id)).is_ok());
+        assert!(scheduled.admit(&session, &result(run.id.clone())).is_ok());
+        a_scheduled_session_reads_and_tidies_its_project_for_the_cleanup_alone(&scheduled, &run);
         let mut discussion = w.clone();
         discussion
             .agents

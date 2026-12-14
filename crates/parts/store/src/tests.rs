@@ -1223,7 +1223,10 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
             ankh()
         };
         let detail = if n == PAGE + 1 {
-            Detail::Merged { number }
+            Detail::Merged {
+                number,
+                branch: Some("release/4".into()),
+            }
         } else {
             Detail::PullOpened { number }
         };
@@ -1278,6 +1281,27 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
             && last.next.is_none()
             && page(Some(&last.changes[0].id), None)?.changes.is_empty(),
         "a kind filter lost its cursor or repeated a change",
+    )?;
+    let recent = |kind, limit| {
+        block_on(store.recent_changes(ankh(), kind, limit))
+            .map_err(|e| format!("a recent changes read failed: {e}"))
+    };
+    let newest: Vec<String> = recent(Kind::PullOpened, PAGE)?
+        .into_iter()
+        .map(|change| change.id)
+        .collect();
+    let wanted: Vec<String> = (2..=PAGE)
+        .rev()
+        .chain([0])
+        .map(|n| format!("delivery-{n}"))
+        .collect();
+    ensure(
+        newest == wanted && recent(Kind::PullOpened, 2)?.len() == 2,
+        "recent changes crossed projects, passed their limit or were not newest first",
+    )?;
+    ensure(
+        recent(Kind::Merged, 2)? == last.changes && recent(Kind::Closed, 2)?.is_empty(),
+        "recent changes crossed kinds or lost a field",
     )?;
     ensure(
         page(Some("delivery-1"), None).is_err(),

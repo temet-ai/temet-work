@@ -436,8 +436,9 @@ fn index(c: &Command) -> usize {
         Command::RunNote { .. } => 110,
         Command::Tidy { .. } => 111,
         Command::Functions { .. } => 114,
-        Command::Notices { .. } => 115,
-        Command::DismissNotice { .. } => 116,
+        Command::Schedule { .. } => 115,
+        Command::Notices { .. } => 116,
+        Command::DismissNotice { .. } => 117,
     }
 }
 
@@ -600,6 +601,12 @@ fn commands() -> Vec<Command> {
         Command::Tidy {
             project: Some(watch()),
             dry_run: true,
+        },
+        Command::Schedule {
+            project: watch(),
+            verb: temet_work_core::schedule::Verb::Run {
+                name: "bells".into(),
+            },
         },
         Command::Hold,
         Command::Resume,

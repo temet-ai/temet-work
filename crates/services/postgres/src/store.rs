@@ -1176,6 +1176,32 @@ impl Store for PgStore {
         })
     }
 
+    fn recent_changes(
+        &self,
+        project: ProjectId,
+        kind: ::store::core::repository_change::Kind,
+        limit: usize,
+    ) -> Call<'_, Result<Vec<::store::core::repository_change::Change>, StoreError>> {
+        let me = self.clone();
+        self.spawn(async move {
+            me.sent();
+            let what = "reading recent repository changes";
+            let rows = sqlx::query(sql::RECENT_CHANGES)
+                .bind(stream_text(&Stream::Project(project)))
+                .bind(kind.name())
+                .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+                .fetch_all(&me.0.pools.read)
+                .await
+                .map_err(db(what))?;
+            rows.iter()
+                .map(|row| {
+                    let body: String = row.try_get("item").map_err(db(what))?;
+                    serde_json::from_str(&body).map_err(|e| StoreError(format!("{what}: {e}")))
+                })
+                .collect()
+        })
+    }
+
     fn repository_changes(
         &self,
         project: ProjectId,

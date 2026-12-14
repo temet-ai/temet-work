@@ -97,14 +97,23 @@ pub struct Limit {
     pub period_ms: u64,
 }
 
+mod control;
+pub mod gallery;
 mod plan;
+mod preview;
 mod queue;
+mod summary;
+mod verb;
+pub use control::with_log;
 pub use plan::Plan;
 pub use plan::{Resolved, ZoneRequest};
 pub use queue::{
     Activation, Alarm, Cause, Change, Diagnostic, Entry, Missed, Problem, Queue, ResultOfRun, Run,
-    Start, Waiting,
+    Start, Switch, Waiting,
 };
+pub(crate) use summary::placement_key;
+pub use summary::{Kind, Last, MATCH_PAGE, Source, State, Summary, Waits, match_text};
+pub use verb::{USAGE, Verb};
 
 #[cfg(test)]
 #[path = "schedule_tests.rs"]

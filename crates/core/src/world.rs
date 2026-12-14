@@ -567,6 +567,7 @@ fn mark(i: &Issue) -> u64 {
         .as_ref()
         .map(|p| (p.checks.len(), p.repos.len(), p.settings.len()))
         .hash(&mut h);
+    (i.finding(), &i.selection.closing).hash(&mut h);
     (i.review_ok, i.checks_ok, &i.pulls, &i.merged, i.fix.len()).hash(&mut h);
     (
         &i.branches,
@@ -2084,6 +2085,12 @@ impl World {
                 if let Some(i) = self.issues.get_mut(issue)
                     && i.stage == Stage::Refining
                 {
+                    if i.plan.as_ref().is_some_and(|old| old.change != plan.change)
+                        && let Some(flow) = &mut i.flow
+                    {
+                        flow.waived_reviews.clear();
+                    }
+                    i.selection.closing = None;
                     i.plan = Some(plan.clone());
                     i.publication.functions.clone_from(&plan.functions);
                     i.publication.repositories.clone_from(&plan.repos);
@@ -2594,6 +2601,19 @@ impl World {
                     if let DecisionKind::Ruling { approve } = d.kind {
                         let issue = d.issue.clone();
                         self.ruling_overturned(*decision);
+                        let undone = approve.then(|| self.finding_undone(&issue)).flatten();
+                        if let Some(review) = &undone {
+                            let round = self.issues[&issue].round.max(1);
+                            self.rewind_to_target(
+                                &issue,
+                                review,
+                                round,
+                                vec![reason.clone()],
+                                false,
+                                &mut out,
+                                &mut workflows,
+                            );
+                        }
                         let reviewers = self.stop(&issue, &[Role::Reviewer]);
                         let arbiters = self.stop(&issue, &[Role::Arbiter]);
                         let person = self.person_merges(&issue);
@@ -2602,7 +2622,9 @@ impl World {
                             .then(|| self.failed_again(&issue, round, "overturned", true))
                             .flatten();
                         let reopens = approve && self.waits_after_review(&issue);
-                        if let Some(i) = self.issues.get_mut(&issue) {
+                        if let Some(i) = self.issues.get_mut(&issue)
+                            && i.finding().is_none()
+                        {
                             if reopens {
                                 i.reopen_approval();
                             }
@@ -3504,6 +3526,14 @@ impl World {
                     i.selection.issued = None;
                 }
             }
+            Event::FindingProgress { issue, closing } => {
+                self.finding_progress(issue, closing, &mut out);
+            }
+            Event::FindingClosed {
+                issue,
+                plan,
+                execution,
+            } => self.finding_closed(issue, *plan, *execution, &mut out, &mut workflows),
             Event::Moved { issue, stage } => {
                 if !matches!(stage, Stage::New | Stage::Ready) {
                     return out;
@@ -3790,6 +3820,7 @@ impl World {
             Event::PlanWritten { .. }
                 | Event::PlanCompared { .. }
                 | Event::Merged { .. }
+                | Event::FindingClosed { .. }
                 | Event::IssueSynced { closed: true, .. }
                 | Event::AfterMergeRan { passed: true, .. }
         ) || (matches!(event, Event::AfterMergeRan { .. })
@@ -3829,7 +3860,8 @@ impl World {
             issue,
             closed: true,
             ..
-        } = event
+        }
+        | Event::FindingClosed { issue, .. } = event
         {
             closed.insert(issue.clone());
         }
@@ -3851,6 +3883,7 @@ impl World {
             self.bind_merge_request(&id);
         }
         self.settle_merge_checks_in(&mut out, &mut workflows);
+        self.settle_findings(&mut out, &mut workflows);
         self.record_probe_start(event);
         self.bind_quota_probe(event);
         out.retain(|e| {
@@ -4849,6 +4882,10 @@ impl World {
                 {
                     continue;
                 }
+                Stage::Merging if i.finding().is_some() => {
+                    out.start.extend(self.close_again(i));
+                    continue;
+                }
                 Stage::Merging if self.person_merges(&id) => {
                     continue;
                 }
@@ -5700,7 +5737,7 @@ impl World {
     }
 
     /// Stops the running agents of `roles` on `issue`.
-    fn stop(&self, issue: &IssueId, roles: &[Role]) -> Vec<Effect> {
+    pub(crate) fn stop(&self, issue: &IssueId, roles: &[Role]) -> Vec<Effect> {
         self.agents
             .values()
             .filter(|a| {
@@ -6043,6 +6080,11 @@ impl World {
         flow.review_budgets.remove(stage);
         let previous = flow.generation;
         def.activate_reviews(flow, true);
+        let finding = i.plan.as_ref().is_some_and(|p| p.finding().is_some());
+        if finding {
+            def.skip_branch(flow);
+            i.review_ok = def.finding_approved(flow);
+        }
         if !alongside_session
             && flow.review.is_none()
             && flow.command.is_none()
@@ -6102,6 +6144,14 @@ impl World {
         }
         if let Some(merge) = def.merge_stage() {
             if !merge.after.iter().all(|p| flow.completed.contains(p)) {
+                return;
+            }
+            if finding {
+                flow.waived_reviews.clear();
+                i.stage = Stage::Merging;
+                if i.review_ok {
+                    i.settle_blocks(Outcome::BorneOut);
+                }
                 return;
             }
             if !flow.skipped.is_empty()
@@ -7075,6 +7125,7 @@ impl World {
                     i.stage == Stage::Ready
                         && workflows.author_allowed(self, i)
                         && !i.publication.comparing
+                        && i.finding().is_none()
                         && i.pending_command().is_none()
                         && i.pieces.is_empty()
                         && self.stage_group(i, Step::Author).as_ref() == Some(&group.id)

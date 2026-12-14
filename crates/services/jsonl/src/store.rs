@@ -321,6 +321,24 @@ impl Store for LogStore {
         blocking(move || inner.load().map_err(StoreError::from))
     }
 
+    fn recent_changes(
+        &self,
+        project: ::store::core::ids::ProjectId,
+        kind: ::store::core::repository_change::Kind,
+        limit: usize,
+    ) -> Call<'_, Result<Vec<::store::core::repository_change::Change>, StoreError>> {
+        let path = self.0.path.clone();
+        blocking(move || {
+            let entries = Log::read(&path)?;
+            Ok(::store::history::recent_changes(
+                entries.iter().map(|entry| &entry.event),
+                &project,
+                kind,
+                limit,
+            ))
+        })
+    }
+
     fn repository_changes(
         &self,
         project: ::store::core::ids::ProjectId,

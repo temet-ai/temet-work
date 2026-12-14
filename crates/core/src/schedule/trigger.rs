@@ -23,6 +23,26 @@ pub struct Payload {
     pub captures: BTreeMap<String, String>,
 }
 
+/// Why a change does not start a schedule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mismatch {
+    Kind(Kind),
+    Missing(String),
+    Excluded { field: String, value: String },
+    Other { field: String, value: String },
+}
+
+impl std::fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Kind(kind) => write!(f, "it starts on {}", kind.name()),
+            Self::Missing(field) => write!(f, "the change has no {field}"),
+            Self::Excluded { field, value } => write!(f, "{field} {value} is excluded"),
+            Self::Other { field, value } => write!(f, "{field} {value} matches no pattern"),
+        }
+    }
+}
+
 impl Payload {
     pub fn lookup(&self, key: &str) -> Option<String> {
         if let Some(name) = key.strip_prefix("match.") {
@@ -159,7 +179,8 @@ fn valid(kind: Kind, key: &str) -> bool {
     match kind {
         Kind::Opened | Kind::Reopened | Kind::Closed => matches!(key, "number" | "milestone"),
         Kind::Labelled => matches!(key, "number" | "milestone" | "label"),
-        Kind::Merged | Kind::PullClosed | Kind::PullOpened => key == "number",
+        Kind::Merged => matches!(key, "number" | "branch"),
+        Kind::PullClosed | Kind::PullOpened => key == "number",
         Kind::Push => matches!(key, "before" | "after" | "branch" | "commits" | "complete"),
         Kind::CheckPassed | Kind::CheckFailed => matches!(key, "branch" | "head" | "name" | "run"),
         Kind::LowDisk => matches!(key, "machine" | "free_bytes" | "disk_free_min"),
@@ -215,13 +236,40 @@ impl Trigger {
         Ok(Self { kind, filters })
     }
 
-    pub(super) fn matches(&self, event: &Change) -> Option<Payload> {
-        if event.detail.kind() != self.kind {
-            return None;
+    /// One filter on a change of `kind`, from text or a list of patterns.
+    pub fn of(kind: Kind, key: &str, accepted: &[String]) -> Result<Self, String> {
+        if !valid(kind, key) {
+            return Err(format!("{} has no field {key}", kind.name()));
         }
-        let fields = serde_json::to_value(event).ok()?;
+        let list = accepted.iter().cloned().map(toml::Value::String).collect();
+        let accepted = patterns(&toml::Value::Array(list)).map_err(|e| format!("{key} {e}"))?;
+        Ok(Self {
+            kind,
+            filters: BTreeMap::from([(key.to_owned(), accepted)]),
+        })
+    }
+
+    /// The filters as their files write them, in field order.
+    pub fn filters(&self) -> impl Iterator<Item = (&str, Vec<&str>)> {
+        self.filters.iter().map(|(key, patterns)| {
+            let sources = patterns.iter().map(|p| p.source.as_str()).collect();
+            (key.as_str(), sources)
+        })
+    }
+
+    pub(super) fn matches(&self, event: &Change) -> Option<Payload> {
+        self.check(event).ok()
+    }
+
+    /// The payload of a change that starts this trigger, or why it does not.
+    pub fn check(&self, event: &Change) -> Result<Payload, Mismatch> {
+        if event.detail.kind() != self.kind {
+            return Err(Mismatch::Kind(self.kind));
+        }
+        let fields = serde_json::to_value(event).unwrap_or_default();
         let mut captures = BTreeMap::new();
         for (key, patterns) in &self.filters {
+            let mut seen = None;
             let mut positive = !patterns.iter().any(|p| !p.veto);
             for value in fields.get(key).into_iter().flat_map(|v| match v {
                 serde_json::Value::Array(a) => a.as_slice(),
@@ -239,7 +287,10 @@ impl Trigger {
                 for pattern in patterns {
                     if pattern.veto {
                         if pattern.regex.is_match(text) {
-                            return None;
+                            return Err(Mismatch::Excluded {
+                                field: key.clone(),
+                                value: text.to_owned(),
+                            });
                         }
                     } else if !positive && let Some(found) = pattern.regex.captures(text) {
                         positive = true;
@@ -252,12 +303,21 @@ impl Trigger {
                         }
                     }
                 }
+                if !positive {
+                    seen = Some(text.to_owned());
+                }
             }
             if !positive {
-                return None;
+                return Err(match seen {
+                    Some(value) => Mismatch::Other {
+                        field: key.clone(),
+                        value,
+                    },
+                    None => Mismatch::Missing(key.clone()),
+                });
             }
         }
-        Some(Payload {
+        Ok(Payload {
             event: event.clone(),
             captures,
         })

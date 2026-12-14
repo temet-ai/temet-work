@@ -7094,8 +7094,13 @@ fn merges_close_issues_and_a_refused_close_clears() {
         a_close_refused_because_the_merge_closed_the_issue_is_done_and_lists_no_problem,
         a_close_refused_while_the_issue_is_open_is_listed_once_and_clears_when_a_sync_closes_it,
         a_refused_close_clears_at_the_next_sync_when_the_tracker_closed_the_issue_meanwhile,
+        finding::an_approved_finding_is_posted_once_and_closes_the_issue_after_a_refused_close,
+        finding::a_waiting_finding_closes_once_when_a_person_starts_its_merge,
     ];
 }
+
+#[path = "daemon/finding.rs"]
+mod finding;
 
 #[test]
 fn requests_reach_the_daemon_through_the_socket_ssh_and_the_relay() {
@@ -7326,6 +7331,9 @@ agent = "clerk"
 #[path = "daemon/review_facts.rs"]
 mod review_facts;
 
+#[cfg(feature = "store")]
+#[path = "daemon/schedules.rs"]
+mod schedules;
 #[path = "daemon/work_health.rs"]
 mod work_health;
 

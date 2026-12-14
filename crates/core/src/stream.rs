@@ -143,6 +143,8 @@ impl World {
             | E::StageMoved { issue: i, .. }
             | E::MergeIssued { issue: i, .. }
             | E::MergeSettled { issue: i, .. }
+            | E::FindingProgress { issue: i, .. }
+            | E::FindingClosed { issue: i, .. }
             | E::Moved { issue: i, .. }
             | E::DiscussionFailed { issue: i, .. }
             | E::StageStartRequested { issue: i, .. }

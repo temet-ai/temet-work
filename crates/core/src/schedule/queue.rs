@@ -6,6 +6,16 @@ use std::collections::{BTreeMap, VecDeque};
 pub struct Queue {
     pub serial: u64,
     pub entries: BTreeMap<String, Entry>,
+    /// What a person set with `schedule on` and `schedule off`, by schedule name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub switches: BTreeMap<String, Switch>,
+}
+
+/// A person's setting of one schedule and how often it was set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Switch {
+    pub off: bool,
+    pub revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +41,7 @@ pub enum Cause {
         run: u64,
         passed: bool,
     },
+    Person,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +87,9 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     retry_inputs: BTreeMap<u64, Waiting>,
     pub key: String,
+    /// Whether it takes no arrival until it is activated again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dormant: bool,
     pub next: Option<Alarm>,
     pub waiting: Option<Waiting>,
     pub active: BTreeMap<u64, u8>,
@@ -104,6 +118,12 @@ impl From<String> for Diagnostic {
                 .take(300)
                 .collect(),
         )
+    }
+}
+
+impl Diagnostic {
+    pub fn text(&self) -> &str {
+        &self.0
     }
 }
 
@@ -152,6 +172,12 @@ pub enum Change {
     Triggered {
         cause: Cause,
     },
+    /// A person asked for a run now.
+    Asked,
+    /// A person turned the schedule on or off.
+    Switched {
+        off: bool,
+    },
     Matched {
         payload: Box<Payload>,
     },
@@ -165,6 +191,42 @@ pub enum Change {
 }
 
 impl Entry {
+    /// An entry that starts counting after `serial`, with the admitted runs and recent
+    /// starts of the dormant entry of the same definition it replaces.
+    pub(super) fn activated(key: &str, serial: u64, old: Option<Self>) -> Self {
+        let (active, starts) = old
+            .filter(|e| e.dormant && e.key == key)
+            .map(|e| (e.active, e.starts))
+            .unwrap_or_default();
+        Self {
+            activated_after: serial,
+            key: key.to_owned(),
+            active,
+            starts,
+            ..Self::default()
+        }
+    }
+
+    fn sleep(&mut self) {
+        self.dormant = true;
+        self.next = None;
+        self.waiting = None;
+        self.retry_inputs.clear();
+    }
+
+    fn asked(&mut self, s: &Schedule, at: u64, arrival: u64) {
+        if !self
+            .waiting
+            .as_ref()
+            .is_some_and(|w| w.attempt == 0 && w.causes.contains(&Cause::Person))
+        {
+            self.push(s, at, arrival, Cause::Person, 0);
+        }
+        if let Some(w) = &mut self.waiting {
+            w.due_ms = at;
+        }
+    }
+
     fn push(&mut self, s: &Schedule, at: u64, arrival: u64, cause: Cause, attempt: u8) {
         if s.overlap == Overlap::Skip && !self.active.is_empty() {
             return;
@@ -238,13 +300,16 @@ impl Entry {
         if s.overlap != Overlap::Allow && !self.active.is_empty() {
             return None;
         }
-        let limit = s.limit.and_then(|limit| {
-            let index = self.starts.len().checked_sub(limit.count as usize)?;
-            self.starts
-                .get(index)
-                .map(|t| t.at_ms.saturating_add(limit.period_ms))
-        });
-        Some(w.due_ms.max(limit.unwrap_or(0)))
+        Some(w.due_ms.max(self.limited_until(s).unwrap_or(0)))
+    }
+
+    /// When the start limit next allows a start, once it has been reached.
+    pub(super) fn limited_until(&self, s: &Schedule) -> Option<u64> {
+        let limit = s.limit?;
+        let index = self.starts.len().checked_sub(limit.count as usize)?;
+        self.starts
+            .get(index)
+            .map(|t| t.at_ms.saturating_add(limit.period_ms))
     }
 
     fn start(&mut self, s: &Schedule, at: u64, name: &str, id: u64) -> Option<Run> {
@@ -284,6 +349,11 @@ impl Entry {
 }
 
 impl Queue {
+    /// Whether a person turned the named schedule off.
+    pub fn off(&self, name: &str) -> bool {
+        self.switches.get(name).is_some_and(|s| s.off)
+    }
+
     pub(super) fn apply(
         &mut self,
         definitions: &super::Plan,
@@ -297,16 +367,24 @@ impl Queue {
                 return None;
             }
             Change::Enabled { key, next } => {
-                if !self.entries.get(name).is_some_and(|e| e.key == *key) {
-                    self.entries.insert(
-                        name.into(),
-                        Entry {
-                            activated_after: self.serial,
-                            key: key.clone(),
-                            next: *next,
-                            ..Entry::default()
-                        },
-                    );
+                if !self
+                    .entries
+                    .get(name)
+                    .is_some_and(|e| e.key == *key && !e.dormant)
+                {
+                    let old = self.entries.remove(name);
+                    let mut entry = Entry::activated(key, self.serial, old);
+                    entry.next = *next;
+                    self.entries.insert(name.into(), entry);
+                }
+                return None;
+            }
+            Change::Switched { off } => {
+                let switch = self.switches.entry(name.into()).or_default();
+                switch.off = *off;
+                switch.revision += 1;
+                if *off && let Some(e) = self.entries.get_mut(name) {
+                    e.sleep();
                 }
                 return None;
             }
@@ -316,6 +394,9 @@ impl Queue {
         let s = &def.schedule;
         let e = self.entries.get_mut(name).filter(|e| e.key == def.key)?;
         let arrival = self.serial.saturating_add(1);
+        if e.dormant && !matches!(change, Change::Finished { .. }) {
+            return None;
+        }
         match change {
             Change::Elapsed {
                 previous,
@@ -335,6 +416,7 @@ impl Queue {
                 }
             }
             Change::Triggered { cause } => e.push(s, at, arrival, cause.clone(), 0),
+            Change::Asked => e.asked(s, at, arrival),
             Change::Matched { payload } => e.matched(s, at, arrival, payload),
             Change::Requested { id } => {
                 if *id != arrival {
@@ -365,7 +447,7 @@ impl Queue {
                         true
                     }
                     ResultOfRun::Failed(why) => {
-                        if attempt < s.retries {
+                        if attempt < s.retries && !e.dormant && *id > e.activated_after {
                             e.retry(s, at, arrival, *id, attempt, input);
                         } else {
                             e.problem = Some(Problem::Exhausted(why.clone()));
@@ -375,7 +457,10 @@ impl Queue {
                 };
                 for (child, d) in &definitions.entries {
                     if matches!(&d.schedule.timing,Timing::After(n) if n==name)
-                        && let Some(next) = self.entries.get_mut(child).filter(|v| v.key == d.key)
+                        && let Some(next) = self
+                            .entries
+                            .get_mut(child)
+                            .filter(|v| v.key == d.key && !v.dormant)
                     {
                         next.push(
                             &d.schedule,
@@ -395,7 +480,10 @@ impl Queue {
                 e.target = Some(*target.clone());
                 return None;
             }
-            Change::Execution(_) | Change::Enabled { .. } | Change::Removed => unreachable!(),
+            Change::Execution(_)
+            | Change::Enabled { .. }
+            | Change::Switched { .. }
+            | Change::Removed => unreachable!(),
         }
         self.serial = arrival;
         None

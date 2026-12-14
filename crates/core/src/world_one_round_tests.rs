@@ -63,6 +63,9 @@ fn starts_a_reviewer(e: &Effect) -> bool {
     )
 }
 
+#[path = "finding_tests.rs"]
+mod findings;
+
 #[test]
 fn a_block_goes_to_the_arbiter_at_once_and_its_ruling_sends_back_only_the_upheld_points() {
     a_block_whose_points_name_no_done_when_is_taken_as_an_approve();

@@ -54,6 +54,19 @@ impl Claims {
         }
     }
 
+    /// The daemon that holds a project, and why its work is paused when this one does.
+    pub fn project_holder(&self, project: &ProjectId) -> (Option<&str>, Option<&str>) {
+        if !self.projects.contains(project) {
+            let other = self.others.get(&Stream::Project(project.clone()));
+            return (other.map(String::as_str), None);
+        }
+        let paused = self
+            .paused
+            .as_ref()
+            .or_else(|| self.paused_projects.get(project));
+        (Some(&self.daemon), paused.map(String::as_str))
+    }
+
     /// Whether this daemon decides for `stream` now: it holds it, and neither
     /// it nor the stream's project is paused. An issue is decided only under
     /// its own claim, never under its project's alone.
@@ -132,6 +145,7 @@ impl World {
             | Effect::Merge { issue: i }
             | Effect::Reopen { issue: i }
             | Effect::Close { issue: i }
+            | Effect::CloseFinding { issue: i }
             | Effect::Brief { issue: i, .. }
             | Effect::Tell { issue: i, .. }
             | Effect::ReadIssueBranches { issue: i, .. }

@@ -100,6 +100,8 @@ pub const PERSON_TOKEN_PROBLEM: &str = "person-token";
 struct Watched {
     path: PathBuf,
     applied: String,
+    /// Whether it was applied again because the store did not keep what it changed.
+    again: bool,
 }
 
 /// Where the loop reads and writes the machine file when a command changes it.
@@ -708,7 +710,11 @@ impl Daemon {
     /// text already applied, without watching it: [`Daemon::watch_config`]'s
     /// second half, for a test that sends the inputs itself.
     pub fn config_applied(&mut self, path: PathBuf, applied: String) {
-        self.config = Some(Watched { path, applied });
+        self.config = Some(Watched {
+            path,
+            applied,
+            again: false,
+        });
     }
 
     /// Applies the configuration file's text `read` when it differs from the text last
@@ -780,7 +786,46 @@ impl Daemon {
         self.config = Some(Watched {
             path,
             applied: text,
+            again: false,
         });
+        Ok(())
+    }
+
+    /// Applies the machine file once more when a refused commit lost what it changed. Losing
+    /// it twice lists why under [`CONFIG_PROBLEM`] and waits for the next save.
+    fn apply_lost_config(&mut self, now_ms: u64, why: &str) -> Result<(), String> {
+        let Some(watched) = &mut self.config else {
+            return Ok(());
+        };
+        let world = self.host.world();
+        if !world.decides(&temet_work_core::Stream::Global) {
+            return Ok(());
+        }
+        let (path, text) = (watched.path.clone(), watched.applied.clone());
+        let prepared = match crate::config::prepare(world, &path, &text) {
+            Ok(prepared) => prepared,
+            Err(why) => {
+                let why = format!("{why}; a refused commit lost what the file changes");
+                self.host.set_problem(CONFIG_PROBLEM, Some(why));
+                return Ok(());
+            }
+        };
+        if prepared.events().is_empty() {
+            return Ok(());
+        }
+        if watched.again {
+            watched.applied.clear();
+            let why = format!(
+                "{}: the store did not keep what it changes ({why}); save it again to apply it",
+                path.display()
+            );
+            self.host.set_problem(CONFIG_PROBLEM, Some(why));
+            return Ok(());
+        }
+        self.apply_config(now_ms, path, prepared, text)?;
+        if let Some(watched) = &mut self.config {
+            watched.again = true;
+        }
         Ok(())
     }
 
@@ -1229,7 +1274,7 @@ impl Daemon {
             ));
             self.take(now_ms, Input::Finished(back.with(note)), replies)?;
         }
-        Ok(())
+        self.apply_lost_config(now_ms, why)
     }
 
     fn read_schedule_zones(
@@ -1459,6 +1504,12 @@ impl Daemon {
                     &pending.request.command
                 {
                     Answered::now(self.machine_reply(now_ms, &pending, change)?)
+                } else if let temet_work_core::Command::Schedule { project, verb } =
+                    &pending.request.command
+                    && admitted
+                    && let Ok(change) = self.host.world().schedule_addition(project, verb)
+                {
+                    Answered::now(self.machine_reply(now_ms, &pending, &change)?)
                 } else {
                     socket::answer_or_defer(
                         &mut self.host,
@@ -1747,6 +1798,18 @@ impl Daemon {
         let Reply::Done { text } = *reply else {
             return Answered::Now(reply);
         };
+        if let Command::Schedule { project, verb } = command
+            && let temet_work_core::schedule::Verb::Report { name, run } = verb
+        {
+            return self.report_answer(project, name, *run, text);
+        }
+        if let Command::Schedule {
+            verb: temet_work_core::schedule::Verb::Match { .. },
+            ..
+        } = command
+        {
+            return self.history_answer(command, text, hidden);
+        }
         if !self.keep.has_store() {
             return Answered::now(Reply::Done { text });
         }
@@ -1820,6 +1883,42 @@ impl Daemon {
         }
     }
 
+    /// `text`, what the world holds of a schedule's run, with the log the store keeps of it.
+    fn report_answer(
+        &self,
+        project: &temet_work_core::ids::ProjectId,
+        name: &str,
+        run: u64,
+        text: String,
+    ) -> Answered {
+        use temet_work_core::schedule::with_log;
+        let Ok(execution) = self.host.world().schedule_run_of(project, name, run) else {
+            return Answered::now(Reply::Done { text });
+        };
+        let Some(key) = execution.log.clone() else {
+            return Answered::now(Reply::Done { text });
+        };
+        if !self.keep.has_store() {
+            return Answered::now(Reply::Done {
+                text: with_log(&text, Err(socket::NO_RECORD_STORE.into())),
+            });
+        }
+        let read = self.keep.records(temet_work_core::Command::Text {
+            project: project.clone(),
+            key,
+        });
+        Answered::Future(Box::pin(async move {
+            let log = match read.await {
+                Ok(Some(Reply::Text { text, .. })) => Ok(text),
+                Ok(_) => Ok(None),
+                Err(why) => Err(why),
+            };
+            Reply::Done {
+                text: with_log(&text, log),
+            }
+        }))
+    }
+
     /// The answer to `scores`, from the whole stored log folded with the build's catalog
     /// and without the issues in `hidden`, or `text` when the store has none to give.
     /// `since` is the start of that day in the daemon's time zone.
@@ -1869,7 +1968,10 @@ impl Daemon {
         text: String,
         hidden: crate::writer::Hidden,
     ) -> Answered {
-        let changes = matches!(command, temet_work_core::Command::Changes { .. });
+        let changes = matches!(
+            command,
+            temet_work_core::Command::Changes { .. } | temet_work_core::Command::Schedule { .. }
+        );
         let read = self.keep.history(command.clone(), hidden);
         Answered::Future(Box::pin(async move {
             match read.await {

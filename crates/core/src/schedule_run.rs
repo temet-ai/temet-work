@@ -148,82 +148,126 @@ impl Execution {
             ),
             ("TEMET_WORK_RUN".into(), self.id.clone()),
         ];
-        if let Some(payload) = &self.run.input.payload {
-            for (prefix, fields) in [
-                ("event", serde_json::to_value(&payload.event)),
-                ("match", serde_json::to_value(&payload.captures)),
-            ] {
-                if let Ok(serde_json::Value::Object(map)) = fields {
-                    for key in map.keys() {
-                        if let Some(value) = self.run.lookup(&format!("{prefix}.{key}")) {
-                            let name = format!("{prefix}_{key}")
-                                .chars()
-                                .map(|c| {
-                                    if c.is_ascii_alphanumeric() {
-                                        c.to_ascii_uppercase()
-                                    } else {
-                                        '_'
-                                    }
-                                })
-                                .collect::<String>();
-                            env.push((format!("TEMET_WORK_{name}"), value));
-                        }
-                    }
-                }
-            }
-        }
+        env.extend(self.run.values());
         env
     }
 
     pub fn prompt(&self, changes: &str) -> String {
-        let Action::Session { skill, brief } = &self.run.work.action else {
-            return String::new();
-        };
-        let mut out = String::new();
-        if let Some(skill) = skill {
-            out.push('/');
-            out.push_str(skill.trim_start_matches('/'));
-            out.push('\n');
+        prompt(
+            &self.run,
+            &self.window.date,
+            &self.window.repo,
+            changes,
+            &self.id,
+        )
+    }
+
+    /// Whether this live session may run `command` under its own credential, besides its result.
+    pub(crate) fn may_send(&self, command: &crate::Command) -> bool {
+        use crate::Command;
+        let live = self.result.is_none() && matches!(self.phase, Phase::Launching | Phase::Running);
+        let cleans = matches!(&self.run.work.action, Action::Session { skill: Some(skill), .. }
+            if skill.trim_start_matches('/') == "temet-work:morning-cleanup");
+        live && match command {
+            Command::Tidy {
+                project: Some(project),
+                ..
+            } => cleans && *project == self.window.project,
+            command => !command.changes() && !command.person_only(),
         }
-        let mut rest = brief.as_deref().unwrap_or_default();
-        while let Some((before, tail)) = rest.split_once('{') {
-            out.push_str(before);
-            let Some((key, after)) = tail.split_once('}') else {
-                out.push('{');
-                rest = tail;
-                break;
-            };
-            match key {
-                "changes" => {
-                    let last = changes.floor_char_boundary(16384.min(changes.len()));
-                    out.push_str(&changes[..last]);
-                    if last < changes.len() {
-                        out.push_str("\n[Full list in $TEMET_WORK_CHANGES]");
-                    }
-                }
-                "date" => out.push_str(&self.window.date),
-                "repo" => out.push_str(&self.window.repo),
-                k if k.starts_with("match.") || k.starts_with("event.") => {
-                    out.push_str(&self.run.lookup(k).unwrap_or_default())
-                }
-                _ => {
-                    out.push('{');
-                    rest = tail;
-                    continue;
-                }
-            }
-            rest = after;
-        }
-        out.push_str(rest);
-        out.push_str(&format!(
-            "\nSend your result on standard input to temet-work note --run {} -",
-            self.id
-        ));
-        out
     }
 }
 
+/// The text a session run starts with, its placeholders filled.
+pub(crate) fn prompt(run: &Run, date: &str, repo: &str, changes: &str, id: &str) -> String {
+    let Action::Session { skill, brief } = &run.work.action else {
+        return String::new();
+    };
+    let mut out = String::new();
+    if let Some(skill) = skill {
+        out.push('/');
+        out.push_str(skill.trim_start_matches('/'));
+        out.push('\n');
+    }
+    let mut rest = brief.as_deref().unwrap_or_default();
+    while let Some((before, tail)) = rest.split_once('{') {
+        out.push_str(before);
+        let Some((key, after)) = tail.split_once('}') else {
+            out.push('{');
+            rest = tail;
+            break;
+        };
+        match key {
+            "changes" => {
+                let last = changes.floor_char_boundary(16384.min(changes.len()));
+                out.push_str(&changes[..last]);
+                if last < changes.len() {
+                    out.push_str("\n[Full list in $TEMET_WORK_CHANGES]");
+                }
+            }
+            "date" => out.push_str(date),
+            "repo" => out.push_str(repo),
+            k if k.starts_with("match.") || k.starts_with("event.") => {
+                out.push_str(&run.lookup(k).unwrap_or_default())
+            }
+            _ => {
+                out.push('{');
+                rest = tail;
+                continue;
+            }
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out.push_str(&format!(
+        "\nSend your result on standard input to temet-work note --run {id} -"
+    ));
+    out
+}
+
 impl World {
+    /// The machines a run tries, the ones it names first.
+    pub(crate) fn schedule_machines(&self, run: &Run) -> Vec<MachineId> {
+        let mut names = run.work.list("machines");
+        names.extend(run.work.option("machine").map(str::to_owned));
+        let mut machines: Vec<MachineId> = Vec::new();
+        for m in names
+            .into_iter()
+            .map(MachineId::new)
+            .chain(self.disk_machines())
+        {
+            if !machines.contains(&m) {
+                machines.push(m);
+            }
+        }
+        machines
+    }
+
+    /// Where a run would go on `machine`, or why the machine cannot take it now.
+    pub(crate) fn schedule_place(
+        &self,
+        p: &ProjectId,
+        run: &Run,
+        machine: &MachineId,
+    ) -> Result<Target, String> {
+        let check = || {
+            if !self.disk_machines().contains(machine) {
+                return Err("unlisted machine".into());
+            }
+            if !self.accepts(machine, p) {
+                return Err("project not accepted".into());
+            }
+            if !self.room_for(&run.slot(p, machine.clone())) {
+                return Err("no free slot".into());
+            }
+            if !run.low_disk() && self.disk_short(machine).is_some() {
+                return Err("low disk".into());
+            }
+            self.schedule_target(p, run, machine.clone())
+        };
+        check().map_err(|why: String| format!("{machine}: {why}"))
+    }
+
     pub fn schedule_target(
         &self,
         p: &ProjectId,
@@ -403,7 +447,9 @@ impl World {
                 .schedule_queues
                 .get(p)
                 .and_then(|q| q.entries.get(&e.run.name))
-                .is_some_and(|entry| e.run.id > entry.activated_after)
+                .is_some_and(|entry| {
+                    e.run.id > entry.activated_after || entry.active.contains_key(&e.run.id)
+                })
             && self.projects.get(p).is_some_and(|project| !project.leaving)
             && self
                 .schedule_plans
@@ -442,6 +488,37 @@ impl World {
 }
 
 impl Run {
+    /// The variables that carry the change's fields and captures.
+    pub(crate) fn values(&self) -> Vec<(String, String)> {
+        let mut env = Vec::new();
+        let Some(payload) = &self.input.payload else {
+            return env;
+        };
+        for (prefix, fields) in [
+            ("event", serde_json::to_value(&payload.event)),
+            ("match", serde_json::to_value(&payload.captures)),
+        ] {
+            let Ok(serde_json::Value::Object(map)) = fields else {
+                continue;
+            };
+            for key in map.keys() {
+                if let Some(value) = self.lookup(&format!("{prefix}.{key}")) {
+                    let name = format!("{prefix}_{key}")
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() {
+                                c.to_ascii_uppercase()
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect::<String>();
+                    env.push((format!("TEMET_WORK_{name}"), value));
+                }
+            }
+        }
+        env
+    }
     pub fn low_disk(&self) -> bool {
         matches!(self.work.action, Action::Run(_))
             && self.lookup("event.kind").as_deref() == Some("low_disk")

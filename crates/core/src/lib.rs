@@ -20,6 +20,7 @@ pub mod escalate;
 pub mod event;
 pub mod experiment;
 pub mod files;
+pub mod finding;
 mod fit;
 pub mod flow;
 pub mod follow;

@@ -34,6 +34,10 @@ grep -q 'slot.0: pid [0-9]* for [0-9]*s, session .*: sh -c' "$scratch/serial.err
   && ok "a waiting build names the build it waits for" \
   || bad "a waiting build names the build it waits for" "$(cat "$scratch/serial.err")"
 
+# ── a script's next build stands behind a build that already waits ─────────
+(job line A1 work 1; job line A2 work 0.2) & sleep 0.3; job line B work 0.2 & wait
+eq "a build that waits goes before a script's next build" "start A1,end A1,start B,end B,start A2,end A2," "$(order line)"
+
 # ── a deploy build never waits for work builds ─────────────────────────────
 job deploy A work 1.5 & sleep 0.3; job deploy D deploy 0.2 & wait
 eq "a deploy build starts while the work slot is taken" "start A,start D,end D,end A," "$(order deploy)"

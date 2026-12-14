@@ -1337,6 +1337,12 @@ pub fn issue(
             let check = format!("{} (shown by: {})", c.done_when, c.proven_by);
             let _ = writeln!(out, "  - {}", indented(&check, 4));
         }
+        if let Some(finding) = plan.finding() {
+            let _ = writeln!(out, "  Changes nothing: {}", indented(finding, 4));
+        }
+    }
+    if let Some(why) = world.finding_problem(i) {
+        let _ = writeln!(out, "Not closed yet: {}", indented(&why, 2));
     }
     if !i.person_checks.is_empty() {
         let _ = writeln!(out, "Person's checks:");

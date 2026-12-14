@@ -354,6 +354,9 @@ pub struct Project {
     /// The project's board columns, in flow order.
     #[serde(default)]
     pub stages: Vec<ProjectStage>,
+    /// Its schedules and the person's for it, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<crate::schedule::Summary>,
 }
 
 /// A stage declared in the project's flow.
@@ -1313,7 +1316,10 @@ impl View {
             projects: world
                 .projects
                 .values()
-                .map(|p| project(world, p, &flows[&p.id], reads.get(&p.id)))
+                .map(|p| Project {
+                    schedules: world.schedule_summaries(&p.id, problems),
+                    ..project(world, p, &flows[&p.id], reads.get(&p.id))
+                })
                 .collect(),
             writes: write_lines(world),
             milestones: milestones(world),
@@ -1500,6 +1506,7 @@ fn project(
             .filter(|i| i.id.project == p.id && i.stage == Stage::Done)
             .count(),
         channel: world.channels.get(&p.id).copied(),
+        schedules: Vec::new(),
         stages: flow
             .stages
             .iter()
@@ -1704,7 +1711,11 @@ fn status_of(
 ) -> (StatusWord, Option<CloseKind>) {
     use StatusWord::*;
     if i.stage == Stage::Done {
-        let kind = if i.has_merged || i.closed_by_loop {
+        let kind = if i.has_merged {
+            CloseKind::Merged
+        } else if i.closed_by_loop && i.selection.closing.is_some() {
+            CloseKind::ClosedWithFinding
+        } else if i.closed_by_loop {
             CloseKind::Merged
         } else {
             CloseKind::ClosedByPerson
@@ -1713,11 +1724,12 @@ fn status_of(
     }
     let blocked = world.stopped_by(&i.id).is_some()
         || !i.main_red.is_empty()
-        || world.person_to_merge(i).is_some();
+        || world.person_to_merge(i).is_some()
+        || i.unsure_close();
     let status = if live
         .iter()
         .any(|a| matches!(a.state, AgentState::Working { .. }))
-        || (i.stage == Stage::Merging && !blocked)
+        || (i.stage == Stage::Merging && !blocked && !world.awaits_close(i))
     {
         Busy
     } else if blocked
@@ -1895,7 +1907,7 @@ fn stage_state(
     if world.stopped_by(&i.id).is_some() {
         return (State::Stopped, StageLook::NeedsPerson);
     }
-    if !i.main_red.is_empty() || world.person_to_merge(i).is_some() {
+    if !i.main_red.is_empty() || world.person_to_merge(i).is_some() || i.unsure_close() {
         return (State::NeedsPerson, StageLook::NeedsPerson);
     }
     match agent.map(|a| &a.state) {
@@ -2630,7 +2642,26 @@ mod tests {
                 .entry(IssueId::new("watch", "12"))
                 .or_default()
                 .latest = Some(crate::summary::example());
+            let mut scheduled = w.clone();
+            scheduled.apply(&Event::PersonalSchedulesSet {
+                definitions: crate::schedule::personal(
+                    &"[[schedule]]\nproject='watch'\nname='bells'\nevery='day'\nat='06:30'\nrun='ring'"
+                        .parse()
+                        .expect("a schedule"),
+                )
+                .expect("a schedule"),
+            });
+            for event in scheduled.configure_schedules(0) {
+                scheduled.apply(&event);
+            }
+            w.schedule_plans = scheduled.schedule_plans;
+            w.schedule_queues = scheduled.schedule_queues;
             let view = View::new(&w, &problems());
+            let [bells] = view.projects[1].schedules.as_slice() else {
+                panic!("one schedule: {:?}", view.projects[1].schedules);
+            };
+            assert_eq!(bells.next_ms, Some(23_400_000));
+            assert!(view.projects[0].schedules.is_empty());
             assert_eq!(view.accounts[0].waiting, 1);
             assert_eq!(view.accounts[0].next_continue_ms, Some(minute(38)));
             let json = serde_json::to_string_pretty(&view).expect("json") + "\n";

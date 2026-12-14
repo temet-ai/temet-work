@@ -425,6 +425,53 @@ The reviewer's brief also lists the tests the change removes or skips and the as
 removes, which the ready check reads from the pull request's diff (`docs/architecture.md`,
 the `codehost` row).
 
+#### A plan that changes nothing
+
+When the refiner finds that nothing needs to change, the plan says so with `change: none`
+and gives the reason in `finding`, as Markdown of at most 32,000 bytes:
+
+```yaml
+checks:
+  - done_when: ...
+    proven_by: ...
+change: none
+finding: |
+  The clock already strikes on time.
+
+  Tuesday's log shows it.
+```
+
+The two keys go together, and a plan with neither works as before. The daemon refuses
+`change: none` beside `bug_test` or `repos`, on an issue with pieces or a pull request,
+and where the workflow has no merge stage or no review between the plan and the first
+worktree stage.
+
+The plan review judges the finding, in the readers folder. A block, or an arbiter's fix,
+sends the issue back to the plan as it does for any plan. After an arbiter's fix, a new
+plan passes without another review only if the old and the new plan both say
+`change: none`, or neither does. An approved finding gets no author, worktree or pull
+request. The worktree stage and the stages after it show as skipped, apart from the merge
+stage, which posts the finding on the issue as one comment and then closes the issue in
+its tracker. `merged_by` and the merge check do not apply. The merge stage waits for the
+issue's dependencies, a hold and the milestone's run as any other does. The closed issue's
+`close_kind` is `closed_with_finding`.
+
+Under `workflow ISSUE wait`, or `--until plan-review`, the approved finding waits. A person
+closes the issue with `temet-work start ISSUE --stage merge`, which leaves the workflow as
+it is. The command is refused, and the stage row says why, while the finding is not
+approved, while a dependency is open and once the close has begun. A close that has begun
+goes on when the workflow is set to wait, and overturning the approval stops it only until
+the comment is sent. An issue with a finding moves only to the plan, or to the merge once
+the finding is approved.
+
+Problems names each write the tracker did not take. A comment it refused, because the
+issue is missing or the sign-in is not allowed, is sent again after `sync_every`, and so is
+a close it refused. The comment is never repeated once the tracker took it, also after a
+restart or on another machine. When the answer to the comment was lost, as after a timeout,
+the daemon cannot tell whether it is on the issue and sends nothing more. Check the issue
+in the tracker, add the finding if it is missing, and close it there. The next sync takes
+the close in.
+
 A command for an issue at another step is refused, with the step the issue is at. The
 command line exits 0 when the daemon did it, 1 when the daemon refused it, and 2 when the
 command was not understood or no daemon answered. It also exits 2 when its
@@ -867,15 +914,18 @@ field beside `id` and `write`. Copy the JSON value as returned by the read.
 | `set`, `unset` | `version` for the exact setting scope, role and key, including keys with no local value. The settings text lists local versions for its displayed keys. A followed issue's `choices[].set[KEY].version` gives the local version of a stage-role setting. A plain `model` version is bound to the runtime that role runs. |
 | `move` | The issue’s `stage_version` in `list`, or its `version` in `view`, `issue` or a followed issue line or detail. |
 | `run_milestone`, `pause_milestone`, `resume_milestone`, `stop_milestone`, `cancel_milestone_at` | The milestone's `run.version` in `view` or the project summary. Setting a time, taking it back and running its scheduled action each advances it. |
+| `schedule` with the verb `switch` | The schedule's `version` in the project's `schedules` in `view` or the project summary. |
 | `set_workflow`, `plan_stages`, each member of `apply_workflow` | The workflow's `at_ms`, or `0` when the read found none. |
 | `write` of kind `labels`, `move`, `issue_edit` | The matching issue's `version` in `list` or `repo`. |
 | `write` of kind `milestone_edit` | The milestone's `version` in `list` or `repo`. |
 | `write` of kind `label` with action `rename`, `recolour` or `delete` | The label's `version` in the `repo` answer, matched by numeric id. |
 
-A `version` request also reads the current version of a setting, issue, milestone run or
-workflow. Its `target.kind` is `setting`, `issue`, `milestone` or `workflow`. For a
+A `version` request also reads the current version of a setting, issue, milestone run,
+workflow or schedule. Its `target.kind` is `setting`, `issue`, `milestone`, `workflow` or
+`schedule`. For a
 setting, name its `target` as in `set`, its `role` or null, and its `key`. The issue
-and workflow targets take `issue`. The milestone target takes `project` and `milestone`.
+and workflow targets take `issue`. The milestone target takes `project` and `milestone`, the schedule target
+`project` and `name`.
 
 ```json
 {"by":null,"command":{"command":"version","target":{"kind":"milestone","project":"watch","milestone":"Night Watch"}}}
@@ -949,7 +999,8 @@ issue key. The daemon sets `at_ms` in milliseconds since the Unix epoch.
 | --- | --- |
 | `opened`, `closed`, `reopened` | `number`, optional `milestone` |
 | `labelled` | `number`, `label`, optional `milestone` |
-| `pull_opened`, `merged`, `pull_closed` | `number` |
+| `pull_opened`, `pull_closed` | `number` |
+| `merged` | `number`, optional `branch` it merged from |
 | `check_passed`, `check_failed` | `branch`, `head`, `name`, `run` |
 | `push` | `branch`, `before`, `after` |
 
@@ -1830,7 +1881,8 @@ Run `temet-work start ankh#12 --stage merge` to merge an approved issue whose
 workflow waits. Use the name of the merge stage in the issue's stage list, such as
 `land`. The daemon runs the stage's check on its configured machine, as it does for
 an automatic merge, then merges the reviewed head. Starting the stage does not
-count as a check result.
+count as a check result. An issue whose plan changes nothing has no pull request: the
+same command closes it with its finding (see "A plan that changes nothing").
 
 The stage row and the command refuse the start for the same reasons:
 
@@ -2258,6 +2310,62 @@ closed` a closed issue's title. A choice keeps its question and each option on o
 each run of spaces and line breaks in them stored as one space, so that `status` lists
 the decision on one line and `--took` matches an option however it was wrapped.
 
+## Schedules of a project
+
+`temet-work schedule PROJECT` lists the schedules of the project's flow file and the ones in
+your machine file for that project. [Schedules](configuration.md#schedules) explains the
+entries themselves.
+
+```sh
+temet-work schedule watch
+temet-work schedule watch test triage --event opened number=12
+temet-work schedule watch match merged branch 'release/**'
+temet-work schedule watch match opened number '["1*", "!12"]'
+temet-work schedule watch report bells 4
+temet-work schedule watch run bells
+temet-work schedule watch off bells
+temet-work schedule watch on bells
+temet-work schedule watch gallery
+temet-work schedule watch copy triage
+temet-work schedule watch add triage
+temet-work schedule watch add bells - < bells.toml
+```
+
+The list gives each schedule's source (project or personal), whether it is on, its next time,
+its last run with the result, the run that waits in its queue with the reason, and the daemon
+that decides its runs. Times are on the clock of the daemon that answers.
+
+| Subcommand | What it does |
+|---|---|
+| `test NAME [--event KIND KEY=VALUE...]` | Says what a run would do now and what would keep it waiting, and starts nothing. Give `--event` to try a change on a schedule that starts on one. The change is not recorded. A field you leave out is named when the brief uses it. |
+| `match KIND KEY PATTERN` | Tries one filter on the last 40 changes of that kind recorded for the project, newest first, with the captures of each match. `PATTERN` is one pattern or a TOML list of them. |
+| `report NAME RUN` | One run's outcome, times, machine and what asked for it, then the kept log of a command or the note a session sent. `RUN` is the number the list shows. |
+| `run NAME` | Asks for a run now. It skips the schedule's time and its debounce. The run still waits in the one place the queue has, under the same overlap, `at_most`, hold and capacity rules. The answer says which run starts, or why it waits or is refused. |
+| `off NAME`, `on NAME` | Stops and restores the decisions on a schedule. `off` drops the waiting run and any retry, and lets a run that has started finish. `on` starts counting from that moment. |
+| `gallery` | The [schedules temet-work ships](configuration.md#schedules-temet-work-ships). |
+| `copy NAME` | Prints a shipped schedule's `[[schedule]]` table for `.temet/flow.toml`. It writes nothing. |
+| `add NAME [-]` | Adds a shipped schedule to your machine file under this project, at once and without a restart. With `-` it takes one `[[schedule]]` table of that name from standard input. |
+
+`run`, `on`, `off` and `add` are a person's. The others are reads, and agents can use them.
+Only the daemon that holds the project decides `run`, `on` and `off`, and another daemon's
+refusal names it. The machine file belongs to the daemon that applies it, so send `add` there.
+`add` keeps the rest of the file as it is and refuses a name the project already has.
+
+`on` and `off` send the version of the schedule they read, as in
+[Versions and command progress](#versions-and-command-progress). The version changes when the
+definition or the switch does. A schedule with `enabled = false` in its file is changed there.
+
+The MCP tools `schedules`, `schedule_test`, `schedule_match`, `schedule_report`,
+`schedule_gallery` and `schedule_copy` are the six reads. No MCP tool changes a schedule.
+
+On the socket the command is `schedule` with the `project` and a `verb`: `list`, `test`,
+`match`, `run`, `report`, `switch`, `gallery`, `add` or `copy`.
+
+```json
+{"by":null,"command":{"command":"version","target":{"kind":"schedule","project":"watch","name":"bells"}}}
+{"by":null,"command":{"command":"schedule","project":"watch","verb":"switch","name":"bells","on":false,"expect":"v1-ab12"}}
+```
+
 ## Scheduled session results
 
 From the scheduled session, send the result as standard input or name
@@ -2271,6 +2379,9 @@ The client reads the session credential from its environment. Only the
 live session can finish that run. The first nonempty result (up to
 1,000,000 bytes) ends the run and becomes its saved text. The daemon
 refuses a second result, a missing credential or another run's id.
+While it is live the session can also use the commands that only read, except
+those that are a person's. A session whose schedule names the skill
+`temet-work:morning-cleanup` can run `temet-work tidy` for its own project.
 Issue notes use their own command form below.
 
 ## Notes on an issue

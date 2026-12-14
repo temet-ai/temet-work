@@ -88,7 +88,7 @@ impl World {
                 }
             }
         }
-        if issue.stage == Stage::Ready
+        if (issue.stage == Stage::Ready || self.awaits_close(issue))
             && !(issue.blockers().next().is_none() && issue.pieces.is_empty())
             && let Some(group) = self
                 .stage_group(issue, Step::Author)

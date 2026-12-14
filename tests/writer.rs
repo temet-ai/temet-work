@@ -951,7 +951,8 @@ fn the_writers_store_reads() {
     );
 }
 
-fn only_a_committed_schedule_starts() {
+/// A project whose bells ring each hour.
+fn bells() -> World {
     let mut world = World::default();
     world.apply(&Event::ProjectAdded {
         project: temet_work_core::ids::ProjectId::new("watch"),
@@ -968,6 +969,11 @@ fn only_a_committed_schedule_starts() {
         )
         .unwrap(),
     });
+    world
+}
+
+fn only_a_committed_schedule_starts() {
+    let mut world = bells();
     world.apply(&Event::Held);
     let fake = Fake::holding(world.objects());
     let daemon = Running::with_clock(&fake, world, None, || 3_600_000);
@@ -983,6 +989,37 @@ fn only_a_committed_schedule_starts() {
     fake.release();
     done(&resumed);
     one_scheduled_run(&daemon, &fake);
+}
+
+#[test]
+fn schedule_run_now_uses_the_queue() {
+    use temet_work_core::{ids::ProjectId, schedule::Verb};
+    let run_now = || Command::Schedule {
+        project: ProjectId::new("watch"),
+        verb: Verb::Run {
+            name: "bells".into(),
+        },
+    };
+    let world = bells();
+    let fake = Fake::holding(world.objects());
+    let daemon = Running::with_clock(&fake, world, None, || 1);
+    called(&fake, 1);
+    fake.fail_next("the disk is full");
+    assert!(refused(&daemon.send(run_now())).contains("the disk is full"));
+    assert!(daemon.scheduled.try_recv().is_err());
+    let commits = fake.commits().len();
+    fake.hold();
+    let asked = daemon.send(run_now());
+    called(&fake, commits + 1);
+    assert!(daemon.scheduled.try_recv().is_err());
+    assert!(asked.try_recv().is_err(), "the answer waits for the commit");
+    fake.release();
+    let said = done(&asked);
+    assert!(said.ends_with("of bells is starting"), "{said}");
+    one_scheduled_run(&daemon, &fake);
+    let again = done(&daemon.send(run_now()));
+    assert!(again.starts_with("one run of bells waits"), "{again}");
+    assert!(daemon.scheduled.recv_timeout(A_WHILE).is_err());
 }
 
 fn one_scheduled_run(daemon: &Running, fake: &Fake) {

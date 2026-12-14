@@ -62,6 +62,7 @@ impl World {
     /// Whether an approved issue waits for a person to start its merge.
     pub fn observes_waiting_merge(&self, i: &Issue) -> bool {
         i.selection.start.is_none()
+            && i.finding().is_none()
             && self.controlled(&i.id)
             && (i.waits_to_merge()
                 || (i.stage == Stage::Merging
@@ -85,26 +86,15 @@ impl World {
         flow: &Flow,
         stage: &Node,
     ) -> Result<StageStart, String> {
+        if i.finding().is_some() {
+            return self.finding_start(i, flow, stage);
+        }
         if self.person_merges(&i.id) {
             return Err("a person merges this issue's pull requests on the code host".into());
         }
         let inputs = self.review_inputs(i)?;
         self.merge_due(i, flow, stage)?;
-        if flow.control.beyond_milestone(&stage.name)
-            || self.milestone_blocks(i)
-            || i.milestone
-                .as_ref()
-                .and_then(|m| self.milestone_runs.get(&(i.id.project.clone(), m.clone())))
-                .is_some_and(|run| run.blocks(Stage::Merging))
-        {
-            return Err("the milestone blocks this merge".into());
-        }
-        if self.out_of_scope(i) {
-            return Err("no group covers this merge".into());
-        }
-        if !self.command_dependencies_met(i) {
-            return Err("waiting on a dependency".into());
-        }
+        self.merge_allowed(i, flow, stage)?;
         let repo = self
             .next_merge(i)
             .ok_or("there is no unmerged pull request")?;
@@ -121,6 +111,26 @@ impl World {
             execution: 0,
             fix: i.selection.fixes,
         })
+    }
+
+    /// Why the issue's milestone, group or dependencies keep its merge stage from starting.
+    pub(crate) fn merge_allowed(&self, i: &Issue, flow: &Flow, stage: &Node) -> Result<(), String> {
+        if flow.control.beyond_milestone(&stage.name)
+            || self.milestone_blocks(i)
+            || i.milestone
+                .as_ref()
+                .and_then(|m| self.milestone_runs.get(&(i.id.project.clone(), m.clone())))
+                .is_some_and(|run| run.blocks(Stage::Merging))
+        {
+            return Err("the milestone blocks this merge".into());
+        }
+        if self.out_of_scope(i) {
+            return Err("no group covers this merge".into());
+        }
+        if !self.command_dependencies_met(i) {
+            return Err("waiting on a dependency".into());
+        }
+        Ok(())
     }
 
     fn merge_due(&self, i: &Issue, flow: &Flow, stage: &Node) -> Result<(), String> {
