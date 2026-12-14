@@ -1292,7 +1292,157 @@ pub(crate) fn compare_start(w: &World, id: &IssueId, name: &str, why: &str) {
     assert!(!old.can_start && old.start_refusal.is_none());
 }
 
+fn followed_merge_decisions() {
+    use crate::merge_check::tests::{policy, run, stages, start, waiting};
+    use crate::workflow::PullChecks;
+    use crate::world::tests::named;
+    for name in ["merge", "land"] {
+        let (ready, id) = waiting(name);
+        let repo = id.project.clone();
+        let morpork = MachineId::new("morpork");
+        compare_start(&ready, &id, name, "");
+        type Change = Box<dyn Fn(&mut World)>;
+        let obs = |f: fn(&mut crate::workflow::PullReadiness)| -> Change {
+            let (id, repo) = (id.clone(), repo.clone());
+            Box::new(move |w| {
+                let i = w.issues.get_mut(&id).unwrap();
+                f(i.selection.readiness.get_mut(&repo).unwrap())
+            })
+        };
+        let issue = |f: fn(&mut model::Issue)| -> Change {
+            let id = id.clone();
+            Box::new(move |w| f(w.issues.get_mut(&id).unwrap()))
+        };
+        let place = |f: fn(&mut crate::machine::Limits)| -> Change {
+            let on = morpork.clone();
+            Box::new(move |w| f(w.slots.entry(on.clone()).or_default()))
+        };
+        let cases: Vec<(&str, Change)> = vec![
+            ("missing pull request", issue(|i| i.pulls.clear())),
+            ("readiness is unknown", issue(|i| i.heads.clear())),
+            ("draft", obs(|o| o.draft = true)),
+            ("conflicts", obs(|o| o.conflicting = true)),
+            ("CI is pending", obs(|o| o.checks = PullChecks::Pending)),
+            ("CI failed", obs(|o| o.checks = PullChecks::Failed)),
+            ("CI is unknown", obs(|o| o.checks = PullChecks::None)),
+            ("main is red", obs(|o| o.checks = PullChecks::MainRed)),
+            (
+                "has not approved",
+                issue(|i| {
+                    i.flow.as_mut().unwrap().completed.remove("review");
+                }),
+            ),
+            (
+                "a person merges",
+                Box::new(|w| {
+                    w.apply(&Event::SettingSet {
+                        scope: crate::settings::Scope::Global,
+                        role: None,
+                        key: "merged_by".into(),
+                        value: crate::settings::Value::Text("person".into()),
+                        by: "person".into(),
+                    });
+                }),
+            ),
+            ("held", Box::new(|w| w.held = true)),
+            (
+                "dependency",
+                issue(|i| i.depends_on.push(IssueId::new("watch", "13"))),
+            ),
+            (
+                "milestone",
+                issue(|i| i.milestone = Some(crate::ids::MilestoneId::new("m1"))),
+            ),
+            (
+                "claim",
+                Box::new(|w| w.claims = Some(crate::Claims::default())),
+            ),
+            (
+                "unavailable",
+                place(|m| m.accept = Some(Default::default())),
+            ),
+            ("no free command slot", place(|m| m.commands = Some(0))),
+            (
+                "no checkout",
+                Box::new(|w| {
+                    for f in w.folders.values_mut() {
+                        f.path.clear();
+                    }
+                }),
+            ),
+            (
+                "disk",
+                Box::new(|w| {
+                    let on = MachineId::new("morpork");
+                    w.disk_limits.insert(on.clone(), 1);
+                    let empty = model::DiskReading {
+                        free_bytes: 0,
+                        read_ms: 1,
+                    };
+                    w.disk_free.insert(on, empty);
+                }),
+            ),
+        ];
+        for (why, change) in cases {
+            let mut blocked = ready.clone();
+            if why == "milestone" {
+                blocked
+                    .milestone_runs
+                    .entry((repo.clone(), crate::ids::MilestoneId::new("m1")))
+                    .or_default()
+                    .state = crate::milestone_run::RunState::Paused;
+            }
+            change(&mut blocked);
+            let before = blocked.clone();
+            compare_start(&blocked, &id, name, why);
+            assert_eq!(blocked, before, "{why}");
+            assert!(blocked.missing().start.is_empty(), "{why}");
+        }
+
+        let stale = named(&ready, &id, name);
+        let mut changed = ready.clone();
+        let mut observation = changed.issues[&id].selection.readiness[&repo].clone();
+        observation.draft = true;
+        let mut read = Event::PullReadiness {
+            issue: id.clone(),
+            repo: repo.clone(),
+            observation,
+            withdrawn: false,
+        };
+        assert!(changed.apply(&read).is_empty());
+        let refusal = changed.check_version(None, &stale).unwrap_err();
+        assert_eq!(
+            refusal.current,
+            Some(crate::version::Version::Revision(
+                changed.updated.revision(&id)
+            ))
+        );
+        compare_start(&changed, &id, name, "draft");
+        if let Event::PullReadiness { observation, .. } = &mut read {
+            observation.draft = false;
+        }
+        changed.apply(&read);
+        compare_start(&changed, &id, name, "");
+
+        let mut w = ready;
+        assert_eq!(start(&mut w, &id, name), [run(&id)]);
+        compare_start(&w, &id, name, "already pending");
+        w.issues.get_mut(&id).unwrap().selection.start = None;
+        w.apply(&policy(&id, &stages(name), true, 3));
+        compare_start(&w, &id, name, "under way");
+        w.apply(&policy(&id, &stages(name), false, 4));
+        let slot = w.slot_for(&run(&id)).unwrap();
+        w.active_slots.insert(slot.clone());
+        compare_start(&w, &id, name, "already running");
+        w.active_slots.remove(&slot);
+        compare_start(&w, &id, name, "");
+        w.stopped_issues.insert(id.clone(), AgentId::new("vimes"));
+        compare_start(&w, &id, name, "person stopped");
+    }
+}
+
 fn followed_start_decisions() {
+    followed_merge_decisions();
     use crate::world::tests::{named, prepared_watch, started, stopped_after_plan};
     let id = IssueId::new("ankh", "12");
     let (base, _) = World::replay(&stopped_after_plan());

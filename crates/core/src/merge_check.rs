@@ -21,7 +21,7 @@ pub struct MergeCheck {
 }
 
 impl World {
-    fn next_merge(&self, i: &Issue) -> Option<ProjectId> {
+    pub fn next_merge(&self, i: &Issue) -> Option<ProjectId> {
         self.repos_of(i)
             .into_iter()
             .find(|r| i.pulls.contains_key(r) && !i.merged.contains(r))
@@ -38,6 +38,36 @@ impl World {
                 p.merge_check = None;
             }
         }
+    }
+
+    pub(crate) fn merge_check_runs(&self, issue: &IssueId, repo: &ProjectId) -> bool {
+        self.slot_for(&Effect::RunMergeCheck {
+            issue: issue.clone(),
+            repo: repo.clone(),
+        })
+        .is_some_and(|s| self.active_slots.contains(&s))
+    }
+
+    /// The release of each unfinished check that does not run and whose issue's merge waits for a
+    /// person.
+    pub(crate) fn idle_merge_checks(&self) -> Vec<crate::Event> {
+        let mut pass = crate::workflow::Pass::default();
+        self.projects
+            .iter()
+            .filter_map(|(repo, p)| {
+                let check = p.merge_check.as_ref().filter(|c| c.main.is_none())?;
+                let i = self.issues.get(&check.issue)?;
+                (self.decides(&crate::Stream::Issue(i.id.clone()))
+                    && pass.blocked(self, i)
+                    && !self.merge_check_runs(&i.id, repo))
+                .then(|| crate::Event::MergeCheckReleased {
+                    issue: i.id.clone(),
+                    repo: repo.clone(),
+                    execution: check.execution,
+                    attempt: check.attempt,
+                })
+            })
+            .collect()
     }
 
     /// The work still owed on a daemon merge, including after a restart.
@@ -211,6 +241,17 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn ready(w: &mut World, issue: &IssueId) -> Vec<Effect> {
+        begin(w, issue);
+        submit(w, issue);
+        w.apply(&head(issue, "feed"));
+        let out = green(w, issue);
+        if w.issues[issue].stage == Stage::Merging {
+            return out;
+        }
+        approve(w, issue)
+    }
+
+    fn begin(w: &mut World, issue: &IssueId) {
         w.apply(&Event::IssueSynced {
             labels: None,
             issue: issue.clone(),
@@ -223,22 +264,129 @@ pub(crate) mod tests {
         });
         w.issues.get_mut(issue).unwrap().stage = Stage::Working;
         w.start_session(issue, Step::Author, &mut Default::default());
-        submit(w, issue);
-        w.apply(&head(issue, "feed"));
-        let out = green(w, issue);
-        if w.issues[issue].stage == Stage::Merging {
-            return out;
+    }
+
+    pub(crate) fn stages(name: &str) -> serde_json::Value {
+        json!([
+            {"name":"implement","checkout":"worktree"},
+            {"name":"review","reviewers":["angua"]},
+            {"name":name,"merge":true,"check":"make bell","on":"morpork"},
+            {"name":"ring","run":"make ring","on":"morpork"}
+        ])
+    }
+
+    pub(crate) fn policy(
+        issue: &IssueId,
+        stages: &serde_json::Value,
+        runs: bool,
+        at: u64,
+    ) -> Event {
+        let Event::WorkflowSet { mut workflow } = saved(issue, stages.clone(), at) else {
+            unreachable!()
+        };
+        workflow.runs = runs;
+        Event::WorkflowSet { workflow }
+    }
+
+    pub(crate) fn observed(issue: &IssueId, commit: &str) -> crate::workflow::PullReadiness {
+        crate::workflow::PullReadiness {
+            number: issue.key.clone(),
+            head: commit.into(),
+            draft: false,
+            conflicting: false,
+            checks: crate::workflow::PullChecks::Passed,
         }
-        w.apply(&Event::ReviewFinished {
+    }
+
+    fn readiness(issue: &IssueId, commit: &str) -> Event {
+        Event::PullReadiness {
             issue: issue.clone(),
-            round: 1,
+            repo: issue.project.clone(),
+            observation: observed(issue, commit),
+            withdrawn: false,
+        }
+    }
+
+    fn approve(w: &mut World, issue: &IssueId) -> Vec<Effect> {
+        let Some(review) = w.issues[issue].active_review().cloned() else {
+            return w.apply(&Event::ReviewFinished {
+                issue: issue.clone(),
+                round: 1,
+                verdict: Verdict::Approve,
+                failed: None,
+                open: None,
+                size: None,
+                opened: None,
+                took_ms: None,
+            });
+        };
+        w.apply(&Event::SeatReviewRecorded {
+            issue: issue.clone(),
+            stage: review.stage.clone(),
+            generation: review.generation,
+            round: review.round,
+            seat: review.seats[0].clone(),
+            agent: None,
             verdict: Verdict::Approve,
-            failed: None,
-            open: None,
-            size: None,
-            opened: None,
-            took_ms: None,
+            failed: vec![],
+            open: vec![],
+            dispute: false,
+            report: None,
         })
+    }
+
+    fn flows() -> (World, IssueId) {
+        let mut w = watch();
+        let id = IssueId::new("watch", "12");
+        w.apply(&Event::IssueFlowsEnabled);
+        w.apply(&Event::AfterMergeStagesEnabled);
+        crate::after_merge::tests::checkout(&mut w, &id.project);
+        (w, id)
+    }
+
+    /// `watch#12`, approved, whose workflow waits for a person before its merge stage `name`.
+    pub(crate) fn waiting(name: &str) -> (World, IssueId) {
+        let (mut w, id) = flows();
+        w.apply(&policy(&id, &stages(name), true, 1));
+        begin(&mut w, &id);
+        submit(&mut w, &id);
+        w.apply(&head(&id, "feed"));
+        w.apply(&readiness(&id, "feed"));
+        green(&mut w, &id);
+        w.apply(&policy(&id, &stages(name), false, 2));
+        assert!(approve(&mut w, &id).is_empty());
+        assert!(w.missing().start.is_empty());
+        (w, id)
+    }
+
+    pub(crate) fn start(w: &mut World, issue: &IssueId, stage: &str) -> Vec<Effect> {
+        let events = w
+            .events(None, &crate::world::tests::named(w, issue, stage))
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        w.apply(&events[0])
+    }
+
+    fn ran(issue: &IssueId, main: &str, execution: u32, attempt: u32, passed: bool) -> Event {
+        let mut event = checked(issue, main, passed);
+        if let Event::MergeCheckRan {
+            execution: e,
+            attempt: a,
+            ..
+        } = &mut event
+        {
+            (*e, *a) = (execution, attempt);
+        }
+        event
+    }
+
+    fn merged(issue: &IssueId, repo: &ProjectId) -> Event {
+        Event::Merged {
+            snapshot: None,
+            issue: issue.clone(),
+            repo: Some(repo.clone()),
+            commit: Some(format!("{repo}-merged")),
+        }
     }
 
     pub(crate) fn run(issue: &IssueId) -> Effect {
@@ -323,6 +471,220 @@ pub(crate) mod tests {
         assert!(ready(&mut w, &first).is_empty());
         assert!(w.projects[&first.project].merge_check.is_none());
         assert!(w.missing().start.is_empty());
+        a_failed_named_merge_goes_back_and_needs_a_fresh_start();
+    }
+
+    fn a_failed_named_merge_goes_back_and_needs_a_fresh_start() {
+        use crate::follow::tests::compare_start;
+        let (mut w, id) = waiting("land");
+        let merge = Effect::Merge { issue: id.clone() };
+        assert_eq!(start(&mut w, &id, "land"), [run(&id)]);
+        let failed = ran(&id, "c0", 1, 0, false);
+        assert!(w.apply_at(42, &failed).is_empty());
+        let i = &w.issues[&id];
+        assert!(i.selection.start.is_none());
+        assert!(i.fix[0].contains("make bell") && i.fix[0].contains("c0"));
+        assert_eq!(i.send_backs, 1);
+        assert!(
+            matches!(w.notes_on(&id).as_slice(), [note] if note.kind == NoteKind::Result && note.text.ends_with("bell failed to ring"))
+        );
+        let waits = crate::view::issue_view(&w, &w.issues[&id]).waits;
+        assert!(
+            waits
+                .iter()
+                .any(|w| w.words == "waits for a person to start implement"),
+            "{waits:?}"
+        );
+        compare_start(&w, &id, "land", "has not approved");
+        w = World::from_loaded(w.objects(), w.catalog.clone());
+        assert!(w.missing().start.is_empty());
+        assert!(w.apply(&failed).is_empty());
+
+        w.apply(&policy(&id, &stages("land"), true, 3));
+        submit(&mut w, &id);
+        w.apply(&readiness(&id, "feed"));
+        green(&mut w, &id);
+        w.apply(&policy(&id, &stages("land"), false, 4));
+        assert!(approve(&mut w, &id).is_empty());
+        compare_start(&w, &id, "land", "");
+        assert_eq!(start(&mut w, &id, "land"), [run(&id)]);
+        assert_eq!(w.issues[&id].merge_attempt(), (2, Some(2)));
+        assert!(w.apply(&failed).is_empty());
+        assert_eq!(w.notes_on(&id).len(), 1);
+        assert_eq!(w.apply(&ran(&id, "c0", 2, 0, true)), [merge]);
+    }
+
+    fn named_starts_reach_the_merge_from_each_wait() {
+        use crate::follow::tests::compare_start;
+        use crate::stage_check::tests::{check, finish};
+        let (mut w, id) = flows();
+        let merge = |id: &IssueId| Effect::Merge { issue: id.clone() };
+        let bare = json!([
+            {"name":"implement","checkout":"worktree","check":"make lamps"},
+            {"name":"land","merge":true}
+        ]);
+        w.apply(&policy(&id, &bare, true, 1));
+        begin(&mut w, &id);
+        w.apply(&policy(&id, &bare, false, 2));
+        let mut plain = w.clone();
+        submit(&mut plain, &id);
+        plain.apply(&head(&id, "feed"));
+        compare_start(&plain, &id, "land", "readiness is unknown");
+        plain.apply(&readiness(&id, "feed"));
+        compare_start(&plain, &id, "land", "");
+        assert_eq!(start(&mut plain, &id, "land"), [merge(&id)]);
+        assert_eq!(plain.missing().start, [merge(&id)]);
+
+        w.apply(&Event::PullRequestReady {
+            issue: id.clone(),
+            pull: Some(id.key.clone()),
+            pulls: BTreeMap::new(),
+            replies: vec![],
+            tests: w.before_review(&id, true),
+        });
+        w.apply(&head(&id, "feed"));
+        w.apply(&readiness(&id, "feed"));
+        assert!(w.missing().start.is_empty());
+        assert!(matches!(
+            start(&mut w, &id, "land").as_slice(),
+            [Effect::PrepareReview { .. }]
+        ));
+        assert!(matches!(
+            w.missing().start.as_slice(),
+            [Effect::PrepareReview { .. }]
+        ));
+        assert_eq!(finish(&mut w, &id, check("feed", true)), [merge(&id)]);
+
+        let (mut later, id) = flows();
+        later.apply(&policy(&id, &stages("land"), true, 1));
+        begin(&mut later, &id);
+        submit(&mut later, &id);
+        later.apply(&head(&id, "feed"));
+        later.apply(&readiness(&id, "feed"));
+        approve(&mut later, &id);
+        later.apply(&policy(&id, &stages("land"), false, 2));
+        assert!(green(&mut later, &id).is_empty());
+        assert!(later.observes_waiting_merge(&later.issues[&id]));
+        assert_eq!(later.issues[&id].stage, Stage::Ready);
+        compare_start(&later, &id, "land", "");
+        let mut pushed = later.clone();
+        assert!(pushed.apply(&head(&id, "cafe")).is_empty());
+        pushed.apply(&readiness(&id, "cafe"));
+        compare_start(&pushed, &id, "land", "has not approved");
+        assert_eq!(start(&mut later, &id, "land"), [run(&id)]);
+    }
+
+    fn one_start_merges_each_repository_in_order() {
+        use crate::follow::tests::compare_start;
+        use crate::world::tests::named;
+        let (mut w, _) = flows();
+        let area = ProjectId::new("city");
+        let repos = [ProjectId::new("watch"), ProjectId::new("guild")];
+        w.apply(&Event::ProjectAdded {
+            project: repos[1].clone(),
+            tracker: String::new(),
+            name: "ankh-morpork/guild".into(),
+            code_host: None,
+            repo: None,
+        });
+        w.apply(&Event::AreaDefined {
+            area: area.clone(),
+            name: "Ankh-Morpork".into(),
+            projects: repos.to_vec(),
+            tracker: "fake".into(),
+            tracker_name: "CITY".into(),
+        });
+        let id = IssueId::new("city", "12");
+        let text = "[[stage]]\nname='implement'\ncheckout='worktree'\n[[stage]]\nname='land'\nmerge=true\ncheck='make bell'\non='morpork'\n[[stage]]\nname='ring'\nrun='make ring'\non='morpork'\n";
+        for repo in &repos {
+            w.apply(&Event::ProjectFileRead {
+                project: repo.clone(),
+                commit: "c0".into(),
+                text: None,
+                briefs: [(crate::flow::FILE.into(), text.into())].into(),
+            });
+        }
+        w.apply(&policy(&id, &json!(null), true, 1));
+        begin(&mut w, &id);
+        w.issues.get_mut(&id).unwrap().plan = Some(crate::model::Plan {
+            repos: repos.to_vec(),
+            ..Default::default()
+        });
+        w.apply(&Event::PullRequestReady {
+            issue: id.clone(),
+            pull: None,
+            pulls: repos
+                .iter()
+                .map(|r| (r.clone(), format!("{r}-1")))
+                .collect(),
+            replies: vec![],
+            tests: None,
+        });
+        for repo in &repos {
+            let number = format!("{repo}-1");
+            w.apply(&Event::PullHead {
+                issue: id.clone(),
+                repo: repo.clone(),
+                number: number.clone(),
+                head: "feed".into(),
+            });
+            let mut observation = observed(&id, "feed");
+            observation.number = number;
+            w.apply(&Event::PullReadiness {
+                issue: id.clone(),
+                repo: repo.clone(),
+                observation,
+                withdrawn: false,
+            });
+        }
+        green(&mut w, &id);
+        w.apply(&policy(&id, &json!(null), false, 2));
+        assert!(approve(&mut w, &id).is_empty());
+        let name = w.issue_flow(&id).merge_stage().unwrap().name.clone();
+        compare_start(&w, &id, &name, "");
+        let check = |repo: &ProjectId| Effect::RunMergeCheck {
+            issue: id.clone(),
+            repo: repo.clone(),
+        };
+        let passed = |repo: &ProjectId| {
+            let mut event = ran(&id, "c0", 1, 0, true);
+            if let Event::MergeCheckRan { repo: r, .. } = &mut event {
+                *r = repo.clone();
+            }
+            event
+        };
+        let mut out = start(&mut w, &id, &name);
+        for repo in &repos {
+            assert_eq!(out, [check(repo)]);
+            let mut held = w.clone();
+            held.apply(&Event::Held);
+            held.apply(&Event::Resumed);
+            assert_eq!(held.missing().start, [check(repo)]);
+            compare_start(&w, &id, &name, "pending");
+            assert_eq!(
+                w.apply(&passed(repo)),
+                [Effect::Merge { issue: id.clone() }]
+            );
+            out = w.apply(&merged(&id, repo));
+        }
+        assert!(out.is_empty(), "{out:?}");
+        let i = &w.issues[&id];
+        assert!(i.selection.start.is_none());
+        assert_eq!(i.stage, Stage::Merging);
+        assert_eq!(i.after_merge.len(), 2);
+        let mut again = World::from_loaded(w.objects(), w.catalog.clone());
+        assert!(again.missing().start.is_empty());
+        assert!(again.after_merge_again().is_empty());
+        for repo in &repos {
+            assert!(again.apply(&merged(&id, repo)).is_empty());
+            let queue = &again.projects[repo].after_merge;
+            assert_eq!(queue.waiting_stage(&id), Some("ring"));
+            let kept = serde_json::to_string(queue).unwrap();
+            assert!(kept.contains(&format!("{repo}-merged")), "{kept}");
+        }
+        compare_start(&again, &id, &name, "no unmerged pull request");
+        assert!(again.events(None, &named(&again, &id, "ring")).is_ok());
+        assert!(!w.workflows[&id].runs);
     }
 
     fn person_merges(w: &mut World) {
@@ -482,5 +844,140 @@ pub(crate) mod tests {
                 "merge"
             );
         }
+        a_named_merge_keeps_its_start_only_while_its_target_stands();
+        named_starts_reach_the_merge_from_each_wait();
+        one_start_merges_each_repository_in_order();
+    }
+
+    fn a_named_merge_keeps_its_start_only_while_its_target_stands() {
+        use crate::follow::tests::compare_start;
+        use crate::ids::{AgentId, DecisionId};
+        use crate::model::{Decision, DecisionKind};
+        let (mut w, id) = waiting("land");
+        let saved_policy = w.workflows[&id].clone();
+        let merge = [Effect::Merge { issue: id.clone() }];
+        let ruling = Event::DecisionMade {
+            decision: Decision {
+                id: DecisionId(1),
+                issue: id.clone(),
+                by: AgentId::new("vetinari"),
+                kind: DecisionKind::Ruling { approve: true },
+                question: "Does the bell ring?".into(),
+                options: vec!["merge".into(), "fix first".into()],
+                chosen: 0,
+                reason: "it rings".into(),
+                overturned_to: None,
+                overturn_reason: String::new(),
+                outcome: None,
+                ran_as: None,
+                cost: None,
+                point: None,
+            },
+        };
+        w.apply(&ruling);
+        let overturned = Event::DecisionOverturned {
+            decision: DecisionId(1),
+            by: "person".into(),
+            to: 1,
+            reason: "it is cracked".into(),
+        };
+        let closed = Event::PullClosed {
+            issue: id.clone(),
+            repo: id.project.clone(),
+            number: id.key.clone(),
+        };
+        let pushed = head(&id, "cafe");
+        for lost in [&overturned, &closed, &pushed] {
+            let mut waits = w.clone();
+            assert!(waits.apply(lost).is_empty(), "{lost:?}");
+            waits.apply(&readiness(&id, "cafe"));
+            let why = if lost == &closed { "missing pull" } else { "" };
+            let land = crate::world::tests::named(&waits, &id, "land");
+            assert!(waits.events(None, &land).unwrap_err().contains(why));
+            if lost == &pushed {
+                compare_start(&waits, &id, "land", "has not approved");
+                let i = &waits.issues[&id];
+                assert!(i.flow.as_ref().unwrap().completed.contains("implement"));
+                assert!(!i.flow.as_ref().unwrap().completed.contains("review"));
+                waits.apply(&policy(&id, &stages("land"), true, 3));
+                assert_eq!(waits.issues[&id].active_review().unwrap().stage, "review");
+            }
+        }
+
+        assert_eq!(start(&mut w, &id, "land"), [run(&id)]);
+        compare_start(&w, &id, "land", "already pending");
+        assert_eq!(w.apply(&ran(&id, "c0", 1, 0, true)), merge);
+        let moved = Event::MainMovedBeforeMerge {
+            issue: id.clone(),
+            repo: id.project.clone(),
+            main: "c1".into(),
+        };
+        assert_eq!(w.apply(&moved), [run(&id)]);
+        assert!(w.apply(&moved).is_empty());
+        assert!(w.apply(&ran(&id, "c0", 1, 0, true)).is_empty());
+        for stage in ["implement", "land"] {
+            let mut back = w.clone();
+            let to = back.stage_move(&back.issues[&id], "implement").unwrap();
+            let change = |change| Event::StageMoved {
+                issue: id.clone(),
+                change: Box::new(change),
+            };
+            back.apply(&change(to));
+            assert!(back.issues[&id].selection.start.is_none());
+            compare_start(&back, &id, "land", "missing pull request");
+            if stage == "land" {
+                back.issues.get_mut(&id).unwrap().stage = Stage::Working;
+                submit(&mut back, &id);
+                back.apply(&head(&id, "feed"));
+                back.apply(&readiness(&id, "feed"));
+                let to = back.stage_move(&back.issues[&id], "land").unwrap();
+                back.apply(&change(to));
+                compare_start(&back, &id, "land", "has not approved");
+            }
+            assert!(back.missing().start.is_empty());
+        }
+        let current = ran(&id, "c1", 1, 1, true);
+        for lost in [&overturned, &closed, &pushed] {
+            let mut gone = w.clone();
+            assert!(gone.apply(lost).is_empty(), "{lost:?}");
+            assert!(gone.issues[&id].selection.start.is_none());
+            assert!(gone.apply(&current).is_empty());
+            assert!(gone.missing().start.is_empty());
+            assert!(!gone.can_merge(&gone.issues[&id]));
+        }
+        assert_eq!(w.apply(&current), merge);
+        w = World::from_loaded(w.objects(), w.catalog.clone());
+        assert_eq!(w.missing().start, merge);
+        assert!(w.can_merge(&w.issues[&id]));
+        let mut held = w.clone();
+        held.apply(&Event::Held);
+        assert!(held.missing().start.is_empty() && !held.can_merge(&held.issues[&id]));
+        assert!(held.apply(&current).is_empty());
+        held.apply(&Event::Resumed);
+        assert_eq!(held.missing().start, [run(&id)]);
+        assert!(held.issues[&id].selection.start.is_some());
+        let mut elsewhere = w.clone();
+        elsewhere.claims = Some(crate::Claims {
+            global: true,
+            ..Default::default()
+        });
+        assert!(elsewhere.missing().start.is_empty());
+        assert!(!elsewhere.can_merge(&elsewhere.issues[&id]));
+        let mut manual = w.clone();
+        person_merges(&mut manual);
+        assert!(manual.missing().start.is_empty() && !manual.can_merge(&manual.issues[&id]));
+
+        assert!(w.apply(&merged(&id, &id.project)).is_empty());
+        assert_eq!(w.issues[&id].stage, Stage::Merging);
+        assert!(w.issues[&id].selection.start.is_none());
+        let mut w = World::from_loaded(w.objects(), w.catalog.clone());
+        assert!(w.missing().start.is_empty() && w.after_merge_again().is_empty());
+        assert_eq!(
+            start(&mut w, &id, "ring"),
+            [Effect::RunAfterMerge {
+                project: id.project.clone()
+            }]
+        );
+        assert_eq!(w.workflows[&id], saved_policy);
     }
 }

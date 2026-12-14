@@ -126,6 +126,7 @@ impl World {
             | E::MainRecovered { issue: i, .. }
             | E::ReviewWorkFinished { issue: i, .. }
             | E::MergeCheckRan { issue: i, .. }
+            | E::MergeCheckReleased { issue: i, .. }
             | E::MainMovedBeforeMerge { issue: i, .. }
             | E::Merged { issue: i, .. }
             | E::Deployed { issue: i }

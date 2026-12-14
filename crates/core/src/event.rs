@@ -1016,6 +1016,13 @@ pub enum Event {
         /// The last output lines.
         tail: String,
     },
+    /// A merge check that was not running gave up its repository while its issue waits.
+    MergeCheckReleased {
+        issue: IssueId,
+        repo: ProjectId,
+        execution: u32,
+        attempt: u32,
+    },
     /// The default branch moved after the merge check passed.
     MainMovedBeforeMerge {
         /// The issue.
@@ -1844,6 +1851,7 @@ kinds!(
     Merged,
     ReviewWorkFinished,
     MergeCheckRan,
+    MergeCheckReleased,
     MainMovedBeforeMerge,
     AfterMergeRan,
     Deployed,

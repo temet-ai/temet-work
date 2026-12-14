@@ -2162,13 +2162,19 @@ struct ReviewInput {
     merged: BTreeSet<ProjectId>,
 }
 
-impl From<&Issue> for ReviewInput {
-    fn from(i: &Issue) -> Self {
+/// Whether the issue's pull requests are read to show its state while a person
+/// has to start its next stage, with nothing reported to the round.
+fn passive(world: &World, i: &Issue) -> bool {
+    i.waiting_for_review() || world.observes_waiting_merge(i)
+}
+
+impl ReviewInput {
+    fn of(world: &World, i: &Issue) -> Self {
         Self {
             generation: i.flow.as_ref().map_or(0, |f| f.generation),
             sequence: i.preparation.sequence,
             round: i.round,
-            passive: i.waiting_for_review(),
+            passive: passive(world, i),
             pulls: i.pulls.clone(),
             heads: i.heads.clone(),
             merged: i.merged.iter().cloned().collect(),
@@ -2250,11 +2256,16 @@ fn passes(runs: &[CheckRun], name: &str) -> bool {
 
 /// What reading the main pipeline before a merge found.
 struct MainRead {
+    attempt: Attempt,
     issue: IssueId,
     repo: ProjectId,
     number: String,
     checks: Result<Checks, String>,
 }
+
+/// The merge execution and accepted request a job was started under
+/// ([`Issue::merge_attempt`]).
+type Attempt = (u32, Option<u64>);
 
 /// What a try to merge found.
 struct MergeTried {
@@ -2281,6 +2292,7 @@ struct Merge {
     read_commit: bool,
     issued: Option<temet_work_core::model::MergeAttempt>,
     execution: u32,
+    request: Option<u64>,
 }
 
 /// What reading the change of a pull request about to merge found, at the
@@ -2325,13 +2337,10 @@ impl Merge {
     fn current(&self, world: &World) -> bool {
         world.issues.get(&self.issue).is_some_and(|i| {
             (i.stage == Stage::Merging || !world.issue_flows_enabled() && i.move_serial().is_none())
-                && i.selection.merge_execution == self.execution
+                && i.merge_attempt() == (self.execution, self.request)
                 && i.selection.issued == self.issued
-                && world.decides(&temet_work_core::Stream::Issue(i.id.clone()))
-                && !world.paused(i)
                 && world.stopped_by(&i.id).is_none()
-                && !world.person_merges(&i.id)
-                && matches!(world.merge_action(i), Some(Effect::Merge { .. }))
+                && world.can_merge(i)
                 && i.heads.get(&self.repo) == self.judged.as_ref()
                 && i.pulls.get(&self.repo) == Some(&self.number)
                 && !i.merged.contains(&self.repo)
@@ -3196,7 +3205,7 @@ impl CodeHosts {
         read: Vec<(ProjectId, String, Result<Pull, String>)>,
         main: &BTreeMap<ProjectId, Result<Vec<CheckRun>, String>>,
     ) -> Result<Vec<Event>, String> {
-        let passive = issue.waiting_for_review();
+        let passive = passive(world, issue);
         let several = issue.pulls.len() > 1;
         let mut failed = Vec::new();
         let mut pending = issue.pulls.iter().any(|(repo, number)| {
@@ -3263,7 +3272,7 @@ impl CodeHosts {
                     head: pull.head.clone(),
                 });
             }
-            if issue.stage != Stage::Merging
+            if (issue.stage != Stage::Merging || passive)
                 && pull.state != PullState::Closed
                 && (issue.flow.is_some() || passive)
             {
@@ -3574,6 +3583,7 @@ impl CodeHosts {
         self.merging.insert(issue.clone());
         let (issue, repo, number) = (issue.clone(), repo.clone(), number.to_string());
         let lost = (issue.clone(), repo.clone(), number.clone());
+        let attempt = world.issues[&issue].merge_attempt();
         let blocks = host.blocks();
         Some(Outcome::later(work(
             blocks,
@@ -3583,6 +3593,7 @@ impl CodeHosts {
                     .await
                     .map_err(|e| e.to_string());
                 MainRead {
+                    attempt,
                     issue,
                     repo,
                     number,
@@ -3590,6 +3601,7 @@ impl CodeHosts {
                 }
             },
             move |why| MainRead {
+                attempt,
                 issue: lost.0,
                 repo: lost.1,
                 number: lost.2,
@@ -3696,7 +3708,7 @@ impl CodeHosts {
                 effects: Vec::new(),
             };
         };
-        if !matches!(world.merge_action(i), Some(Effect::Merge { .. })) {
+        if !world.can_merge(i) {
             return Outcome::done();
         }
         let repo = repos[at].clone();
@@ -3746,6 +3758,7 @@ impl CodeHosts {
             issued: i.selection.issued.clone(),
             read_commit: world.needs_merge_commit(issue, &repos[at]),
             execution: i.selection.merge_execution,
+            request: i.merge_attempt().1,
         };
         match self.copies.clone() {
             Some(copies) => merge.check(copies),
@@ -4573,6 +4586,7 @@ fn reads_pulls(world: &World, i: &Issue) -> bool {
         return !job.pre && !i.pulls.is_empty();
     }
     world.observes_waiting_review(i)
+        || world.observes_waiting_merge(i)
         || matches!(i.stage, Stage::InReview { .. } | Stage::Arbitration { .. })
         || (i.stage == Stage::Merging
             && world.person_merges(&i.id)
@@ -4679,7 +4693,7 @@ impl Part for CodeHosts {
                         self.connected.contains(repo) && !i.preparation.awaiting_head(repo)
                     });
             let preparing = i.preparing().is_some();
-            let reported = i.checks_ok.is_some() && !i.waiting_for_review();
+            let reported = i.checks_ok.is_some() && !passive(world, i);
             let changed = match self.reviewed.get_mut(&issue) {
                 None => true,
                 Some((round, pulls, was, preparing_before)) => {
@@ -4761,7 +4775,7 @@ impl Part for CodeHosts {
                 .map(|(repo, number, ..)| (repo.clone(), number.clone()))
                 .collect();
             let execution = i.selection.merge_execution;
-            let input = ReviewInput::from(i);
+            let input = ReviewInput::of(world, i);
             let lost_input = input.clone();
             let run_repos: BTreeSet<_> = reads
                 .iter()
@@ -4869,7 +4883,7 @@ impl Part for CodeHosts {
         self.main_read
             .retain(|(id, ..), main| merging(id) && !matches!(main.wait, Wait::Passed));
         let offered = |id: &IssueId| {
-            !self.merging.contains(id) && world.issues.get(id).is_some_and(|i| !world.paused(i))
+            !self.merging.contains(id) && world.issues.get(id).is_some_and(|i| world.can_merge(i))
         };
         let left = |at: u64, wait: u64| (at + wait).max(now_ms + 1);
         let retries = self
@@ -5033,7 +5047,7 @@ impl Part for CodeHosts {
                         effects: vec![],
                     };
                 };
-                if input != ReviewInput::from(i) {
+                if input != ReviewInput::of(world, i) {
                     self.reviewed.remove(&issue);
                     return Outcome::Done {
                         events: observed,
@@ -5091,12 +5105,20 @@ impl Part for CodeHosts {
         let note = match note.downcast::<MainRead>() {
             Ok(read) => {
                 let MainRead {
+                    attempt,
                     issue,
                     repo,
                     number,
                     checks,
                 } = *read;
                 self.merging.remove(&issue);
+                if world
+                    .issues
+                    .get(&issue)
+                    .is_none_or(|i| i.merge_attempt() != attempt || !world.can_merge(i))
+                {
+                    return Outcome::done();
+                }
                 return match self.waited(issue.clone(), repo, number, checks, now_ms) {
                     Some(outcome) => outcome,
                     None => self.merge_next(world, &issue, true, now_ms),
@@ -7464,14 +7486,77 @@ mod tests {
             }
         }
 
+        /// GLD-1 merging with both heads reviewed, waiting for a person to start its merge.
+        fn waits_to_merge() -> World {
+            let mut w = world(Stage::Merging);
+            w.apply(&Event::IssueFlowsEnabled);
+            for (repo, number) in [("ui", "1"), ("svc", "2")] {
+                w.apply(&Event::PullHead {
+                    issue: gld(),
+                    repo: pid(repo),
+                    number: number.into(),
+                    head: "feed".into(),
+                });
+                w.apply(&Event::PullReadiness {
+                    issue: gld(),
+                    repo: pid(repo),
+                    observation: PullReadiness {
+                        number: number.into(),
+                        head: "feed".into(),
+                        draft: false,
+                        conflicting: false,
+                        checks: PullChecks::Passed,
+                    },
+                    withdrawn: false,
+                });
+            }
+            w.apply(&Event::WorkflowSet {
+                workflow: temet_work_core::model::IssueWorkflow {
+                    issue: gld(),
+                    stages: None,
+                    agents: Default::default(),
+                    agents_commit: None,
+                    planned: false,
+                    runs: false,
+                    until: None,
+                    at_ms: 1,
+                },
+            });
+            w
+        }
+
+        fn start_merge(w: &mut World) -> Vec<Effect> {
+            let command = temet_work_core::Command::StartStage {
+                issue: gld(),
+                stage: "merge".into(),
+                guard: temet_work_core::version::Guard::FORCE,
+            };
+            let events = w.events(None, &command).unwrap();
+            assert!(w.events(None, &command).is_ok());
+            let effects = w.apply(&events[0]);
+            assert!(w.events(None, &command).unwrap_err().contains("pending"));
+            effects
+        }
+
         #[test]
         fn svc_merges_only_after_uis_main_pipeline_passed_and_the_close_fires_once() {
-            let mut w = world(Stage::Merging);
+            merges_in_order(world(Stage::Merging));
+            let mut w = waits_to_merge();
+            assert!(w.missing().start.is_empty());
+            let mut idle = part(host(Checks::Passed, Checks::Passed));
+            assert_eq!(carry_out_here(&mut idle, &merge(), &w, 0), Outcome::done());
+            assert_eq!(start_merge(&mut w), [merge()]);
+            merges_in_order(w);
+        }
+
+        fn merges_in_order(mut w: World) {
             let fake = host(Checks::Passed, Checks::Passed);
             let repos = fake.merged_repos.clone();
             let mains = fake.mains.clone();
+            let reads = fake.reads.clone();
             let mut part = part(fake);
             assert_eq!(carry_out_here(&mut part, &merge(), &w, 0), merged(&w, "ui"));
+            assert_eq!(reads.lock().unwrap().len(), 1);
             w.apply(&Event::Merged {
                 snapshot: None,
                 commit: None,
@@ -7493,6 +7578,10 @@ mod tests {
                 merged(&w, "svc")
             );
             assert_eq!(*repos.lock().expect("lock"), ["group/ui", "group/svc"]);
+            let read: Vec<_> = reads_of(&reads);
+            let uis_main = [("1", false), ("1", false)];
+            let merges = [&[("1", false)][..], &uis_main, &[("2", false)]].concat();
+            assert_eq!(read, asked(&merges), "one read for each merge");
             let effects = w.apply(&Event::Merged {
                 snapshot: None,
                 commit: None,
@@ -7505,6 +7594,7 @@ mod tests {
                 .count();
             assert_eq!(closes, 1);
             assert_eq!(w.issues[&gld()].stage, Stage::Done);
+            assert!(!w.missing().start.contains(&merge()));
         }
 
         #[test]
@@ -7513,7 +7603,7 @@ mod tests {
             let mut part = part(host(Checks::Passed, Checks::Passed));
             part.reading.insert(gld());
             let lost = PullsRead {
-                input: ReviewInput::from(&w.issues[&gld()]),
+                input: ReviewInput::of(&w, &w.issues[&gld()]),
                 observations: changes::Reads::default(),
                 execution: 0,
                 merged: Vec::new(),
@@ -7581,6 +7671,13 @@ mod tests {
                 "held, the loop offers no merge, so none is due"
             );
             w.apply(&Event::Resumed);
+            let mut waits = waits_to_merge();
+            assert!(
+                part.due(&waits, 1_000).next_ms.is_none(),
+                "not while it waits"
+            );
+            start_merge(&mut waits);
+            assert_eq!(part.due(&waits, 1_000).next_ms, Some(next));
             if let Some(i) = w.issues.get_mut(&gld()) {
                 i.stage = Stage::Ready;
             }
@@ -7593,7 +7690,13 @@ mod tests {
 
         #[test]
         fn repeated_merge_errors_wait_longer_and_a_success_resets_the_count() {
-            let w = world(Stage::Merging);
+            merge_errors_back_off(&world(Stage::Merging));
+            let mut w = waits_to_merge();
+            start_merge(&mut w);
+            merge_errors_back_off(&w);
+        }
+
+        fn merge_errors_back_off(w: &World) {
             let fake = host(Checks::Passed, Checks::Passed);
             let calls = fake.merged_repos.clone();
             let mut part = part(fake);
@@ -7605,7 +7708,7 @@ mod tests {
             .enumerate()
             {
                 part.merge_tried(
-                    &w,
+                    w,
                     MergeTried {
                         execution: 0,
                         issue: gld(),
@@ -7621,21 +7724,18 @@ mod tests {
                     problem.contains(&format!("merge failed {} time(s)", n + 1)),
                     "{problem}"
                 );
-                assert_eq!(part.due(&w, at).next_ms, Some(at + delay));
+                assert_eq!(part.due(w, at).next_ms, Some(at + delay));
                 assert!(matches!(
-                    carry_out_here(&mut part, &merge(), &w, at + delay - 1),
+                    carry_out_here(&mut part, &merge(), w, at + delay - 1),
                     Outcome::Failed(_)
                 ));
                 assert!(calls.lock().unwrap().is_empty(), "no early merge request");
                 at += delay;
             }
-            assert_eq!(
-                carry_out_here(&mut part, &merge(), &w, at),
-                merged(&w, "ui")
-            );
+            assert_eq!(carry_out_here(&mut part, &merge(), w, at), merged(w, "ui"));
             assert!(part.merge_failed.is_empty());
             part.merge_tried(
-                &w,
+                w,
                 MergeTried {
                     execution: 0,
                     issue: gld(),

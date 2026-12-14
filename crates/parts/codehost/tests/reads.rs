@@ -2912,6 +2912,204 @@ fn main_moved_after_the_merge_check_so_the_host_gets_no_merge_request() {
         matches!(carry_out_here(&mut part, &merge, &w, 2), Outcome::Done { events, .. } if matches!(events.as_slice(), [Event::Merged { .. }]))
     );
     assert_eq!(merged.lock().unwrap().len(), 1);
+    a_named_merge_is_judged_again_after_each_read(&origin, &dir);
+}
+
+/// A merge a person started, at each point a read can end late: the change, the pull request,
+/// and the write itself.
+fn a_named_merge_is_judged_again_after_each_read(origin: &Origin, dir: &Path) {
+    use temet_work_core::workflow::{PullChecks, PullReadiness};
+    let head = git(&origin.bare, &["rev-parse", "refs/pull/59/head"]);
+    let main = git(&origin.bare, &["rev-parse", "HEAD"]);
+    let (issue, repo) = (watch_12(), watch_project());
+    let merge = Effect::Merge {
+        issue: issue.clone(),
+    };
+    let fake = || {
+        let mut host = FakeCodeHost::default();
+        host.clones.insert(
+            "ankh-morpork/watch".into(),
+            origin.bare.to_string_lossy().into_owned(),
+        );
+        host.pulls
+            .push(("ankh-morpork/watch".into(), open_at("59", &head)));
+        host
+    };
+    let readiness = |draft| Event::PullReadiness {
+        issue: issue.clone(),
+        repo: repo.clone(),
+        observation: PullReadiness {
+            number: "59".into(),
+            head: head.clone(),
+            draft,
+            conflicting: false,
+            checks: PullChecks::Passed,
+        },
+        withdrawn: false,
+    };
+    let policy = |runs, at_ms| Event::WorkflowSet {
+        workflow: temet_work_core::model::IssueWorkflow {
+            issue: issue.clone(),
+            stages: None,
+            agents: Default::default(),
+            agents_commit: None,
+            planned: false,
+            runs,
+            until: None,
+            at_ms,
+        },
+    };
+    let start = |w: &mut World| {
+        let command = Command::StartStage {
+            issue: issue.clone(),
+            stage: "land".into(),
+            guard: temet_work_core::version::Guard::FORCE,
+        };
+        let events = w.events(None, &command).unwrap();
+        w.apply(&events[0])
+    };
+    let passed = |w: &World, main: &str| {
+        let check = w.projects[&repo].merge_check.as_ref().unwrap();
+        Event::MergeCheckRan {
+            execution: check.execution,
+            attempt: check.attempt,
+            issue: issue.clone(),
+            repo: repo.clone(),
+            head: head.clone(),
+            main: main.into(),
+            passed: true,
+            tail: String::new(),
+        }
+    };
+    let mut w = world(&[("watch", "ankh-morpork/watch")]);
+    w.apply(&Event::IssueFlowsEnabled);
+    w.apply(&Event::FolderAdded {
+        folder: temet_work_core::ids::FolderId::new("watch"),
+        project: repo.clone(),
+        machine: temet_work_core::ids::MachineId::new("morpork"),
+        path: "/srv/watch".into(),
+        kind: temet_work_core::model::FolderKind::Main,
+    });
+    w.apply(&Event::ProjectFileRead {
+        project: repo.clone(),
+        commit: main.clone(),
+        text: None,
+        briefs: [(
+            temet_work_core::flow::FILE.into(),
+            "[[stage]]\nname='land'\nmerge=true\ncheck='make check'\non='morpork'".into(),
+        )]
+        .into(),
+    });
+    let i = w.issues.get_mut(&issue).unwrap();
+    i.pulls.insert(repo.clone(), "59".into());
+    i.heads.insert(repo.clone(), head.clone());
+    i.stage = Stage::Merging;
+    w.apply(&policy(true, 1));
+    let mut automatic = w.clone();
+    automatic.apply(&readiness(false));
+    w.apply(&policy(false, 2));
+    w.apply(&readiness(false));
+    let checks = |effects: &[Effect]| matches!(effects, [Effect::RunMergeCheck { .. }]);
+    assert!(checks(&start(&mut w)));
+
+    let mut counts = Vec::new();
+    for w in [&mut automatic, &mut w] {
+        let stale = "0123".repeat(10);
+        assert_eq!(w.apply(&passed(w, &stale)), std::slice::from_ref(&merge));
+        let host = fake();
+        let (reads, writes) = (host.reads.clone(), host.merged_at.clone());
+        let mut part = CodeHosts::default().copies(dir.join("copies"));
+        part.add(Box::new(host));
+        let Outcome::Done { events, .. } = carry_out_here(&mut part, &merge, w, 0) else {
+            panic!("main moved")
+        };
+        assert!(matches!(
+            events.as_slice(),
+            [Event::MainMovedBeforeMerge { .. }]
+        ));
+        assert!(checks(&w.apply(&events[0])));
+        assert!(writes.lock().unwrap().is_empty());
+        assert_eq!(w.apply(&passed(w, &main)), std::slice::from_ref(&merge));
+        let done = carry_out_here(&mut part, &merge, w, 1);
+        assert!(
+            matches!(&done, Outcome::Done { events, .. } if matches!(events.as_slice(), [Event::Merged { .. }])),
+            "{done:?}"
+        );
+        assert_eq!(*writes.lock().unwrap(), [Some(head.clone())]);
+        counts.push((reads.lock().unwrap().len(), count(&part, "fetch")));
+    }
+    assert_eq!(counts[0], counts[1], "a start reads what the loop reads");
+
+    type Change<'a> = &'a dyn Fn(&mut World);
+    let changes: [(&str, Change); 6] = [
+        ("held", &|w| {
+            w.apply(&Event::Held);
+        }),
+        ("claim lost", &|w| {
+            w.claims = Some(temet_work_core::Claims {
+                global: true,
+                ..Default::default()
+            });
+        }),
+        ("head changed", &|w| {
+            w.apply(&Event::PullHead {
+                issue: issue.clone(),
+                repo: repo.clone(),
+                number: "59".into(),
+                head: "cafe".repeat(10),
+            });
+        }),
+        ("pull replaced", &|w| {
+            w.apply(&Event::PullClosed {
+                issue: issue.clone(),
+                repo: repo.clone(),
+                number: "59".into(),
+            });
+            w.issues
+                .get_mut(&issue)
+                .unwrap()
+                .pulls
+                .insert(repo.clone(), "61".into());
+        }),
+        ("approval withdrawn", &|w| {
+            w.apply(&Event::MergeRefused {
+                issue: issue.clone(),
+                reason: "the bell is cracked".into(),
+            });
+        }),
+        ("started again", &|w| {
+            w.apply(&readiness(true));
+            assert!(w.missing().start.is_empty());
+            w.apply(&readiness(false));
+            assert_eq!(start(w), std::slice::from_ref(&merge));
+        }),
+    ];
+    for (why, change) in changes {
+        for late in usize::from(why != "started again")..2 {
+            let host = fake();
+            let (reads, writes) = (host.reads.clone(), host.merged_numbers.clone());
+            let mut part = CodeHosts::default();
+            if late == 0 {
+                part = part.copies(dir.join("copies"));
+            }
+            part.add(Box::new(host));
+            let Outcome::Later { work, .. } = part.carry_out(&merge, &w, 0) else {
+                panic!("{why} {late}: no read")
+            };
+            let read = work.wait();
+            let mut then = w.clone();
+            change(&mut then);
+            assert_eq!(part.settled(read, &then, 0), Outcome::done(), "{why}");
+            assert_eq!(reads.lock().unwrap().len(), late, "{why}");
+            assert!(writes.lock().unwrap().is_empty(), "{why} {late}");
+            let again = then.missing().start.contains(&merge);
+            assert_eq!(again, why == "started again", "{why}");
+            if again {
+                carry_out_here(&mut part, &merge, &then, 1);
+                assert_eq!(writes.lock().unwrap().len(), 1);
+            }
+        }
+    }
 }
 
 #[test]

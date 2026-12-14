@@ -68,7 +68,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work milestone PROJECT MILESTONE --cancel run\|pause\|resume\|stop` | a person only: takes back the time set for that action | no issue: while a time is set for it |
 | `temet-work move ISSUE STAGE [--expect VERSION \| --force]` | A person selects a name from the issue’s `moves` list (see “Moving an issue”). | An open issue before a merge write or any merged pull request. |
 | `temet-work stop AGENT` | a person only: the terminal stops. For a workflow agent, no agent starts on its issue until a person runs `temet-work start ISSUE` (see "Stopping one agent") | no issue: while the agent runs, if this daemon started it and no person has stopped it |
-| `temet-work start ISSUE --stage STAGE` | A person starts a session, sends a fix, requests a review, runs a command or opens a discussion on a closed issue. | A due session, review or run stage on an open issue, or a session stage on a closed issue |
+| `temet-work start ISSUE --stage STAGE` | A person starts a session, sends a fix, requests a review, runs a command, starts a merge or opens a discussion on a closed issue. | Any due stage of an open issue, or a session stage on a closed issue |
 | `temet-work start ISSUE` | a person only: agents start on the issue again; the agent a person stopped stays stopped | any, while a person has stopped an agent of it and not started it since |
 | `temet-work assign ISSUE AGENT` | a person only: moves AGENT, a running refiner, reviewer or arbiter of the issue's group now on another issue of the same project, onto ISSUE; the agent of that role ISSUE had is unassigned and stopped, and the issue AGENT left gets a fresh one (see "Assigning an agent") | refining for a refiner, in review with no approval in for a reviewer, with the arbiter with no ruling in for an arbiter; not while paused |
 | `temet-work unassign ISSUE AGENT` | a person only: takes AGENT, of any role but the investigator, off ISSUE and stops its session at once; ISSUE gets a fresh agent of that role once it has ended, if its stage still needs one (see "Assigning an agent") | any, paused too |
@@ -1779,6 +1779,55 @@ after all required stages in every repository pass.
 A request can wait behind another command. Check the stage row before trying
 again. A pending or running command cannot be started twice. The request leaves
 `runs` and `until` unchanged, so the next gated stage still waits.
+
+### Starting the merge
+
+Run `temet-work start ankh#12 --stage merge` to merge an approved issue whose
+workflow waits. Use the name of the merge stage in the issue's stage list, such as
+`land`. The daemon runs the stage's check on its configured machine, as it does for
+an automatic merge, then merges the reviewed head. Starting the stage does not
+count as a check result.
+
+The stage row and the command refuse the start for the same reasons:
+
+- A repository has no open pull request or its head is unknown.
+- A pull request is a draft or conflicts with its base.
+- Required CI has failed, is unfinished or unknown, or the default branch is red.
+- The review has not approved the change.
+- The merge check is already running or an earlier start is still pending.
+- The check's machine has no checkout, disk space or free command slot, or does not
+  accept the project.
+- `merged_by` is `person`. Merge on the code host in that case.
+- The daemon is held, or a person stopped the issue.
+- The daemon that got the request does not hold the issue's claim.
+- The issue's milestone is paused or stopped, or its run ends before the merge stage.
+- A dependency is still open.
+
+While an approved issue waits, the daemon keeps reading its pull requests on the
+schedule it uses during review, so the row shows a new conflict or CI result. Viewing
+the issue makes no extra request. A push during the wait sends the change back for
+review of the new head.
+
+One start covers every open pull request of the issue. They merge in the plan's
+order, each after the main pipeline of the previous repository passes. If the
+default branch moves, the check runs again on the new head under the same start.
+When another issue is using the repository's merge check, the start waits for its
+turn. When a start ends before its check runs, the next issue in that repository
+takes the check. Failed reads of the code host appear in Problems and are tried again
+after one minute, doubling up to thirty. If the answer to the merge call is lost, the
+daemon reads the pull request on the same schedule until it shows the merge. It sends
+no second merge call.
+
+A start ends when the last pull request merges. It also ends without merging when
+the check fails, the code host refuses the merge, a pull request closes or gets
+a new head, the approval is overturned or a person stops or moves the issue. A failed
+check leaves the pull request open and records its output on the issue. The author's fix then
+waits for its own start. During a hold the start stays pending, and the merge is
+checked again after `temet-work resume`.
+
+The start leaves `runs` and `until` unchanged. A `run` stage after the merge waits
+for `temet-work start ankh#12 --stage deploy`, and the issue stays open until
+that stage passes.
 
 ### Discussing a closed issue
 

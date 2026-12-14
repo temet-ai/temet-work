@@ -330,7 +330,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session, review or run stage can be started here",
+          "start_refusal": "missing pull request for unseen",
           "column": 4,
           "after": [
             "review"
@@ -552,7 +552,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session, review or run stage can be started here",
+          "start_refusal": "missing pull request for watch",
           "column": 4,
           "after": [
             "review"
@@ -786,7 +786,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session, review or run stage can be started here",
+          "start_refusal": "missing pull request for watch",
           "column": 4,
           "after": [
             "review"
@@ -1044,7 +1044,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session, review or run stage can be started here",
+          "start_refusal": "a person stopped this issue",
           "column": 4,
           "after": [
             "review"
@@ -1292,7 +1292,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session, review or run stage can be started here",
+          "start_refusal": "missing pull request for watch",
           "column": 4,
           "after": [
             "review"
@@ -1552,7 +1552,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session, review or run stage can be started here",
+          "start_refusal": "watch pull request 41 readiness is unknown",
           "column": 4,
           "after": [
             "review"
@@ -1845,7 +1845,7 @@
         },
         {
           "can_start": false,
-          "start_refusal": "only a session, review or run stage can be started here",
+          "start_refusal": "watch pull request 52 readiness is unknown",
           "column": 4,
           "after": [
             "review"

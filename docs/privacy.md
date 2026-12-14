@@ -581,7 +581,7 @@ a merge or omits the head, the stream marks the previous observation as
 withdrawn and the issue drops it. A failed stage check
 also identifies the repository, commit and stage. These fields contain no
 checkout paths, credentials or check output. The daemon uses the usual pull
-and CI reads while a submitted review waits. Following the issue adds no code
+and CI reads while a submitted review or an approved merge waits. Following the issue adds no code
 host request. Clients see the refusal reason, which can name a repository,
 pull number or stage. The normal session, step and brief records apply.
 
@@ -593,6 +593,13 @@ then identifies the execution for recovery. Each covered issue gets a result
 note with the actual commit, outcome and bounded output tail. Pre-merge notes
 include the exit code and whether the command or check finished last. Failed
 post-merge script results include the exit code when available.
+
+For a merge stage, `StageStartRequested` records the issue, stage, round, fix
+generation and each unmerged repository with its pull number and reviewed head.
+The issue keeps the request and the merge execution it applies to until the last of
+those pull requests merges or the request expires. The check, merge and result
+records are those of an automatic merge (see "Checks before merges"). Refusal
+reasons in the stage row and the reply can name a repository, pull number or machine.
 
 A client following a closed issue receives its revision and stage rows,
 including start eligibility and any refusal reason. The issue stays off the
@@ -1357,7 +1364,8 @@ is removed.
 
 The project record keeps the issue and pull request head being checked and, on success,
 the default branch head that passed. The event log keeps both commits, the result and
-the last 30 lines of output, capped at 4 KiB. A failed check also puts that output tail
+the last 30 lines of output, capped at 4 KiB. `MergeCheckReleased` records the issue, repository, execution and attempt when a
+waiting issue gives up a check that is not running. A failed check also puts that output tail
 in a result note on the issue. The note has the same readers as other issue notes.
 
 ## Commands after merges

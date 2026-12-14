@@ -1955,6 +1955,9 @@ impl Host {
             .map(|agent| Step::effect(Effect::ResumeAgent { agent, at: None }))
             .collect();
         self.run(now_ms, retries)?;
+        for release in self.world.idle_merge_checks() {
+            self.handle(now_ms, release)?;
+        }
         let missing = self.world.missing();
         for event in missing.undeliverable {
             self.handle(now_ms, event)?;

@@ -494,6 +494,8 @@ impl World {
         {
             i.checks_ok = Some(true);
             self.offer_requested(id, out);
+        } else if !i.preparation.awaiting_push() {
+            self.admit_merge(id, out);
         }
     }
 

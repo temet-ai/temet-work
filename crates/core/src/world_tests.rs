@@ -1319,6 +1319,40 @@ fn overturned(to: usize) -> Event {
     }
 }
 
+fn an_overturned_plan_ruling_keeps_waiting_for_an_author() {
+    let (mut w, _) = World::replay(&stopped_after_plan());
+    let id = issue("12");
+    let mut made = ruling(true);
+    if let Event::DecisionMade { decision } = &mut made {
+        decision.issue = id.clone();
+    }
+    w.apply(&made);
+    let begin = |w: &World| {
+        let mut w = w.clone();
+        let events = w.events(None, &named(&w, &id, "implement")).unwrap();
+        w.apply(&events[0])
+    };
+    let expected = begin(&w);
+    assert!(matches!(expected.as_slice(), [Effect::Prepare { .. }]));
+    for phase in [
+        Stage::InReview { round: 1 },
+        Stage::Arbitration { round: 1 },
+    ] {
+        let mut w = w.clone();
+        let deferred = &mut w.issues.get_mut(&id).unwrap().selection.deferred;
+        let Some(crate::selection::Deferred::Advance { phase: at, .. }) = deferred.as_deref_mut()
+        else {
+            panic!("{deferred:?}")
+        };
+        *at = phase;
+        let before = w.issues[&id].selection.clone();
+        assert!(w.apply(&overturned(1)).is_empty());
+        assert_eq!(w.issues[&id].stage, Stage::Ready);
+        assert_eq!(w.issues[&id].selection, before);
+        assert_eq!(begin(&w), expected);
+    }
+}
+
 fn overturning_a_decision_moves_its_issue_by_its_stage_and_a_repeat_or_unknown_option_changes_nothing()
  {
     let mut clean = arbitrating();
@@ -1345,6 +1379,7 @@ fn overturning_a_decision_moves_its_issue_by_its_stage_and_a_repeat_or_unknown_o
         clean.decisions[&DecisionId(1)].overturn_reason,
         "[redacted:private-key]"
     );
+    an_overturned_plan_ruling_keeps_waiting_for_an_author();
     let mut w = ruled(true);
     assert_eq!(stage(&w, "1"), Stage::Merging);
     assert_eq!(

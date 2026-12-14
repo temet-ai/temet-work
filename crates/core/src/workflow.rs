@@ -1,6 +1,7 @@
 //! Reading and validating issue workflows.
 
 mod control;
+mod merge;
 mod review;
 mod start;
 pub(crate) use control::{Control, Pass};

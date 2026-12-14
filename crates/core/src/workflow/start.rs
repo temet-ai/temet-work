@@ -1,7 +1,7 @@
 use super::Pass;
 use crate::admission::{Key, Phase};
 use crate::flow::{Flow, Kind};
-use crate::ids::IssueId;
+use crate::ids::{IssueId, MachineId, ProjectId};
 use crate::model::{Group, Issue, Role, Stage, Step};
 use crate::selection::{CommandInput, CommandStart, Deferred, StageStart};
 use crate::{Effect, Event, Stream, World};
@@ -21,9 +21,6 @@ impl World {
         if i.stage == Stage::Done && stage.kind != Kind::Session {
             return Err("only a session stage can start a discussion".into());
         }
-        if !matches!(stage.kind, Kind::Session | Kind::Review | Kind::Run) {
-            return Err("only a session, review or run stage can be started here".into());
-        }
         if i.stage != Stage::Done && stage.kind == Kind::Session && !i.merged.is_empty() {
             return Err("the issue is closed or merged".into());
         }
@@ -41,6 +38,9 @@ impl World {
         }
         if stage.kind == Kind::Run {
             return self.start_command(i, flow, stage);
+        }
+        if stage.kind == Kind::Merge {
+            return self.merge_start(i, flow, stage);
         }
         let role = if stage.is_worktree() {
             Role::Author
@@ -239,18 +239,34 @@ impl World {
         } else {
             self.after_merge_start(i, &stage.name)?
         };
-        let machine = &command.run.on;
-        if !self.machine_listed(machine) || !self.accepts(machine, &command.project) {
-            return Err(format!(
-                "machine {machine} is unavailable for {}",
-                command.project
-            ));
+        self.command_place(&command.project, &command.run.on)?;
+        Ok(StageStart {
+            stage: stage.name.clone(),
+            discussion: None,
+            command: Some(Box::new(command)),
+            seats: Vec::new(),
+            inputs: Default::default(),
+            role: None,
+            recipient: None,
+            round: i.round,
+            execution: i.flow.as_ref().map_or(0, |f| f.generation),
+            fix: i.selection.fixes,
+        })
+    }
+
+    pub(super) fn command_place(
+        &self,
+        project: &ProjectId,
+        machine: &MachineId,
+    ) -> Result<(), String> {
+        if !self.machine_listed(machine) || !self.accepts(machine, project) {
+            return Err(format!("machine {machine} is unavailable for {project}"));
         }
         if self
-            .checkout_on(&command.project, machine)
+            .checkout_on(project, machine)
             .is_none_or(|c| c.path.trim().is_empty())
         {
-            return Err(format!("no checkout for {} on {machine}", command.project));
+            return Err(format!("no checkout for {project} on {machine}"));
         }
         if self.disk_short(machine).is_some() {
             return Err(format!("{machine} is low on disk space"));
@@ -268,18 +284,7 @@ impl World {
         {
             return Err(format!("no free command slot on {machine}"));
         }
-        Ok(StageStart {
-            stage: stage.name.clone(),
-            discussion: None,
-            command: Some(Box::new(command)),
-            seats: Vec::new(),
-            inputs: Default::default(),
-            role: None,
-            recipient: None,
-            round: i.round,
-            execution: i.flow.as_ref().map_or(0, |f| f.generation),
-            fix: i.selection.fixes,
-        })
+        Ok(())
     }
 
     pub(crate) fn command_dependencies_met(&self, i: &Issue) -> bool {
@@ -473,6 +478,10 @@ impl World {
             self.offer_review_request(i, out);
             return;
         }
+        if request.merge() {
+            self.offer_merge_request(i, out);
+            return;
+        }
         let Some(role) = request.role else { return };
         let Some(group) = &i.group else { return };
         if matches!(i.stage, Stage::New | Stage::Ready) {
@@ -511,6 +520,9 @@ impl World {
         if r.review() {
             return self.review_permits(i, r, e);
         }
+        if r.merge() && matches!(e, Effect::Merge { .. } | Effect::RunMergeCheck { .. }) {
+            return self.merge_permits(i, r);
+        }
         let Some(target) = r.role else { return true };
         let matches = match e {
             Effect::RequestFix { points, .. } => {
@@ -536,7 +548,7 @@ impl World {
 
     pub(crate) fn expire_changed_commands(
         &mut self,
-        project: &crate::ids::ProjectId,
+        project: &ProjectId,
         out: &mut Vec<Effect>,
         pass: &mut Pass,
     ) {
@@ -604,6 +616,10 @@ impl World {
             );
         if i.selection.start.as_ref().is_some_and(StageStart::review) && !replaced {
             self.update_review_request(&id, event, pass);
+            return;
+        }
+        if i.merge_request().is_some() && !replaced {
+            self.update_merge_request(&id, event, pass);
             return;
         }
         let expired = i.selection.start.as_ref().is_some_and(|r| {

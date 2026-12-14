@@ -94,6 +94,7 @@ fn read_at(part: &mut CodeHosts, reads: &Reads, w: &mut World, now_ms: u64) -> V
 #[test]
 fn a_connected_channel_stops_the_timer_and_a_delivery_reads_the_pull_request_it_names() {
     passive_review_observations();
+    passive_merge_observations();
     let channel = Arc::new(FakeChannel::default());
     let (mut part, reads) = part(&channel, &["57", "58", "59"]);
     let mut w = world();
@@ -932,6 +933,124 @@ fn repository_change_observations_reconcile() {
         w.projects.get_mut(&project).unwrap().repo = "city/guards".into();
         assert!(old_source.finish(&w).is_empty());
     }
+}
+
+/// An issue whose merge waits for a person is read as it was in review, on the same schedule.
+fn passive_merge_observations() {
+    let mut w = world();
+    let id = IssueId::new("ankh", "1");
+    let repo = id.project.clone();
+    w.issues.retain(|k, _| k == &id);
+    w.apply(&Event::IssueFlowsEnabled);
+    let i = w.issues.get_mut(&id).unwrap();
+    i.stage = Stage::Merging;
+    i.review_ok = true;
+    i.pulls = [(repo.clone(), "57".into())].into();
+    w.apply(&Event::WorkflowSet {
+        workflow: temet_work_core::model::IssueWorkflow {
+            issue: id.clone(),
+            stages: None,
+            agents: Default::default(),
+            agents_commit: None,
+            planned: false,
+            runs: false,
+            until: None,
+            at_ms: 1,
+        },
+    });
+    let channel = Arc::new(FakeChannel::default());
+    let host = FakeCodeHost {
+        channel: Some(channel.clone()),
+        ..Default::default()
+    };
+    let (reads, answers) = (host.reads.clone(), host.answers.clone());
+    let merges = host.merged_numbers.clone();
+    let mut part = CodeHosts::default().every(30_000);
+    part.add(Box::new(host));
+    channel.connect(REPO);
+    let command = Command::StartStage {
+        issue: id.clone(),
+        stage: "merge".into(),
+        guard: temet_work_core::version::Guard::FORCE,
+    };
+    let ready = Pull {
+        head: "cafe".into(),
+        checks: Some(Checks::Passed),
+        ..pull("57").1
+    };
+    let mut seen = 0;
+    for (t, answer, why) in [
+        (0, ready.clone(), None),
+        (
+            1,
+            Pull {
+                draft: true,
+                ..ready.clone()
+            },
+            Some("draft"),
+        ),
+        (
+            2,
+            Pull {
+                conflicting: true,
+                ..ready.clone()
+            },
+            Some("conflicts"),
+        ),
+        (
+            3,
+            Pull {
+                checks: Some(Checks::Pending),
+                ..ready.clone()
+            },
+            Some("CI is pending"),
+        ),
+        (4, ready.clone(), None),
+    ] {
+        answers
+            .lock()
+            .unwrap()
+            .insert((REPO.into(), "57".into()), answer);
+        channel.changed(REPO, Some("57"));
+        for e in due_here(&mut part, &w, t).events {
+            assert!(w.apply(&e).is_empty(), "{e:?}");
+        }
+        seen += 1;
+        assert_eq!(reads.lock().unwrap().len(), seen, "{t}");
+        let view = temet_work_core::View::new(&w, &Default::default());
+        let rows = &view.issues[0].stages;
+        let row = rows.iter().find(|s| s.stage == "merge").unwrap();
+        assert_eq!(row.can_start, why.is_none(), "{row:?}");
+        let refused = w.events(None, &command).err();
+        assert_eq!(row.start_refusal, refused);
+        assert!(why.is_none_or(|why| refused.unwrap().contains(why)));
+        assert!(due_here(&mut part, &w, t).events.is_empty());
+        assert_eq!(reads.lock().unwrap().len(), seen, "nothing changed");
+    }
+    let mut pushed = w.clone();
+    for e in w.events(None, &command).unwrap() {
+        w.apply(&e);
+    }
+    channel.changed(REPO, Some("57"));
+    assert!(due_here(&mut part, &w, 5).events.is_empty());
+    assert_eq!(reads.lock().unwrap().len(), seen, "merging, it is not read");
+    channel.drop_connection(REPO);
+    part.reviewed.clear();
+    answers.lock().unwrap().insert(
+        (REPO.into(), "57".into()),
+        Pull {
+            head: "beef".into(),
+            ..ready
+        },
+    );
+    for e in due_here(&mut part, &pushed, 60_000).events {
+        pushed.apply(&e);
+    }
+    assert_eq!(pushed.issues[&id].heads[&repo], "beef");
+    assert!(!pushed.issues[&id].review_ok);
+    let refused = pushed.events(None, &command).unwrap_err();
+    assert!(refused.contains("has not approved"), "{refused}");
+    assert!(merges.lock().unwrap().is_empty());
 }
 
 fn passive_review_observations() {

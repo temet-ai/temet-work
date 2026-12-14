@@ -185,7 +185,8 @@ temet-work move ISSUE STAGE [--expect VERSION|--force]
 temet-work stop AGENT                       a person's: stop one agent's terminal; no agent starts
                                             on its issue until temet-work start ISSUE
 temet-work start ISSUE --stage STAGE [--expect VERSION|--force]
-                                            a person starts one due session or sends its fix
+                                            a person starts that stage: a session, its fix,
+                                            a review, a command, or the merge
 temet-work start ISSUE                      a person's: let agents start again on an issue whose
                                             agent a person stopped; that agent stays stopped
 temet-work assign ISSUE AGENT               a person's: move a running refiner, reviewer or arbiter
