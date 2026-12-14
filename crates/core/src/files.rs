@@ -1826,9 +1826,9 @@ pub(crate) fn without_excerpt(why: &str) -> String {
         .join(" ")
 }
 
-/// The key of a project file's line without the commit it names.
+/// A problem's key, without the commit that a project file's line names.
 pub(crate) fn without_commit(key: &str) -> String {
-    let Some((head, rest)) = key.split_once(" at ") else {
+    let Some((head, rest)) = key.split_once(" at ").filter(|_| of_a_project_file(key)) else {
         return key.to_string();
     };
     let tail = rest.split_once(',').map_or("", |(_, tail)| tail);

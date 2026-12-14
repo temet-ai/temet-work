@@ -150,7 +150,7 @@ an id, its kind, the project and issue it is about, its version, when it began, 
 person dismissed it, the condition it stands for (a role, stage and reviewer seat, a wait, a
 pull request number, a run number, or a problem's key) and one line of text. The text is cut
 to 300 characters and goes through the credential markers above. It can name issue titles,
-agents, machines, paths and a service's error. For a stage file it holds the kind and place of
+agents, machines, paths and a service's error. A work folder is named by its id. For a stage file it holds the kind and place of
 the error, without the lines of the file a TOML error quotes and without what git printed.
 
 The current notices are in the database's `facts` table under the kind `notices`, one row for

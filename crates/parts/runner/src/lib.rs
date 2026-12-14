@@ -14938,6 +14938,7 @@ mod tests {
 
     #[test]
     fn a_start_that_fails_ends_its_agent_as_not_started_and_the_runner_rests_a_minute() {
+        failed_starts_obey_the_launch_budget_without_spending_the_work_retry_budget();
         let mut w = world();
         let fake = FakeRunner::default();
         let calls = fake.calls();
@@ -15079,8 +15080,8 @@ mod tests {
         }
     }
 
-    #[test]
     fn failed_starts_obey_the_launch_budget_without_spending_the_work_retry_budget() {
+        use temet_work_core::notice::{Change, Kind};
         let fake = FakeRunner::default();
         let calls = fake.calls();
         for _ in 0..4 {
@@ -15104,11 +15105,23 @@ mod tests {
                 .filter(|c| matches!(c, fake::Call::Start(_)))
                 .count()
         };
+        let mut told = Vec::new();
+        let mut tell = |flushed: temet_work_core::host::Flushed| {
+            let events = flushed.batch.events.into_iter();
+            told.extend(events.filter_map(|(_, e)| match e {
+                Event::NoticeChanged { owner, change }
+                    if owner == temet_work_core::Stream::Issue(IssueId::new("ankh", "1")) =>
+                {
+                    Some(*change)
+                }
+                _ => None,
+            }));
+        };
         for (n, minute) in [0, 1, 3, 15, 23].into_iter().enumerate() {
             let at = minute * START_AGAIN_MS;
-            h.flush(at).expect("flush");
+            tell(h.flush(at).expect("flush"));
             assert_eq!(starts(), n + 1, "one start at {at}");
-            h.flush(at + 30_000).expect("resting");
+            tell(h.flush(at + 30_000).expect("resting"));
             assert_eq!(starts(), n + 1, "none while the runner rests");
             if n == 2 {
                 for at in [7 * START_AGAIN_MS, 15 * START_AGAIN_MS - 1] {
@@ -15137,6 +15150,13 @@ mod tests {
             .map(|a| a.id.0.as_str())
             .collect();
         assert_eq!(running, ["refiner-5"]);
+        assert!(
+            matches!(&told[..], [Change::Began { notice, .. }, Change::Ended { id, at_ms }]
+                if notice.kind == Kind::StartFailed && notice.id == *id
+                    && notice.text.ends_with("did not start: herdr-core is down")
+                    && *at_ms == 23 * START_AGAIN_MS),
+            "four failures and a start that worked are one notice: {told:?}"
+        );
     }
 
     #[test]

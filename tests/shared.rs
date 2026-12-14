@@ -1808,7 +1808,8 @@ fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() 
     )
     .expect("a read")
     .events
-    .pop()
+    .into_iter()
+    .rfind(|f| !matches!(f.event, Event::NoticeChanged { .. }))
     .expect("the events");
     assert_eq!(
         (last.stream, last.daemon.as_str(), last.event),

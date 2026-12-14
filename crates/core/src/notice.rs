@@ -531,7 +531,7 @@ impl World {
     /// The event for `source` seen now with `text`; none when its record says so already.
     fn notice_seen(&self, source: &Source, text: &str, now_ms: u64) -> Option<Event> {
         let owner = source.owner();
-        let text = bounded(text);
+        let text = bounded(&crate::view::without_paths(self, text));
         let change = match self.live_notice(source) {
             Some(live) if source.says(&live.notice.text, &text) => return None,
             Some(live) => Change::Reworded {

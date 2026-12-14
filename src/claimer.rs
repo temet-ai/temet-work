@@ -306,8 +306,8 @@ mod tests {
         );
         assert_eq!(
             second.others.len(),
-            6,
-            "global, the project and four issues"
+            7,
+            "global, the project, four issues and the origin of vimes"
         );
     }
 

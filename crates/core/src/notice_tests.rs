@@ -486,12 +486,17 @@ fn problems_are_told_once_by_whoever_owns_them() {
     changes(&mut h, 2);
     clacks.set(Some("failed 2 time(s), next attempt at 30 ms"));
     assert_eq!(changes(&mut h, 3), [], "only its count and time moved");
-    clacks.set(Some("the semaphore burnt"));
+    clacks.set(Some("the semaphore burnt in /srv/ankh/f1/lamps"));
     assert!(matches!(
         &changes(&mut h, 4)[..],
         [Change::Reworded { version: 2, .. }]
     ));
-    let id = h.world().shown_notices().next().expect("one").id.clone();
+    let shown = h.world().shown_notices().next().expect("one").clone();
+    assert_eq!(
+        shown.text, "clacks: the semaphore burnt in folder f1/lamps",
+        "a work folder goes by its id, as in the view"
+    );
+    let id = shown.id;
 
     let after = Clacks::default();
     let mut h = host(loaded(&h), &after).defer();
@@ -506,6 +511,19 @@ fn problems_are_told_once_by_whoever_owns_them() {
     h.settle(7, job.run()).expect("settled");
     assert_eq!(changes(&mut h, 7), [Change::Ended { id, at_ms: 7 }]);
 
+    for (key, kept) in [
+        (
+            "ankh's .temet-work/config.toml at c0ffee, a key no longer read",
+            "ankh's .temet-work/config.toml, a key no longer read",
+        ),
+        (
+            "ankh's .temet-work/config.toml at c0ffee",
+            "ankh's .temet-work/config.toml",
+        ),
+        ("discuss ankh#1 at plan", "discuss ankh#1 at plan"),
+    ] {
+        assert_eq!(crate::files::without_commit(key), kept);
+    }
     let owner = |key: &str| h.world().problem_owner(key);
     for (key, stream) in [
         ("gave up: ankh#1: 3 authors ended", Stream::Issue(one())),
@@ -516,7 +534,7 @@ fn problems_are_told_once_by_whoever_owns_them() {
             "ankh's .temet-work/config.toml, a key no longer read",
             Stream::Project(ankh()),
         ),
-        ("quota claude", Stream::Global),
+        ("quota octavo", Stream::Global),
         ("summary ankh#1", Stream::Global),
         ("disk on omit", Stream::Origin(String::new())),
         ("store-sample", Stream::Origin(String::new())),

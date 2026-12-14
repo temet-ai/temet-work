@@ -1209,9 +1209,9 @@ pub fn request(
     }
     let (args, guard, client_id) = if matches!(
         args.first().map(String::as_str),
-        Some("set" | "unset" | "move" | "milestone" | "machine" | "notices")
-    ) || (args.first().is_some_and(|s| s == "start")
-        && args.iter().any(|s| s == "--stage"))
+        Some("set" | "unset" | "move" | "milestone" | "machine")
+    ) || args.starts_with(&["notices".into(), "dismiss".into()])
+        || (args.first().is_some_and(|s| s == "start") && args.iter().any(|s| s == "--stage"))
     {
         let (mut args, expect) = take(args, "--expect")?;
         let force = args.iter().position(|arg| arg == "--force");

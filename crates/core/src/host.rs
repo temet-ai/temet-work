@@ -3682,15 +3682,10 @@ impl Host {
             self.finish_gather(run());
             return false;
         }
+        self.watch.started(GATHER, true);
         self.queued.push(Job {
             part: GATHER,
-            origin: Origin {
-                request: None,
-                slot: None,
-                checking: None,
-                effect: None,
-                ticket: None,
-            },
+            origin: Origin::of_due(),
             work: Work::blocking_or(run, move |_| Gathered {
                 request: lost.0,
                 effect: lost.1,

@@ -11,7 +11,7 @@ use temet_work_core::follow::{Change, Followed, Item};
 use temet_work_core::ids::{AgentId, FolderId, GroupId, MachineId, ProjectId};
 use temet_work_core::model::{FolderKind, Reading, Review, Role, SessionRequests};
 use temet_work_core::work_health::TreeSample;
-use temet_work_core::{Due, Event, Part, Reply, Wake};
+use temet_work_core::{Due, Effect, Event, Outcome, Part, Reply, Wake};
 
 use super::{Command, Host, IssueId, PERSON, Request, World, person_file, socket_folder};
 
@@ -42,6 +42,13 @@ impl Part for Meter {
         assert_eq!(world.applied, self.applied);
         self.calls.fetch_add(1, Ordering::SeqCst);
         Due::nothing()
+    }
+
+    fn carry_out(&mut self, effect: &Effect, _: &World, _: u64) -> Outcome {
+        match effect {
+            Effect::StopAgent { .. } => Outcome::done(),
+            _ => Outcome::NotMine,
+        }
     }
 
     fn readings(&self) -> BTreeMap<AgentId, Reading> {
