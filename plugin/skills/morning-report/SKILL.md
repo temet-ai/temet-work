@@ -24,11 +24,12 @@ Stop when `next` is null. If a page gives the same `next` as the one before it, 
 
 ## Steps
 
-1. Read the state, the notices and the pull requests, each once:
+1. Read the state, the notices, the merges and the pull requests, each once:
 
    ```sh
    temet-work status
    temet-work notices
+   temet-work merged watch
    temet-work pulls watch
    ```
 
@@ -36,7 +37,7 @@ Stop when `next` is null. If a page gives the same `next` as the one before it, 
 
 2. Write three parts and leave out an empty one:
 
-   - **Merged**: each pull request merged in that time, with its number, its title and the issue it belongs to. The `merged` changes give the numbers and `pulls` gives the titles of the last seven days.
+   - **Merged**: each pull request merged in that time, once, with its number, its title and the issue it belongs to. `temet-work merged` lists the merges temet-work made, with their time in `at_ms`, and the `merged` changes hold the others. `pulls` gives the titles of the last seven days.
    - **Failed**: each failed check that has not passed since, and each failed start or schedule run in `notices`, with the reason in one line.
    - **Waiting on you**: what `status` and `notices` say a person must do, such as a decision, a held stage or a stopped issue.
 
