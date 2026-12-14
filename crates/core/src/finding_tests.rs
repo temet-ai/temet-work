@@ -167,6 +167,7 @@ fn branchless(out: &[Effect]) -> bool {
                 | Effect::RunMergeCheck { .. }
                 | Effect::Merge { .. }
                 | Effect::RunAfterMerge { .. }
+                | Effect::RunStage { .. }
                 | Effect::Close { .. }
         )
     })
@@ -179,7 +180,9 @@ fn a_plan_that_changes_nothing_is_reviewed_and_its_issue_closed_with_the_finding
     }
     a_finding_goes_with_change_none_and_a_flow_that_reviews_it();
     a_rejected_finding_returns_to_the_plan();
+    an_overturned_approval_goes_back_to_the_plan();
     a_waiting_workflow_closes_on_a_persons_start();
+    a_close_waits_for_scope_and_its_milestones_run();
     a_close_waits_for_dependencies_and_a_person_may_close_it();
 }
 
@@ -359,6 +362,112 @@ fn a_rejected_finding_returns_to_the_plan() {
         if !finding {
             assert_eq!(c.issue().stage, Stage::Working, "{case}");
         }
+    }
+}
+
+fn an_overturned_approval_goes_back_to_the_plan() {
+    let text = flow(DEFAULT).replace("'vetinari']", "'vetinari']\nrounds=1");
+    for posted in [false, true] {
+        let (w, log) = flow_world(&text);
+        let mut c = Case { w, log, notes: 0 };
+        c.plan(unchanged());
+        let seats = [c.start(Role::Reviewer).0, c.start(Role::Reviewer).0];
+        for seat in &seats {
+            c.vote(seat, blocked());
+        }
+        let (arbiter, _) = c.start(Role::Arbiter);
+        let rule = Command::Rule {
+            issue: watch_12(),
+            approve: true,
+            reason: "1 rejected: it was lit\n2 rejected: it was lit".into(),
+            question: None,
+        };
+        let out = run_cmd(&mut c.w, &mut c.log, &arbiter, &rule);
+        assert_eq!(closes(&out), 1, "{out:?}");
+        if posted {
+            c.progress(Comment::Sent, None);
+            c.progress(Comment::Posted, None);
+        }
+        let ruling =
+            c.w.decisions
+                .values()
+                .find(|d| matches!(d.kind, crate::model::DecisionKind::Ruling { .. }))
+                .expect("ruling");
+        let overturn = Event::DecisionOverturned {
+            decision: ruling.id,
+            to: 1 - ruling.chosen,
+            reason: "the lamp was dark".into(),
+            by: "person".into(),
+        };
+        let out = c.push(overturn);
+        assert!(branchless(&out) && closes(&out) == 0, "{out:?}");
+        if posted {
+            assert_eq!(owed(&c.w), [close()], "too late for a posted finding");
+            continue;
+        }
+        assert_eq!(c.issue().stage, Stage::Refining);
+        assert_eq!(c.issue().selection.closing, None);
+        let out = c.plan(Plan {
+            change: None,
+            finding: None,
+            ..unchanged()
+        });
+        assert_eq!(closes(&out), 0, "{out:?}");
+        assert!(matches!(c.issue().stage, Stage::InReview { .. }));
+        c.approve();
+        assert_eq!(c.issue().stage, Stage::Working);
+    }
+}
+
+fn a_close_waits_for_scope_and_its_milestones_run() {
+    let run = |until: Option<&str>| Event::MilestoneRunSet {
+        project: ProjectId::new("watch"),
+        milestone: MilestoneId::new("dusk"),
+        action: crate::milestone_run::Action::Run,
+        until: None,
+        until_stage: until.map(str::to_owned),
+    };
+    let takes = |milestone: &str| Event::GroupCreated {
+        group: GroupId::new("watch"),
+        name: "Night watch".into(),
+        projects: vec![ProjectId::new("watch")],
+        areas: Vec::new(),
+        milestones: vec![MilestoneId::new(milestone)],
+        refining_at_once: 2,
+        model: None,
+        queue_low: None,
+        investigate_every: None,
+        does: None,
+        agents: Default::default(),
+    };
+    let cases = [
+        (run(Some("plan-review")), run(None), "the milestone blocks"),
+        (takes("dawn"), takes("dusk"), "no group covers"),
+    ];
+    for (blocks, frees, why) in cases {
+        let mut c = Case::new(DEFAULT);
+        c.push(Event::IssueSynced {
+            labels: None,
+            issue: watch_12(),
+            title: "Keep the watch lamp lit".into(),
+            milestone: Some(MilestoneId::new("dusk")),
+            depends_on: Vec::new(),
+            order: 12,
+            from_outside: false,
+            closed: false,
+        });
+        c.plan(unchanged());
+        let seats = [c.start(Role::Reviewer).0, c.start(Role::Reviewer).0];
+        c.vote(&seats[0], Verdict::Approve);
+        let mut out = c.push(blocks);
+        out.extend(c.vote(&seats[1], Verdict::Approve));
+        assert!(branchless(&out) && closes(&out) == 0, "{why}: {out:?}");
+        assert!(owed(&c.w).is_empty(), "{why}");
+        assert_eq!(c.issue().selection.closing, None, "{why}");
+        let refused = c.row("merge").start_refusal.unwrap_or_default();
+        assert!(refused.contains(why), "{why}: {refused}");
+        let out = c.push(frees);
+        assert_eq!(closes(&out), 1, "{why}: {out:?}");
     }
 }
 

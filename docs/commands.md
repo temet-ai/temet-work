@@ -457,8 +457,10 @@ issue's dependencies, a hold and the milestone's run as any other does. The clos
 Under `workflow ISSUE wait`, or `--until plan-review`, the approved finding waits. A person
 closes the issue with `temet-work start ISSUE --stage merge`, which leaves the workflow as
 it is. The command is refused, and the stage row says why, while the finding is not
-approved, while a dependency is open and once the close has begun. An issue with a finding
-moves only to the plan, or to the merge once the finding is approved.
+approved, while a dependency is open and once the close has begun. A close that has begun
+goes on when the workflow is set to wait, and overturning the approval stops it only until
+the comment is sent. An issue with a finding moves only to the plan, or to the merge once
+the finding is approved.
 
 Problems names each write the tracker did not take. A comment it refused, because the
 issue is missing or the sign-in is not allowed, is sent again after `sync_every`, and so is
