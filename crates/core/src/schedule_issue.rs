@@ -4,7 +4,7 @@
 
 use crate::ids::ProjectId;
 use crate::schedule::{Action, Change, Draft, ResultOfRun, Run, Template};
-use crate::schedule_report::{Link, Made, Place};
+use crate::schedule_report::{Link, Made, Place, SKEW_MS};
 use crate::schedule_run::{Execution, Phase, Window};
 use crate::{Event, World};
 use serde::{Deserialize, Serialize};
@@ -108,7 +108,7 @@ impl World {
         let Opened { last, sent } = self.opened(e);
         sent.map(|s| Last::Marked {
             marker: crate::schedule_report::made_marker(&e.window.project, &e.run.name, &s.run),
-            since_ms: s.at_ms,
+            since_ms: s.at_ms.saturating_sub(SKEW_MS),
         })
         .or(last.map(Last::Key))
     }

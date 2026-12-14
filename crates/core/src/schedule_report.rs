@@ -19,7 +19,7 @@ pub use fake::FakeThreads;
 /// How long after its end a run's issues and pull requests are still looked for.
 pub const WINDOW_MS: u64 = 86_400_000;
 /// How far a service's clock may be from the daemon's.
-const SKEW_MS: u64 = 300_000;
+pub(crate) const SKEW_MS: u64 = 300_000;
 /// The most bytes of a comment.
 pub const COMMENT_BYTES: usize = 16 * 1024;
 /// How long after it is asked for a delivery may still begin a write.

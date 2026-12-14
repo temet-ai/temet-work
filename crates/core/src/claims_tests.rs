@@ -240,6 +240,7 @@ fn scheduled_issue_creation_survives_pruning_and_handover() {
     use crate::schedule::tests::own::{Desk, Lose};
     use crate::schedule::{Change, ResultOfRun};
     use crate::schedule_issue::SETTLE_MS;
+    use crate::schedule_report::SKEW_MS;
     let watch = ProjectId::new("watch");
     let rota = "[[schedule]]\nname='rota'\nevery='hour'\nkeep=1\nissue={title='Relieve the watch'}";
     let desk = Desk::default();
@@ -285,6 +286,7 @@ fn scheduled_issue_creation_survives_pruning_and_handover() {
     assert_eq!(desk.look(|b| b.looks), 0, "a follower asks nothing");
     carrot.set_claims(Some(claims("carrot", true)));
     carrot.flush(2 * HOUR + 1).unwrap();
+    assert_eq!(desk.look(|b| b.since), Some(HOUR - SKEW_MS));
     let found = newest(&carrot).unwrap();
     assert!(
         matches!(&found.result, Some(ResultOfRun::Skipped(why)) if why.text().contains("watch#1,")),

@@ -26,6 +26,8 @@ pub(crate) struct Book {
     /// The issues its tracker has open.
     pub open: BTreeSet<String>,
     pub looks: usize,
+    /// The time the last marked issue was looked for from.
+    pub since: Option<u64>,
     pub lose: Option<Lose>,
     /// Why the state of an issue cannot be read.
     pub unread: Option<String>,
@@ -105,6 +107,9 @@ impl Book {
             }
             Ask::Look { last, changes } => {
                 self.looks += 1;
+                if let Some(Last::Marked { since_ms, .. }) = &last {
+                    self.since = Some(*since_ms);
+                }
                 let seen = match (&self.unread, &last) {
                     (Some(why), _) => Seen::Unknown(why.clone()),
                     (_, None) => Seen::Nothing,
