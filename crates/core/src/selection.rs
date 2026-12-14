@@ -3,7 +3,7 @@
 use crate::World;
 use crate::flow::{Flow, Kind, Run, Stage};
 use crate::ids::{IssueId, ProjectId};
-use crate::model::{Issue, Role, Stage as Phase, Step, WorkflowStages};
+use crate::model::{AgentState, Issue, Role, Stage as Phase, Step, WorkflowStages};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -317,6 +317,17 @@ impl World {
 
     pub(crate) fn enable_issue_flows(&mut self, out: &mut Vec<crate::Effect>) {
         if self.issue_flows_enabled() {
+            let ids: Vec<_> = self
+                .issues
+                .values()
+                .filter(|i| i.lacks_flow_state())
+                .map(|i| i.id.clone())
+                .collect();
+            for id in ids {
+                let mut pass = Default::default();
+                self.select_executions(&id, false, &mut pass);
+                self.refresh_pending(&id, out, &mut pass);
+            }
             return;
         }
         let ids: Vec<_> = self
@@ -350,7 +361,7 @@ impl World {
         }
         self.counters.issue_flows = true;
         for id in ids {
-            if self.saved_stages(&id).is_some() {
+            if self.saved_stages(&id).is_some() || self.issues[&id].lacks_flow_state() {
                 self.refresh_pending(&id, out, &mut Default::default());
             }
         }
@@ -610,11 +621,7 @@ impl World {
         if !self.issue_flows_enabled() {
             return;
         }
-        if (self.controlled(id)
-            || self.saved_stages(id).is_some()
-            || self.issues[id].flow.is_some())
-            && let Some(stage) = pass.definition(self, id).stage_of(step)
-        {
+        if let Some(stage) = pass.definition(self, id).stage_of(step) {
             let state = self
                 .issues
                 .get_mut(id)
@@ -626,6 +633,119 @@ impl World {
             }
         }
         self.select_executions(id, false, pass);
+    }
+
+    pub(crate) fn lacks_flow_state(&self) -> bool {
+        self.issue_flows_enabled() && self.issues.values().any(Issue::lacks_flow_state)
+    }
+
+    /// Puts an issue sent back to its author at the author's stage, which its next launch names.
+    pub(crate) fn enter_fix(&mut self, id: &IssueId, pass: &mut crate::workflow::Pass) {
+        let Some(i) = self.issues.get(id) else { return };
+        if i.lacks_flow_state() {
+            let def = pass.definition(self, id);
+            self.record_flow_state(id, def);
+        } else if matches!(i.stage, Phase::Fixing { .. })
+            && let Some(author) = pass.definition(self, id).stage_of(Step::Author)
+            && let Some(flow) = &mut self.issues.get_mut(id).unwrap().flow
+            && flow.stage != author.name
+        {
+            flow.enter(&author.name);
+        }
+    }
+
+    /// Gives an issue in progress without flow state the one its stage and reviews show.
+    /// A reviewer or arbiter already at work goes on in the review this records.
+    pub(crate) fn record_flow_state(&mut self, id: &IssueId, def: &Flow) {
+        let Some(i) = self.issues.get_mut(id).filter(|i| i.lacks_flow_state()) else {
+            return;
+        };
+        let step = match i.stage {
+            Phase::Refining => Step::Refine,
+            Phase::InReview { .. } | Phase::Arbitration { .. } => Step::Review,
+            _ => Step::Author,
+        };
+        let Some(stage) = def.stage_of(step) else {
+            return;
+        };
+        let mut state = crate::model::FlowState::default();
+        for node in &i.selection.stages {
+            if node.stage.kind == Kind::Session {
+                state.enter(&node.stage.name);
+            }
+        }
+        if step != Step::Review && state.stage != stage.name {
+            state.enter(&stage.name);
+        }
+        state
+            .completed
+            .extend(def.ancestors(&stage.name).into_iter().map(str::to_owned));
+        let round = match i.stage {
+            Phase::InReview { round } | Phase::Arbitration { round } => round,
+            _ => i.next_round(),
+        }
+        .max(1);
+        if let Some(author) = def.stage_of(Step::Author)
+            && step != Step::Refine
+        {
+            state.stage_rounds.insert(author.name.clone(), round);
+        }
+        let last = i.reviews.len().checked_sub(1);
+        if let Some(review) = def.stage_of(Step::Review)
+            && step != Step::Refine
+        {
+            if let Some(last) = last {
+                state.last_review.insert(review.name.clone(), last);
+            }
+            if round > 1 {
+                state.stage_rounds.insert(review.name.clone(), round - 1);
+                state.review_budgets.insert(review.name.clone(), round - 1);
+            }
+            if matches!(i.stage, Phase::Fixing { .. }) && last.is_some() {
+                state.revised_by = Some(review.name.clone());
+            }
+        }
+        if step == Step::Review {
+            state.stage.clone_from(&stage.name);
+            if i.review_ok || i.review_waived {
+                state.completed.insert(stage.name.clone());
+            } else {
+                state.enter_review(stage, false, None, round, true);
+            }
+        }
+        let arbitrating = matches!(i.stage, Phase::Arbitration { .. });
+        if let Some(review) = &mut state.review {
+            let role = if arbitrating {
+                review.arbitrating = true;
+                review.block_points = last.map_or_else(Vec::new, |n| i.reviews[n].points.clone());
+                state.review_budgets.insert(stage.name.clone(), round);
+                Role::Arbiter
+            } else {
+                Role::Reviewer
+            };
+            let seat = review.seats.first().cloned();
+            if let Some(a) = self
+                .agents
+                .values_mut()
+                .filter(|a| {
+                    a.role == role
+                        && a.works_on(id)
+                        && a.discussion.is_none()
+                        && a.state != AgentState::Ended
+                })
+                .max_by_key(|a| a.started)
+            {
+                a.stage = Some(review.stage.clone());
+                a.execution = Some(review.generation);
+                if role == Role::Reviewer
+                    && let Some(seat) = seat
+                {
+                    review.seat_state.entry(seat.clone()).or_default().told = i.told;
+                    a.seat = Some(seat);
+                }
+            }
+        }
+        i.flow = Some(state);
     }
 
     pub(crate) fn refresh_pending(
@@ -643,22 +763,8 @@ impl World {
         }
         let def = pass.definition(self, id);
         self.refresh_review_checks(id, def);
+        self.record_flow_state(id, def);
         let i = self.issues.get_mut(id).unwrap();
-        if i.flow.is_none() && matches!(i.stage, Phase::Refining | Phase::Ready | Phase::Working) {
-            let mut state = crate::model::FlowState::default();
-            for node in &i.selection.stages {
-                state.enter(&node.stage.name);
-            }
-            if i.stage == Phase::Ready
-                && let Some(author) = def.stage_of(Step::Author)
-            {
-                state.enter(&author.name);
-            }
-            state
-                .completed
-                .extend(def.ancestors(&state.stage).into_iter().map(str::to_owned));
-            i.flow = Some(state);
-        }
         let Some(state) = &mut i.flow else { return };
         if i.stage == Phase::Ready
             && let Some(author) = def.stage_of(Step::Author)

@@ -3800,6 +3800,9 @@ impl World {
         {
             self.defer_transition(&id, event, &out, &mut workflows);
             self.select_executions(&id, false, &mut workflows);
+            if self.issue_flows_enabled() {
+                self.enter_fix(&id, &mut workflows);
+            }
         }
         self.settle_merge_checks_in(&mut out, &mut workflows);
         self.record_probe_start(event);

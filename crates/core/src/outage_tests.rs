@@ -14,6 +14,7 @@ fn launches_respect_quota_claims_and_existing_sessions() {
     every_launch_counts_across_roles_cancellation_replay_and_machine_or_account_bursts();
     the_final_launch_gate_rechecks_demand_claims_and_existing_sessions();
     shared_daemons_use_the_single_globally_admitted_issue();
+    starts_that_wait_take_no_slot_until_the_wait_ends();
 }
 
 fn quota_pauses_every_machine_preserves_one_probe_and_reopens_only_after_its_success() {
@@ -740,5 +741,142 @@ fn shared_daemons_use_the_single_globally_admitted_issue() {
         }));
         host.flush(AT + 10 * MINUTE).unwrap();
         assert_eq!(host.world().agents.len(), expected, "{daemon}");
+    }
+}
+
+/// Starts refiners, refusing one whose launch waits and, while `shut`, every one:
+/// itself, or with `stale` by a launch the host refuses.
+#[derive(Clone, Default)]
+struct Gated {
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    shut: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stale: bool,
+}
+impl Part for Gated {
+    fn id(&self) -> &'static str {
+        "gated"
+    }
+    fn carry_out(&mut self, effect: &Effect, w: &World, now: u64) -> Outcome {
+        use std::sync::atomic::Ordering::SeqCst;
+        let Effect::StartAgent { group, issue, .. } = effect else {
+            return Outcome::NotMine;
+        };
+        self.calls.fetch_add(1, SeqCst);
+        let mut launch = w.launch(group, Role::Refiner, issue, None).unwrap();
+        if let Some(wait) = w.launch_wait(&launch, "hex", now) {
+            return Outcome::Failed(wait.reason);
+        }
+        if self.shut.load(SeqCst) {
+            launch.execution = Some(9);
+            let run = Effect::Run {
+                launch: Box::new(launch),
+                runtime: "hex".into(),
+                program: Default::default(),
+                before: None,
+                resume: None,
+            };
+            return Outcome::Done {
+                events: vec![],
+                effects: Vec::from_iter(self.stale.then_some(run)),
+            };
+        }
+        Outcome::Done {
+            events: vec![started(&launch.agent.0, &issue.key)],
+            effects: vec![],
+        }
+    }
+}
+
+fn starts_that_wait_take_no_slot_until_the_wait_ends() {
+    use std::sync::atomic::Ordering::SeqCst;
+    for (case, tries, ends_ms) in [
+        ("quota", 0, 15 * MINUTE),
+        ("rate", 0, crate::admission::WINDOW_MS),
+        ("pending", 0, MINUTE),
+        ("part", 2, crate::host::PLACE_AGAIN_MS + 1),
+        ("stale", 2, crate::host::PLACE_AGAIN_MS + 1),
+    ] {
+        let mut w = world(&events());
+        if case == "quota" {
+            let line = "Usage limit reached".into();
+            w.apply_at(
+                AT,
+                &changed("refiner-1", AgentState::Errored { line, limit: true }),
+            );
+        }
+        w.apply_at(
+            AT,
+            &Event::MachineSet {
+                machine: MachineId::new("local"),
+                limits: crate::machine::Limits::sessions(Some(3)),
+            },
+        );
+        for id in ["refiner-1", "refiner-2"] {
+            if case == "pending" {
+                let agent = AgentId::new(id);
+                w.apply_at(AT, &Event::LaunchPending { agent });
+            }
+            end(&mut w, id);
+        }
+        for attempts in w.launches.values_mut().filter(|_| case == "rate") {
+            attempts.resize(crate::admission::STARTS, attempts[0].clone());
+        }
+        let part = Gated {
+            stale: case == "stale",
+            ..Default::default()
+        };
+        part.shut.store(tries > 0, SeqCst);
+        let mut host = Host::new(w, vec![Box::new(part.clone())]);
+        host.set_claims(Some(crate::Claims {
+            global: true,
+            issues: [issue("1"), issue("2")].into(),
+            ..Default::default()
+        }));
+        let slots = |host: &mut Host, at: u64| {
+            let events = host.flush(at).unwrap().batch.events;
+            events
+                .iter()
+                .filter(|(_, e)| {
+                    matches!(
+                        e,
+                        Event::SlotRequested { .. }
+                            | Event::SlotGranted { .. }
+                            | Event::SlotReleased { .. }
+                    )
+                })
+                .count()
+        };
+        let first = slots(&mut host, AT + 1) + slots(&mut host, AT + 2);
+        let later: usize = (3..=40).map(|n| slots(&mut host, AT + n)).sum();
+        assert_eq!(later, 0, "{case}: slot events once the starts wait");
+        assert_eq!(first, tries * 4, "{case}: slot events of the first tries");
+        assert_eq!(part.calls.load(SeqCst), tries, "{case}: tries");
+        assert!(
+            host.world().requests.is_empty() && host.world().grants.is_empty(),
+            "{case}"
+        );
+        part.shut.store(false, SeqCst);
+        if case == "pending" {
+            for id in ["refiner-1", "refiner-2"] {
+                let agent = AgentId::new(id);
+                host.handle(AT + MINUTE, Event::LaunchSettled { agent })
+                    .unwrap();
+            }
+        }
+        let wake = host.flush(AT + 41).unwrap().next_ms;
+        let due = AT + ends_ms;
+        if case != "pending" {
+            assert!(wake.is_some_and(|at| at <= due), "{case}: {wake:?}");
+        }
+        host.flush(due).unwrap();
+        if case == "quota" {
+            assert_eq!(host.world().agents.len(), 3, "one recovery start");
+            let probe = host.world().quotas.values().next().unwrap().agent.clone();
+            let id = probe.unwrap().0;
+            host.handle(due, working(&id)).unwrap();
+            host.handle(due, changed(&id, AgentState::Idle)).unwrap();
+            host.flush(due + 1).unwrap();
+        }
+        assert_eq!(host.world().agents.len(), 4, "{case}: both started");
     }
 }

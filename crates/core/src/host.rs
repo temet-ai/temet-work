@@ -425,6 +425,12 @@ pub struct Host {
     discussion_slots: BTreeMap<crate::capacity::Slot, Effect>,
     /// Whether to check the loaded parents for pieces completed by another daemon.
     recover_pieces: bool,
+    /// Whether to look in the loaded world for issues in progress without flow state.
+    recover_flows: bool,
+    /// The slots given back by work a part refused, until [`RefusedPlace::waits`] is over.
+    refused_places: BTreeMap<crate::capacity::Slot, RefusedPlace>,
+    /// How many events applied so far were about more than slots.
+    changes: u64,
     /// Whether every open step's lease is to be raised to a whole one at the
     /// next lease check: the world was loaded, and the renewals taken before
     /// were kept in memory alone ([`World::raise_leases`]).
@@ -454,6 +460,22 @@ pub struct Host {
     /// The version and a digest of the body of each record this host set, in
     /// memory only, so a set of the same body at that version makes no event.
     pub(crate) record_bodies: BTreeMap<(crate::ids::ProjectId, String, String), (u64, u64)>,
+}
+
+/// The longest time, in milliseconds, before work a part refused takes a slot again.
+pub const PLACE_AGAIN_MS: u64 = 30_000;
+
+/// When a part refused the work of a slot: the events applied by then, and the time.
+#[derive(Clone, Copy, Debug)]
+struct RefusedPlace {
+    changes: u64,
+    at_ms: u64,
+}
+
+impl RefusedPlace {
+    fn waits(self, changes: u64, now_ms: u64) -> bool {
+        self.changes == changes && now_ms < self.at_ms.saturating_add(PLACE_AGAIN_MS)
+    }
 }
 
 /// The longest time, in milliseconds on the world's clock, between two whole
@@ -597,6 +619,9 @@ impl Host {
             recover_discussions: true,
             discussion_slots: Default::default(),
             recover_pieces: true,
+            recover_flows: true,
+            refused_places: BTreeMap::new(),
+            changes: 0,
             raise_all: true,
             raise: BTreeSet::new(),
             raise_projects: BTreeSet::new(),
@@ -882,6 +907,12 @@ impl Host {
     /// Counts `event`, about to be applied, toward [`Host::shown`], and makes the
     /// next batch compare the whole world when the view shows it.
     fn note_applied(&mut self, event: &Event) {
+        if !matches!(
+            event,
+            Event::SlotRequested { .. } | Event::SlotGranted { .. } | Event::SlotReleased { .. }
+        ) {
+            self.changes += 1;
+        }
         match event {
             Event::AgentStarted {
                 issue: Some(issue),
@@ -1579,6 +1610,53 @@ impl Host {
             .then_some(Event::SlotReleased { slot: s, ticket })
     }
 
+    /// [`Self::keep_place`], noting a slot given back because a part refused its work.
+    fn give_back(
+        &mut self,
+        slot: &mut Option<crate::capacity::Slot>,
+        outcome: &Outcome,
+    ) -> Option<Event> {
+        let change = self.keep_place(slot, outcome);
+        let refused = match outcome {
+            Outcome::Failed(_) | Outcome::NotMine => true,
+            Outcome::Done { events, effects } => events.is_empty() && effects.is_empty(),
+            Outcome::Later { .. } => false,
+        };
+        if refused && let Some(Event::SlotReleased { slot, .. }) = &change {
+            self.refuse_place(slot);
+        }
+        change
+    }
+
+    fn refuse_place(&mut self, slot: &crate::capacity::Slot) {
+        self.refused_places.insert(
+            slot.clone(),
+            RefusedPlace {
+                changes: self.changes,
+                at_ms: self.world.clock.now_ms,
+            },
+        );
+    }
+
+    /// Whether `effect` is a start whose launch must wait, so it takes no slot.
+    fn waits_for_start(&mut self, now_ms: u64, effect: &Effect) -> bool {
+        let Some(wait) = self.world.start_wait(effect, now_ms) else {
+            return false;
+        };
+        self.problems.insert(effect.describe(), wait.reason);
+        true
+    }
+
+    /// Whether a part refused the work of `effect`'s slot and nothing has changed since.
+    fn waits_for_place(&self, now_ms: u64, effect: &Effect) -> bool {
+        !self.refused_places.is_empty()
+            && self
+                .world
+                .slot_for(effect)
+                .and_then(|s| self.refused_places.get(&s))
+                .is_some_and(|r| r.waits(self.changes, now_ms))
+    }
+
     fn push_events(stack: &mut Vec<Step>, mut events: Vec<Event>, change: Option<Event>) {
         if let Some(change) = change {
             let at = match &change {
@@ -1843,6 +1921,12 @@ impl Host {
                 .collect();
             self.run(now_ms, failed)?;
         }
+        if self.recover_flows && self.world.decides(&crate::Stream::Global) {
+            self.recover_flows = false;
+            if self.world.lacks_flow_state() {
+                self.handle(now_ms, Event::IssueFlowsEnabled)?;
+            }
+        }
         if std::mem::take(&mut self.recover_pieces) {
             let mut finished = Vec::new();
             self.world.finish_pieces(&mut finished);
@@ -1875,7 +1959,15 @@ impl Host {
         for event in missing.undeliverable {
             self.handle(now_ms, event)?;
         }
-        self.settle_places(now_ms, &missing.start)?;
+        let changes = self.changes;
+        self.refused_places.retain(|_, r| r.waits(changes, now_ms));
+        let due: Vec<Effect> = missing
+            .start
+            .iter()
+            .filter(|e| !self.waits_for_start(now_ms, e) && !self.waits_for_place(now_ms, e))
+            .cloned()
+            .collect();
+        self.settle_places(now_ms, &due)?;
         let issues = &self.world.issues;
         self.world.gathered.retain(|(id, _), _| {
             let keep = issues.get(id).is_some_and(|i| {
@@ -1946,10 +2038,15 @@ impl Host {
         self.problems.extend(self.world.after_merge_problems());
         self.problems.retain(|k, _| !k.starts_with("run stage "));
         self.problems.extend(self.world.stage_run_problems());
-        self.run(
-            now_ms,
-            missing.start.into_iter().rev().map(Step::effect).collect(),
-        )?;
+        self.run(now_ms, due.into_iter().rev().map(Step::effect).collect())?;
+        if !self.refused_places.is_empty() {
+            let wanted: BTreeSet<_> = missing
+                .start
+                .iter()
+                .filter_map(|e| self.world.slot_for(e))
+                .collect();
+            self.refused_places.retain(|s, _| wanted.contains(s));
+        }
         self.problems.retain(|k, _| !k.starts_with("session "));
         for part in &mut self.parts {
             for (key, reason) in part.flow_problems(&self.world) {
@@ -2232,6 +2329,13 @@ impl Host {
                         if let Some(why) = why {
                             self.fail_discussion(&mut stack, effect.discussion_request(), &why);
                             self.problems.insert(effect.describe(), why);
+                            if let Some(slot) = self.world.slot_for(&effect)
+                                && !self.world.active_slots.contains(&slot)
+                                && let Some(ticket) = self.world.requests.get(&slot).copied()
+                            {
+                                self.refuse_place(&slot);
+                                stack.push(Step::Event(Event::SlotReleased { slot, ticket }));
+                            }
                             continue;
                         }
                     }
@@ -2314,6 +2418,9 @@ impl Host {
                         .as_ref()
                         .is_some_and(|key| self.requested_work.contains(key))
                     {
+                        continue;
+                    }
+                    if self.waits_for_start(now_ms, &effect) {
                         continue;
                     }
                     let slot = match self.place(now_ms, &effect) {
@@ -2407,7 +2514,7 @@ impl Host {
                     match outcome {
                         Outcome::NotMine if effect.needs_a_part() => {
                             stack.extend(
-                                self.keep_place(&mut origin.slot, &outcome).map(Step::Event),
+                                self.give_back(&mut origin.slot, &outcome).map(Step::Event),
                             );
                             self.problems.insert(
                                 effect.describe(),
@@ -2489,7 +2596,7 @@ impl Host {
         {
             self.requested_work.remove(&key);
         }
-        let change = self.keep_place(&mut origin.slot, &outcome);
+        let change = self.give_back(&mut origin.slot, &outcome);
         if origin.effect.is_none() && origin.ticket.is_none() {
             self.from_due += match &outcome {
                 Outcome::Done { events, .. } | Outcome::Later { events, .. } => events.len(),
@@ -3135,6 +3242,11 @@ impl Host {
             .chain(self.world.outage_due_ms(now_ms))
             .chain(self.world.quota_due_ms(now_ms))
             .chain(self.world.launch_due_ms(now_ms))
+            .chain(
+                self.refused_places
+                    .values()
+                    .map(|r| r.at_ms.saturating_add(PLACE_AGAIN_MS)),
+            )
             .chain(self.world.step_due_ms(now_ms))
             .chain(self.world.lease_due_ms(now_ms))
             .chain(self.world.milestone_due_ms(now_ms))
@@ -3266,6 +3378,8 @@ impl Host {
         self.parked.clear();
         self.followed_parked.clear();
         self.recover_pieces = true;
+        self.recover_flows = true;
+        self.refused_places.clear();
         self.recover_discussions = true;
         self.discussion_slots.clear();
         self.rows_out.clear();

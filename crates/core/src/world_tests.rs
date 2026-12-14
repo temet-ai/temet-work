@@ -4925,6 +4925,13 @@ fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
     assert_eq!(finish, [author("12", "f1")]);
     assert_eq!(state(&free).workflow_stop_state, StopState::None);
     assert!(free.apply(&change(true, None, 2)).is_empty());
+    w.apply(&crate::flow::tests::saved(
+        &issue("13"),
+        serde_json::json!([
+            {"name":"plan"},{"name":"implement","checkout":"worktree"},{"name":"merge","merge":true}
+        ]),
+        1,
+    ));
     w.apply(&sync("13", "m1", 2, &[]));
     assert_eq!(w.apply(&planned("13")), [author("13", "f1")]);
     assert_eq!(w.folders[&FolderId::new("f1")].holder, Some(issue("13")));
