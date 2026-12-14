@@ -3563,13 +3563,13 @@ fn only_the_claimant_closes_an_issue_with_its_finding() {
     assert!(holder.problems()["finding of ankh#1"].contains("locked"));
     holder.advance(50).unwrap();
     pass(&mut follower, 50);
-    let close = Effect::CloseFinding { issue: id.clone() };
-    assert_eq!(Recorder::offered(&seen, |_| true), [close.clone()]);
+    let close = [Effect::CloseFinding { issue: id.clone() }];
+    assert_eq!(Recorder::offered(&seen, |_| true), close);
     assert_eq!(Recorder::offered(&others, |_| true), []);
 
     follower.set_claims(None);
     follower.advance(51).unwrap();
-    assert_eq!(Recorder::offered(&others, |_| true), [close], "taken over");
+    assert_eq!(Recorder::offered(&others, |_| true), close, "taken over");
     let closed = Event::FindingClosed {
         issue: id.clone(),
         plan: 0,

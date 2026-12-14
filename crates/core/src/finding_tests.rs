@@ -257,7 +257,8 @@ fn a_finding_goes_with_change_none_and_a_flow_that_reviews_it() {
                       [[stage]]\nname='merge'\nmerge=true";
     let unmerged = "[[stage]]\nname='plan'\n[[stage]]\nname='look'\nreviewers=['vimes']\n\
                     [[stage]]\nname='implement'\ncheckout='worktree'";
-    let cases: [(&str, fn(&mut Plan), &str); 8] = [
+    type Case<'a> = (&'a str, fn(&mut Plan), &'a str);
+    let cases: [Case; 8] = [
         (&full, |p| p.change = None, "goes with change: none"),
         (&full, |p| p.finding = None, "needs a finding"),
         (&full, |p| p.finding = Some(" \u{7}".into()), "needs a"),
