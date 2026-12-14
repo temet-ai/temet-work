@@ -14,6 +14,8 @@
 #           one), and waits while they are all taken. It also waits to start while available
 #           memory is under the floor (plus BUILD_GATE_START_MB, default 0), for at most
 #           BUILD_GATE_MEMORY_WAIT seconds (600); after that it starts and is held back instead.
+#           Waiting builds stand in one line: the first takes the next slot that frees, and a
+#           build that comes later stands behind it.
 #   deploy  a build that ships (BUILD_GATE_CLASS=deploy, or heavy_build_run deploy). Has a slot
 #           of its own, so it never waits for work builds, only for another deploy build.
 #
@@ -193,16 +195,21 @@ heavy_build_holders() {
     return 0
 }
 
-# heavy_build_wait_work <dir>: returns once fd 7 holds a work slot.
+# heavy_build_wait_work <dir>: returns once fd 7 holds a work slot. The lock on <dir>/admit is
+# the line: the first build in it holds it until it has a slot.
 heavy_build_wait_work() {
     local dir="$1" slots floor need limit held i avail reason waited=0 mem_waited=0 said=-60
     slots="$(heavy_build_slots)"
     floor="$(heavy_build_floor_mb)"
     need=$(( floor + ${BUILD_GATE_START_MB:-0} ))
     limit="${BUILD_GATE_MEMORY_WAIT:-600}"
-    while :; do
-        exec 5<>"${dir}/admit"
+    exec 5<>"${dir}/admit"
+    if ! heavy_build_flock 5 try; then
+        echo "heavy-build: waiting in line behind another build for a slot on this machine. Running now:" >&2
+        heavy_build_holders "${dir}" >&2
         heavy_build_flock 5 wait || true
+    fi
+    while :; do
         held=0
         heavy_build_held "${dir}/deploy" && held=1
         for (( i = 0; i < slots; i++ )); do
@@ -227,7 +234,6 @@ heavy_build_wait_work() {
             done
             reason="the free slot was taken first"
         fi
-        exec 5>&-
         if (( waited - said >= 60 )); then
             if (( said < 0 )); then
                 echo "heavy-build: waiting, ${reason}. Heavy builds on this machine take turns (temet-work's scripts/build-gate), and this one starts by itself. Running now:" >&2
@@ -237,7 +243,7 @@ heavy_build_wait_work() {
             fi
             said="${waited}"
         fi
-        sleep 3
+        sleep 3 5>&-
         waited=$(( waited + 3 ))
     done
 }
