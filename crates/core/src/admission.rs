@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use crate::ids::{AgentId, GroupId, IssueId, MachineId};
 use crate::launch::Launch;
-use crate::model::Role;
-use crate::{Event, World};
+use crate::model::{Role, Step};
+use crate::{Effect, Event, World};
 
 /// The period in which one work item and role may start three sessions.
 pub const WINDOW_MS: u64 = 15 * 60_000;
@@ -524,9 +524,63 @@ impl World {
         let key = Key::for_launch(launch);
         let account =
             crate::quota::Key::new(runtime, launch.account.as_ref().map(|a| a.name.as_str()));
+        self.rate_wait(&key, &launch.machine, &account, now_ms)
+            .or_else(|| self.quota_launch_wait(launch, &account))
+    }
+
+    /// The wait [`Self::launch_wait`] finds for the launch `effect` leads to, before it takes a slot.
+    pub(crate) fn start_wait(&self, effect: &Effect, now_ms: u64) -> Option<Wait> {
+        if self.launches.is_empty() && self.quotas.is_empty() {
+            return None;
+        }
+        let account = self.account_of_start(effect)?;
+        let (group, role, issue) = match effect {
+            Effect::StartAgent {
+                group, role, issue, ..
+            } => (group.clone(), *role, Some(issue)),
+            Effect::StartReview { issue, .. } => (
+                self.stage_group(self.issues.get(issue)?, Step::Review)?,
+                Role::Reviewer,
+                Some(issue),
+            ),
+            Effect::Investigate { group } => (group.clone(), Role::Investigator, None),
+            Effect::Analyse { group } => (group.clone(), Role::Analyst, None),
+            _ => return None,
+        };
+        let seat = issue
+            .filter(|_| role == Role::Reviewer)
+            .and_then(|i| self.next_unstarted_seat(i, &[]));
+        let (stage, seat) = match seat {
+            Some((stage, _, seat)) => (Some(stage), Some(seat)),
+            None => (issue.and_then(|i| self.launch_stage(i, role)), None),
+        };
+        let key = match (issue, stage) {
+            (Some(issue), Some(stage)) => Key::Seat {
+                issue: issue.clone(),
+                role,
+                stage,
+                seat,
+            },
+            _ => Key::new(&group, issue, role),
+        };
+        let quota = crate::quota::Key::new(&account.runtime, account.name.as_deref());
+        self.rate_wait(&key, &account.machine, &quota, now_ms)
+            .or_else(|| {
+                let start = crate::outage::Probe::of(effect);
+                self.quota_wait(&quota, |probe| Some(probe) == start.as_ref())
+            })
+    }
+
+    fn rate_wait(
+        &self,
+        key: &Key,
+        on: &MachineId,
+        account: &crate::quota::Key,
+        now_ms: u64,
+    ) -> Option<Wait> {
         if let Some(a) = self
             .launches
-            .get(&key)
+            .get(key)
             .into_iter()
             .flatten()
             .find(|a| a.phase == Phase::Pending)
@@ -541,18 +595,18 @@ impl World {
         }
         let own = self
             .launches
-            .get(&key)
+            .get(key)
             .into_iter()
             .flatten()
             .map(|a| a.at_ms)
             .collect();
         let all = || self.launches.values().flatten();
         let machine = all()
-            .filter(|a| a.machine == launch.machine)
+            .filter(|a| a.machine == *on)
             .map(|a| a.at_ms)
             .collect();
         let under = all()
-            .filter(|a| a.account.as_ref() == Some(&account))
+            .filter(|a| a.account.as_ref() == Some(account))
             .map(|a| a.at_ms)
             .collect();
         let until = [
@@ -563,13 +617,10 @@ impl World {
         .into_iter()
         .flatten()
         .max();
-        if let Some(until_ms) = until {
-            return Some(Wait {
-                reason: format!("{key}: launch rate limit; next attempt at {until_ms} ms"),
-                until_ms: Some(until_ms),
-            });
-        }
-        self.quota_launch_wait(launch, &account)
+        until.map(|until_ms| Wait {
+            reason: format!("{key}: launch rate limit; next attempt at {until_ms} ms"),
+            until_ms: Some(until_ms),
+        })
     }
 
     /// The next time a retained launch attempt can leave a rate window.

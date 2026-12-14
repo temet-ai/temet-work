@@ -163,6 +163,10 @@ impl World {
 
     /// New launches wait unless the global stream selected this recovery start.
     pub fn quota_launch_wait(&self, launch: &Launch, key: &Key) -> Option<Wait> {
+        self.quota_wait(key, |probe| probe.matches_launch(launch))
+    }
+
+    pub(crate) fn quota_wait(&self, key: &Key, starts: impl Fn(&Probe) -> bool) -> Option<Wait> {
         let q = self.quotas.get(key)?;
         if let Some(pending) = self.pending_quota_probe(q) {
             return Some(Wait {
@@ -170,8 +174,7 @@ impl World {
                 until_ms: None,
             });
         }
-        let admitted =
-            q.agent.is_none() && q.probe.as_ref().is_some_and(|p| p.matches_launch(launch));
+        let admitted = q.agent.is_none() && q.probe.as_ref().is_some_and(starts);
         (!admitted).then(|| Wait {
             reason: format!(
                 "{key}: quota exhausted; one recovery attempt after {} ms: {}",

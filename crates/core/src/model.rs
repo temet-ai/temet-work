@@ -917,6 +917,11 @@ impl Issue {
         matches!(self.stage, Stage::InReview { .. }) && self.checks_ok == Some(false)
     }
 
+    /// Whether it is in progress, before its merge, with no state for its flow's stages.
+    pub(crate) fn lacks_flow_state(&self) -> bool {
+        self.flow.is_none() && (self.in_session() || self.accepts_reviews())
+    }
+
     pub(crate) fn in_session(&self) -> bool {
         matches!(
             self.stage,

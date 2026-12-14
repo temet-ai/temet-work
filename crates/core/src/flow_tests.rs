@@ -378,6 +378,7 @@ fn flow_health_limits_are_project_facts() {
 #[test]
 fn a_flow_or_stage_file_runs_its_own_stages_in_order_and_none_runs_the_default_set() {
     saved_stages_run_beside_the_project_flow();
+    issues_from_before_flow_state_start_and_keep_their_rounds();
     let sessions = parse(
         r#"
 [[stage]]
@@ -2493,4 +2494,193 @@ run='ring'
     let got = runs.take();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].name, "bells");
+}
+
+/// The flow state of an issue as a store from before it was kept holds it.
+fn without_state(w: &mut World) {
+    let i = w.issues.get_mut(&six()).unwrap();
+    i.flow = None;
+    for a in w.agents.values_mut() {
+        (a.stage, a.execution, a.seat) = (None, None, None);
+    }
+}
+
+fn issues_from_before_flow_state_start_and_keep_their_rounds() {
+    use crate::{Host, Verdict};
+    let reviewed = |round, passed| Event::ReviewFinished {
+        issue: six(),
+        round,
+        verdict: if passed {
+            Verdict::Approve
+        } else {
+            Verdict::Block {
+                points: vec!["Oil the clapper".into()],
+            }
+        },
+        failed: None,
+        open: None,
+        size: None,
+        opened: None,
+        took_ms: None,
+    };
+    let planned = Event::PlanWritten {
+        issue: six(),
+        plan: Default::default(),
+    };
+    let review = [planned.clone(), submit(&six()), green(&six())];
+    let fixing = [&review[..], &[reviewed(1, false)]].concat();
+    let second = [&fixing[..], &[submit(&six()), green(&six())]].concat();
+    for (case, log, role, stage, round) in [
+        ("refining", vec![], Role::Refiner, "plan", 1),
+        ("working", vec![planned], Role::Author, "implement", 1),
+        ("in review", review.to_vec(), Role::Reviewer, "review", 1),
+        ("fixing", fixing, Role::Author, "implement", 2),
+        ("second review", second, Role::Reviewer, "review", 2),
+    ] {
+        let mut old = watch(Some(&review_files()));
+        stage_agents(&mut old);
+        old.apply(&sync());
+        for event in &log {
+            old.apply(event);
+        }
+        assert!(old.issues[&six()].flow.is_none(), "{case}");
+        let before = old.issues[&six()].clone();
+        let mut upgraded = old.clone();
+        upgraded.apply(&Event::IssueFlowsEnabled);
+        let mut stuck = upgraded.clone();
+        without_state(&mut stuck);
+        let loaded = World::from_loaded(stuck.objects(), stuck.catalog.clone());
+        let mut host = Host::new(loaded, vec![]);
+        let repaired = host.flush(1).unwrap().batch;
+        let key = crate::ObjectKey::Issue(six());
+        assert!(repaired.changes.put.contains_key(&key), "{case}: kept");
+        for w in [&upgraded, host.world()] {
+            let i = &w.issues[&six()];
+            let flow = i.flow.as_ref().unwrap_or_else(|| panic!("{case}"));
+            assert_eq!(flow.stage, stage, "{case}");
+            assert_eq!(flow.current_round(), round, "{case}");
+            assert_eq!((i.stage, i.round), (before.stage, before.round), "{case}");
+            assert_eq!(i.reviews, before.reviews, "{case}");
+            assert_eq!(flow.completed.contains("plan"), stage != "plan", "{case}");
+            let launch = w
+                .launch(&GroupId::new("watch"), role, &six(), i.folder.as_ref())
+                .unwrap();
+            assert_eq!(launch.stage.as_deref(), Some(stage), "{case}");
+            assert_eq!(w.launch_refused(&launch), None, "{case}");
+        }
+        assert_eq!(
+            host.world().issues[&six()].flow,
+            upgraded.issues[&six()].flow,
+            "{case}"
+        );
+        let repairs = |batch: crate::Batch| {
+            let repair = |(_, e): &&(u64, Event)| matches!(e, Event::IssueFlowsEnabled);
+            batch.events.iter().filter(repair).count()
+        };
+        assert_eq!(repairs(repaired), 1, "{case}");
+        let again = host.flush(2).unwrap().batch;
+        assert_eq!(repairs(again), 0, "{case}: repaired once");
+        if case == "fixing" {
+            upgraded.apply(&submit(&six()));
+            let review = upgraded.issues[&six()].active_review().unwrap();
+            assert_eq!((review.stage.as_str(), review.round), ("review", 2));
+        }
+    }
+    for role in [Role::Reviewer, Role::Arbiter] {
+        let mut w = watch(Some(&review_files()));
+        stage_agents(&mut w);
+        w.apply(&sync());
+        for event in &review {
+            w.apply(event);
+        }
+        if role == Role::Arbiter {
+            w.apply(&Event::LoopRulesChanged);
+            let mut block = reviewed(1, false);
+            if let Event::ReviewFinished { failed, .. } = &mut block {
+                *failed = Some(vec![1]);
+            }
+            w.apply(&block);
+        }
+        let agent = crate::ids::AgentId::new("vimes-1");
+        let start = |agent: &crate::ids::AgentId| Event::AgentStarted {
+            agent: agent.clone(),
+            group: GroupId::new("watch"),
+            role,
+            issue: Some(six()),
+            machine: crate::ids::MachineId::new("local"),
+            folder: None,
+            fresh: None,
+            secret_digest: None,
+            runtime: Some("hex".into()),
+            model: None,
+            session_id: None,
+            effort: None,
+            brief: None,
+            base: None,
+            issue_text: None,
+        };
+        w.apply(&start(&agent));
+        w.apply(&Event::Told {
+            issue: six(),
+            upto: 0,
+        });
+        let before = (w.issues[&six()].stage, w.missing().start);
+        w.apply(&Event::IssueFlowsEnabled);
+        let i = &w.issues[&six()];
+        assert_eq!((i.stage, w.missing().start), before, "{role:?}");
+        let review = i.active_review().unwrap();
+        assert_eq!(review.arbitrating, role == Role::Arbiter);
+        let running = w.running_for(&six(), role, Some("review"), None);
+        assert_eq!(running.map(|a| &a.id), Some(&agent), "{role:?}");
+        assert!(!w.over_for_good(&w.agents[&agent]), "{role:?}");
+        let execution = review.generation;
+        let next = crate::ids::AgentId::new("vimes-2");
+        let ended = |agent: &crate::ids::AgentId| Event::AgentChanged {
+            agent: agent.clone(),
+            state: crate::model::AgentState::Ended,
+            lost: true,
+        };
+        for event in [
+            ended(&agent),
+            start(&next),
+            Event::AgentStage {
+                location: None,
+                agent: next.clone(),
+                stage: "review".into(),
+                execution,
+                seat: (role == Role::Reviewer).then(|| "vimes".into()),
+            },
+            Event::LaunchPending {
+                agent: next.clone(),
+            },
+            ended(&next),
+        ] {
+            w.apply(&event);
+        }
+        let due = w.missing().start;
+        assert_eq!(due.len(), 1, "{role:?}: {due:?}");
+        let wait = w.start_wait(&due[0], 0).unwrap().reason;
+        assert!(wait.contains("unresolved launch"), "{role:?}: {wait}");
+    }
+    let mut w = watch(Some(&review_files()));
+    stage_agents(&mut w);
+    w.apply(&Event::IssueFlowsEnabled);
+    w.apply(&sync());
+    let refused = |w: &World, role| {
+        let i = &w.issues[&six()];
+        let group = GroupId::new("watch");
+        let launch = w.launch(&group, role, &six(), i.folder.as_ref()).unwrap();
+        w.launch_refused(&launch)
+    };
+    assert_eq!(refused(&w, Role::Refiner), None, "a new issue");
+    for event in &review[..2] {
+        w.apply(event);
+    }
+    w.apply(&Event::ChecksFinished {
+        issue: six(),
+        passed: false,
+        failing: vec!["bells".into()],
+        on_main: vec![],
+    });
+    assert_eq!(refused(&w, Role::Author), None, "its checks failed");
 }
