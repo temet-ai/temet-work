@@ -4885,12 +4885,7 @@ fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
             .any(|e| matches!(e, Effect::StartAgent { .. } | Effect::RequestFix { .. }))
     );
     assert!(manual.missing().start.is_empty());
-    assert!(
-        state(&manual)
-            .waits
-            .iter()
-            .any(|w| w.words == "waits for a person to start plan")
-    );
+    assert!(state(&manual).waits.iter().any(|w| w.words == "paused"));
     let mut manual = World::from_loaded(manual.objects(), Default::default());
     assert_eq!(
         manual.apply(&change(true, Some("plan-review"), 3)),
@@ -4987,9 +4982,7 @@ fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
         assert_eq!(w.workflows[&id].until.as_deref(), until);
         if expected == StopState::None {
             assert!(
-                row.waits
-                    .iter()
-                    .any(|w| w.words == "waits for a person to start parallel"),
+                row.waits.iter().any(|w| w.words == "paused"),
                 "{name} {:?}",
                 row.waits
             );

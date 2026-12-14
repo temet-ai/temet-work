@@ -506,7 +506,7 @@ with a single string or `null`. Several reasons can apply at once.
 | Kind | What keeps the issue waiting |
 | --- | --- |
 | `workflow_stop` | “stopped at STAGE” means the next stage lies outside the saved stop and its prerequisites. |
-| `workflow_manual` | “waits for a person to start STAGE” names the stage that needs permission. |
+| `workflow_manual` | “paused” means no stage of the issue starts until a person sets its workflow to run or starts the stage. |
 | `held`, `stopped`, `milestone` | The daemon is held, a person stopped the issue or the milestone run limits its progress. |
 | `out_of_scope`, `no_group` | The group no longer covers the issue or no group does its next stage. |
 | `person_intake`, `person_merge` | A person must take in an outside issue or merge a pull request. |

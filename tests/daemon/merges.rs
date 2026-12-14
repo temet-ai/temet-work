@@ -188,10 +188,7 @@ pub(super) fn a_persons_wait_holds_the_merge_until_its_named_start() {
     }
     let (why, waits) = detail(&mut host, &issue, "land");
     assert!(why.is_none(), "{why:?}");
-    assert!(
-        waits.contains(&"waits for a person to start land".into()),
-        "{waits:?}"
-    );
+    assert!(waits.contains(&"paused".into()), "{waits:?}");
     assert_eq!((merge_checks(&calls), accepted(&host)), (0, 0));
     assert!(merged_at.lock().unwrap().is_empty());
 
@@ -231,10 +228,7 @@ pub(super) fn a_persons_wait_holds_the_merge_until_its_named_start() {
     assert!(!host.world().workflows[&issue].runs);
     let (why, waits) = detail(&mut host, &issue, "land");
     assert_eq!(why.as_deref(), Some("there is no unmerged pull request"));
-    assert!(
-        waits.contains(&"waits for a person to start ring".into()),
-        "{waits:?}"
-    );
+    assert!(waits.contains(&"paused".into()), "{waits:?}");
     assert!(detail(&mut host, &issue, "ring").0.is_none());
     assert_eq!(&replayed(&host), host.world());
 }

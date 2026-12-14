@@ -371,7 +371,7 @@ fn stages_held_for_a_person_are_told_and_ordinary_waits_are_not() {
         |h: &Host| -> Vec<String> { texts(h.world()).into_iter().map(|(_, text)| text).collect() };
     let first = texts_of(&h);
     assert!(
-        first[0].starts_with("ankh#1 Mend clock 1: waits for a person to start "),
+        first[0].starts_with("ankh#1 Mend clock 1: paused"),
         "{first:?}"
     );
     assert!(

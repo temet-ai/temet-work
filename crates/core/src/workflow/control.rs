@@ -57,7 +57,7 @@ impl Control {
         }
         self.manual.then(|| Wait {
             kind: WaitKind::WorkflowManual,
-            words: format!("waits for a person to start {stage}"),
+            words: "paused".into(),
         })
     }
 }

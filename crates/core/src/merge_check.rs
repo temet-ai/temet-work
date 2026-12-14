@@ -489,12 +489,7 @@ pub(crate) mod tests {
             matches!(w.notes_on(&id).as_slice(), [note] if note.kind == NoteKind::Result && note.text.ends_with("bell failed to ring"))
         );
         let waits = crate::view::issue_view(&w, &w.issues[&id]).waits;
-        assert!(
-            waits
-                .iter()
-                .any(|w| w.words == "waits for a person to start implement"),
-            "{waits:?}"
-        );
+        assert!(waits.iter().any(|w| w.words == "paused"), "{waits:?}");
         compare_start(&w, &id, "land", "has not approved");
         w = World::from_loaded(w.objects(), w.catalog.clone());
         assert!(w.missing().start.is_empty());

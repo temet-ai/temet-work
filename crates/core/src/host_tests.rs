@@ -3733,11 +3733,7 @@ fn workflow_manual_wait_does_no_work_on_busy_and_idle_passes() {
     assert_eq!(h.world.held_slots().count(), 0);
     let view = crate::view::View::new(&h.world, &Default::default());
     let row = &view.issues[0];
-    assert!(
-        row.waits
-            .iter()
-            .any(|w| w.words == "waits for a person to start survey")
-    );
+    assert!(row.waits.iter().any(|w| w.words == "paused"));
     assert_eq!(row.workflow_stop_state, crate::view::StopState::None);
     let json = serde_json::to_value(row).unwrap();
     assert!(json.get("workflow_stop").is_none());
@@ -3798,7 +3794,7 @@ fn workflow_manual_wait_does_no_work_on_busy_and_idle_passes() {
         crate::view::issue_view(&h.world, &h.world.issues[&id])
             .waits
             .iter()
-            .any(|w| w.words == "waits for a person to start ship")
+            .any(|w| w.words == "paused")
     );
     h.handle(14, set(true, 14)).unwrap();
     h.handle(15, set(false, 15)).unwrap();
