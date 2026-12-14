@@ -32,7 +32,7 @@ shell it runs in has them the wrong way round.
 - **Work builds** take one of `BUILD_GATE_SLOTS` slots: one per 16 GB of memory, 1 to 4. A
   running deploy build counts as one. A work build waits while every slot is taken, and it
   waits to start while available memory is under the floor, for at most ten minutes. A waiting
-  build names the builds it waits for.
+  build names the builds it waits for, and waiting builds start in the order they came.
 - **Deploy builds** have a slot of their own, so they never wait for work builds, only for
   another deploy build. A script marks a build as one with `heavy_build_run deploy <command>`,
   or with `BUILD_GATE_CLASS=deploy` in the environment.
