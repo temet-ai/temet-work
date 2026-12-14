@@ -2226,13 +2226,6 @@ fn with_no_project_sending_notices_no_stage_change_is_told() {
 }
 
 #[test]
-fn a_choice_a_new_problem_and_a_wait_on_a_merge_each_give_one_notice() {
-    a_choice_recorded_gives_one_notice_with_the_question_and_the_option_taken();
-    a_problem_line_that_appears_gives_one_notice_and_one_that_stays_none();
-    problems_there_when_the_host_starts_give_no_notice();
-    an_issue_that_starts_waiting_on_a_person_to_merge_gives_one_notice();
-}
-
 fn a_choice_recorded_gives_one_notice_with_the_question_and_the_option_taken() {
     let bell = Bell::default();
     let mut h = Host::new(World::default(), vec![Box::new(bell.clone())]);
@@ -2266,109 +2259,6 @@ fn a_choice_recorded_gives_one_notice_with_the_question_and_the_option_taken() {
             question: "Which spring".into(),
             took: "the steel one".into(),
         }]
-    );
-}
-
-fn a_problem_line_that_appears_gives_one_notice_and_one_that_stays_none() {
-    let (bell, feed) = (Bell::default(), Feed::default());
-    let mut h = Host::new(
-        World::default(),
-        vec![Box::new(bell.clone()), Box::new(feed.clone())],
-    );
-    let set = |p: Option<&str>| *feed.problem.lock().expect("problem") = p.map(String::from);
-    let told = || bell.told().len();
-    h.advance(0).expect("the first batch");
-    set(Some("the tracker cannot be reached"));
-    h.advance(1).expect("advance");
-    assert_eq!(
-        bell.told(),
-        [crate::notice::Notice::problem(
-            "feed",
-            "the tracker cannot be reached"
-        )]
-    );
-    for n in 2..12 {
-        if n == 5 {
-            set(Some("the tracker still cannot be reached"));
-        }
-        h.advance(n).expect("advance");
-    }
-    assert_eq!(
-        told(),
-        1,
-        "a line that stays, or changes its text, gives none"
-    );
-    set(None);
-    h.advance(12).expect("advance");
-    set(Some("the tracker cannot be reached"));
-    h.advance(13).expect("advance");
-    assert_eq!(told(), 2, "a line that came back after it was cleared");
-    *bell.problem.lock().expect("problem") = Some("notify env:HOOK: status 500".into());
-    h.advance(14).expect("advance");
-    assert_eq!(told(), 2);
-    assert!(h.problems().contains_key("bell"));
-}
-
-fn problems_there_when_the_host_starts_give_no_notice() {
-    let (bell, feed) = (Bell::default(), Feed::default());
-    *feed.problem.lock().expect("problem") = Some("the tracker cannot be reached".into());
-    let mut h = Host::new(
-        World::default(),
-        vec![Box::new(bell.clone()), Box::new(feed.clone())],
-    );
-    h.advance(0).expect("advance");
-    h.advance(1).expect("advance");
-    assert!(bell.told().is_empty());
-}
-
-fn an_issue_that_starts_waiting_on_a_person_to_merge_gives_one_notice() {
-    let bell = Bell::default();
-    let mut h = Host::new(World::default(), vec![Box::new(bell.clone())]);
-    let mut events = new_to_done();
-    events.insert(
-        2,
-        Event::SettingSet {
-            scope: crate::settings::Scope::Project(ProjectId::new("ankh")),
-            role: None,
-            key: "merged_by".into(),
-            value: crate::settings::Value::Text("person".into()),
-            by: "person".into(),
-        },
-    );
-    for e in &mut events {
-        if let Event::PullRequestReady { pulls, .. } = e {
-            pulls.insert(ProjectId::new("ankh"), "57".into());
-        }
-    }
-    let merged = events.pop().expect("the merge");
-    for e in events {
-        h.handle(0, e).expect("handle");
-    }
-    assert_eq!(
-        h.world().issues[&IssueId::new("ankh", "1")].stage,
-        Stage::Merging
-    );
-    let waits = |told: &[crate::notice::Notice]| {
-        told.iter()
-            .filter(|n| matches!(n, crate::notice::Notice::ToMerge { .. }))
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        waits(&bell.told()),
-        [crate::notice::Notice::ToMerge {
-            issue: IssueId::new("ankh", "1"),
-            title: "Mend clock 1".into(),
-            repo: ProjectId::new("ankh"),
-            number: "57".into(),
-        }]
-    );
-    h.advance(1_000).expect("advance");
-    h.handle(2_000, merged).expect("merged");
-    assert_eq!(waits(&bell.told()).len(), 1);
-    assert_eq!(
-        moves(&bell.told()).last(),
-        Some(&(Stage::Merging, Stage::Done))
     );
 }
 

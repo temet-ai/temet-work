@@ -523,13 +523,14 @@ fn other_build(host: Option<&str>, build: Option<&str>, daemon: &str) -> String 
     )
 }
 
-/// Writes each new view from `views`, and between them each line of `news` in order,
-/// to `writer` until the connection or the daemon goes; `sent` is the first view,
+/// Writes each new view from `views`, and between them each line of `notices` and `news`
+/// in order, to `writer` until the connection or the daemon goes; `sent` is the first view,
 /// already written. A slow follower gets the latest view, and is let go if it misses news.
 fn follow(
     writer: &mut impl Write,
     mut views: tokio::sync::watch::Receiver<Option<Arc<str>>>,
     mut news: tokio::sync::broadcast::Receiver<Arc<str>>,
+    mut notices: tokio::sync::broadcast::Receiver<Arc<str>>,
     mut progress: tokio::sync::broadcast::Receiver<Option<Arc<str>>>,
     sent: String,
 ) {
@@ -548,6 +549,7 @@ fn follow(
                     Ok(Some(line)) => Next::News(line),
                     _ => Next::Gone,
                 },
+                line = notices.recv() => line.map_or(Next::Gone, Next::News),
                 heard = news.recv() => match heard {
                     Ok(line) => Next::News(line),
                     Err(RecvError::Lagged(_) | RecvError::Closed) => Next::Gone,
@@ -683,14 +685,37 @@ fn serve(
                 reply
             }
         };
+        let mut reply = reply;
+        let notices = views
+            .as_ref()
+            .filter(|_| following.is_some() || summary.is_some())
+            .map(crate::daemon::Views::notices);
+        if let (Some(heard), Reply::Changed { changes, .. }) = (&notices, &mut reply) {
+            changes.extend(heard.shown.iter().cloned());
+        }
         let Ok(text) = serde_json::to_string(&reply) else {
             return;
         };
         if writeln!(writer, "{text}").is_err() {
             return;
         }
+        let Some(notices) = notices else {
+            continue;
+        };
         if let (Some((views, news, progress)), Reply::View { .. }) = (following, &reply) {
-            follow(writer, views, news, progress, text);
+            if !notices.shown.is_empty() {
+                let first = Reply::Changed {
+                    version: notices.cursor,
+                    changes: notices.shown,
+                };
+                let Ok(line) = serde_json::to_string(&first) else {
+                    return;
+                };
+                if writeln!(writer, "{line}").is_err() {
+                    return;
+                }
+            }
+            follow(writer, views, news, notices.lines, progress, text);
             return;
         }
         if let (Some((snapshots, progress, projects)), Reply::Changed { changes, .. }) =
@@ -700,7 +725,13 @@ fn serve(
             sent.apply(changes);
             let mut asker = |request: Request| ask(request, relayed, person, tx);
             follow_summary(
-                writer, lines, snapshots, progress, projects, sent, &mut asker,
+                writer,
+                lines,
+                snapshots,
+                (progress, notices.lines),
+                projects,
+                sent,
+                &mut asker,
             );
             return;
         }
@@ -721,7 +752,8 @@ fn write_changed(
 
 /// What a connection that sent `watch_summary` hears and sends after its first answer.
 enum Heard {
-    Progress(Arc<str>),
+    /// A line to pass on as it is: a command's progress or a notice change.
+    Told(Arc<str>),
     Project(crate::daemon::ProjectLine),
     List(temet_work_core::list::Frame),
     /// The daemon built a newer snapshot.
@@ -739,7 +771,10 @@ fn follow_summary(
     writer: &mut impl Write,
     lines: impl Iterator<Item = std::io::Result<String>> + Send + 'static,
     mut snapshots: tokio::sync::watch::Receiver<Option<Arc<Snapshot>>>,
-    mut progress: tokio::sync::broadcast::Receiver<Option<Arc<str>>>,
+    (mut progress, mut notices): (
+        tokio::sync::broadcast::Receiver<Option<Arc<str>>>,
+        tokio::sync::broadcast::Receiver<Arc<str>>,
+    ),
     (mut projects, mut lists): (
         tokio::sync::broadcast::Receiver<crate::daemon::ProjectLine>,
         crate::listeners::Listener,
@@ -762,9 +797,10 @@ fn follow_summary(
             tokio::select! {
                 biased;
                 line = progress.recv() => match line {
-                    Ok(Some(line)) => Heard::Progress(line),
+                    Ok(Some(line)) => Heard::Told(line),
                     _ => Heard::Gone,
                 },
+                line = notices.recv() => line.map_or(Heard::Gone, Heard::Told),
                 item = projects.recv() => match item {
                     Ok(change) => Heard::Project(change),
                     Err(_) => Heard::Gone,
@@ -800,7 +836,7 @@ fn follow_summary(
                     return;
                 }
             }
-            Heard::Progress(line) => {
+            Heard::Told(line) => {
                 if writeln!(writer, "{line}").is_err() {
                     return;
                 }

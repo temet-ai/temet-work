@@ -651,6 +651,24 @@ impl Board {
             .collect()
     }
 
+    /// The changes that turn a front end's copy of this board into one of `next`.
+    pub fn until(&self, next: &Self) -> Vec<crate::follow::Change> {
+        let shown = |b: &Self| -> Vec<Record> {
+            let shown = b.live.values().filter(|(_, dismissed)| !dismissed);
+            shown.map(|(r, _)| r.clone()).collect()
+        };
+        let (had, has) = (shown(self), shown(next));
+        let gone = had
+            .iter()
+            .filter(|r| !has.iter().any(|n| n.id == r.id))
+            .map(|r| crate::follow::Change::Gone(crate::follow::Key::Notice(r.id.clone())));
+        has.iter()
+            .filter(|r| !had.contains(r))
+            .map(|r| crate::follow::Change::Put(crate::follow::Item::Notice(r.clone())))
+            .chain(gone)
+            .collect()
+    }
+
     /// Takes in `change` and gives what a front end hears of it; none for a record it does
     /// not show.
     pub fn apply(&mut self, change: &Change) -> Option<crate::follow::Change> {

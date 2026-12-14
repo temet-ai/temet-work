@@ -42,6 +42,7 @@ pub mod history;
 mod listeners;
 pub mod manage;
 pub mod mcp;
+mod notices;
 pub mod offering_replay;
 pub mod onboard;
 mod progress;

@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use temet_work_core::host::Job;
+use temet_work_core::notice::Change;
 use temet_work_core::{Batch, Loaded, Reply, Work};
 use tokio::sync::{Semaphore, mpsc, watch};
 
@@ -607,6 +608,8 @@ pub struct Sent {
     pub view: Option<Arc<str>>,
     /// Project rows to deliver in the order of the kept writes that changed them.
     pub lists: Vec<temet_work_core::list::Frame>,
+    /// Notice changes other daemons committed before this batch.
+    pub notices: Vec<temet_work_core::notice::Change>,
     /// The snapshot of the state to publish once it is kept, when it changed.
     pub snapshot: Option<Arc<temet_work_core::follow::Snapshot>>,
 }
@@ -620,6 +623,7 @@ impl Sent {
             && self.view.is_none()
             && self.snapshot.is_none()
             && self.lists.is_empty()
+            && self.notices.is_empty()
     }
 }
 
@@ -690,6 +694,8 @@ pub struct Writer {
     pub(crate) snapshots: Arc<watch::Sender<Option<Arc<temet_work_core::follow::Snapshot>>>>,
     /// The news every follower hears of a kept batch's events.
     pub(crate) news: crate::daemon::News,
+    /// Whether the loop has a part that delivers the notices a kept batch began.
+    pub(crate) announces: bool,
     pub(crate) progress: crate::progress::Feed,
     /// The newest generation whose commit failed, with why: its batches, and
     /// older ones, are dropped.
@@ -758,7 +764,7 @@ impl Writer {
             match kept {
                 Ok(()) => {
                     for s in live {
-                        self.deliver(s);
+                        self.deliver(s).await;
                     }
                 }
                 Err(why) => {
@@ -816,7 +822,29 @@ impl Writer {
     }
 
     /// Publishes a kept batch's view, sends its replies and starts its work.
-    fn deliver(&self, s: Sent) {
+    async fn deliver(&self, s: Sent) {
+        let own: Vec<&Change> = s
+            .batch
+            .events
+            .iter()
+            .filter_map(|(_, e)| match e {
+                temet_work_core::Event::NoticeChanged { change, .. } => Some(&**change),
+                _ => None,
+            })
+            .collect();
+        self.news
+            .notices
+            .publish(s.notices.iter().chain(own.iter().copied()));
+        let began: Vec<_> = own
+            .into_iter()
+            .filter_map(|c| match c {
+                Change::Began { notice, .. } if self.announces => Some(notice.clone()),
+                _ => None,
+            })
+            .collect();
+        if !began.is_empty() {
+            let _ = self.starter.inbox.send(Input::Announce(began)).await;
+        }
         for frame in s.lists {
             self.news.lists.publish(frame);
         }

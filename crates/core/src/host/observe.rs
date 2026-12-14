@@ -211,6 +211,11 @@ impl Host {
         self.run(now_ms, ended)
     }
 
+    /// Whether a part delivers notices, so the records a batch began are worth handing on.
+    pub fn announces(&self) -> bool {
+        self.notices
+    }
+
     /// Hands the parts that deliver notices the records a batch this daemon committed began.
     pub fn announce(&mut self, now_ms: u64, records: &[Record]) -> Result<(), String> {
         let mut stack = Vec::new();
