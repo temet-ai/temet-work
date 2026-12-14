@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use store::contract::{Cursor, Page};
+use temet_work_core::schedule::Verb;
 use temet_work_core::{AfterLoad, Claims, Command, Event, Fact, Host, Sender, Stream, World};
 use tokio::sync::watch;
 
@@ -327,6 +328,11 @@ impl Shared {
         if reads {
             return None;
         }
+        if let Command::Schedule { project, verb } = command
+            && let Verb::Run { .. } | Verb::Switch { .. } = verb
+        {
+            return world.schedule_holder_refusal(project);
+        }
         if let Command::ApplyWorkflow { members, .. } = command {
             return members
                 .iter()
@@ -377,6 +383,10 @@ impl Shared {
                 | Command::Resume
                 | Command::AddProject { .. }
                 | Command::Machine { .. }
+                | Command::Schedule {
+                    verb: Verb::Add { .. },
+                    ..
+                }
                 | Command::Write { .. }
                 | Command::File { part_of: None, .. }
                 | Command::Investigated { .. }

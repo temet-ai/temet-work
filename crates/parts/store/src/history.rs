@@ -13,6 +13,27 @@ use temet_work_core::{Batch, Event, Object, ObjectKey, World};
 use crate::contract::{Cursor, whole};
 use crate::{Store, StoreError};
 
+/// The newest changes of one kind, newest first, from events in commit order.
+pub fn recent_changes<'a>(
+    events: impl DoubleEndedIterator<Item = &'a Event>,
+    project: &temet_work_core::ids::ProjectId,
+    kind: temet_work_core::repository_change::Kind,
+    limit: usize,
+) -> Vec<temet_work_core::repository_change::Change> {
+    events
+        .rev()
+        .filter_map(|event| match event {
+            Event::RepositoryChanged { change }
+                if &change.project == project && change.detail.kind() == kind =>
+            {
+                Some(change.as_ref().clone())
+            }
+            _ => None,
+        })
+        .take(limit)
+        .collect()
+}
+
 /// One page in commit order, starting after an ID even if the filter excludes its kind.
 pub fn repository_changes<'a>(
     events: impl Iterator<Item = &'a Event>,

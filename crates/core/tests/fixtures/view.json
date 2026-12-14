@@ -98,6 +98,18 @@
           "name": "merge",
           "kind": "merge"
         }
+      ],
+      "schedules": [
+        {
+          "name": "bells",
+          "source": "personal",
+          "starts": "every day 06:30",
+          "does": "command",
+          "state": "on",
+          "version": "v1-c363d76838e90437f6f1d1a72827365cf30641b7fc5653573131b256616edbb9",
+          "next_ms": 23400000,
+          "decided_by": "this daemon"
+        }
       ]
     }
   ],

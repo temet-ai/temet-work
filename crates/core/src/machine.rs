@@ -41,6 +41,15 @@ pub enum MachineChange {
         #[serde(default, flatten)]
         guard: crate::version::Guard,
     },
+    /// Adds a personal schedule.
+    ScheduleAdd {
+        /// The project it belongs to.
+        project: String,
+        /// Its name.
+        id: String,
+        /// Its `[[schedule]]` table, with its project.
+        block: String,
+    },
     /// Stops working a project.
     ProjectRemove {
         /// The project.
@@ -264,6 +273,7 @@ impl MachineChange {
     pub fn name(&self) -> &'static str {
         match self {
             Self::MachineSet { .. } => "machine set",
+            Self::ScheduleAdd { .. } => "schedule add",
             Self::ProjectRemove { .. } => "project remove",
             Self::ProjectSet { .. } => "project set",
             Self::GroupAdd { .. } => "group add",
@@ -279,6 +289,7 @@ impl MachineChange {
     pub fn target(&self) -> (&'static str, &str) {
         match self {
             Self::MachineSet { id, .. } => ("machine", id),
+            Self::ScheduleAdd { id, .. } => ("schedule", id),
             Self::ProjectRemove { id } | Self::ProjectSet { id, .. } => ("project", id),
             Self::GroupAdd { id, .. } | Self::GroupRemove { id } | Self::GroupSet { id, .. } => {
                 ("group", id)

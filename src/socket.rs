@@ -2109,6 +2109,9 @@ fn answer_here(
             other => other,
         });
     }
+    if let Some(reply) = host.schedule_command(now_ms, request.by.as_ref(), &request.command) {
+        return reply;
+    }
     if let Some(reply) = host.record_command(now_ms, request.by.as_ref(), &request.command) {
         return reply;
     }

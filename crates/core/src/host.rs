@@ -1081,6 +1081,10 @@ impl Host {
             });
         }
         self.schedules_changed |= self.world.claims != claims;
+        let before = self.world.claims.as_ref();
+        self.shown += u64::from(self.world.schedule_plans.keys().any(|p| {
+            before.map(|c| c.project_holder(p)) != claims.as_ref().map(|c| c.project_holder(p))
+        }));
         if self.world.claims != claims
             && self.world.projects.keys().any(|p| {
                 let stream = crate::Stream::Project(p.clone());
@@ -3116,7 +3120,6 @@ impl Host {
         p: &crate::ids::ProjectId,
         name: &str,
     ) -> Result<bool, String> {
-        use crate::ids::MachineId;
         use crate::schedule::{Action, Change};
         let Some(Effect::RunSchedule { mut run, .. }) = self.world.waiting_schedule(p, name) else {
             return Ok(false);
@@ -3124,42 +3127,19 @@ impl Host {
         if !matches!(run.work.action, Action::Run(_) | Action::Session { .. }) {
             return Ok(true);
         }
-        let mut names = run.work.list("machines");
-        names.extend(run.work.option("machine").map(str::to_owned));
-        let mut seen = BTreeSet::new();
-        let known = self.world.disk_machines();
         let mut reasons = vec![];
-        for m in names
-            .into_iter()
-            .map(MachineId::new)
-            .chain(known.iter().cloned())
-            .filter(|m| seen.insert(m.clone()))
-        {
+        for m in self.world.schedule_machines(&run) {
             let slot = run.slot(p, m.clone());
-            let check = || {
-                if !known.contains(&m) {
-                    return Err("unlisted machine".into());
-                }
-                if !self.world.accepts(&m, p) {
-                    return Err("project not accepted".into());
-                }
-                if !self.world.room_for(&slot) {
-                    return Err("no free slot".into());
-                }
-                if !run.low_disk() && self.world.disk_short(&m).is_some() {
-                    return Err("low disk".into());
-                }
-                self.world.schedule_target(p, &run, m.clone())
-            };
-            let target = match check().and_then(|t| {
+            let target = match self.world.schedule_place(p, &run, &m).and_then(|t| {
                 for part in &mut self.parts {
-                    part.schedule_candidate(&self.world, &t, now)?;
+                    part.schedule_candidate(&self.world, &t, now)
+                        .map_err(|why| format!("{m}: {why}"))?;
                 }
                 Ok(t)
             }) {
                 Ok(t) => t,
                 Err(why) => {
-                    reasons.push(format!("{m}: {why}"));
+                    reasons.push(why);
                     continue;
                 }
             };
@@ -3193,11 +3173,11 @@ impl Host {
             }
         }
         self.problems
-            .insert(format!("schedule placement {p}/{name}"), reasons.join(", "));
+            .insert(crate::schedule::placement_key(p, name), reasons.join(", "));
         Ok(false)
     }
 
-    fn advance_schedules(&mut self, now_ms: u64) -> Result<(), String> {
+    pub(crate) fn advance_schedules(&mut self, now_ms: u64) -> Result<(), String> {
         if self.schedules_changed {
             self.schedule_zones = self.world.schedule_zones_needed();
             for e in self.world.configure_schedules(now_ms) {

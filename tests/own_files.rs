@@ -150,6 +150,68 @@ fn schedules_in_the_examples_belong_to_their_project() {
     );
     assert!(Config::parse(&mine.replace("project = \"rota\"", "project = \"unknown\"")).is_err());
     assert!(Config::parse(&format!("{mine}\n[[schedule]]{row}")).is_err());
+    the_documented_schedule_commands_and_gallery_are_the_shipped_ones(section);
+}
+
+fn the_documented_schedule_commands_and_gallery_are_the_shipped_ones(configuration: &str) {
+    use temet_work_core::{Command, schedule::gallery};
+    let commands = read("docs/commands.md");
+    let section = commands
+        .split_once("## Schedules of a project\n")
+        .unwrap()
+        .1
+        .split_once("\n## ")
+        .unwrap()
+        .0;
+    let block = gallery::find("triage").unwrap().block;
+    let mut verbs = std::collections::BTreeSet::new();
+    for line in section
+        .lines()
+        .filter_map(|line| line.strip_prefix("temet-work "))
+    {
+        let line = line.split(" < ").next().unwrap();
+        let words: Vec<String> = line
+            .split('\'')
+            .enumerate()
+            .flat_map(|(n, part)| match n % 2 {
+                0 => part.split_whitespace().map(str::to_owned).collect(),
+                _ => vec![part.to_owned()],
+            })
+            .collect();
+        let sent = temet_work::cli::request(&words, None, |_| Ok(block.into()))
+            .unwrap_or_else(|why| panic!("{line}: {why}"));
+        let Command::Schedule { verb, .. } = sent.command else {
+            panic!("{line}");
+        };
+        verbs.insert(serde_json::to_value(verb).unwrap()["verb"].to_string());
+    }
+    assert_eq!(verbs.len(), 9, "an example of each verb: {verbs:?}");
+    for json in section
+        .lines()
+        .filter(|line| line.starts_with("{\"by\":null"))
+    {
+        serde_json::from_str::<temet_work_core::Request>(json)
+            .unwrap_or_else(|why| panic!("{json}: {why}"));
+    }
+    let shipped = configuration
+        .split_once("### Schedules temet-work ships\n")
+        .unwrap()
+        .1
+        .split_once("\n## ")
+        .unwrap()
+        .0;
+    for entry in &gallery::ENTRIES {
+        assert!(
+            shipped.contains(&format!("| `{}` |", entry.name)),
+            "{}",
+            entry.name
+        );
+        let mine = gallery::personal_block("rota", entry.block);
+        let file = format!("[[project]]\nid='rota'\nrepo='fake:rota'\npath='/srv/rota'\n{mine}");
+        temet_work::config::Config::parse(&file)
+            .unwrap_or_else(|why| panic!("{}: {why}", entry.name));
+    }
+    assert!(shipped.contains(block), "the example is what copy prints");
 }
 
 fn every_example_in_the_docs_reads_and_carries_each_keys_comment() {

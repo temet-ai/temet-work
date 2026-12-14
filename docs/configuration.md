@@ -841,6 +841,11 @@ on one entry to disable it or under `[schedules]` to disable all entries in
 that file. Enabling a schedule starts it from that moment, including any
 window already open.
 
+To stop one without editing a file, use `temet-work schedule PROJECT off NAME`, and `on` to
+start it again. The daemon keeps that setting beside the definition, through a restart and an
+edit of the entry. [The schedule commands](commands.md#schedules-of-a-project) also list,
+test, run and report on schedules.
+
 ### When a run is due
 
 Choose one timing for each entry.
@@ -899,7 +904,8 @@ can also use the fields of its kind.
 | --- | --- |
 | `opened`, `closed`, `reopened` | `number`, optional `milestone` title |
 | `labelled` | `number`, `label`, optional `milestone` title |
-| `pull_opened`, `pull_closed`, `merged` | `number` |
+| `pull_opened`, `pull_closed` | `number` |
+| `merged` | `number`, `branch` it merged from when the code host names it |
 | `push` | `branch`, `before`, `after`, `commits`, `complete` |
 | `check_failed`, `check_passed` | `branch`, `head`, `name`, `run` |
 | `low_disk` | `machine`, `free_bytes`, `disk_free_min` in decimal GB |
@@ -1017,6 +1023,40 @@ or `brief` for a session, `issue` for a template, or `workflow` with a
 `milestone` for a workflow. The queue needs a part that handles those
 requests. If none is installed, the daemon reports that it cannot start
 the work.
+
+### Schedules temet-work ships
+
+`temet-work schedule PROJECT gallery` lists six schedules. `copy NAME` prints one for the
+project's flow file, where everyone who works on the project shares it. `add NAME` puts it
+in your own machine file instead.
+
+| Name | When | What its skill does |
+| --- | --- | --- |
+| `morning-cleanup` | weekdays, 05:00 to 07:00 | Runs `temet-work tidy` to remove what finished issues left behind. |
+| `morning-report` | weekdays, 07:00 to 09:00 | Reports what merged, what failed and what waits on you. |
+| `docs-check` | Mondays, 06:00 to 09:00 | Opens one issue for documents that name what the code no longer has. |
+| `triage` | an issue opens | Gives the new issue its labels and milestone. |
+| `release-notes` | a `release/` branch merges | Drafts the release named after the branch. |
+| `disk-sweep` | a disk falls below its floor | Removes build output nobody changed for a week. |
+
+Each one starts a session with a skill of the `temet-work@temet-ai` plugin, such as
+`/temet-work:triage`. Adding or copying an entry needs no plugin. A run waits until a machine
+has it, and Problems says so. No session starts on a machine below its disk floor, so
+`disk-sweep` waits until there is room again. The entries name no model, so the project's
+settings choose it. Times are in UTC until you set a `zone`.
+
+This is the `triage` entry as `copy` prints it.
+
+```toml
+# .temet/flow.toml
+# Gives a new issue its labels and milestone as it opens.
+[[schedule]]
+name = "triage"
+on = "opened"
+skill = "temet-work:triage"
+plugins = ["temet-work@temet-ai"]
+brief = "Triage issue {event.number} of {repo}."
+```
 
 ## Where authors work
 

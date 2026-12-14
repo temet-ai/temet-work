@@ -88,6 +88,47 @@ fn machine(kind: &str, args: &Value) -> Result<Command, String> {
     crate::cli::request(&line, None, |_| Err("no files".into())).map(|r| r.command)
 }
 
+/// The schedule reads: the command line's words, built from the arguments, read as the
+/// command line reads them.
+fn schedule(name: &str, args: &Value) -> Result<Command, String> {
+    let mut line = vec!["schedule".to_string(), text(args, "project")?];
+    let verb = name.strip_prefix("schedule_").unwrap_or("list");
+    line.push(verb.into());
+    match verb {
+        "test" => {
+            line.push(text(args, "name")?);
+            if let Some(event) = args.get("event").filter(|v| !v.is_null()) {
+                line.extend(["--event".into(), text(event, "kind")?]);
+                let fields = event.as_object().ok_or("event is an object")?;
+                for (key, value) in fields.iter().filter(|(key, _)| *key != "kind") {
+                    let value = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_owned);
+                    line.push(format!("{key}={value}"));
+                }
+            }
+        }
+        "match" => {
+            line.extend([text(args, "kind")?, text(args, "key")?]);
+            line.push(match args.get("pattern") {
+                Some(list @ Value::Array(_)) => list.to_string(),
+                _ => text(args, "pattern")?,
+            });
+        }
+        "report" => {
+            line.push(text(args, "name")?);
+            line.push(number(args, "run")?.to_string());
+        }
+        "copy" => line.push(text(args, "name")?),
+        _ => {}
+    }
+    crate::cli::request(&line, None, |_| Err("no files".into())).map(|r| r.command)
+}
+
+fn project_id_field() -> Value {
+    json!({"type": "string", "description": "The project id."})
+}
+
 /// The milestone commands: `name` is the tool's name after `milestone_`.
 fn milestone(name: &str, args: &Value) -> Result<Command, String> {
     use temet_work_core::ids::MilestoneId;
@@ -332,6 +373,58 @@ fn tools() -> Vec<Tool> {
                 "pattern": {"type": "string", "description": "An extended regular expression."},
                 "at": at_field()
             }, "required": ["project", "pattern"]}),
+        },
+        Tool {
+            name: "schedules",
+            description: "A project's schedules and the person's for it, each with its next run, last run and result, what waits in its queue and the daemon that decides it.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {"project": project_id_field()}, "required": ["project"]}),
+        },
+        Tool {
+            name: "schedule_test",
+            description: "What a run of a schedule would do, with what would keep it waiting. It starts nothing. Give event to try a change on a schedule that starts on one.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {
+                "project": project_id_field(),
+                "name": {"type": "string", "description": "The schedule's name."},
+                "event": {"type": "object", "description": "A change: its kind, such as opened, and its fields, such as number.", "properties": {"kind": {"type": "string"}}, "required": ["kind"]}
+            }, "required": ["project", "name"]}),
+        },
+        Tool {
+            name: "schedule_match",
+            description: "Which of the last 40 recorded changes of one kind a schedule's filter would accept, with the captures of each.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {
+                "project": project_id_field(),
+                "kind": {"type": "string", "description": "The change, such as opened or merged."},
+                "key": {"type": "string", "description": "The field, such as number or branch."},
+                "pattern": {"type": ["string", "array"], "items": {"type": "string"}, "description": "A glob, or re: and a regular expression; a list accepts any, and ! excludes."}
+            }, "required": ["project", "kind", "key", "pattern"]}),
+        },
+        Tool {
+            name: "schedule_report",
+            description: "One run of a schedule: its outcome, when and where it ran, and its kept log or note.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {
+                "project": project_id_field(),
+                "name": {"type": "string", "description": "The schedule's name."},
+                "run": {"type": "integer", "description": "The run's number, as schedules shows it."}
+            }, "required": ["project", "name", "run"]}),
+        },
+        Tool {
+            name: "schedule_gallery",
+            description: "The schedules temet-work ships, with when each starts and what it does.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {"project": project_id_field()}, "required": ["project"]}),
+        },
+        Tool {
+            name: "schedule_copy",
+            description: "The [[schedule]] table of a shipped schedule, to put in the project's .temet/flow.toml. It writes nothing.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {
+                "project": project_id_field(),
+                "name": {"type": "string", "description": "The gallery entry's name."}
+            }, "required": ["project", "name"]}),
         },
         Tool {
             name: "code",
@@ -813,6 +906,8 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             project: maybe(args, "project").map(temet_work_core::ids::ProjectId::new),
             after: maybe(args, "after"),
         },
+        "schedules" | "schedule_test" | "schedule_match" | "schedule_report"
+        | "schedule_gallery" | "schedule_copy" => schedule(name, args)?,
         "thread" | "timeline" => Command::Timeline {
             json: args.get("json").and_then(Value::as_bool).unwrap_or(false),
             before: maybe(args, "before"),
@@ -1486,7 +1581,69 @@ mod tests {
             scores_is_a_read_with_its_grouping_and_start_day,
             thread_is_available_as_a_read_and_sends_the_existing_history_command,
             change_show_search_and_ci_become_the_command_lines_reads_at_the_read_level,
+            the_schedule_reads_become_the_command_lines_and_no_tool_changes_a_schedule,
         ];
+    }
+
+    fn the_schedule_reads_become_the_command_lines_and_no_tool_changes_a_schedule() {
+        for (line, name, args) in [
+            ("schedule watch", "schedules", json!({})),
+            (
+                "schedule watch test triage --event opened number=12",
+                "schedule_test",
+                json!({"name":"triage","event":{"kind":"opened","number":12}}),
+            ),
+            (
+                "schedule watch match opened number 1*",
+                "schedule_match",
+                json!({"kind":"opened","key":"number","pattern":"1*"}),
+            ),
+            (
+                r#"schedule watch match opened number ["1*","!12"]"#,
+                "schedule_match",
+                json!({"kind":"opened","key":"number","pattern":["1*","!12"]}),
+            ),
+            (
+                "schedule watch report bells 4",
+                "schedule_report",
+                json!({"name":"bells","run":4}),
+            ),
+            ("schedule watch gallery", "schedule_gallery", json!({})),
+            (
+                "schedule watch copy triage",
+                "schedule_copy",
+                json!({"name":"triage"}),
+            ),
+        ] {
+            let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            let wanted = crate::cli::request(&words, None, |_| panic!()).unwrap();
+            let mut args = args;
+            args["project"] = json!("watch");
+            for level in [Level::Read, Level::Act] {
+                let mut sent = Vec::new();
+                let answer = call(level, name, args.clone(), &mut sent);
+                assert_eq!(answer["result"]["isError"], false, "{name}");
+                let [sent] = sent.as_slice() else {
+                    panic!("{name} sent {} requests", sent.len());
+                };
+                assert_eq!(sent.command, wanted.command, "{name}");
+            }
+        }
+        for (name, args) in [
+            ("schedule_run", json!({"project":"watch","name":"bells"})),
+            ("schedule_off", json!({"project":"watch","name":"bells"})),
+            ("schedule_add", json!({"project":"watch","name":"triage"})),
+            ("schedule_report", json!({"project":"watch","name":"bells"})),
+            (
+                "schedule_match",
+                json!({"project":"watch","kind":"rung","key":"number","pattern":"1"}),
+            ),
+        ] {
+            let mut sent = Vec::new();
+            let answer = call(Level::Act, name, args, &mut sent);
+            assert_eq!(answer["result"]["isError"], true, "{name}");
+            assert!(sent.is_empty(), "{name}");
+        }
     }
 
     #[test]
@@ -1584,6 +1741,12 @@ mod tests {
                 "project_of",
                 "questions",
                 "runs",
+                "schedule_copy",
+                "schedule_gallery",
+                "schedule_match",
+                "schedule_report",
+                "schedule_test",
+                "schedules",
                 "scores",
                 "screen",
                 "search",
@@ -1597,7 +1760,9 @@ mod tests {
                 "timeline"
             ]
         );
-        assert_eq!(names(Level::Act).len(), 65);
+        let act = names(Level::Act);
+        assert_eq!(act.len(), 71);
+        assert_eq!(act.iter().filter(|n| n.contains("schedule")).count(), 6);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
 

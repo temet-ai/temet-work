@@ -92,6 +92,9 @@ pub enum Detail {
     },
     Merged {
         number: String,
+        /// The branch it merged from, when the code host names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
     },
     PullClosed {
         number: String,
@@ -148,22 +151,36 @@ impl Detail {
     }
 
     pub fn parse(kind: &str, fields: &[String]) -> Result<Self, String> {
+        let detail = Self::sample(kind, fields)?;
+        detail.validate()?;
+        Ok(detail)
+    }
+
+    /// A change to test a schedule with, which may be one only a machine can report.
+    pub fn sample(kind: &str, fields: &[String]) -> Result<Self, String> {
         Kind::parse(kind)?;
         let mut args = serde_json::Map::new();
         args.insert("kind".into(), Value::String(kind.to_owned()));
         for field in fields {
-            let (name, value) = field.split_once('=').ok_or("emit expects KEY=VALUE")?;
-            if args
-                .insert(name.to_owned(), Value::String(value.to_owned()))
-                .is_some()
-            {
+            let (name, value) = field
+                .split_once('=')
+                .ok_or_else(|| format!("a change field is KEY=VALUE, not {field}"))?;
+            let typed = match name {
+                "free_bytes" | "disk_free_min" => value.parse::<u64>().ok().map(Value::from),
+                "complete" => value.parse::<bool>().ok().map(Value::from),
+                _ => None,
+            };
+            let typed = typed.unwrap_or_else(|| Value::String(value.to_owned()));
+            if args.insert(name.to_owned(), typed).is_some() {
                 return Err(format!("duplicate field {name}"));
             }
         }
         let detail: Self = serde_json::from_value(Value::Object(args))
             .map_err(|e| format!("invalid {kind} fields: {e}"))?;
-        detail.validate()?;
-        Ok(detail)
+        match detail {
+            Self::LowDisk { .. } => Ok(detail),
+            _ => detail.validate().map(|()| detail),
+        }
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -182,9 +199,10 @@ impl Detail {
             Self::CheckPassed(c) | Self::CheckFailed(c) => {
                 bounded(&c.branch) && bounded(&c.name) && bounded(&c.run) && commit(&c.head)
             }
-            Self::PullOpened { number: k }
-            | Self::Merged { number: k }
-            | Self::PullClosed { number: k } => number(k),
+            Self::PullOpened { number: k } | Self::PullClosed { number: k } => number(k),
+            Self::Merged { number: k, branch } => {
+                number(k) && branch.as_deref().is_none_or(bounded)
+            }
             Self::Opened(t) | Self::Closed(t) | Self::Reopened(t) => {
                 number(&t.number) && t.milestone.as_deref().is_none_or(bounded)
             }
@@ -752,7 +770,7 @@ impl Sample<'_> {
                 return self.outcome(key, kind, delivered, known);
             }
             Detail::PullOpened { number }
-            | Detail::Merged { number }
+            | Detail::Merged { number, .. }
             | Detail::PullClosed { number } => {
                 let key = self.key("pull", number);
                 let known = self.state(&key).is_some();

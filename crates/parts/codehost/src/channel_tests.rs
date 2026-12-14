@@ -21,7 +21,7 @@ fn pull(number: &str) -> (String, Pull) {
             conflicting: false,
             draft: false,
             from_fork: false,
-            branch: String::new(),
+            branch: "issue-57".into(),
             head: String::new(),
             runs: None,
         },
@@ -862,6 +862,7 @@ fn repository_change_observations_reconcile() {
                 (
                     "pull",
                     feed::Detail::Merged {
+                        branch: None,
                         number: "57".into(),
                     },
                 ),
@@ -907,6 +908,11 @@ fn repository_change_observations_reconcile() {
             assert_eq!(public[1].id, "check");
         } else {
             assert!(public.iter().all(|c| c.id.starts_with("read-")));
+            assert!(
+                matches!(&public[0].detail, feed::Detail::Merged { branch: Some(b), .. } if b == "issue-57"),
+                "{:?}",
+                public[0]
+            );
         }
         w = World::from_loaded(w.objects(), BTreeMap::new());
         assert!(w.delivered(&project, "check"));

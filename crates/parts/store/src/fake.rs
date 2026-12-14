@@ -510,6 +510,24 @@ impl Store for Fake {
         })
     }
 
+    fn recent_changes(
+        &self,
+        project: ProjectId,
+        kind: temet_work_core::repository_change::Kind,
+        limit: usize,
+    ) -> Call<'_, Result<Vec<temet_work_core::repository_change::Change>, StoreError>> {
+        Box::pin(async move {
+            let mut inner = self.inner();
+            inner.change_pages += 1;
+            Ok(crate::history::recent_changes(
+                inner.events.iter().map(|record| &record.event),
+                &project,
+                kind,
+                limit,
+            ))
+        })
+    }
+
     fn repository_changes(
         &self,
         project: ProjectId,

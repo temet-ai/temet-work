@@ -2628,6 +2628,7 @@ fn schedule_checkout_on_the_selected_machine() {
                 id: id.into(),
                 at_ms: 1,
                 detail: Detail::Merged {
+                    branch: None,
                     number: "12".into(),
                 },
             }),
