@@ -629,8 +629,8 @@ fn entry_line(kind: &str, key: &str, value: &str) -> String {
 }
 
 /// A machine file written from what the daemon holds, for a daemon that starts with none:
-/// the projects this machine's file listed with their checkouts, areas, agents and groups. Settings, accounts and
-/// variants live in no event and are not written.
+/// the projects this machine's file listed with their checkouts, areas, agents and groups.
+/// Settings, accounts and variants stay in the store and are not written.
 pub fn from_world(world: &World) -> String {
     let mut out = String::from(
         "# Written by temet-workd from what it holds; edit it here or change it with\n\

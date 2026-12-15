@@ -1387,8 +1387,8 @@ removal, as is an id that does not exist or is taken, a stage that is not one, a
 is not a count of at least 1 or `main`, and anything the machine file would be refused for.
 `[settings]`, machines, accounts, areas and variants have no command; they stay in the file.
 
-The daemon that applies a file shared with other daemons on one database refuses these unless
-it holds the global claim, and names the daemon that does. Over MCP, with `--allow act`, the
+On a database several daemons share, each daemon changes the machine file of its own machine,
+so send these to the daemon on the machine they are for. Over MCP, with `--allow act`, the
 tools `project`, `group` and `agent` take `verb` (`add`, `remove` or `set`), `id` and the same
 keys. The desktop app's Manage view sends the same commands.
 
