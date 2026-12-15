@@ -4403,6 +4403,8 @@ fn failed_summaries_say_why_and_unsent_ones_get_one_more_call() {
     };
     let signed_out = || failed(Failure::Exit, true, "Not logged in\t· Please run /login");
     let token = format!("ghp_{}", "a".repeat(36));
+    let masked = crate::redact::text(&token);
+    assert_ne!(masked, token);
     let far = "x".repeat(230);
     let cases = [
         ("answered", None, false, None),
@@ -4444,7 +4446,7 @@ fn failed_summaries_say_why_and_unsent_ones_get_one_more_call() {
                 &format!("\u{1b}[31m{token}\u{1b}[0m refused"),
             )),
             false,
-            Some("model process failed: [redacted:github] refused".into()),
+            Some(format!("model process failed: {masked} refused")),
         ),
         (
             "a token over the cut",

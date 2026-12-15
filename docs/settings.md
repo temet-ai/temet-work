@@ -182,8 +182,9 @@ text, for an issue that has no summary, also gets that one more call. While
 until an hour after it finishes. Work has 30 seconds to start and 30 seconds to
 run. A lost reservation counts until an hour after the daemon records the loss.
 Problems lists each failure with the first line the program wrote, as in
-`ankh#1 model process failed: Not logged in · Please run /login`. A late reply for an earlier fingerprint is discarded.
-While waiting or after a failure the issue keeps its last successful summary.
+`ankh#1 model process failed: Not logged in · Please run /login`. A late reply for an
+earlier fingerprint is discarded. While waiting or after a failure the issue keeps its
+last successful summary.
 
 ## What each runtime takes
 
