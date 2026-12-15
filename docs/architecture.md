@@ -843,17 +843,46 @@ What a daemon holds comes from its claimer (`src/claimer.rs`), which the writer 
 10 s and the start turns once before the configuration's events apply. A turn renews what the
 daemon holds, for 60 s, when 25 s have passed since the last renewal that succeeded, so every
 third turn (`RENEW_AFTER_MS`): a renewal rewrites the row of every claim the daemon holds, so
-it is done once per half term and not every turn. A turn also takes the daemon's own origin stream, and the global stream and each of its projects when no daemon holds them; takes
-its share of the open issues no daemon holds, the open issues divided among the daemons whose
-claims are live; and takes over a claim of another daemon, except its origin, that it has seen lapsed, at the same
+it is done once per half term and not every turn. A turn gives back each claim it holds on a project or issue its machine does not work (`Store::release`,
+`sql/release.sql`, which ends the lease at the same epoch), in one statement and only when there is one. It also takes the daemon's own origin stream, and the global stream and each of its projects when no daemon holds them; takes
+its share of the open issues no daemon holds that its machine can work, those that the same machines can work
+divided among the live daemons of those machines; and takes over a claim of another daemon, except its origin and what its own machine does not work, that it has seen lapsed, at the same
 epoch and lapse, for 30 s by its own clock (`take_over` in `sql/take_over.sql`, which moves the
 epoch, so the old holder's later commits keep nothing). A lapsed claim is never taken as a free
 one. What it holds goes to the loop (`Input::Claims`) and into the world (`World::claims`).
 
+Each daemon's machine has a name, which is also the daemon's name in the store
+(`database::keep_daemon_id`, kept in `machine` beside the log). The host puts it in the world as
+`World::here`, which is not stored; without one, as in most tests, it is `local`. The world holds what each
+machine's file lists (`World::listings`, `crates/core/src/listing.rs`), one object and one event
+(`MachineListed`) per machine on that machine's own origin stream, so each daemon writes its own.
+`World::listing_events` joins the lists and gives the events that bring the projects, folders,
+groups, limits, accounts, variants, schedules and settings in line with all of them. Every daemon works them out, after
+each list it logs or follows, at its start and when it gains the global or a project's stream,
+and logs the ones on streams it writes, so the holders of those streams stay their only writers.
+Nothing compares the lists on a timer.
+
+A folder belongs to the machine whose file listed it: its own, or `Folder::keeper`
+(`FolderKept`) for a checkout over SSH. A daemon looks after its own machine and the machines
+of the folders it keeps (`World::reaches`), and only those are in the machines whose disks are read, schedules may
+run on and cleanups look at. The runner part asks `Reach::host` before it runs anything, and that refuses any other machine.
+`World::workers` says which machines can work an issue. When more than one has its
+repositories, the daemon that claims the issue logs `IssueHomed` once, and placement, which every
+daemon replays, gives it folders and groups of that home only and waits until there is one. Placement reads stored facts alone: never `here` or the
+claims. A daemon reports what only it sees of its folders and accounts (`WorktreeRemoved`, `WorktreeLeft`,
+`SwitchBackFinished`, `UsageRead`) on its origin stream while another machine's file is in the world,
+since the global stream may be another daemon's.
+
+`LocalNamed` gives the `local` of a store written before machines had names the name of the first daemon to
+start with the global stream (`crates/core/src/naming.rs`). A load gives rows that still say `local` the same name before
+the host copies the world, so it writes none of them again. A stage file's `on` and a `machine` setting
+keep the word, which each daemon reads as its own machine (`World::on`).
+
 The core decides only under those claims and applies every event. An issue's agents, merges,
 reviews, fixes and closes go out under the issue's own claim. Filing a piece with
 `--part-of` uses the parent issue's claim. Other filings, investigations, trend reads,
-analyses, replays and lessons use `global`. Worktree upkeep uses the folder's project
+analyses, replays and lessons use `global`. Worktree upkeep is done by the daemon that keeps
+the folder, or under the folder's project claim while no other machine's file is in the world
 (`World::acts_on`). An analyst's start, a replay, a
 lesson and a filed issue are carried out only by the daemon that logged the event that asked
 for them (`Effect::committer_only`); a daemon that follows that event applies it and carries
@@ -889,8 +918,9 @@ build's, not the database's: an older `temet-workd` on the same database sends t
 checked for claims only. Agent ids carry the daemon's name
 (`author-ankh-3`) and decision numbers fall in a slot of 16 the name picks, so two daemons never
 give out one id. A daemon refuses a command about an issue another daemon holds and names the holder.
-Without `global` it also refuses commands that change settings, holds, projects or outside
-writes and filings without `--part-of`.
+Without `global` it also refuses commands that change settings, holds or outside
+writes and filings without `--part-of`. A change to projects, groups, agents or a machine edits the
+machine file of the daemon it is sent to.
 
 A follower task reads what other daemons commit from where the load left off (`Loaded::after`:
 each stream's last number and the oldest transaction then running) and the loop applies each

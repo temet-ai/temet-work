@@ -509,8 +509,10 @@ project's new issues, at the experiment level, under the issue's own value
 
 ## Which machine an agent runs on
 
-`machine` takes a machine's name: `local` for the daemon's own machine, or the `machine` of
-a project's `[[project.checkout]]`. It limits an author to the folders on that machine, and
+`machine` takes a machine's name: `local` for the daemon's own machine, the `machine` of
+a project's `[[project.checkout]]`, or, where several daemons share a database, the name of
+the machine whose daemon is to work the issue. There `local` means the machine the issue is
+worked from. It limits an author to the folders on that machine, and
 names the machine any other agent runs on. Unset, it limits nothing, and an agent other than
 an author runs on the daemon's machine. It picks an author's folder, and the checkout's own
 entry still says where that is (`docs/configuration.md`).

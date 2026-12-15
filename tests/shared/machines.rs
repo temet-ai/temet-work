@@ -101,6 +101,12 @@ fn events(fake: &Fake) -> Vec<Event> {
     read.into_iter().map(|f| f.event).collect()
 }
 
+/// Fails unless the store's rows are what its events replay to.
+fn assert_replays(fake: &Fake) {
+    let found = block_on(store::history::verify(fake, Default::default())).expect("a replay");
+    assert!(found.agrees(), "{:?}", found.differs);
+}
+
 fn synced(project: &str, n: u64) -> Event {
     Event::IssueSynced {
         labels: None,
@@ -202,6 +208,7 @@ pub fn both_hold_what_either_file_lists_whichever_starts_first_or_again() {
             }
             settle(&mut a, &mut b);
         }
+        assert_replays(&fake);
         let gone = |e: &Event| {
             matches!(
                 e,
@@ -407,6 +414,7 @@ pub fn an_older_store_goes_on_under_the_machines_name_and_is_written_once() {
     same(d.world());
     let again = events(&fake);
     assert_eq!(again.len(), written.len(), "{:?}", &again[written.len()..]);
+    assert_replays(&fake);
 }
 
 pub fn a_lone_daemon_records_no_home_and_keeps_its_checkout_over_ssh() {

@@ -515,7 +515,9 @@ A project's `[project.settings]` holds this machine's settings for it, the same 
 ### Machines
 
 A `[[machine]]` describes one machine. Give its `id` once, using `local` for the daemon's
-machine or the name of a machine with a checkout. The daemon reads a checkout under
+machine or the name of a machine with a checkout. The database and `temet-work status` call
+`local` by the machine's own name ([More than one daemon on one
+database](#more-than-one-daemon-on-one-database)). The daemon reads a checkout under
 either its project or its machine. List a project on a machine only once. See
 [Session and command slots](#session-and-command-slots) for a complete example.
 
@@ -871,9 +873,9 @@ A time skipped by a clock change moves forward by the gap. A repeated time
 runs once, at its first occurrence. For a timed run, `jitter` adds a repeatable
 delay up to the given duration, within the window. Without it there is no delay.
 
-On a shared database the daemon holding the global claim publishes personal
-entries from its machine file. Only the daemon holding the project's claim
-decides a run. A hold or a paused claim suspends decisions. After downtime,
+On a shared database the daemon holding the global claim publishes the personal
+entries of every machine's file. Only the daemon holding the project's claim
+decides a run, and the run goes on a machine that daemon looks after. A hold or a paused claim suspends decisions. After downtime,
 an open window or a point less than five minutes past runs immediately.
 Closed windows and points at least five minutes old make one missed record
 per schedule with the first and last times and the count. The daemon keeps
@@ -3140,7 +3142,7 @@ At startup and for each database command, `temet-workd` takes the first setting 
 
 A bad setting fails the command. An alternative `--config FILE` skips the last step. A reference reads the URL from the named variable or file. Keep address files private (mode 0600). Restart the daemon to change databases.
 
-With a database selected and no machine file, the daemon loads projects, groups and agents from the database and writes the machine file. Settings, accounts, machines and variants stay in the database. The daemon reads `listen`, `web`, extensions and `daemon_host` from the file at startup. Without `daemon_host` it uses the machine's host name. Running `temet-workd migrate` alone creates no machine file.
+With a database selected and no machine file, the daemon loads projects, groups and agents from the database and writes the machine file. Settings, accounts, machines and variants stay in the database. The daemon reads `listen`, `web`, extensions and `daemon_host` from the file at startup. The machine's name in the database comes from `daemon_host`, else the host name, at the first start. Running `temet-workd migrate` alone creates no machine file.
 
 Three commands of `temet-workd` work on the database and exit. Each takes the same `--config`
 as the daemon:
@@ -3184,19 +3186,115 @@ systemctl --user start temet-workd.socket temet-workd.service
 
 Keep `events.jsonl` until `verify` agrees.
 
+### A database on another machine
+
+A daemon connects to a database at a network address over TLS when the address asks for it.
+Put the whole address in the owner-only file or the variable `[store] database` names:
+
+```text
+postgres://temet_work:PASSWORD@db.example.com:5432/temet_work?sslmode=verify-full&sslrootcert=/home/vimes/.config/temet-work/db-ca.pem
+```
+
+With `sslmode=verify-full` the daemon checks that the server's certificate is signed by a
+certificate in `sslrootcert` and names the host in the address, and refuses to connect
+otherwise. Leave `sslrootcert` out for a certificate a public authority signed. Every build
+has TLS, so a release archive and `scripts/install-daemon` need no extra feature.
+
 ### More than one daemon on one database
 
-Daemons on several machines may share one database, each with its own machine file whose
-`[store] database` names the same database. Each goes by its `daemon_host`, or else the
-machine's host name, which must differ between them. The first to start holds the global
-stream: it applies its machine file's settings, groups, projects and folders, and starts the
-investigations. A daemon that starts while another holds it says so and applies none of its
-machine file's, so keep those in one machine file, the global holder's. Each daemon takes its
-share of the open issues no daemon holds, and starts agents, reviews and merges only for its
-own; its agents' ids carry its name (`author-ankh-3`). Only the daemon holding a project reads
-its tracker, and the others hear what it read. A command about an issue another daemon
-works, or a `set`, `hold` or `resume` on a daemon that does not hold the global stream, is
-refused with the other daemon's name: send it to that daemon's socket.
+Run one daemon on each machine, all on one database, and every machine shows all the work
+and does the part it can do. Each daemon has its own machine file, whose `[store] database`
+names the same database, and that file lists what is on its own machine: its projects, its
+checkouts with their `authors`, its `sessions` and its groups.
+
+The file on `ankh`, which works on `watch`:
+
+```toml
+[[machine]]
+id = "local"
+sessions = 6
+
+[[project]]
+id = "watch"
+repo = "github:ankh-morpork/watch"
+path = "/home/vimes/src/watch"
+authors = 4
+```
+
+The file on `quirm`, which works on `post`:
+
+```toml
+[[machine]]
+id = "local"
+sessions = 3
+
+[[project]]
+id = "post"
+repo = "github:ankh-morpork/post"
+path = "/home/moist/src/post"
+authors = 2
+```
+
+Each file also has its own `[[agent]]` and `[[group]]` entries.
+
+The world is what all the files list together. A save, a start or a stop of one daemon adds,
+changes and removes only what its own file lists. The start order does not matter once every
+machine's daemon has started on a build with this rule.
+
+Each machine has a name in the database, and its folders, agents, limits, accounts and disk
+readings carry it. The daemon takes the name from `daemon_host`, else from the machine's host
+name, when it first starts, and keeps it in `machine` beside its log
+(`~/.local/state/temet-work/machine`). `local` in a machine file always means the machine that
+file is on. A `daemon_host` changed later changes the address agents on other machines use and
+leaves the name as it is. Two machines must not have one name: each would take the other's
+claims, so never copy the `machine` file to another machine.
+
+One project may be in two files, each with its own checkout. The second machine's folders are
+then called `watch@quirm/1`. A group or an area with one id in two files gets the projects,
+areas and milestones of both, and a group that names no milestone in one of them takes every
+issue. For anything else that two files give differently, such as a group's agent, a setting
+or an account's folder, the machine listed first is followed. The other daemon says what
+differs under Problems as `machine file`.
+
+A daemon claims an issue when its own machine has a checkout of every repository the issue
+changes and a group in its own file covers the issue. Issues that more than one machine can
+work are divided evenly between their running daemons, and stay on the machine of the daemon
+that claimed them: its groups run them, in its folders. A `machine` setting that names a
+machine keeps the issue to that machine's daemon, and `local` means the machine the issue is
+worked from. An issue whose work folder is on a machine waits for that machine's daemon, also
+while it is stopped. When a file stops covering an issue, its daemon finishes what has a work
+folder or a running agent there and gives the rest back, and another daemon that can work it
+takes it over 30 s later.
+
+A daemon runs programs and reads disks, terminals and sessions only on its own machine and on
+the machines its own file has a checkout on. List a checkout over SSH in one machine's file
+only, and never on a machine that runs a daemon of its own, which lists its own checkouts.
+
+Only the daemon holding a project's claim reads its tracker, and the others hear what it
+read. Its agents' ids carry the machine's name (`author-ankh-3`). A command about an issue
+another daemon works, or a `set`, `hold` or `resume` on a daemon that does not hold the global
+claim, is refused with the other daemon's name, so send it to that daemon's socket. A change
+to projects, groups, agents or a machine edits the file of the daemon it is sent to.
+
+One daemon holds the global claim and does these for all of them:
+
+- It starts investigations and analyses, for the groups in its own file only. A group that is
+  in no other file than another machine's gets none while this daemon holds the claim.
+- It applies `temet-work tidy`, on its own machines only, so a daemon without the claim can
+  preview a cleanup and not apply one.
+
+A schedule runs on a machine of the daemon that holds its project.
+
+To move daemons that already share a database to a build with these rules, stop all of them.
+Start first the one whose machine has the folders the database calls `local`: the first daemon
+with the global claim gives that `local` its own machine's name, with the same folders, issues
+and agents. Then start the others. An older build cannot read what a newer one writes, so do
+not run both on one database.
+
+To retire a machine, first take its projects, groups and machines out of its file and let its
+daemon run until its issues are finished and its folders are gone, then stop it. What a
+stopped daemon's file last listed stays listed. To give a machine another name, retire it in
+the same way, write the new name in its `machine` file, and put its projects back.
 
 A daemon renews its claims every 30 s, each for 60 s. One whose claims have not been
 renewed for 45 s stops starting and merging, says why under Problems, and goes on after its

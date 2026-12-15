@@ -214,9 +214,18 @@ impl World {
         self.several() && issue.home.is_none() && self.keepers(&self.repos_of(issue)).len() > 1
     }
 
-    /// The machine the readers and commands of `issue` run on when nothing names one.
+    /// The only machine whose file is in the world; none when there are more, or none.
+    fn only_listed(&self) -> Option<&MachineId> {
+        let mut names = self.listings.keys();
+        names.next().filter(|_| names.next().is_none())
+    }
+
+    /// The machine the readers and commands of `issue` run on when nothing names one:
+    /// its home, else the only machine listed, else this one.
     pub(crate) fn issue_machine(&self, issue: &Issue) -> MachineId {
-        self.home_of(issue).unwrap_or_else(|| self.here().clone())
+        self.home_of(issue)
+            .or_else(|| self.only_listed().cloned())
+            .unwrap_or_else(|| self.here().clone())
     }
 
     /// The machine a step of `issue` with no agent is kept under, from stored files
@@ -225,10 +234,7 @@ impl World {
         self.issues
             .get(issue)
             .and_then(|i| self.home_of(i))
-            .or_else(|| {
-                let mut names = self.listings.keys();
-                names.next().filter(|_| names.next().is_none()).cloned()
-            })
+            .or_else(|| self.only_listed().cloned())
             .or_else(|| self.counters.local.clone())
             .unwrap_or_else(|| UNNAMED.clone())
     }
