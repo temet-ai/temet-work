@@ -22,7 +22,7 @@ afterwards. It
 is for a developer whose issues are in GitHub, GitLab or Jira and whose code is on GitHub or
 GitLab.
 
-**Status:** alpha. It runs on Linux, and a work folder can be on a Mac.
+**Status:** alpha. It runs on Linux and macOS.
 
 ![temet-work's issues moving across a board of stages from new to done, with the refiners, authors and reviewers working on them listed below, from 13:16 to 19:10 on 27 November 2026](docs/images/board.gif)
 
@@ -32,18 +32,27 @@ folders.
 
 ## Get started
 
-[Install](docs/user-guide/install.md) lists what the machine needs. To install the daemon,
-`temet-workd`, and the command line, `temet-work`, with [Homebrew](https://brew.sh):
+Paste this line into your own coding agent, such as Claude Code or Codex:
+
+```text
+Read https://github.com/temet-ai/temet-work/blob/main/docs/user-guide/setup.md, then set up temet-work for me.
+```
+
+It installs temet-work, starts the database, adds a project and starts the daemon, which
+takes no issue until you run `temet-work resume`. It asks you first which project to add,
+which coding agent to run, how much it may use and what it may install.
+
+To do it yourself, install the daemon, `temet-workd`, and the command line, `temet-work`,
+with [Homebrew](https://brew.sh), and follow [Set it up](docs/user-guide/setup.md):
 
 ```sh
 brew install temet-ai/temet-work/temet-work
 ```
 
-[Install](docs/user-guide/install.md) also covers mise, building from source and the desktop
-app.
-[Set it up](docs/user-guide/setup.md) starts the database, adds a project and starts the
-daemon. [Your first issue](docs/user-guide/first-issue.md) chooses which issues it takes
-and how to write one it can plan.
+[Install](docs/user-guide/install.md) lists what the machine needs, and covers mise,
+building from source and the desktop app.
+[Your first issue](docs/user-guide/first-issue.md) chooses which issues it takes and how
+to write one it can plan.
 
 ## What it does
 
