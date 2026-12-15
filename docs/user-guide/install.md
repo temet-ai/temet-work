@@ -66,10 +66,10 @@ Next, choose the database, add a project and start the daemon, as [Set it up](se
 
 Start the daemon after `temet-work add` and after `temet-work check` exits 0 ([Set it up](setup.md#7-start-the-daemon-held)). With `--hold` it takes no issue until you run `temet-work resume`.
 
-In a herdr-core terminal it keeps running after you close your own terminal, and `hc read temet-workd` prints what it wrote:
+In a herdr-core terminal it keeps running after you close your own terminal, and `hc read temet-workd` prints what it wrote. The terminal has herdr-core's variables and not those of your shell, so this reads them from the file that [Set it up](setup.md#1-install-what-temet-work-needs) writes:
 
 ```sh
-hc run --bg --name temet-workd --outlive-parent "$(command -v temet-workd)" --hold
+hc run --bg --name temet-workd --outlive-parent sh -c '. "$HOME/.config/temet-work/env.sh"; exec "$(command -v temet-workd)" --hold'
 ```
 
 You can also run it in a terminal of its own:
@@ -96,13 +96,15 @@ The units in [`scripts/systemd`](https://github.com/temet-ai/temet-work/tree/mai
 
 The socket unit holds the socket, so a request from `temet-work`, the desktop app or an agent starts a daemon that is not running. [Holding and stopping](holding-and-stopping.md) explains how to stop it for good, and [Running the daemon](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#running-the-daemon) has the restart rules.
 
-To see which program answers `temet-work status`, print the running program's path:
+To see which program answers `temet-work status`, print the path and the version of the running daemon:
 
 ```sh
-ps -ww -o args= -p "$(pgrep -x temet-workd)"
+daemon=$(ps -ww -o args= -p "$(pgrep -n -x temet-workd)" | cut -d ' ' -f 1)
+realpath "$daemon"
+"$daemon" --version
 ```
 
-Each daemon prints `temet-workd: listening at` and its socket when it starts. When more than one runs, the one that answers is the one whose socket `temet-work` uses ([The daemon does not answer](troubleshooting.md#the-daemon-does-not-answer)).
+Each daemon prints `temet-workd: listening at` and its socket when it starts. When more than one runs, this shows the newest, and the one that answers is the one whose socket `temet-work` uses ([The daemon does not answer](troubleshooting.md#the-daemon-does-not-answer)).
 
 ## Install the desktop app
 

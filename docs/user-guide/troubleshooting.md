@@ -132,7 +132,7 @@ An `[[account]]` entry in the machine file gives an agent's runtime a sign-in fo
 
 ## The GitHub token is missing
 
-The daemon reads the token from `GITHUB_TOKEN`, else `GH_TOKEN`, in its own environment; a variable in your shell profile does not reach a daemon that systemd starts. With no token, or one GitHub refuses, requests are denied and GitHub's own message appears in the problem. Set the variable where the daemon starts, such as an `Environment=` line in its unit, and restart it. When GitHub's rate limit holds the token, the problem reads `GitHub's rate limit on this token lifts at TIME (in N s); the request was not sent`, and the daemon sends nothing until then.
+The daemon reads the token from `GITHUB_TOKEN`, else `GH_TOKEN`, in its own environment; a variable in your shell does not reach a daemon that systemd or `hc run` starts. With no token, or one GitHub refuses, requests are denied and GitHub's own message appears in the problem. Set the variable where the daemon starts, and restart it: an `Environment=` line in its unit, or `gh auth login` for a daemon started as in [Set it up](setup.md#7-start-the-daemon-held), which asks `gh` for the token. When GitHub's rate limit holds the token, the problem reads `GitHub's rate limit on this token lifts at TIME (in N s); the request was not sent`, and the daemon sends nothing until then.
 
 ## An issue waits and nothing starts
 

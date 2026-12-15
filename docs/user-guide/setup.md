@@ -40,7 +40,7 @@ claude --version
 ```
 
 - `hc` is herdr-core, the terminal server the agents run in. Install it with `curl -fsSL https://releases.herdr.dev/core/install.sh | sh`, which puts it in `~/.local/bin`.
-- `gh` is [GitHub's command line](https://cli.github.com). The person signs in with `gh auth login`, unless `GITHUB_TOKEN` is already set. Then run `gh auth setup-git`, so that `git` can clone and push over HTTPS with the same sign-in. For a project on GitLab use `glab` and `glab auth login` instead.
+- `gh` is [GitHub's command line](https://cli.github.com). The person signs in with `gh auth login`. A `GITHUB_TOKEN` set in one shell is not enough, because the daemon runs in another. Then run `gh auth setup-git`, so that `git` can clone and push over HTTPS with the same sign-in. For a project on GitLab use `glab` and `glab auth login` instead.
 - `claude` is Claude Code. If the person chose another coding agent, run `codex --version`, `gemini --version` or `opencode --version` instead. The person starts it once and signs in.
 
 Then write the variables that temet-work needs to a file. Every later step reads it:
@@ -168,9 +168,11 @@ Before step 5 this command has no machine file to read and exits 2.
 Start it in a herdr-core terminal, where it keeps running after your session ends:
 
 ```sh
-hc run --bg --name temet-workd --outlive-parent "$(command -v temet-workd)" --hold
+hc run --bg --name temet-workd --outlive-parent sh -c '. "$HOME/.config/temet-work/env.sh"; exec "$(command -v temet-workd)" --hold'
 temet-work health --wait 30
 ```
+
+The command reads `env.sh` itself, because a herdr-core terminal has herdr-core's variables and not those of your shell.
 
 It worked when `health` prints `ok    temet-workd answers` and exits 0. If it does not, `hc read temet-workd` shows what the daemon printed.
 
@@ -192,12 +194,20 @@ Projects
 
 Tell the person what you installed and chose, and give them:
 
-- this output, and the program that is running, from `ps -ww -o args= -p "$(pgrep -x temet-workd)"`, with its `--version`;
+- this output, with the path and the version of the daemon that is running, from the commands below;
 - the address of the pull request from step 5, to review and merge;
 - the command that lets temet-work start on their issues, for them to run in their own terminal:
 
 ```sh
 . ~/.config/temet-work/env.sh && temet-work resume
+```
+
+These commands print the path and the version of the running daemon:
+
+```sh
+daemon=$(ps -ww -o args= -p "$(pgrep -n -x temet-workd)" | cut -d ' ' -f 1)
+realpath "$daemon"
+"$daemon" --version
 ```
 
 [Your first issue](first-issue.md) says how to write an issue that temet-work can plan, and [Holding and stopping](holding-and-stopping.md) how to hold it again.
