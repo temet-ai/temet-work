@@ -798,7 +798,7 @@ impl Daemon {
             return Ok(());
         };
         let world = self.host.world();
-        if !world.decides(&temet_work_core::Stream::Global) {
+        if !world.decides(&world.origin()) {
             return Ok(());
         }
         let (path, text) = (watched.path.clone(), watched.applied.clone());
@@ -810,7 +810,8 @@ impl Daemon {
                 return Ok(());
             }
         };
-        if prepared.events().is_empty() {
+        let lost = |e| world.writes(&world.stream(e));
+        if !prepared.events().iter().any(lost) {
             return Ok(());
         }
         if watched.again {
@@ -897,6 +898,21 @@ impl Daemon {
                     .map_or_else(String::new, |why| format!(" ({why})"))
             )));
         }
+        let here = self.host.world().here();
+        let change = match change {
+            temet_work_core::machine::MachineChange::MachineSet {
+                id,
+                key,
+                value,
+                guard,
+            } if *id == here.0 => &temet_work_core::machine::MachineChange::MachineSet {
+                id: temet_work_core::world::LOCAL.into(),
+                key: key.clone(),
+                value: value.clone(),
+                guard: guard.clone(),
+            },
+            other => other,
+        };
         let edited = match crate::manage::edit(&applied, change) {
             Ok(edited) => edited,
             Err(why) => return Ok(Err(why)),

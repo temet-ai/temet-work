@@ -96,6 +96,8 @@ struct Inner {
     pinging: Vec<Waker>,
     /// How many pings have been called.
     pings: usize,
+    /// How many claims were asked for, and how many releases.
+    claim_calls: (usize, usize),
     runs_reads: usize,
     agent_reads: usize,
 }
@@ -155,6 +157,11 @@ impl Fake {
     /// How many pings have been called, answered or not.
     pub fn pings(&self) -> usize {
         self.inner().pings
+    }
+
+    /// How many claims were asked for across this fake's handles, and how many releases.
+    pub fn claim_calls(&self) -> (usize, usize) {
+        self.inner().claim_calls
     }
 
     /// How many runs reads have been called across this fake's handles.
@@ -590,7 +597,9 @@ impl Store for Fake {
     }
 
     fn claim(&self, on: Stream) -> Call<'_, Result<Option<Claim>, StoreError>> {
-        let got = self.take(&mut self.inner(), &on, None);
+        let mut inner = self.inner();
+        inner.claim_calls.0 += 1;
+        let got = self.take(&mut inner, &on, None);
         Box::pin(async move { Ok(got) })
     }
 
@@ -666,6 +675,22 @@ impl Store for Fake {
             kept
         };
         Box::pin(async move { Ok(kept) })
+    }
+
+    fn release(&self, streams: Vec<Stream>) -> Call<'_, Result<(), StoreError>> {
+        let mut inner = self.inner();
+        inner.claim_calls.1 += 1;
+        let now = inner.now_ms;
+        for on in streams {
+            let epoch = self.held().remove(&on);
+            if let Some(l) = inner.claims.get_mut(&on)
+                && l.daemon == self.daemon
+                && Some(l.epoch) == epoch
+            {
+                l.until_ms = l.until_ms.min(now);
+            }
+        }
+        Box::pin(async { Ok(()) })
     }
 }
 

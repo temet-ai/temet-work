@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::effect::Effect;
 use crate::ids::MachineId;
 use crate::model::{DiskReading, Role};
-use crate::world::{LOCAL, World};
+use crate::world::World;
 
 /// Bytes in a gigabyte, as `disk_free_min` counts them.
 pub const GB: u64 = 1_000_000_000;
@@ -39,11 +39,11 @@ impl World {
             .filter(|f| !f.leaving)
             .map(|f| f.machine.clone())
             .collect();
-        if self
+        let queued = self
             .schedule_queues
             .values()
-            .any(|q| q.entries.values().any(|e| e.waiting.is_some()))
-        {
+            .any(|q| q.entries.values().any(|e| e.waiting.is_some()));
+        if queued {
             machines.extend(self.slots.keys().chain(self.disk_limits.keys()).cloned());
         }
         machines.extend(
@@ -52,7 +52,9 @@ impl World {
                 .filter(|e| e.result.is_none() && e.run.work.action.on_machine())
                 .map(|e| e.target.machine.clone()),
         );
-        machines.insert(MachineId::new(LOCAL));
+        machines.insert(self.here().clone());
+        let reached = self.reached();
+        machines.retain(|m| reached.host(m).is_ok());
         machines.into_iter().collect()
     }
 
@@ -113,7 +115,7 @@ impl World {
         if fresh.is_empty() && !scope_changed {
             return Vec::new();
         }
-        let local = MachineId::new(LOCAL);
+        let local = self.here();
         let mut events = Vec::new();
         for (p, project) in &self.projects {
             let feed = self.repository_feeds.get(p);
@@ -128,7 +130,7 @@ impl World {
                 .values()
                 .filter(|f| !f.leaving && &f.project == p)
                 .map(|f| &f.machine)
-                .chain([&local])
+                .chain([local])
                 .filter(|m| self.disk_limits.contains_key(*m))
                 .collect();
             let mut position = feed.map_or(0, |f| f.position());
@@ -192,7 +194,9 @@ impl World {
                 ..
             } => match folder {
                 Some(f) => folder_machine(f),
-                None if *role == Role::Author => Some(MachineId::new(LOCAL)),
+                None if *role == Role::Author => {
+                    Some(self.issue_machine(self.issues.get(issue)?))
+                }
                 None => Some(self.reader_place(self.issues.get(issue)?, *role).0),
             },
             Effect::StartReview { issue, .. } if self.running(issue, Role::Reviewer).is_none() => {
@@ -204,21 +208,19 @@ impl World {
             Effect::ResumeAgent { agent, .. } => Some(self.agents.get(agent)?.machine.clone()),
             Effect::Run { launch, .. } => Some(launch.machine.clone()),
             Effect::RunSchedule { run, .. } if run.work.action.on_machine() => {
-                Some(MachineId::new(
-                    run.work
-                        .options
-                        .get("machine")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(LOCAL),
+                let named = run.work.options.get("machine").and_then(|v| v.as_str());
+                Some(named.map_or_else(
+                    || self.here().clone(),
+                    |m| self.on(&MachineId::new(m)).clone(),
                 ))
             }
             Effect::RunCase { project, .. } => Some(self.case_machine(project)),
             Effect::RunMergeCheck { issue, repo } => {
-                Some(self.merge_command(issue, repo)?.on.clone())
+                Some(self.on(&self.merge_command(issue, repo)?.on).clone())
             }
             Effect::RunAfterMerge { project } => {
                 let q = &self.projects.get(project)?.after_merge;
-                Some(q.running.as_ref()?.commands.get(q.slot())?.on.clone())
+                Some(self.on(&q.running.as_ref()?.commands.get(q.slot())?.on).clone())
             }
             Effect::Prepare { folder, .. } => folder_machine(folder),
             Effect::PrepareReview { issue, repo, .. } => Some(
@@ -227,7 +229,8 @@ impl World {
                     .clone(),
             ),
             Effect::RunStage { issue, .. } => {
-                Some(self.issues.get(issue)?.pending_command()?.run.on.clone())
+                let run = &self.issues.get(issue)?.pending_command()?.run;
+                Some(self.on(&run.on).clone())
             }
             Effect::RunBugTest { issue, .. } => {
                 folder_machine(self.issues.get(issue)?.folder.as_ref()?)

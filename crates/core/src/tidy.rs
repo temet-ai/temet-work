@@ -21,6 +21,15 @@ impl Book {
         self.branches.is_empty() && self.terminals.is_empty()
     }
 
+    pub(crate) fn name_local(&mut self, n: &crate::naming::Naming<'_>) {
+        for b in &mut self.branches {
+            n.id(&mut b.machine);
+        }
+        for t in &mut self.terminals {
+            n.id(&mut t.machine);
+        }
+    }
+
     pub(crate) fn ended(&mut self, a: &crate::model::Agent) {
         if let Some(t) = self.terminals.iter_mut().find(|t| {
             t.agent == a.id
@@ -367,6 +376,28 @@ pub struct Reservation {
     targets: BTreeSet<Retire>,
 }
 
+impl Ledger {
+    pub(crate) fn name_local(&mut self, n: &crate::naming::Naming<'_>) {
+        let name = |targets: &mut BTreeSet<Retire>| {
+            *targets = std::mem::take(targets)
+                .into_iter()
+                .map(|mut t| {
+                    match &mut t {
+                        Retire::Local { machine, .. } => n.id(machine),
+                        Retire::Terminal(t) => n.id(&mut t.machine),
+                        Retire::Remote(_) => {}
+                    }
+                    t
+                })
+                .collect();
+        };
+        name(&mut self.retired);
+        if let Some(r) = &mut self.pending {
+            name(&mut r.targets);
+        }
+    }
+}
+
 impl Branch {
     pub fn local(&self) -> Retire {
         Retire::Local {
@@ -648,6 +679,7 @@ impl World {
         for f in self.folders.values() {
             let p = &f.project;
             if f.leaving
+                || !self.keeps(f)
                 || project.as_ref().is_some_and(|id| id != p)
                 || self.projects.get(p).is_none_or(|p| p.leaving)
                 || !self.accepts(&f.machine, p)

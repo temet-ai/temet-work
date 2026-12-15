@@ -21,6 +21,8 @@ pub const TAKE_OVER: &str = include_str!("../../sql/take_over.sql");
 pub const CLAIMS: &str = include_str!("../../sql/claims.sql");
 /// Renews the claims a daemon holds.
 pub const RENEW: &str = include_str!("../../sql/renew.sql");
+/// Ends the lease of claims a daemon holds.
+pub const RELEASE: &str = include_str!("../../sql/release.sql");
 
 /// The issue of one agent, including an ended agent.
 pub const AGENT_ISSUE: &str = include_str!("../../sql/agent_issue.sql");
@@ -94,6 +96,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("claim", CLAIM),
     ("claim_next", CLAIM_NEXT),
     ("renew", RENEW),
+    ("release", RELEASE),
     ("take_over", TAKE_OVER),
     ("claims", CLAIMS),
 ];

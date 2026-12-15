@@ -523,7 +523,8 @@ impl World {
                 if by.is_some() {
                     return Err("only a person can edit a machine".into());
                 }
-                let machine = crate::ids::MachineId::new(id);
+                let named = crate::ids::MachineId::new(id);
+                let machine = self.on(&named).clone();
                 let checkouts: Vec<_> = self
                     .folders
                     .values()

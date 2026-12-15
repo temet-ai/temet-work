@@ -654,7 +654,7 @@ impl World {
             .and_then(|f| self.folders.get(f).map(|x| (f, x)))
         {
             Some((id, f)) => (f.machine.clone(), Some(id.clone())),
-            None if last.role == Role::Author => (MachineId::new(crate::world::LOCAL), None),
+            None if last.role == Role::Author => (self.issue_machine(issue), None),
             None => (self.reader_place(issue, last.role).0, None),
         }
     }

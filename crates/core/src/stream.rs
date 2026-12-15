@@ -146,6 +146,7 @@ impl World {
             | E::FindingProgress { issue: i, .. }
             | E::FindingClosed { issue: i, .. }
             | E::Moved { issue: i, .. }
+            | E::IssueHomed { issue: i, .. }
             | E::DiscussionFailed { issue: i, .. }
             | E::StageStartRequested { issue: i, .. }
             | E::IssueStartedByPerson { issue: i }
@@ -204,6 +205,15 @@ impl World {
                 .get(decision)
                 .filter(|d| !matches!(d.kind, crate::model::DecisionKind::Experiment { .. }))
                 .map_or(Stream::Global, |d| issue(&d.issue)),
+            E::MachineListed { machine, .. } => Stream::Origin(machine.0.clone()),
+            E::WorktreeRemoved { .. }
+            | E::WorktreeLeft { .. }
+            | E::SwitchBackFinished { .. }
+            | E::UsageRead { .. }
+                if self.claims.is_some() && self.several() =>
+            {
+                self.origin()
+            }
             E::SlotRequested { slot, .. } | E::SlotReleased { slot, .. } => slot.owner.clone(),
             E::SlotGranted { .. } => Stream::Global,
             E::AgentStarted { issue: i, .. } => i.as_ref().map_or(Stream::Global, issue),
@@ -257,6 +267,8 @@ impl World {
             | E::SummarySettled { .. }
             | E::FolderAdded { .. }
             | E::FolderClones { .. }
+            | E::FolderKept { .. }
+            | E::LocalNamed { .. }
             | E::FolderRemoved { .. }
             | E::WorktreeRemoved { .. }
             | E::WorktreeLeft { .. }

@@ -105,6 +105,10 @@ pub struct Counters {
     /// The review rounds each scope was given before [`Event::LoopRulesChanged`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub old_rounds: Vec<(Scope, u64)>,
+    /// The name of the machine older objects call `local`
+    /// ([`crate::Event::LocalNamed`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<MachineId>,
 }
 
 impl World {
@@ -274,6 +278,11 @@ pub struct World {
     /// configuration), put in by [`crate::Host::set_daemon_host`]. None starts no
     /// agent on another machine.
     pub daemon_host: Option<String>,
+    /// This daemon's own machine by name ([`World::here`]), put in by the host and kept
+    /// in no store. None calls it `local`.
+    pub here: Option<MachineId>,
+    /// What each machine's file lists, by machine ([`crate::listing`]).
+    pub listings: BTreeMap<MachineId, crate::listing::Listing>,
     /// The `[[agent]]`s the machine file lists, put in by
     /// [`crate::Host::set_listed_agents`]. It is not built from events.
     pub listed_agents: Vec<crate::machine::ListedAgent>,
@@ -916,6 +925,7 @@ impl World {
                         removing: None,
                         switch_back: None,
                         clones: false,
+                        keeper: None,
                     });
                 if f.path != *path || f.machine != *machine || f.kind != *kind {
                     f.prepared = None;
@@ -931,6 +941,30 @@ impl World {
             Event::FolderClones { folder, clones } => {
                 if let Some(f) = self.folders.get_mut(folder) {
                     f.clones = *clones;
+                }
+            }
+            Event::FolderKept { folder, keeper } => {
+                if let Some(f) = self.folders.get_mut(folder) {
+                    f.keeper = Some(keeper.clone()).filter(|k| k != &f.machine);
+                }
+            }
+            Event::LocalNamed { machine } => {
+                if self.counters.local.is_none() {
+                    self.counters.local = Some(machine.clone());
+                    self.name_local(machine);
+                }
+            }
+            Event::MachineListed { machine, listing } => {
+                let mut listing = listing.clone();
+                listing.since_ms = match self.listings.get(machine) {
+                    Some(old) => old.since_ms,
+                    None => at,
+                };
+                self.listings.insert(machine.clone(), *listing);
+            }
+            Event::IssueHomed { issue, machine } => {
+                if let Some(i) = self.issues.get_mut(issue) {
+                    i.home = Some(machine.clone());
                 }
             }
             Event::WorktreeRemoved { folder } | Event::WorktreeLeft { folder } => {
@@ -1218,6 +1252,7 @@ impl World {
                     order: 0,
                     from_outside: *from_outside,
                     stage: Stage::New,
+                    home: None,
                     group: None,
                     folder: None,
                     other_folders: Vec::new(),
@@ -1734,9 +1769,15 @@ impl World {
             | Event::StepChanged { step }
             | Event::StepEnded { step }
             | Event::StepLost { step } => self.keep_step(step),
-            Event::StepsFolded { issue, steps } | Event::StepsImported { issue, steps } => {
-                self.keep_imported(issue, steps)
+            Event::StepsFolded { issue, steps } => {
+                let mut steps = steps.clone();
+                if let Some(machine) = &self.counters.local {
+                    let named = crate::naming::Naming(machine);
+                    steps.iter_mut().for_each(|s| named.id(&mut s.machine));
+                }
+                self.keep_imported(issue, &steps)
             }
+            Event::StepsImported { issue, steps } => self.keep_imported(issue, steps),
             Event::StepFeedback {
                 issue,
                 step,
@@ -5392,7 +5433,7 @@ impl World {
                 f.machine.clone(),
                 Some(std::path::PathBuf::from(f.work_path())),
             ),
-            None if role == Role::Author && discussion.is_none() => (MachineId::new(LOCAL), None),
+            None if role == Role::Author && discussion.is_none() => (self.issue_machine(i), None),
             None => self.reader_place(i, role),
         };
         let reads = if folder.is_none() && (role != Role::Author || discussion.is_some()) {
@@ -6841,6 +6882,7 @@ impl World {
     pub(crate) fn takes(&self, group: &Group, issue: &Issue) -> bool {
         !group.leaving
             && self.in_scope(group, issue)
+            && self.serves(group, issue)
             && self
                 .issues
                 .values()
@@ -7033,7 +7075,7 @@ impl World {
     /// Whether the configuration lists a work folder on `machine`, which is
     /// how it names the machines it uses; this machine always counts.
     pub fn machine_listed(&self, machine: &MachineId) -> bool {
-        machine.0 == LOCAL
+        self.is_here(machine)
             || self
                 .folders
                 .values()
@@ -7094,6 +7136,7 @@ impl World {
                     .iter()
                     .any(|id| self.writes[id].created_issue().as_ref() == Some(&i.id))
             })
+            .filter(|i| !self.awaits_home(i))
             .filter(|i| self.takes(group, i))
             .filter(|i| !workflows.blocked(self, i))
             .filter(|i| !self.stopped_issues.contains_key(&i.id))

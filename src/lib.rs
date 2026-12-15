@@ -837,9 +837,7 @@ pub struct Starting {
     written: Option<String>,
 }
 
-/// Loads the host from `keep` ([`start_after`]) and checks the machine file `text` against
-/// it ([`config::prepare`]) before the daemon claims or logs anything. With no file the
-/// daemon starts on its store, and [`Starting::written`] is the file it writes.
+/// [`starting_as`] on a machine with no name but `local`.
 pub fn starting(
     keep: &Keep,
     log_path: &Path,
@@ -847,13 +845,36 @@ pub fn starting(
     config_path: &Path,
     text: Option<&str>,
 ) -> Result<Starting, String> {
-    let (host, after) = start_after(keep, log_path, parts)?;
+    starting_as(None, keep, log_path, parts, config_path, text)
+}
+
+/// Loads the host from `keep` ([`start_after`]) for the daemon of `machine` and checks the
+/// machine file `text` against it ([`config::prepare`]) before the daemon claims or logs
+/// anything. With no file it starts on its store and writes [`Starting::written`].
+pub fn starting_as(
+    machine: Option<temet_work_core::ids::MachineId>,
+    keep: &Keep,
+    log_path: &Path,
+    parts: Vec<Box<dyn Part>>,
+    config_path: &Path,
+    text: Option<&str>,
+) -> Result<Starting, String> {
+    let (mut host, after) = start_after(keep, log_path, parts)?;
+    let named = machine.map(|machine| {
+        host.set_here(machine.clone());
+        let mut world = host.world().clone();
+        if world.counters.local.is_none() {
+            world.apply(&temet_work_core::Event::LocalNamed { machine });
+        }
+        world
+    });
+    let world = named.as_ref().unwrap_or(host.world());
     let (prepared, written) = match text {
-        Some(text) => (config::prepare(host.world(), config_path, text)?, None),
+        Some(text) => (config::prepare(world, config_path, text)?, None),
         None => {
-            let written = manage::from_world(host.world());
+            let written = manage::from_world(world);
             (
-                config::prepare_listed(host.world(), config_path, &written)?,
+                config::prepare_listed(world, config_path, &written)?,
                 Some(written),
             )
         }
@@ -895,9 +916,9 @@ impl Starting {
                 .get(&temet_work_core::Stream::Global)
                 .map_or("another daemon", String::as_str);
             eprintln!(
-                "temet-workd: {holder} holds this store's global claim, so this daemon applies \
-                 none of its machine file's settings, groups, projects or folders and starts no \
-                 investigation; it works the projects and issues it holds"
+                "temet-workd: {holder} holds this store's global claim, so it brings the store in \
+                 line with what this daemon's machine file lists, and starts the \
+                 investigations; this daemon works the projects and issues it holds"
             );
         }
         eprintln!(
@@ -941,6 +962,11 @@ impl Starting {
         if host.world().log.is_none() {
             let id = format!("{now_ms:x}{:x}", std::process::id());
             host.handle(now_ms, temet_work_core::Event::LogStarted { id })?;
+        }
+        if let Some(machine) = host.world().here.clone()
+            && host.world().counters.local.is_none()
+        {
+            host.handle(now_ms, temet_work_core::Event::LocalNamed { machine })?;
         }
         if !host.world().one_round() {
             host.handle(now_ms, temet_work_core::Event::LoopRulesChanged)?;

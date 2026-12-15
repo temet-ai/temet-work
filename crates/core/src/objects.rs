@@ -84,6 +84,8 @@ pub enum ObjectKey {
     /// An account the machine file declares, by name
     /// ([`World::account_folders`]).
     Account(String),
+    /// What a machine's file lists, by the machine ([`crate::listing`]).
+    Listing(MachineId),
     /// A corpus variant the machine file declares, by name
     /// ([`World::variants`]).
     Variant(String),
@@ -223,6 +225,8 @@ pub enum Object {
     Quota(crate::quota::Quota),
     /// [`ObjectKey::Account`].
     Account(crate::model::AccountFolder),
+    /// What a machine's file lists.
+    Listing(Box<crate::listing::Listing>),
     /// [`ObjectKey::Variant`].
     Variant(crate::variants::Variant),
     PersonalSchedules(crate::schedule::Definitions),
@@ -425,6 +429,7 @@ impl World {
     /// what the store's `issue` read gave, so a copy of the world can show the
     /// whole issue (`temet-work issue`). The issue stays held out.
     pub fn with_held_out(&mut self, id: &IssueId, read: Loaded) {
+        let local = self.counters.local.clone();
         let Some(issue) = self.issues.get_mut(id) else {
             return;
         };
@@ -441,7 +446,10 @@ impl World {
                 (ObjectKey::Decision(k), Object::Decision(d)) if &d.issue == id => {
                     self.decisions.entry(k).or_insert(d);
                 }
-                (ObjectKey::Agent(k), Object::Agent(a)) if a.issue.as_ref() == Some(id) => {
+                (ObjectKey::Agent(k), Object::Agent(mut a)) if a.issue.as_ref() == Some(id) => {
+                    if let Some(machine) = &local {
+                        crate::naming::Naming(machine).agent(&mut a);
+                    }
                     self.agents.entry(k).or_insert(a);
                 }
                 _ => {}
@@ -598,6 +606,8 @@ impl World {
             launches: _,
             quotas: _,
             account_folders: _,
+            listings: _,
+            here: _,
             variants: _,
             variant_folders: _,
             channels: _,
@@ -775,6 +785,12 @@ impl World {
         });
         each(&self.account_folders, &mut o, |k, v| {
             (ObjectKey::Account(k.clone()), Object::Account(v.clone()))
+        });
+        each(&self.listings, &mut o, |k, v| {
+            (
+                ObjectKey::Listing(k.clone()),
+                Object::Listing(Box::new(v.clone())),
+            )
         });
         each(&self.personal_schedules, &mut o, |p, v| {
             (
@@ -1044,6 +1060,9 @@ impl World {
                 (ObjectKey::Account(k), Object::Account(v)) => {
                     w.account_folders.insert(k, v);
                 }
+                (ObjectKey::Listing(k), Object::Listing(v)) => {
+                    w.listings.insert(k, *v);
+                }
                 (ObjectKey::PersonalSchedules(p), Object::PersonalSchedules(v)) => {
                     w.personal_schedules.insert(p, v);
                 }
@@ -1146,6 +1165,9 @@ impl World {
                 }
                 _ => {}
             }
+        }
+        if let Some(machine) = w.counters.local.clone() {
+            w.name_local(&machine);
         }
         for (id, plan) in plans {
             if let Some(issue) = w.issues.get_mut(&id) {
@@ -1495,6 +1517,13 @@ impl Snapshot {
             &now.account_folders,
             |k| ObjectKey::Account(k.clone()),
             |v| Object::Account(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.listings,
+            &now.listings,
+            |k| ObjectKey::Listing(k.clone()),
+            |v| Object::Listing(Box::new(v.clone())),
         );
         walk(
             &mut c,

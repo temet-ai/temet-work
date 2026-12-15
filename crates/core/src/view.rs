@@ -150,6 +150,7 @@ pub fn reached(read_ms: u64, now_ms: u64) -> bool {
 
 pub(crate) fn machines(world: &World) -> Vec<MachineLine> {
     let mut names = std::collections::BTreeSet::from_iter(world.disk_machines());
+    names.extend(world.listings.keys().cloned());
     names.extend(world.slots.keys().cloned());
     names.extend(world.held_slots().map(|s| s.machine.clone()));
     names.extend(

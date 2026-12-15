@@ -250,6 +250,7 @@ impl World {
         if !self.machine_listed(machine) {
             return Err(format!("the machine {machine} is no longer listed"));
         }
+        self.reached().host(machine)?;
         Ok(Source {
             step: step.clone(),
             machine: machine.clone(),

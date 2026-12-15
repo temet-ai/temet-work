@@ -339,6 +339,9 @@ struct Gated {
 /// How the time a waiting schedule asks for a read of its tracker is keyed.
 const GATE: &str = "schedule gate";
 
+/// Where this machine's file is listed as differing from one listed before it.
+const LISTING_PROBLEM: &str = "machine file";
+
 /// How problems from giving up on an issue's agents are keyed.
 const GAVE_UP: &str = "gave up: ";
 
@@ -446,6 +449,11 @@ pub struct Host {
     parked: Vec<Event>,
     disk_samples: BTreeMap<crate::ids::MachineId, u64>,
     disk_scope_changed: bool,
+    /// Whether what the machines' files list is to be compared with the world again:
+    /// this daemon came to write a stream the comparison's events are on.
+    relist: bool,
+    /// The name this daemon gave `local` since it started ([`Event::LocalNamed`]).
+    named: Option<crate::ids::MachineId>,
     /// The same, for events another daemon committed ([`Host::follow`]),
     /// with when each was committed: applied, not carried out, once the rows
     /// are back.
@@ -647,6 +655,8 @@ impl Host {
             parked: Vec::new(),
             disk_samples: BTreeMap::new(),
             disk_scope_changed: true,
+            relist: true,
+            named: None,
             followed_parked: Vec::new(),
             recover_discussions: true,
             discussion_slots: Default::default(),
@@ -1044,6 +1054,11 @@ impl Host {
         self.world.daemon_host = host.filter(|h| !h.is_empty());
     }
 
+    /// Names this daemon's own machine in the world ([`World::here`]).
+    pub fn set_here(&mut self, machine: crate::ids::MachineId) {
+        self.world.here = Some(machine);
+    }
+
     /// Sets the `[[agent]]`s the machine file lists ([`World::listed_agents`]).
     pub fn set_listed_agents(&mut self, agents: Vec<crate::machine::ListedAgent>) {
         self.world.listed_agents = agents;
@@ -1078,6 +1093,10 @@ impl Host {
                     ])
                     .filter(|s| gained(s)),
             );
+            self.relist |= self
+                .gained
+                .iter()
+                .any(|s| matches!(s, crate::Stream::Global | crate::Stream::Project(_)));
         }
         let open: BTreeSet<crate::ids::IssueId> = self
             .world
@@ -2186,6 +2205,9 @@ impl Host {
 
     fn log_event(&mut self, now_ms: u64, e: &Event, stack: &mut Vec<Step>) {
         self.logged.push((now_ms, e.clone()));
+        if let Event::LocalNamed { machine } = e {
+            self.named = Some(machine.clone());
+        }
         let before = self.stages();
         self.note_applied(e);
         let effects = self.world.apply_redacted_at(now_ms, e);
@@ -2214,6 +2236,31 @@ impl Host {
         {
             stack.push(Step::effect(effect));
         }
+    }
+
+    /// Brings the world in line once `event` gave it a machine's list.
+    fn after_listing(&mut self, event: &Event, stack: &mut Vec<Step>) {
+        if matches!(event, Event::MachineListed { .. }) {
+            self.set_problem(LISTING_PROBLEM, self.world.listing_problem());
+            let events = self.world.listing_events();
+            stack.extend(events.into_iter().rev().map(Step::Event));
+        }
+    }
+
+    /// Compares the lists with the world again, after a start, a load or a claim it
+    /// gained; the name it gave `local` is logged again when a load lost it.
+    fn compare_listings(&mut self, now_ms: u64) -> Result<(), String> {
+        if !std::mem::take(&mut self.relist) {
+            return Ok(());
+        }
+        if let Some(machine) = self.named.clone()
+            && self.world.counters.local.is_none()
+        {
+            self.run(now_ms, vec![Step::Event(Event::LocalNamed { machine })])?;
+        }
+        self.set_problem(LISTING_PROBLEM, self.world.listing_problem());
+        let events = self.world.listing_events();
+        self.run(now_ms, events.into_iter().rev().map(Step::Event).collect())
     }
 
     fn fail_discussion(
@@ -2289,6 +2336,7 @@ impl Host {
                     self.dispatch_granted_discussion(&e, &mut stack);
                     self.invalidate_held_schedules(&e, &mut stack);
                     self.lists.applied(&self.world, &e, at_ms);
+                    self.after_listing(&e, &mut stack);
                     stack.extend(
                         effects
                             .into_iter()
@@ -2314,6 +2362,7 @@ impl Host {
                     self.drop_pruned_texts(&e);
                     let wrong = self.wrong_before(&e);
                     self.log_event(now_ms, &e, &mut stack);
+                    self.after_listing(&e, &mut stack);
                     self.tell_runs_set_right(&wrong, &mut stack);
                     self.after_schedule_change(now_ms, &e, &mut stack);
                     self.tell_run_gone_wrong(&e, &mut stack);
@@ -2942,6 +2991,9 @@ impl Host {
         )?;
         let probes = self.world.quota_events(now_ms);
         self.run(now_ms, probes.into_iter().rev().map(Step::Event).collect())?;
+        self.compare_listings(now_ms)?;
+        let homed = self.world.homings();
+        self.run(now_ms, homed.into_iter().rev().map(Step::Event).collect())?;
         self.initialize_creations(now_ms)?;
         self.resume_schedules(now_ms)?;
         let before = self.from_due;
@@ -3482,6 +3534,7 @@ impl Host {
         world.readers = now.readers.clone();
         world.worktrees = now.worktrees.clone();
         world.daemon_host = now.daemon_host.clone();
+        world.here.clone_from(&now.here);
         world.readings = now.readings.clone();
         world.disk_limits.clone_from(&now.disk_limits);
         self.disk_samples.clear();
@@ -3496,6 +3549,7 @@ impl Host {
             part.reloaded(now, &world);
         }
         self.raise_all = true;
+        self.relist = true;
         self.schedules_changed = true;
         self.snapshot = Snapshot::of(&world);
         self.world = world;

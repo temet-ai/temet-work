@@ -127,6 +127,35 @@ pub enum Event {
         /// Whether its checkout is cloned when missing.
         clones: bool,
     },
+    /// The machine whose file lists a work folder that is on another machine
+    /// ([`crate::model::Folder::keeper`]).
+    FolderKept {
+        /// The folder.
+        folder: FolderId,
+        /// The machine whose daemon looks after it.
+        keeper: MachineId,
+    },
+    /// The machine every older object calls `local`, and what a stage file or a
+    /// setting still does ([`crate::world::Counters::local`]).
+    LocalNamed {
+        /// Its name.
+        machine: MachineId,
+    },
+    /// What a machine's file lists now ([`crate::listing`]).
+    MachineListed {
+        /// The machine.
+        machine: MachineId,
+        /// The whole list.
+        listing: Box<crate::listing::Listing>,
+    },
+    /// Where an issue that more than one machine can work is worked, by the daemon
+    /// that claimed it ([`crate::model::Issue::home`]).
+    IssueHomed {
+        /// The issue.
+        issue: IssueId,
+        /// The machine of the daemon that holds it.
+        machine: MachineId,
+    },
     /// A worktree or main folder was made ready for an issue's author, who may
     /// start there.
     FolderPrepared {
@@ -1804,6 +1833,10 @@ kinds!(
     ScheduleChanged,
     FolderAdded,
     FolderClones,
+    FolderKept,
+    LocalNamed,
+    MachineListed,
+    IssueHomed,
     FolderPrepared,
     ProjectFileRead,
     FlowFileUnread,

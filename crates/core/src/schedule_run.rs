@@ -275,7 +275,7 @@ impl World {
         let mut machines: Vec<MachineId> = Vec::new();
         for m in names
             .into_iter()
-            .map(MachineId::new)
+            .map(|m| self.on(&MachineId::new(m)).clone())
             .chain(self.disk_machines())
         {
             if !machines.contains(&m) {

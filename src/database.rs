@@ -118,15 +118,44 @@ pub fn ready(config: &Config, path: &Path) -> Result<(), crate::check::DatabaseE
     })
 }
 
-/// Who this daemon is in the database, as its claims and events name it: the
-/// machine file's `daemon_host`, else the machine's name, the same across restarts.
-pub fn daemon_id(config: &Config) -> String {
-    config.daemon_host.clone().unwrap_or_else(|| {
-        rustix::system::uname()
-            .nodename()
-            .to_string_lossy()
-            .into_owned()
-    })
+/// The file beside the daemon's `log` that holds this machine's name.
+pub fn machine_file(log: &Path) -> std::path::PathBuf {
+    log.with_file_name("machine")
+}
+
+/// This machine's name in the database, which the daemon's claims, its events and the
+/// machine's folders and agents carry: what the file beside `log` holds, else the
+/// machine file's `daemon_host`, else the host's name.
+pub fn daemon_id(config: &Config, log: &Path) -> String {
+    std::fs::read_to_string(machine_file(log))
+        .ok()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .or_else(|| config.daemon_host.clone())
+        .unwrap_or_else(|| {
+            rustix::system::uname()
+                .nodename()
+                .to_string_lossy()
+                .into_owned()
+        })
+}
+
+/// [`daemon_id`], written beside `log` the first time, so a `daemon_host` that changes
+/// later leaves the machine's folders and agents its own.
+pub fn keep_daemon_id(config: &Config, log: &Path) -> Result<String, String> {
+    let name = daemon_id(config, log);
+    if name == temet_work_core::world::LOCAL {
+        return Err(format!(
+            "this machine cannot be called {name}, which a machine file uses for the machine \
+             it is on: set daemon_host to another name"
+        ));
+    }
+    let file = machine_file(log);
+    if !file.exists() {
+        std::fs::write(&file, format!("{name}\n"))
+            .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    }
+    Ok(name)
 }
 
 /// The store for `daemon`, once the migrations the database lacks are applied.

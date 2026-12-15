@@ -1541,4 +1541,42 @@ impl Store for PgStore {
             Ok(kept)
         })
     }
+
+    fn release(&self, streams: Vec<Stream>) -> Call<'_, Result<(), StoreError>> {
+        let me = self.clone();
+        let mut given: Vec<(Stream, u64)> = Vec::new();
+        {
+            let mut held = me.held();
+            for on in streams {
+                if let Some(epoch) = held.remove(&on) {
+                    given.push((on, epoch));
+                }
+            }
+        }
+        self.spawn(async move {
+            if given.is_empty() {
+                return Ok(());
+            }
+            me.sent();
+            sqlx::query(sql::RELEASE)
+                .bind(&me.0.daemon)
+                .bind(
+                    given
+                        .iter()
+                        .map(|(s, _)| s.kind().to_string())
+                        .collect::<Vec<_>>(),
+                )
+                .bind(given.iter().map(|(s, _)| s.key()).collect::<Vec<_>>())
+                .bind(
+                    given
+                        .iter()
+                        .map(|(_, e)| i64::try_from(*e).unwrap_or(i64::MAX))
+                        .collect::<Vec<_>>(),
+                )
+                .execute(&me.0.pools.write)
+                .await
+                .map_err(db("releasing claims"))?;
+            Ok(())
+        })
+    }
 }

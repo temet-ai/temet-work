@@ -12,7 +12,7 @@ use crate::ids::{AgentId, GroupId, IssueId, MachineId, MilestoneId, ProjectId};
 use crate::launch::Launch;
 use crate::model::{AgentState, Group, Investigation, Issue, Role, Stage, Step};
 use crate::settings::Scope;
-use crate::world::{LOCAL, World};
+use crate::world::World;
 
 /// The work queue length under which a group with no work folders starts an
 /// investigator, when its configuration names none.
@@ -154,6 +154,7 @@ impl World {
             if g.leaving
                 || (g.projects.is_empty() && g.areas.is_empty())
                 || !g.does(Step::Investigate)
+                || !self.own_list_has(&g.id)
             {
                 continue;
             }
@@ -276,7 +277,7 @@ impl World {
         let scope = self.agent_scope(&group.id, None);
         let machine = self
             .text_at(&scope, Some(Role::Investigator), "machine")
-            .map_or_else(|| MachineId::new(LOCAL), MachineId::new);
+            .map_or_else(|| self.here().clone(), |m| self.on(&MachineId::new(m)).clone());
         let folder = self
             .group_repos(group)
             .into_iter()

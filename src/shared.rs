@@ -398,12 +398,6 @@ impl Shared {
                 | Command::Unset { .. }
                 | Command::Hold
                 | Command::Resume
-                | Command::AddProject { .. }
-                | Command::Machine { .. }
-                | Command::Schedule {
-                    verb: Verb::Add { .. },
-                    ..
-                }
                 | Command::Write { .. }
                 | Command::File { part_of: None, .. }
                 | Command::Investigated { .. }
@@ -418,8 +412,8 @@ impl Shared {
                 .get(&Stream::Global)
                 .map_or("another daemon", |d| d);
             return Some(format!(
-                "settings, groups, holds and outside writes are {holder}'s, which holds the \
-                 global claim: send this to that daemon"
+                "settings, holds and outside writes are {holder}'s, which holds the global claim: \
+                 send this to that daemon"
             ));
         }
         None

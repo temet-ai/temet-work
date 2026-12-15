@@ -777,6 +777,13 @@ pub trait Store: Send + Sync {
     fn renew(&self) -> Call<'_, Result<Vec<Claim>, StoreError>> {
         Box::pin(async { Ok(Vec::new()) })
     }
+
+    /// Ends now the lease of each of `streams` this handle holds, and drops it from the
+    /// handle. The claim stays the daemon's, lapsed, until [`Store::take_over`] moves it.
+    fn release(&self, streams: Vec<Stream>) -> Call<'_, Result<(), StoreError>> {
+        let _ = streams;
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// A page of records, newest write first, as [`Store::records`] gives it.
