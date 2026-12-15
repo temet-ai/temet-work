@@ -368,13 +368,12 @@ pub struct Issue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<crate::tests_changed::TestReport>,
     /// The head its reviewer last heard of, in each repository where a commit
-    /// was pushed to the pull request during the review since. Once CI passes on
-    /// the new head, the reviewer is told to judge what changed since it.
+    /// was pushed to the pull request during the review since. The reviewer is
+    /// told to judge what changed since it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub revised_from: std::collections::BTreeMap<ProjectId, String>,
-    /// When a head last changed in review, or CI last failed on one pushed
-    /// during the review: how many events the loop had applied by then. 0
-    /// before any.
+    /// When a head last changed in review, or a check last failed: how many
+    /// events the loop had applied by then. 0 before any.
     #[serde(default, skip_serializing_if = "is_none_yet")]
     pub tells_from: u64,
     /// The questions its agents put to the arbiter (`temet-work arbitrate`),
@@ -922,9 +921,21 @@ impl Issue {
 
     /// Whether CI failed on a commit pushed to its pull request during its
     /// review: it stays in review, its author fixes it now, and its reviewer
-    /// waits for a head whose checks pass.
+    /// waits for the next commit.
     pub fn fixing_in_review(&self) -> bool {
         matches!(self.stage, Stage::InReview { .. }) && self.checks_ok == Some(false)
+    }
+
+    /// Whether its change may be read by a code reviewer: it is in review or
+    /// arbitration, CI has not failed on it, and nothing is prepared or pushed
+    /// for it by the daemon. CI may still be running.
+    pub fn code_review_open(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::InReview { .. } | Stage::Arbitration { .. }
+        ) && self.checks_ok != Some(false)
+            && self.preparing().is_none()
+            && !self.preparation.awaiting_push()
     }
 
     /// Whether it is in progress, before its merge, with no state for its flow's stages.

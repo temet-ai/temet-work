@@ -3024,7 +3024,7 @@ fn reviewer_request_budget_is_spent_once_per_round() {
         step: Some(count),
         ..sample(at_ms, 33 + count)
     };
-    assert_eq!(h.world().continued_review_start(&second), Some(20));
+    assert_eq!(h.world().continued_review_start(&second), Some(19));
     assert!(
         h.world()
             .review_sample(&second, Some(sample(17, 30)), sample(21, 33))

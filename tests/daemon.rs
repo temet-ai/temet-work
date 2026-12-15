@@ -2033,11 +2033,10 @@ fn review_after_fix(failed_check: bool) {
         "ankh#1 is in review, round 1"
     );
     assert!(
-        !host
-            .world()
+        host.world()
             .agents
             .contains_key(&AgentId::new("reviewer-1")),
-        "no reviewer while CI runs"
+        "the reviewer starts while CI runs"
     );
     if failed_check {
         host.handle(
@@ -2059,13 +2058,9 @@ fn review_after_fix(failed_check: bool) {
             "ankh#1 is in review, round 1"
         );
     }
-    host.advance(1).expect("CI read: the reviewer starts");
-    assert!(
-        host.world()
-            .agents
-            .contains_key(&AgentId::new("reviewer-1"))
-    );
-    if !failed_check {
+    if failed_check {
+        host.advance(1).expect("CI read");
+    } else {
         let block = Command::Review {
             issue: issue.clone(),
             verdict: Verdict::Block {
@@ -2088,9 +2083,12 @@ fn review_after_fix(failed_check: bool) {
             run(&mut host, "author-1", replied),
             "ankh#1 is in review, round 2"
         );
-        assert!(!host.world().issues[&issue].told, "not told while CI runs");
-        host.advance(2)
-            .expect("CI read: round 2 reaches the reviewer");
+        assert_eq!(host.world().issues[&issue].checks_ok, None);
+        assert!(
+            host.world().issues[&issue].told,
+            "it hears of round 2 while CI runs"
+        );
+        host.advance(2).expect("CI read");
         let reviewers: Vec<&str> = host
             .world()
             .agents
@@ -2103,7 +2101,6 @@ fn review_after_fix(failed_check: bool) {
             ["reviewer-1"],
             "the running reviewer takes round 2"
         );
-        assert!(host.world().issues[&issue].told, "and it heard of round 2");
     }
     assert_eq!(host.problems().len(), 1, "{:?}", host.problems());
     assert!(
@@ -2169,11 +2166,20 @@ fn review_after_fix(failed_check: bool) {
     from_runs.sort_by_key(|row| row.0);
     let round = if failed_check { 1 } else { 2 };
     assert_eq!(steps.len(), if failed_check { 5 } else { 6 });
-    let approval = steps[steps.len() - 2].by_loop.as_ref().expect("review");
+    let approval = steps
+        .iter()
+        .rev()
+        .filter_map(|s| s.by_loop.as_ref())
+        .find(|l| l.role == Some(temet_work_core::model::Role::Reviewer))
+        .expect("review");
     assert_eq!(approval.phase, Stage::InReview { round });
     assert_eq!(approval.round, round);
+    assert_eq!(approval.prompts.len(), if failed_check { 2 } else { 1 });
     assert!(
-        matches!(approval.prompts.as_slice(),[receipt] if receipt.delivered && receipt.round==round && !receipt.parts.is_empty()),
+        approval
+            .prompts
+            .iter()
+            .all(|p| p.delivered && p.round == round && !p.parts.is_empty()),
         "{approval:?}"
     );
     assert_eq!(
@@ -2198,7 +2204,7 @@ fn review_after_fix(failed_check: bool) {
         })
         .collect();
     assert_eq!(from_runs, from_steps);
-    let continued: &[usize] = if failed_check { &[2] } else { &[3, 4] };
+    let continued: &[usize] = if failed_check { &[3] } else { &[3, 4] };
     for &index in continued {
         assert_eq!(
             steps[index].by_loop.as_ref().unwrap().start,
@@ -2221,6 +2227,13 @@ fn review_after_fix(failed_check: bool) {
         };
         let mut restored = start();
         assert_eq!(fake.runs_reads(), 1);
+        let mut stages = stages;
+        for run in stages.iter_mut().flat_map(|s| &mut s.runs) {
+            if run.step == Some(5) && !failed_check {
+                assert_eq!(run.started_ms, 1, "the review starts at the ready");
+                run.started_ms = 2;
+            }
+        }
         let expected = Reply::Runs { issue, stages };
         assert_eq!(read(&mut restored, runs.clone()), expected);
         store::block_on(keep.commit(vec![restored.take_batch()])).expect("keep steps");

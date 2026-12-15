@@ -11,7 +11,7 @@ use crate::world::World;
 
 impl World {
     /// The role `issue`'s stage needs an agent of now: a refiner, an author, a
-    /// reviewer once CI has passed on the round's change, or an arbiter. None
+    /// reviewer once the round's change is open to review, or an arbiter. None
     /// for any other stage.
     pub fn stage_needs(issue: &Issue) -> Option<Role> {
         match issue.stage {
@@ -20,7 +20,7 @@ impl World {
             Stage::InReview { .. } if issue.fixing_in_review() => Some(Role::Author),
             Stage::InReview { .. } | Stage::Arbitration { .. } if issue.review_ok => None,
             Stage::InReview { .. }
-                if !issue.in_pre_worktree_review() && issue.checks_ok != Some(true) =>
+                if !issue.in_pre_worktree_review() && !issue.code_review_open() =>
             {
                 None
             }
@@ -123,17 +123,6 @@ impl World {
                 article(a.role),
                 a.role.name()
             )),
-            None if matches!(i.stage, Stage::InReview { .. })
-                && !i.review_ok
-                && i.checks_ok != Some(true) =>
-            {
-                Err(format!(
-                    "{issue} is {}, and its code is reviewed only once CI has passed on it, so \
-                     no {} is assigned to it before then",
-                    stage(i.stage),
-                    a.role.name()
-                ))
-            }
             None => Err(format!(
                 "{issue} is {} and needs no agent now, so no {} is assigned to it",
                 stage(i.stage),

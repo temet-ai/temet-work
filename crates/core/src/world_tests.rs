@@ -387,7 +387,7 @@ fn reviewer_and_arbiter_transition_cases() {
     run_world_cases!(
         an_approving_reviewer_is_not_waited_on_replaced_or_told_again,
         the_next_round_waits_on_its_reviewer_and_a_repeated_round_1_is_sent_again_unless_approved,
-        no_reviewer_starts_or_hears_a_round_until_ci_has_passed_and_red_ci_goes_back_to_the_author,
+        a_reviewer_starts_at_the_ready_while_ci_runs_and_red_ci_goes_back_to_the_author,
         an_approving_arbiter_is_not_waited_on_or_replaced_and_a_later_block_leaves_it_to_rule,
         a_send_back_or_conflict_stops_the_arbiter_uses_no_start_and_the_next_block_starts_only_one,
     );
@@ -1005,9 +1005,8 @@ fn review_blocks_go_back_to_the_author_then_an_arbiter_and_an_old_rounds_verdict
         open: None,
     };
     for round in 1..3 {
-        assert_eq!(w.apply(&pr), vec![], "no reviewer while CI runs");
         assert_eq!(
-            w.apply(&checks(true)),
+            w.apply(&pr),
             vec![Effect::StartReview {
                 issue: issue("1"),
                 round
@@ -2644,8 +2643,7 @@ fn watch_12_overturned_on_57() -> World {
     w
 }
 
-/// That a ready naming `pull` on watch#12 asks for a review once CI has
-/// passed on it.
+/// That a ready naming `pull` on watch#12 asks for a review.
 fn ready_asks_for_a_review(w: &mut World, pull: &str) {
     let ready = ready_12(w, "author-1", Some(pull)).expect("ready");
     apply_all(w, &ready);
@@ -2779,8 +2777,6 @@ fn a_closed_or_replaced_pull_request_ends_a_persons_review_waiver_and_its_stoppe
         let ready = ready_12(&w, "author-1", Some("58")).expect("ready 58");
         apply_all(&mut w, &ready);
         assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round });
-        assert_eq!(w.missing().start, vec![], "{stage:?}: CI runs on 58");
-        w.apply(&passed_12());
         let missing = w.missing();
         assert_eq!(missing.given_up, Vec::<String>::new(), "{stage:?}");
         assert_eq!(
@@ -3250,7 +3246,7 @@ fn ci_running() -> World {
     w
 }
 
-/// World `ci_running` once CI has passed, with reviewer-1 started on round 1.
+/// World `ci_running` with CI passed and reviewer-1 started on round 1.
 fn in_review() -> World {
     let mut w = ci_running();
     w.apply(&checks(true));
@@ -3471,22 +3467,18 @@ fn the_next_round_waits_on_its_reviewer_and_a_repeated_round_1_is_sent_again_unl
         "{red:?}"
     );
     assert_eq!(stage(&w, "1"), Stage::Fixing { round: 2 });
-    assert_eq!(w.apply(&pull_ready()), vec![], "the reviewer waits for CI");
-    assert!(!waited_on(&w, "reviewer-1"));
     let next = Effect::StartReview {
         issue: issue("1"),
         round: 2,
     };
-    assert_eq!(
-        w.apply(&checks(true)),
-        vec![next.clone()],
-        "the reviewer hears it"
-    );
+    assert_eq!(w.apply(&pull_ready()), vec![next.clone()]);
+    assert!(!waited_on(&w, "reviewer-1"), "not told yet");
     w.apply(&Event::Told {
         issue: issue("1"),
         upto: 0,
     });
-    assert!(waited_on(&w, "reviewer-1"));
+    assert!(waited_on(&w, "reviewer-1"), "told while CI runs");
+    assert_eq!(w.apply(&checks(true)), vec![], "told once");
     w.apply(&ended("reviewer-1"));
     assert_eq!(w.missing().start, vec![next]);
 
@@ -3527,8 +3519,6 @@ fn the_next_round_waits_on_its_reviewer_and_a_repeated_round_1_is_sent_again_unl
         assert!(!w.issues[&issue("1")].told, "{path}");
         let running = w.running(&issue("1"), Role::Reviewer).map(|a| &a.id);
         assert_eq!(running, Some(&reviewer), "{path}");
-        assert_eq!(w.missing().start, vec![], "{path}: not told while CI runs");
-        w.apply(&checks(true));
         let again = Effect::StartReview {
             issue: issue("1"),
             round: 1,
@@ -3547,6 +3537,7 @@ fn the_next_round_waits_on_its_reviewer_and_a_repeated_round_1_is_sent_again_unl
             upto: 0,
         });
         assert!(waited_on(&w, "reviewer-1"), "{path}");
+        assert_eq!(w.apply(&checks(true)), vec![], "{path}: told before CI");
         assert_eq!(w.missing().start, vec![], "{path}: not sent a third time");
         let heard = w.check(Some(&reviewer), &approve);
         assert!(heard.is_ok(), "{path}: {heard:?}");
@@ -3566,7 +3557,11 @@ fn the_next_round_waits_on_its_reviewer_and_a_repeated_round_1_is_sent_again_unl
     assert_eq!(w.missing().start, vec![]);
 }
 
-fn no_reviewer_starts_or_hears_a_round_until_ci_has_passed_and_red_ci_goes_back_to_the_author() {
+fn a_reviewer_starts_at_the_ready_while_ci_runs_and_red_ci_goes_back_to_the_author() {
+    let round = |round| Effect::StartReview {
+        issue: issue("1"),
+        round,
+    };
     let mut w = working_on_one();
     w.apply(&started("author-1", Role::Author, "1"));
     let ready = w.apply(&Event::PullRequestReady {
@@ -3576,15 +3571,12 @@ fn no_reviewer_starts_or_hears_a_round_until_ci_has_passed_and_red_ci_goes_back_
         replies: Vec::new(),
         tests: None,
     });
-    assert_eq!(ready, vec![], "no reviewer while CI runs");
+    assert_eq!(ready, vec![round(1)]);
     assert_eq!(stage(&w, "1"), Stage::InReview { round: 1 });
-    assert_eq!(
-        w.apply(&checks(true)),
-        vec![Effect::StartReview {
-            issue: issue("1"),
-            round: 1
-        }]
-    );
+    assert_eq!(w.missing().start, vec![round(1)]);
+    w.apply(&started("reviewer-1", Role::Reviewer, "1"));
+    assert!(w.issues[&issue("1")].told, "its brief holds the round");
+    assert_eq!(w.apply(&checks(true)), vec![]);
     assert_eq!(stage(&w, "1"), Stage::InReview { round: 1 });
 
     let mut w = ci_running();
@@ -3603,46 +3595,24 @@ fn no_reviewer_starts_or_hears_a_round_until_ci_has_passed_and_red_ci_goes_back_
     );
     assert_eq!(stage(&w, "1"), Stage::Fixing { round: 1 });
     assert!(w.issues[&issue("1")].reviews.is_empty());
-    effects.extend(w.apply(&pull_ready()));
-    assert_eq!(
-        stage(&w, "1"),
-        Stage::InReview { round: 1 },
-        "the next ready is still round 1"
-    );
     effects.extend(w.missing().start);
-    assert!(
-        !effects
-            .iter()
-            .any(|e| matches!(e, Effect::StartReview { .. })),
-        "{effects:?}"
-    );
-
-    let mut w = ci_running();
-    assert_eq!(w.missing().start, vec![]);
-    w.apply(&checks(true));
+    assert!(!effects.contains(&round(1)), "{effects:?}");
     assert_eq!(
-        w.missing().start,
-        vec![Effect::StartReview {
-            issue: issue("1"),
-            round: 1
-        }]
+        w.apply(&pull_ready()),
+        vec![round(1)],
+        "the next ready is still round 1"
     );
 
     let mut w = in_review();
     w.apply(&block(1));
-    assert_eq!(w.apply(&pull_ready()), vec![], "not told while CI runs");
+    assert_eq!(w.apply(&pull_ready()), vec![round(2)]);
     assert_eq!(stage(&w, "1"), Stage::InReview { round: 2 });
     let running = w.running(&issue("1"), Role::Reviewer).map(|a| a.id.clone());
     assert_eq!(running, Some(AgentId::new("reviewer-1")));
     assert!(!w.issues[&issue("1")].told);
-    assert!(!waited_on(&w, "reviewer-1"), "not reminded while CI runs");
-    assert_eq!(w.missing().start, vec![], "not told again while CI runs");
-    let round_2 = Effect::StartReview {
-        issue: issue("1"),
-        round: 2,
-    };
-    assert_eq!(w.apply(&checks(true)), vec![round_2.clone()]);
-    assert_eq!(w.missing().start, vec![round_2]);
+    assert!(!waited_on(&w, "reviewer-1"), "not reminded until told");
+    assert_eq!(w.missing().start, vec![round(2)]);
+    assert_eq!(w.apply(&checks(true)), vec![round(2)], "still not told");
 }
 
 fn an_approving_arbiter_is_not_waited_on_or_replaced_and_a_later_block_leaves_it_to_rule() {

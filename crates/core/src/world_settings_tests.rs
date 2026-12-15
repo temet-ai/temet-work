@@ -1265,19 +1265,12 @@ fn a_machine_no_folder_is_on_keeps_the_author_waiting_and_starts_its_readers_the
     machine(&mut w, task("1"), Some(Role::Arbiter), "klatch");
     plan(&mut w, "1");
     let issue = id("ankh", "1");
-    let ready = w.apply(&Event::PullRequestReady {
+    let review = w.apply(&Event::PullRequestReady {
         issue: issue.clone(),
         pull: Some("1".into()),
         pulls: Default::default(),
         replies: Vec::new(),
         tests: None,
-    });
-    assert_eq!(ready, vec![], "no reviewer while CI runs");
-    let review = w.apply(&Event::ChecksFinished {
-        issue: issue.clone(),
-        passed: true,
-        failing: Vec::new(),
-        on_main: Vec::new(),
     });
     assert_eq!(
         review,

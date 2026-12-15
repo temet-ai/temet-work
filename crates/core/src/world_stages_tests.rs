@@ -973,8 +973,22 @@ merge = "squash"
             continue;
         }
         let original = independent.then(|| reviewer(&run, "review"));
-        assert_eq!(launch_count(&run.apply(ready.clone())), 0, "{case}");
-        assert_eq!(launch_count(&run.w.missing().start), 0, "{case}");
+        let mut follower = run.w.clone();
+        follower.claims = Some(crate::Claims::default());
+        assert!(follower.apply(&ready).is_empty());
+        assert!(follower.missing().start.is_empty(), "{case}");
+        let effects = run.apply(ready.clone());
+        assert_eq!(
+            launch_count(&effects),
+            if independent {
+                1
+            } else if case == "interleaved" {
+                4
+            } else {
+                2
+            },
+            "{case}"
+        );
         for (stage, seat, model, effort, brief, role) in [
             (
                 "security",
@@ -1013,23 +1027,8 @@ merge = "squash"
                 launch.brief.task
             );
         }
-        let mut follower = run.w.clone();
-        follower.claims = Some(crate::Claims::default());
-        assert!(follower.apply(&pass_ci).is_empty());
-        assert!(follower.missing().start.is_empty(), "{case}");
         let effects = run.apply(pass_ci.clone());
-        assert_eq!(
-            launch_count(&effects),
-            if independent {
-                1
-            } else if case == "interleaved" {
-                4
-            } else {
-                2
-            },
-            "{case}"
-        );
-        assert_eq!(merge_count(&effects), 0);
+        assert_eq!((launch_count(&effects), merge_count(&effects)), (0, 0));
         for _ in 0..2 {
             assert_eq!(launch_count(&run.w.missing().start), 0, "{case}");
         }
@@ -1064,7 +1063,7 @@ merge = "squash"
             replay(&run);
             effects.extend(run.apply(ready.clone()));
             effects.extend(run.w.missing().start);
-            assert_eq!(launch_count(&effects), 0, "{case}");
+            assert_eq!(launch_count(&effects), 1, "{case}");
             assert_eq!(
                 effects
                     .iter()
@@ -1088,7 +1087,7 @@ merge = "squash"
             let starts = run.apply(pass_ci.clone());
             assert_eq!(
                 (launch_count(&starts), merge_count(&starts)),
-                (1, 0),
+                (0, 0),
                 "{case}"
             );
             let security = reviewer(&run, "security");
@@ -1141,16 +1140,17 @@ merge = "squash"
             assert_eq!(reviewer(&run, "security"), security);
         }
         if matches!(case, "new head" | "new head while running") {
-            for head in ["abc123", "def456"] {
-                run.apply(Event::PullHead {
+            for (head, launches) in [("abc123", 0), ("def456", 2)] {
+                let effects = run.apply(Event::PullHead {
                     issue: id.clone(),
                     repo: id.project.clone(),
                     number: "7".into(),
                     head: head.into(),
                 });
+                assert_eq!(launch_count(&effects), launches, "{head}");
             }
             assert!(run.w.events(Some(&security), &approve).is_err());
-            assert_eq!(launch_count(&run.apply(pass_ci.clone())), 2);
+            assert_eq!(launch_count(&run.apply(pass_ci.clone())), 0);
             let stages = run.w.active_stages(&id);
             assert_eq!(stages.iter().map(|p| p.round).collect::<Vec<_>>(), [1, 1]);
             for (stage, old) in [("security", security), ("review", review)] {
@@ -1205,14 +1205,14 @@ merge = "squash"
             "{case}"
         );
         assert!(run.w.events(Some(&review), &approve).is_err());
-        assert_eq!(launch_count(&run.apply(ready.clone())), 0);
-        let starts = run.apply(pass_ci.clone());
+        let starts = run.apply(ready.clone());
         assert_eq!(
             launch_count(&starts),
             if case == "final fix" { 1 } else { 2 },
             "{case}"
         );
-        assert_eq!(merge_count(&starts), 0);
+        let passed = run.apply(pass_ci.clone());
+        assert_eq!((launch_count(&passed), merge_count(&passed)), (0, 0));
         assert!(run.w.active_stages(&id).iter().all(|p| p.round == 2));
         assert!(run.w.events(Some(&review), &approve).is_err());
         replay(&run);

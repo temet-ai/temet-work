@@ -271,21 +271,22 @@ fn a_new_head_while_merging_sends_it_back_to_review_and_the_same_or_an_unrecorde
 
     let mut w = reviewing_57_by_a_person();
     approve_12(&mut w, 1);
+    let review = |round| Effect::StartReview {
+        issue: watch_12(),
+        round,
+    };
     let effects = w.apply(&head_57("deadbeef"));
-    assert_eq!(effects, vec![], "its review waits for CI on the new commit");
+    assert_eq!(effects, vec![review(2)], "its review starts while CI runs");
     let i = &w.issues[&watch_12()];
     assert_eq!(i.stage, Stage::InReview { round: 2 });
     assert!(!i.review_ok && i.checks_ok.is_none() && !i.review_waived && !i.told);
     assert_eq!(i.heads[&pid("watch")], "deadbeef");
-    assert_eq!(w.missing().start, vec![], "no reviewer while CI runs");
-    let effects = w.apply(&passed_12());
-    assert_eq!(
-        effects,
-        vec![Effect::StartReview {
-            issue: watch_12(),
-            round: 2
-        }]
-    );
+    assert_eq!(w.missing().start, vec![review(2)]);
+    w.apply(&Event::Told {
+        issue: watch_12(),
+        upto: 0,
+    });
+    assert_eq!(w.apply(&passed_12()), vec![]);
     assert_eq!(w.issues[&watch_12()].stage, Stage::InReview { round: 2 });
     let effects = w.apply(&Event::ReviewFinished {
         size: None,
@@ -303,7 +304,7 @@ fn a_new_head_while_merging_sends_it_back_to_review_and_the_same_or_an_unrecorde
     let mut w = watch_12_merging_57();
     w.apply(&head_57("c0ffee"));
     assert_eq!(w.issues[&watch_12()].stage, Stage::Merging);
-    assert_eq!(w.apply(&head_57("deadbeef")), vec![]);
+    assert_eq!(w.apply(&head_57("deadbeef")), vec![review(1)]);
     let i = &w.issues[&watch_12()];
     assert_eq!(i.stage, Stage::InReview { round: 1 });
     assert!(!i.review_ok && i.checks_ok.is_none(), "{i:?}");

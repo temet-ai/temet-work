@@ -415,7 +415,7 @@ impl World {
         }
         if target.kind == Kind::Review
             && let Some(group) = &i.group
-            && (def.is_pre_worktree(&target.name) || i.checks_ok == Some(true))
+            && (def.is_pre_worktree(&target.name) || i.code_review_open())
         {
             out.extend(target.reviewers.iter().map(|_| Effect::StartAgent {
                 group: group.clone(),

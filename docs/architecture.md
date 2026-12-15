@@ -247,8 +247,8 @@ A review round of an issue whose plan names a bug test waits on the bug test
 (`World::bug_test_due`, `crates/core/src/tests_changed.rs`): the ready or the pushed head that
 starts the round asks for `RunBugTest`, `World::waits_for_bug_test` drops the round's start
 in the same two places as `waits_for_slot`, and `World::missing` asks for the run again
-until `BugTestRan` for that round arrives. The round starts whatever it found, once CI has
-passed too: `BugTestRan` starts it when CI already has, and otherwise CI's pass does. The test runs in a command slot on the first work folder's machine.
+until `BugTestRan` for that round arrives. The round starts whatever it found, at
+`BugTestRan`, while CI may still run. The test runs in a command slot on the first work folder's machine.
 The ready check also reads each repository's added and removed lines and changed files
 with `git diff --numstat -z -M`, counting binary files without line counts. The reviewer's
 brief and `ReviewFinished` carry those sizes. At the verdict, the socket requests
@@ -427,14 +427,17 @@ default) before the error came back, the turn counts as recovery and a new count
 error. A shorter turn counts toward the stop: the next reminder or the stop is still timed from
 the last reminder. The count also starts again when such a turn ends between turns, when the
 agent stops at a prompt or on a usage limit, when it ends, and when its issue stops
-waiting on it. A code reviewer starts only once CI has passed on its round's change, so red CI goes
-back to the author before any reviewer sees the round. A commit pushed to a pull request while
+waiting on it. A code reviewer starts at its round's ready, while CI runs on the change, once the
+rebase, the stage's `check` and the bug test that apply have ended
+(`Issue::code_review_open`, `World::review_due`). The merge needs both its approve and passing
+checks. Red CI, before or after the verdict, goes back to the author in the same round, and the
+next ready asks for the review again. A commit pushed to a pull request while
 its issue is in review, by the author answering a reviewer's point or by anyone else, keeps the
-round (`Event::PullHead`): CI is awaited on the new head as at the
-round's start, the reviewer is not waited on meanwhile, and once CI passes the running reviewer
-is told what changed since the head it last heard of (`Issue::revised_from`); a verdict before
-that is refused. CI failing on such a commit goes to the author as a fix, and the issue stays in
-review with the author waited on (`Issue::fixing_in_review`) until it pushes again; it counts
+round (`Event::PullHead`): CI runs on the new head as at the
+round's start, and the running reviewer is told at once
+what changed since the head it last heard of (`Issue::revised_from`); a verdict before
+that is refused. CI failing on such a commit before the reviewer was told of it goes to the
+author as a fix, and the issue stays in review with the author waited on (`Issue::fixing_in_review`) until it pushes again; it counts
 as a send-back and steps the author up the ladder as one. A commit pushed after the approval,
 which the merge's read finds, takes the approval back in the same round. An approved seat gets no reminder or
 replacement. Each start, brief and verdict belongs to a particular execution and

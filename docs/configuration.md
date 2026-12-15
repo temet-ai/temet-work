@@ -1569,14 +1569,14 @@ after = ["security", "review"]
 merge = "squash"
 ```
 
-Once implementation and its checks pass, both reviews start together. Merge
+Once implementation and the `check` commands of its stages pass, both reviews start together. Merge
 waits for both approvals. Each stage counts only steps started after the latest
 steps of its ancestors. A restart or arbitration in one review leaves the
 other review's round alone.
 
 If `security` asks for a revision in its first round, `implement` starts a new
 round immediately. The daemon stops any reviewers still working on that change
-and discards both approvals. Both reviews run again after the fix passes CI.
+and discards both approvals. Both reviews run again at the author's next `ready`.
 
 An unknown predecessor, a cycle (including one through an omitted `after`),
 a duplicate stage name or a malformed value such as `after = ""` appears in
@@ -1685,7 +1685,7 @@ invalidates its result and those of all its descendants. A final FIX sends
 only the upheld points to that target. Once the fix is complete, the ruling
 stands without another round of that review, including through CI repairs on
 the same pull request. Other review stages still run. If the head changes
-while a person is waiting to merge, the new head needs fresh approvals after CI.
+while a person is waiting to merge, the new head needs fresh approvals and passing CI.
 
 A stage in `.temet/flow.toml` can choose its agents' runtime with `program`.
 It can also set `model` and `effort`.
@@ -1935,10 +1935,11 @@ its replays may spend (`docs/settings.md`).
 
 With `[checks] ci` set to true, temet-work reads the project's CI results from the code host.
 After CI and review pass, the daemon runs the merge stage's `check` if configured, then
-merges the pull request as `[merge] how` specifies. Each code review starts once CI has
-passed on that round's change; red CI sends the issue back to its author in the same round, and
-no reviewer sees that change. With `ci = false` the project has no CI, its reviewer starts once
-the daemon has read the pull request from the code host, and the reviewer runs the plan's checks.
+merges the pull request as `[merge] how` specifies. Each code review starts at the
+author's `ready`, while CI runs on that round's change, and an approve given before CI finishes
+merges nothing until it passes. Red CI sends the issue back to its author in the same round,
+also after an approve, and the review runs again at the next `ready`. With `ci = false` the
+project has no CI, and the reviewer runs the plan's checks.
 
 With `[merge] by = "person"` the daemon does not merge. An issue whose review approved and
 whose checks passed waits in merging, and `temet-work status` shows it as waiting on a person,
@@ -1948,7 +1949,7 @@ next. The daemon goes on reading the pull requests as it does in review. When a 
 them all, the issue goes on as after the daemon's own merge. A pull request a person closes
 without merging goes back to its author with a point saying so, and the author's next pull
 request replaces it. A commit pushed to the branch while the issue waits does not carry the
-approval: the issue goes back to review as a new round, whose reviewer starts once CI has passed
+approval: the issue goes back to review as a new round, whose reviewer starts while CI runs
 on the new commit. The setting is a person's to set, in
 the project file or at any level `docs/settings.md` lists; an agent that sets it is refused.
 
@@ -1991,8 +1992,8 @@ The push uses `--force-with-lease` with the exact commit read from the remote.
 If the remote changes, the push fails. An uncommitted change or an unpushed
 commit goes back to the author. On a conflict the runner aborts the rebase
 and returns one point naming the files. Neither case counts as a send-back.
-Reviewers see which commits merged on the default branch. CI must pass
-on the new head before the reviewers start.
+Reviewers see which commits merged on the default branch. The
+reviewers start once the code host has the new head, while CI runs on it.
 
 The review stage's `check` runs after the rebase. A failure counts as a
 send-back and goes to the stage named by `on_revise`, or the preceding

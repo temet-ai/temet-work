@@ -3220,8 +3220,7 @@ impl World {
                         return Err(format!(
                             "{issue} is {}, not being worked on: push the fix to the pull \
                              request and tell the reviewer what changed (temet-work tell \
-                             {issue} reviewer -); it judges the new head in this review once \
-                             its checks pass",
+                             {issue} reviewer -); it judges the new commit in this review",
                             stage(now)
                         ));
                     }
@@ -3314,13 +3313,13 @@ impl World {
                         return Err(match revised {
                             Some(i) if i.fixing_in_review() => format!(
                                 "CI failed on the commit pushed to {issue} during review round \
-                                 {round}, and its author is fixing it; you are told once a head's \
-                                 checks pass, and judge that head then"
+                                 {round}, and its author is fixing it; you are told of the next \
+                                 commit, and judge that one"
                             ),
                             Some(_) => format!(
                                 "a commit was pushed to {issue} during review round {round}, after \
-                                 you were last told of its head; you are told once its checks pass, \
-                                 and judge what changed then"
+                                 you were last told of its head; its message is on its way to \
+                                 you, and you judge what changed once it reaches you"
                             ),
                             None => format!(
                                 "review round {round} of {issue} started after your review began; \

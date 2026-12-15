@@ -203,10 +203,49 @@ impl World {
         at: u64,
         pass: &mut crate::workflow::Pass,
     ) {
-        let Some(a) = self.running(issue, role).filter(|a| !self.replaced(a)) else {
+        if let Some(a) = self.running(issue, role).filter(|a| !self.replaced(a)) {
+            self.continue_agent(issue, a.id.clone(), phase, at, pass);
+        }
+    }
+
+    /// Opens the next step of each running reviewer whose review is offered now
+    /// and whose seat has no verdict on it.
+    fn continue_reviewers(&mut self, issue: &IssueId, at: u64, pass: &mut crate::workflow::Pass) {
+        let Some(i) = self.issues.get(issue).filter(|i| self.review_due(i)) else {
             return;
         };
-        let agent = a.id.clone();
+        let due: Vec<_> = self
+            .agents
+            .values()
+            .filter(|a| {
+                a.role == Role::Reviewer
+                    && a.works_on(issue)
+                    && !self.before_move(a)
+                    && self.agent_is_active_for_stage(a, i)
+                    && !self.replaced(a)
+            })
+            .filter_map(|a| {
+                let review = i.review_for(a.stage.as_deref());
+                let decided = review
+                    .zip(a.seat.as_deref())
+                    .is_some_and(|(r, seat)| r.seat_done(seat));
+                let round = review.map_or(i.round, |r| r.round);
+                (!decided).then(|| (a.id.clone(), Stage::InReview { round }))
+            })
+            .collect();
+        for (agent, phase) in due {
+            self.continue_agent(issue, agent, phase, at, pass);
+        }
+    }
+
+    fn continue_agent(
+        &mut self,
+        issue: &IssueId,
+        agent: AgentId,
+        phase: Stage,
+        at: u64,
+        pass: &mut crate::workflow::Pass,
+    ) {
         if let Some(step) = self.agent_step_mut(&agent) {
             if step.by_loop.as_ref().is_some_and(|l| l.phase == phase) {
                 return;
@@ -487,13 +526,19 @@ impl World {
             Event::ChecksFinished { passed: true, .. }
                 if matches!(previous, Stage::InReview { .. }) =>
             {
-                let review = matches!(stage, Stage::InReview { .. }) && !i.review_ok;
                 self.close_role(&issue, Some(Role::Author), at);
-                if review {
-                    self.continue_loop(&issue, Role::Reviewer, stage, at, pass);
-                }
             }
             _ => {}
+        }
+        if matches!(
+            event,
+            Event::PullRequestReady { .. }
+                | Event::PullHead { .. }
+                | Event::ReviewWorkFinished { .. }
+                | Event::BugTestRan { .. }
+                | Event::ChecksFinished { passed: true, .. }
+        ) {
+            self.continue_reviewers(&issue, at, pass);
         }
         if previous != stage {
             if previous == Stage::Merging {

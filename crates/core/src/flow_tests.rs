@@ -1233,6 +1233,16 @@ fn every_roles_prompt_is_its_role_file_body_then_its_stage_text_plus_facts() {
     let reviewer = w.stage_text(&six(), &ankh(), Role::Reviewer);
     assert!(reviewer.starts_with("Judge it."), "{reviewer}");
     assert!(!reviewer.contains("stages/default"), "{reviewer}");
+    let default = DEFAULT_AGENTS
+        .iter()
+        .find(|(n, _)| *n == "code-reviewer")
+        .map(|(_, t)| body(t))
+        .unwrap();
+    assert!(
+        default.contains("your verdict does not wait for it")
+            && !default.contains("with its checks passing"),
+        "{default}"
+    );
 
     assert_eq!(body("---\nname: x\n---\n\nSay it.\n"), "Say it.");
     assert_eq!(body("No header.\n"), "No header.");
@@ -2137,23 +2147,85 @@ fn saved_stages_run_beside_the_project_flow() {
             .count(),
         1
     );
+    let id = six();
     w.apply(&sync());
+    w.apply(&saved(
+        &id,
+        json!([
+            {"name":"plan","brief":"Plan the bell."},
+            {"name":"implement","checkout":"worktree","brief":"Cast the bell."},
+            {"name":"review","reviewers":["vimes"],"brief":"Hear the bell."},
+            {"name":"merge","merge":true}
+        ]),
+        2,
+    ));
     w.apply(&Event::StageEntered {
-        issue: six(),
+        issue: id.clone(),
         stage: "plan".into(),
         source_note: None,
     });
     w.apply(&Event::PlanWritten {
-        issue: six(),
+        issue: id.clone(),
         plan: Default::default(),
     });
-    w.apply(&submit(&six()));
-    assert_eq!(w.issues[&six()].active_review().unwrap().seats, ["vimes"]);
-    assert!(
-        w.apply(&green(&six()))
-            .iter()
-            .any(|e| matches!(e, Effect::StartReview { .. }))
+    let review = Effect::StartReview {
+        issue: id.clone(),
+        round: 1,
+    };
+    let offered = w.apply(&submit(&id));
+    assert_eq!(w.issues[&id].active_review().unwrap().seats, ["vimes"]);
+    assert_eq!(offered.iter().filter(|e| **e == review).count(), 1);
+    w.apply(&crate::runs::tests::start_on(
+        &id,
+        "angua",
+        Role::Reviewer,
+        "ankh",
+        "opus",
+    ));
+    let approve = crate::Command::Review {
+        issue: id.clone(),
+        verdict: crate::Verdict::Approve,
+        failed: vec![],
+        open: vec![],
+    };
+    let approved = w
+        .events(Some(&crate::ids::AgentId::new("angua")), &approve)
+        .expect("approved while the checks run");
+    let merge = Effect::Merge { issue: id.clone() };
+    for event in &approved {
+        assert!(!w.apply(event).contains(&merge));
+    }
+    assert!(w.issues[&id].review_ok && w.issues[&id].checks_ok.is_none());
+    assert_eq!(
+        w.issues[&id].stage,
+        crate::model::Stage::InReview { round: 1 }
     );
+    let mut red = w.clone();
+    assert_eq!(
+        w.apply(&green(&id)).iter().filter(|e| **e == merge).count(),
+        1
+    );
+    let mut failed = green(&id);
+    if let Event::ChecksFinished {
+        passed, failing, ..
+    } = &mut failed
+    {
+        *passed = false;
+        failing.push("bells".into());
+    }
+    let mut effects = red.apply(&failed);
+    let i = &red.issues[&id];
+    assert_eq!(i.stage, crate::model::Stage::Fixing { round: 1 });
+    assert_eq!(i.fix, ["CI check bells failed"]);
+    effects.extend(red.missing().start);
+    effects.extend(red.apply(&submit(&id)));
+    assert!(
+        !red.issues[&id].review_ok,
+        "the approve does not carry over"
+    );
+    assert!(effects.contains(&review), "{effects:?}");
+    effects.extend(red.apply(&green(&id)));
+    assert!(!effects.contains(&merge), "{effects:?}");
 }
 
 pub(crate) fn edited_round() {
