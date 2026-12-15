@@ -21,8 +21,12 @@ pub struct GroupListAgent {
     pub name: SharedString,
     /// The issue it is on, such as watch#3.
     pub on: Option<SharedString>,
+    /// The machine it runs on, in a list across machines; none leaves the column out.
+    pub machine: Option<SharedString>,
     pub model: Option<SharedString>,
     pub status: Status,
+    /// It has ended: its mark says so, whatever its status.
+    pub ended: bool,
     /// How long it has been in its state, such as "14m".
     pub since: Option<SharedString>,
     /// Since when it has been in its state, as the clock shows it, such as "14:02".
@@ -49,8 +53,10 @@ impl GroupListAgent {
             name: id.clone(),
             id,
             on: None,
+            machine: None,
             model: None,
             status,
+            ended: false,
             since: None,
             since_at: None,
             stage: None,
@@ -75,6 +81,8 @@ pub struct GroupListGroup {
     /// The muted line in place of the agent rows when there are none, such as "No agents
     /// running · 324 ended"; "No agents" when left out.
     pub empty: Option<SharedString>,
+    /// A muted line after the agents, such as "12 more ended".
+    pub more: Option<SharedString>,
 }
 
 /// What an agent row carries while it is dragged onto an IssueCard: the agent's id.
@@ -133,17 +141,21 @@ impl RenderOnce for GroupList {
         let groups = self.groups.into_iter().enumerate().map(|(i, group)| {
             let head = RowGroupHead::new(group.name).note(group.note);
             let none = group.empty.unwrap_or_else(|| "No agents".into());
-            let empty = group.agents.is_empty().then(|| {
+            let muted = |line: SharedString| {
                 ListRow::new("")
                     .compact(true)
-                    .meta(none)
+                    .meta(line)
                     .wraps(true)
                     .untitled(true)
-            });
+            };
+            let empty = group.agents.is_empty().then(|| muted(none));
+            let more = group.more.map(muted);
             let on_select = on_select.clone();
             let agents = group.agents.into_iter().map(move |agent| {
                 let mut row = AgentRow::dense(agent.id.clone(), agent.name, agent.status)
                     .on(agent.on)
+                    .ended(agent.ended)
+                    .machine(agent.machine)
                     .model(agent.model)
                     .since(agent.since)
                     .since_at(agent.since_at)
@@ -163,7 +175,11 @@ impl RenderOnce for GroupList {
                 }
                 row
             });
-            let block = div().child(head).children(empty).children(agents);
+            let block = div()
+                .child(head)
+                .children(empty)
+                .children(agents)
+                .children(more);
             if i > 0 {
                 block.mt(space::s5(cx))
             } else {

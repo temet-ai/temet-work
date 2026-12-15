@@ -12,9 +12,11 @@ use temet_work_app::components::nav::agent_row::{ContextFill, Minute, Used};
 use temet_work_app::composites::decisions::decision_row::UndoCost;
 use temet_work_app::composites::issues::issue_actions::IssueActionsAgent;
 use temet_work_app::composites::navigation::group_list::GroupListAgent;
+use temet_work_app::composites::navigation::side_nav::{SideNavPlace, move_project};
 use temet_work_app::daemon::Problem;
 use temet_work_app::list_state::IssueStatus;
 use temet_work_app::pages::project::{FactValue, Grouping, Project, ProjectView};
+use temet_work_app::sample;
 use temet_work_app::theme::values::Rgba;
 use temet_work_app::view_map::{self, ago, due, notice, project_view, show};
 use temet_work_core::View;
@@ -1422,5 +1424,226 @@ fn creations_join_their_milestone_until_the_issue_arrives() {
             .iter()
             .flat_map(|m| &m.issues)
             .any(|i| i.title == "already")
+    );
+}
+
+/// The sample's world as a window that follows nothing holds it: the daemon's summary alone.
+fn summarised(world: &View) -> View {
+    let whole = temet_work_core::follow::Snapshot::of(world, 1);
+    whole.heard_by(&Default::default()).view()
+}
+
+#[test]
+fn all_projects_counts_and_squares_come_from_the_summary() {
+    let mut world = sample::world();
+    world
+        .issues
+        .iter_mut()
+        .find(|i| i.id == "ankh-morpork/watch#18")
+        .expect("in the world")
+        .stopped = Some(temet_work_core::ids::AgentId::new("author-12"));
+    let mut hooks = world
+        .decisions
+        .iter()
+        .find(|d| d.id == 4)
+        .expect("in the world")
+        .clone();
+    hooks.id = 6;
+    hooks.issue = "ankh-morpork/guild#6".into();
+    world.decisions.push(hooks);
+    let view = summarised(&world);
+    assert!(
+        view.issues.iter().all(|i| i.id != "ankh-morpork/guild#6"),
+        "the summary names only the issues at work"
+    );
+    let all = project_view(&view, None, sample::NOW_MS)
+        .expect("a project")
+        .all;
+    let counts: Vec<_> = all
+        .cards
+        .iter()
+        .map(|c| {
+            (
+                c.id.as_ref(),
+                c.area.as_deref(),
+                c.at_work,
+                c.waiting,
+                c.done,
+            )
+        })
+        .collect();
+    let area = Some("ankh-morpork");
+    assert_eq!(
+        counts,
+        [
+            ("ankh-morpork/guild", area, 2, 1, 23),
+            ("ankh-morpork/watch", area, 4, 1, 57),
+            ("lancre/coven", None, 1, 0, 12),
+        ]
+    );
+    let lines: Vec<_> = all.cards[1]
+        .milestones
+        .iter()
+        .map(|m| {
+            let squares: Vec<_> = m
+                .issues
+                .iter()
+                .map(|i| (i.tip(), i.stage.to_string(), i.look))
+                .collect();
+            (m.name.as_ref(), m.figures, squares)
+        })
+        .collect();
+    let square = |tip: &str, stage: &str, look| (tip.to_string(), stage.to_string(), look);
+    let needs = SquareLook::Needs { sent_back: false };
+    let works = SquareLook::AtWork { idle: false };
+    assert_eq!(
+        lines,
+        [
+            (
+                "Hogswatch",
+                Some((4, 9)),
+                vec![
+                    square(
+                        "#12 Ring the bell when a clacks message arrives",
+                        "implement",
+                        works
+                    ),
+                    square(
+                        "#14 Read the night watch rota from the clacks",
+                        "review",
+                        needs
+                    ),
+                    square("#18 Replace the night watch boots", "plan", needs),
+                ]
+            ),
+            (
+                "The Clacks",
+                Some((2, 5)),
+                vec![square(
+                    "#15 Light the lamps on Treacle Mine Road before dusk",
+                    "plan",
+                    needs
+                )]
+            ),
+            (
+                "No milestone",
+                None,
+                vec![square(
+                    "#16 Feed the swamp dragons at the change of shift",
+                    "implement",
+                    works
+                )]
+            ),
+        ],
+        "the open milestones, #14 waiting on a decision, #15's agent blocked, #18 stopped"
+    );
+    assert_eq!(
+        all.cards[0].milestones[0].issues[0].look,
+        SquareLook::AtWork { idle: true }
+    );
+    assert_eq!(
+        (
+            all.line.work_words(),
+            all.line.waiting_words(),
+            all.line.agent_words()
+        ),
+        (
+            "7 at work".into(),
+            Some("2 wait on you".into()),
+            "8 agents on 2 machines".into()
+        )
+    );
+
+    let page = project_view(&view, None, sample::NOW_MS).expect("a project");
+    let (mut areas, mut loose) = (page.areas, page.projects);
+    let to = SideNavPlace {
+        area: Some("ankh-morpork".into()),
+        before: Some("ankh-morpork/guild".into()),
+    };
+    move_project(&mut areas, &mut loose, &"lancre/coven".into(), &to);
+    let moved = view_map::place_cards(&all.cards, &areas, &loose);
+    assert_eq!(
+        moved
+            .iter()
+            .map(|c| (c.id.as_ref(), c.area.as_deref(), c.colour.number()))
+            .collect::<Vec<_>>(),
+        [
+            ("lancre/coven", area, 1),
+            ("ankh-morpork/guild", area, 2),
+            ("ankh-morpork/watch", area, 3),
+        ],
+        "a project dragged in SideNav takes its card with it"
+    );
+}
+
+#[test]
+fn the_agents_page_orders_by_machine_then_urgency() {
+    let mut view = sample::world();
+    view.machines.reverse();
+    let ended = view
+        .agents
+        .iter()
+        .find(|a| a.id.0 == "refiner-3")
+        .expect("in the world")
+        .clone();
+    for n in 1..=6u64 {
+        let mut more = ended.clone();
+        more.id = temet_work_core::ids::AgentId::new(format!("ended-{n}"));
+        more.state_since_ms = Some(sample::NOW_MS - n * 60_000);
+        view.agents.insert(0, more);
+    }
+    let mut lost = ended.clone();
+    lost.id = temet_work_core::ids::AgentId::new("author-1");
+    lost.machine = temet_work_core::ids::MachineId::new("quirm");
+    view.agents.push(lost);
+    agent_mut(&mut view, "author-12").state = temet_work_core::view::StateWord::Errored;
+    let machines = view_map::all_agents(&view, sample::NOW_MS);
+    let listed: Vec<_> = machines
+        .iter()
+        .map(|m| {
+            let agents: Vec<&str> = m.agents.iter().map(|a| a.id.as_ref()).collect();
+            (
+                m.name.as_ref(),
+                m.note.as_deref(),
+                agents,
+                m.more.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                "morpork",
+                Some("not reached since 12:49"),
+                vec!["reviewer-7", "merger-2", "author-9"],
+                None
+            ),
+            (
+                "ankh",
+                Some("reached"),
+                vec![
+                    "author-12",
+                    "refiner-5",
+                    "refiner-4",
+                    "author-11",
+                    "author-10",
+                    "ended-1",
+                    "ended-2",
+                    "ended-3",
+                    "ended-4",
+                    "ended-5"
+                ],
+                Some("2 more ended")
+            ),
+            ("quirm", Some("no answer yet"), vec!["author-1"], None),
+        ],
+        "the view's machines in its order, each with the agents that need a person first"
+    );
+    let ankh = &machines[1].agents;
+    assert!(ankh.iter().all(|a| a.machine.as_deref() == Some("ankh")));
+    assert_eq!(
+        ankh.iter().filter(|a| a.ended).count(),
+        view_map::ENDED_LISTED
     );
 }

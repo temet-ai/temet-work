@@ -833,6 +833,7 @@ fn the_series_tooltip_counts_its_minutes_by_state() {
 fn an_agent_row_has_room_for_its_series_then_its_gauge_then_its_usage() {
     let c = AgentColumns {
         name: px(232.),
+        machine: px(96.),
         model: px(88.),
         state: px(128.),
         activity: px(160.),

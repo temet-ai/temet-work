@@ -302,6 +302,9 @@ pub struct SideNav {
     on_add_project: Option<OnAdd>,
     on_manage: Option<OnAdd>,
     managing: bool,
+    on_all: Option<OnAdd>,
+    all_shown: bool,
+    on_open_area: Option<OnId>,
     on_groups: Option<OnId>,
     on_remove_project: Option<OnId>,
     menu_open: Option<SharedString>,
@@ -332,6 +335,9 @@ impl SideNav {
             on_add_project: None,
             on_manage: None,
             managing: false,
+            on_all: None,
+            all_shown: false,
+            on_open_area: None,
             on_groups: None,
             on_remove_project: None,
             menu_open: None,
@@ -469,6 +475,29 @@ impl SideNav {
     /// Whether Manage is on show: its button takes the primary intent.
     pub fn managing(mut self, managing: bool) -> Self {
         self.managing = managing;
+        self
+    }
+
+    /// Called by the All projects button at the top of the column and of the rail. Without it
+    /// there is no button.
+    pub fn on_all(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_all = Some(Rc::new(handler));
+        self
+    }
+
+    /// Whether every project is on show: the All projects button takes the primary intent.
+    pub fn all_shown(mut self, shown: bool) -> Self {
+        self.all_shown = shown;
+        self
+    }
+
+    /// Called with an area's id when its card's name is pressed. Without it the name folds the
+    /// card, as its plus or minus does.
+    pub fn on_open_area(
+        mut self,
+        handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_area = Some(Rc::new(handler));
         self
     }
 
@@ -793,14 +822,39 @@ impl RenderOnce for SideNav {
                 .on_click(move |_, window, cx| handler(!collapsed, window, cx))
         });
 
+        let all_button = self.on_all.clone().map(|handler| {
+            let button = Button::new("all-projects")
+                .variant(Variant::Minimal)
+                .size(Size::Small)
+                .intent(if self.all_shown {
+                    Intent::Primary
+                } else {
+                    Intent::None
+                })
+                .on_click(move |_, window, cx| handler(window, cx));
+            if self.collapsed {
+                button.icon(IconName::Layout).tooltip("All projects")
+            } else {
+                button.text("All projects")
+            }
+        });
+
         if self.collapsed {
-            return self.rail(&drawing, toggle_button, cx).into_any_element();
+            return self
+                .rail(&drawing, toggle_button, all_button, cx)
+                .into_any_element();
         }
 
-        let head = (self.product.is_some() || toggle_button.is_some()).then(|| {
-            NavHead::new()
-                .product(self.product.clone())
-                .children(toggle_button)
+        let buttons: Vec<Button> = all_button.into_iter().chain(toggle_button).collect();
+        let head = (self.product.is_some() || !buttons.is_empty()).then(|| {
+            NavHead::new().product(self.product.clone()).child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(space::s1(cx))
+                    .children(buttons),
+            )
         });
         let area_ids: Vec<SharedString> = self.areas.iter().map(|a| a.id.clone()).collect();
         let areas: Vec<AnyElement> = self
@@ -820,6 +874,10 @@ impl RenderOnce for SideNav {
                     .waiting(if open { 0 } else { waiting })
                     .on_fold(move |_, cx| toggle(&closed, &id, cx))
                     .children(area.projects.iter().map(|p| drawing.project(p, cx)));
+                if let Some(handler) = self.on_open_area.clone() {
+                    let id = area.id.clone();
+                    card = card.on_open(move |window, cx| handler(&id, window, cx));
+                }
                 if let Some(handler) = self.on_move_project.clone() {
                     let into = area.id.clone();
                     card = card.on_drop::<ProjectDrag>(move |drag, _, window, cx| {
@@ -906,6 +964,7 @@ impl SideNav {
         &self,
         drawing: &Drawing,
         toggle: Option<Button>,
+        all: Option<Button>,
         cx: &App,
     ) -> impl IntoElement + use<> {
         let cell = |p: &SideNavProject| {
@@ -936,6 +995,7 @@ impl SideNav {
             .items_center()
             .gap(space::s4(cx))
             .child(NavHead::new().rail(true).children(toggle))
+            .children(all)
             .children(areas)
     }
 }

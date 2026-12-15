@@ -958,6 +958,10 @@ pub mod size {
     pub fn project_rule(cx: &App) -> Pixels {
         size_of(active(cx).tm_project_rule)
     }
+    /// The least width of a project's card on the All projects page (`--tm-project-card`).
+    pub fn project_card(cx: &App) -> Pixels {
+        size_of(active(cx).tm_project_card)
+    }
     /// A project's cell on the rail (`--tm-rail-cell`).
     pub fn rail_cell(cx: &App) -> Pixels {
         size_of(active(cx).tm_rail_cell)
@@ -973,6 +977,10 @@ pub mod size {
     /// A bar set inline at the end of a line, such as a milestone's progress.
     pub fn meter_inline(cx: &App) -> Pixels {
         size_of(active(cx).tm_meter_inline_width)
+    }
+    /// A bar on a line among others, such as a milestone's on a ProjectCard (`--tm-bar-short`).
+    pub fn bar_short(cx: &App) -> Pixels {
+        size_of(active(cx).tm_bar_short)
     }
     /// A PropertyList's label column: `--tm-label-width`, or `--tm-label-width-narrow`.
     pub fn label_narrow(cx: &App) -> Pixels {
@@ -1261,6 +1269,8 @@ pub mod size {
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct AgentColumns {
         pub name: Pixels,
+        /// The machine, in a list across machines only.
+        pub machine: Pixels,
         pub model: Pixels,
         pub state: Pixels,
         pub activity: Pixels,
@@ -1281,6 +1291,7 @@ pub mod size {
         pub(super) fn of(t: &super::Tokens) -> Self {
             Self {
                 name: size_of(t.tm_agent_col_name),
+                machine: size_of(t.tm_agent_col_machine),
                 model: size_of(t.tm_agent_col_model),
                 state: size_of(t.tm_agent_col_state),
                 activity: size_of(t.tm_agent_col_activity),

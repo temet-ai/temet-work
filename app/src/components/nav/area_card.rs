@@ -36,6 +36,7 @@ pub struct AreaCard {
     note: Option<SharedString>,
     waiting: usize,
     on_fold: Option<OnClick>,
+    on_open: Option<OnClick>,
     drag: Option<Hook>,
     drops: Vec<DropHook>,
     children: Vec<AnyElement>,
@@ -52,6 +53,7 @@ impl AreaCard {
             note: None,
             waiting: 0,
             on_fold: None,
+            on_open: None,
             drag: None,
             drops: Vec::new(),
             children: Vec::new(),
@@ -82,9 +84,15 @@ impl AreaCard {
         self
     }
 
-    /// Called when the name or the fold is pressed.
+    /// Called when the fold is pressed, and the name too without [`AreaCard::on_open`].
     pub fn on_fold(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_fold = Some(Rc::new(handler));
+        self
+    }
+
+    /// Called when the name is pressed, in place of folding the card.
+    pub fn on_open(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_open = Some(Rc::new(handler));
         self
     }
 
@@ -144,6 +152,10 @@ impl RenderOnce for AreaCard {
         let on_fold = self.on_fold.clone();
         let mut name = div()
             .id(ElementId::Name(format!("area-{}", self.id).into()))
+            .debug_selector({
+                let id = self.id.clone();
+                move || format!("area-{id}")
+            })
             .flex()
             .flex_1()
             .self_stretch()
@@ -183,7 +195,7 @@ impl RenderOnce for AreaCard {
                     .font_weight(text::heading_weight(cx))
                     .child(self.name.clone()),
             );
-        if let Some(handler) = on_fold.clone() {
+        if let Some(handler) = self.on_open.or_else(|| on_fold.clone()) {
             name = name.on_click(move |_, window, cx| handler(window, cx));
         }
         let fold = {

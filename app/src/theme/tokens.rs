@@ -362,6 +362,8 @@ pub struct Tokens {
     pub tm_agent_col_activity: Px,
     /// `--tm-agent-col-context`
     pub tm_agent_col_context: Px,
+    /// `--tm-agent-col-machine`
+    pub tm_agent_col_machine: Px,
     /// `--tm-agent-col-model`
     pub tm_agent_col_model: Px,
     /// `--tm-agent-col-name`
@@ -378,6 +380,8 @@ pub struct Tokens {
     pub tm_agent_minute_gap: Px,
     /// `--tm-attention`
     pub tm_attention: Rgba,
+    /// `--tm-bar-short`
+    pub tm_bar_short: Px,
     /// `--tm-done`: the terminal green of a finished stage.
     pub tm_done: Rgba,
     /// `--tm-stage-arbiter`
@@ -552,6 +556,8 @@ pub struct Tokens {
     pub tm_project_5: Rgba,
     /// `--tm-project-ink`
     pub tm_project_ink: Rgba,
+    /// `--tm-project-card`
+    pub tm_project_card: Px,
     /// `--tm-project-rule`
     pub tm_project_rule: Px,
     /// `--tm-project-tile`
@@ -910,6 +916,7 @@ pub const DARK: Tokens = Tokens {
     tm_agent_cell_gap: Px(2.0),
     tm_agent_col_activity: Px(160.0),
     tm_agent_col_context: Px(112.0),
+    tm_agent_col_machine: Px(96.0),
     tm_agent_col_model: Px(88.0),
     tm_agent_col_name: Px(232.0),
     tm_agent_col_series: Px(152.0),
@@ -918,6 +925,7 @@ pub const DARK: Tokens = Tokens {
     tm_agent_minute: Px(4.0),
     tm_agent_minute_gap: Px(1.0),
     tm_attention: Rgba(0xff9e4aff),
+    tm_bar_short: Px(64.0),
     tm_done: Rgba(0x3fae6aff),
     tm_stage_arbiter: Rgba(0xb79cffff),
     tm_stage_fixing: Rgba(0x8dd3fbff),
@@ -1005,6 +1013,7 @@ pub const DARK: Tokens = Tokens {
     tm_project_4: Rgba(0x399d60ff),
     tm_project_5: Rgba(0xd9639aff),
     tm_project_ink: Rgba(0xffffffff),
+    tm_project_card: Px(360.0),
     tm_project_rule: Px(1.5),
     tm_project_tile: Px(18.0),
     tm_rail_cell: Px(40.0),
@@ -1337,6 +1346,7 @@ pub const LIGHT: Tokens = Tokens {
     tm_agent_cell_gap: Px(2.0),
     tm_agent_col_activity: Px(160.0),
     tm_agent_col_context: Px(112.0),
+    tm_agent_col_machine: Px(96.0),
     tm_agent_col_model: Px(88.0),
     tm_agent_col_name: Px(232.0),
     tm_agent_col_series: Px(152.0),
@@ -1345,6 +1355,7 @@ pub const LIGHT: Tokens = Tokens {
     tm_agent_minute: Px(4.0),
     tm_agent_minute_gap: Px(1.0),
     tm_attention: Rgba(0xbf330cff),
+    tm_bar_short: Px(64.0),
     tm_done: Rgba(0x37995dff),
     tm_stage_arbiter: Rgba(0x917bc9ff),
     tm_stage_fixing: Rgba(0x5e8da8ff),
@@ -1432,6 +1443,7 @@ pub const LIGHT: Tokens = Tokens {
     tm_project_4: Rgba(0x399d60ff),
     tm_project_5: Rgba(0xd9639aff),
     tm_project_ink: Rgba(0xffffffff),
+    tm_project_card: Px(360.0),
     tm_project_rule: Px(1.5),
     tm_project_tile: Px(18.0),
     tm_rail_cell: Px(40.0),

@@ -24,9 +24,10 @@ pub struct AgentPane {
 }
 
 impl AgentPane {
+    /// The pane; `key` is the issue it goes back to, none for a pane opened from no issue.
     pub fn draw(
         &self,
-        key: &str,
+        key: Option<&str>,
         decisions: &[IssueDecision],
         back: impl Fn(&mut Window, &mut App) + 'static,
         close: impl Fn(&mut Window, &mut App) + 'static,
@@ -44,16 +45,15 @@ impl AgentPane {
                     div()
                         .flex()
                         .items_center()
-                        .justify_between()
-                        .child(
+                        .child(div().flex_1().flex().children(key.map(|key| {
                             Button::new("agent-back")
                                 .text(format!(
                                     "Back to #{}",
                                     key.rsplit('#').next().unwrap_or(key)
                                 ))
                                 .variant(Variant::Minimal)
-                                .on_click(move |_, w, cx| back(w, cx)),
-                        )
+                                .on_click(move |_, w, cx| back(w, cx))
+                        })))
                         .child(
                             Button::new("agent-close")
                                 .text("Close")
