@@ -906,7 +906,10 @@ writes, the stream's last number the loop had applied, loaded or followed (`Batc
 filled by `Shared::mark`), and the store takes the higher of that and where the handle's last
 load or commit left the stream (`contract::expected`). A load sets both to what it read, not
 to the higher, so a database restored to an earlier copy is not expected at numbers it no
-longer has. In the same statement as the claims, after them, `sql/commit.sql` locks the
+longer has. A summary describes an issue another daemon may hold, and is checked against the
+global stream alone: its events and the rows they change are the global stream's, and a later
+change to the issue gives its input a new fingerprint, which queues a new summary. In the
+same statement as the claims, after them, `sql/commit.sql` locks the
 `streams` row of each stream written, in key order, and a stream whose last number differs
 keeps the whole commit out and is named `stale` (`contract::stale`). That is a commit that
 fails like any other: the loop answers the replies it holds with the reason and loads the
