@@ -369,6 +369,17 @@ impl FakeRunner {
         self.fake().end_in_error(terminal, line);
     }
 
+    /// Ends a terminal's turn in an error whose status carries `message`, with
+    /// nothing added to its screen.
+    pub fn end_in_reported_error(&mut self, terminal: &TerminalId, message: &str) {
+        self.fake().set(
+            terminal,
+            Status::Error {
+                message: Some(message.to_string()),
+            },
+        );
+    }
+
     /// Puts a terminal in a turn, as an agent that took text in.
     pub fn work(&mut self, terminal: &TerminalId) {
         self.fake().set(terminal, Status::Working);

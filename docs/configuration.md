@@ -567,9 +567,10 @@ account on this machine does not exist.
 The `account` setting lists the accounts an agent may start under, first to last, and is
 read per role at every level, like `machine` ("Accounts" in `docs/settings.md`). An agent
 starts under the first listed account of its runtime and machine, with the account's folder
-in the runtime's variable in place of the daemon's own. No start waits on a usage limit. When
-`account` is not set, or lists no account of the agent's runtime and machine, the agent
-starts as before, on the daemon's own sign-in. An agent keeps the account and folder it
+in the runtime's variable in place of the daemon's own. While that account is at a usage limit
+the start waits; it does not move to the next account listed. When `account` is not set, or
+lists no account of the agent's runtime and machine, the agent starts as before, on the
+daemon's own sign-in. An agent keeps the account and folder it
 started with: removing an account, or giving it a new folder, changes nothing for an agent
 already running.
 
@@ -1312,8 +1313,8 @@ a prompt the daemon cannot answer is listed under Problems with its name, its fo
 prompt, and the line goes when the agent goes on or ends. An agent whose turn ended in an
 error, such as a usage limit, is listed the same way with the line its turn ended on
 (`docs/architecture.md`, "Who coordinates"). An agent stopped on a usage limit is sent
-`continue` after a wait, and no other start waits on it (`docs/commands.md`, "An agent at its
-usage limit").
+`continue` after a wait, and no other agent starts on its account until a turn goes through
+(`docs/commands.md`, "An agent at its usage limit").
 
 Before the daemon types a message into a Claude Code or Codex agent, it reads the agent's
 screen. While the input box holds text that was not sent, such as a prompt an interrupt put
