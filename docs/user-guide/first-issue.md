@@ -63,6 +63,6 @@ Each `--check` is one done-when line, and a `--proven-by` right after it says wh
 
 The daemon syncs the project's issues every 60 seconds unless `sync_every` says otherwise. A new issue in a milestone the group takes goes to the `plan` stage when the group has a refining slot free, as many at once as the group's `refining_at_once`. The refiner writes the plan, two reviewers check it in `plan-review`, and an author then starts in a work folder of its own once one is free and the issues blocking it are done. [How an issue runs](how-an-issue-runs.md) follows it from there.
 
-To keep an issue from starting until you are ready, set its workflow to wait with `temet-work workflow ISSUE wait`, or let it run only to a stage, such as `temet-work workflow ISSUE run --until plan-review` to read the reviewed plan before any code is written ([Holding and stopping](holding-and-stopping.md)).
+To read the reviewed plan before any code is written, run `temet-work workflow ISSUE run --until plan-review` once the daemon has synced the issue. `temet-work workflow ISSUE wait` stops it before its next stage ([Holding and stopping](holding-and-stopping.md)). To keep new issues from being taken at all, leave them out of the milestones the group takes, or pause their milestone.
 
 [Watching the work](watching.md) shows how to follow it.

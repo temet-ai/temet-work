@@ -1,6 +1,6 @@
 # Holding and stopping
 
-The commands here are a person's: an agent that runs one is refused, and `temet-work` sends the person token for you at a terminal. They act at four levels: the whole daemon, one milestone, one issue's workflow, and one agent.
+The commands here are a person's: an agent that runs one is refused, and `temet-work` sends the person token for you at a terminal.
 
 ## Hold the daemon
 
@@ -19,47 +19,15 @@ temet-work resume
 
 `temet-workd --hold` starts the daemon held. The hold is recorded, so a restart keeps it. `status` begins with a line saying the daemon is held and since when. On `resume`, the daemon takes issues and places authors at once.
 
-## Run or pause one issue's workflow
+## Stop the daemon
 
-Every issue's workflow runs by itself unless a person sets it to wait. To keep an issue from starting its next stage, or to let it run only up to a stage:
-
-```sh
-temet-work workflow watch#12 wait
-temet-work workflow watch#12 run
-temet-work workflow watch#12 run --until plan-review
-temet-work workflow watch#12 run --until end
-```
-
-`wait` starts no new stage of the issue; a session at work finishes its stage. The issue's Stages card in the desktop app then says `paused`, as does its `waits` list in `status --json`. `run` lets the stages start again. `--until STAGE` saves a stop: the issue runs that stage and the stages it needs, then waits, and the same places say `stopped at plan-review`. A later `run` or `wait` without `--until` keeps the saved stop, and `--until end` clears it. In `status --json`, `workflow_stop_state` says where the issue is against its stop: `none`, `going`, `at` once the stage has finished, or `past` when work already went beyond it.
-
-To set the same control on the issues that block it, add `--chain`: the command then changes the issue and its open blockers, nearest first. `--dry-run` lists the issues and what each would get, and changes nothing:
+Stop `temet-workd` with Ctrl-C when it runs in a terminal. The agents keep running in their terminals, and the next `temet-workd` carries on with them: it reads its state from the database. Stopping the service alone does not keep it down under systemd: the socket unit starts the daemon again on the next request from `temet-work`, the desktop app or an agent. To stop it and keep it down, stop both units:
 
 ```sh
-temet-work workflow watch#12 run --until plan-review --chain --dry-run
+systemctl --user stop temet-workd.socket temet-workd.service
 ```
 
-Each line of the answer names one issue, such as `watch#12 run until plan-review`. [Previewing and changing run controls](https://github.com/temet-ai/temet-work/blob/main/docs/commands.md#previewing-and-changing-run-controls) has the refusals and the versions the command checks.
-
-## Start a stage by hand
-
-```sh
-temet-work start watch#12 --stage implement
-```
-
-`start ISSUE --stage STAGE` starts one stage of an issue now, whatever its workflow says: a session, the reviewers who still owe a verdict in this round, the arbiter when a ruling is due, a command, or the merge. After a workflow stopped at `plan-review`, the command above prepares the worktree and starts the author, and the stop still holds the review. The start leaves the workflow's `run` or `wait` and its stop as they were.
-
-The stage must be due, and the daemon checks the same things it checks for any start: dependencies, a free session or command slot, disk space, the milestone's run, a hold and a person's stop. The issue's stage list in `temet-work issue` and in the desktop app says for each stage whether it can start now and, when it cannot, why. On a closed issue, starting a session stage such as `plan` opens a discussion: a fresh session in the readers folder that waits for your questions and changes nothing. [Starting a named stage](https://github.com/temet-ai/temet-work/blob/main/docs/commands.md#starting-a-named-stage) has each case.
-
-## Move an issue to another stage
-
-```sh
-temet-work move watch#12 plan
-temet-work move watch#12 review
-```
-
-`move ISSUE STAGE` puts the issue at that stage of its workflow, forward or back. Take the name from the issue's `moves` list in `status --json`, which the desktop app's Move menu also uses. A move forward records the stages it passes over as skipped, and a skipped stage supplies no approval, check or pull request. A move back opens the next round of the stage. Going back to `plan` clears the plan; going back to `implement` keeps the plan and resets its checks. A move stops the agents the issue no longer needs and releases the folders it no longer uses. A move back to `implement` or earlier also drops the issue's pull requests from the record, leaving them open on the code host for you to close or reuse; the reply lists them.
-
-A move is refused once any of the issue's pull requests has merged, and when the issue changed since you read it. The words `new` and `ready` still work and send the issue back to the planning and author queues. [Moving an issue](https://github.com/temet-ai/temet-work/blob/main/docs/commands.md#moving-an-issue) has the details.
+They start again at your next login if enabled; `systemctl --user disable --now temet-workd.socket temet-workd.service` keeps them off. To keep the daemon running but make it start no work, use `temet-work hold`.
 
 ## Pause or run one milestone
 
@@ -79,6 +47,27 @@ These commands change one milestone:
 
 Each takes `--at TIME`, as `hh:mm` or `yyyy-mm-dd hh:mm` in local time, to set the action for later. `temet-work milestone PROJECT MILESTONE --cancel ACTION` takes that time back. An issue's own workflow stop still applies inside a running milestone, and a hold of the daemon wins over all of them ([Running a milestone](https://github.com/temet-ai/temet-work/blob/main/docs/commands.md#running-a-milestone)). A schedule can run or pause milestones for you ([Schedules](schedules.md)).
 
+## Run or pause one issue's workflow
+
+Every issue's workflow runs by itself unless a person sets it to wait. To keep an issue from starting its next stage, or to let it run only up to a stage:
+
+```sh
+temet-work workflow watch#12 wait
+temet-work workflow watch#12 run
+temet-work workflow watch#12 run --until plan-review
+temet-work workflow watch#12 run --until end
+```
+
+`wait` starts no new stage of the issue; a session at work finishes its stage. The issue's Stages card in the desktop app then says `paused`, as does its `waits` list in `status --json`. `run` lets the stages start again. `--until STAGE` saves a stop: the issue runs that stage and the stages it needs, then waits, and the same places say `stopped at plan-review`. A later `run` or `wait` without `--until` keeps the saved stop, and `--until end` clears it.
+
+To set the same control on the issues that block it, add `--chain`: the command then changes the issue and its open blockers, nearest first. `--dry-run` lists the issues and what each would get, and changes nothing:
+
+```sh
+temet-work workflow watch#12 run --until plan-review --chain --dry-run
+```
+
+Each line of the answer names one issue, such as `watch#12 run until plan-review`. To start one stage of a waiting issue, or move it to another stage, see [Starting a stage or moving an issue yourself](how-an-issue-runs.md#starting-a-stage-or-moving-an-issue-yourself). [Previewing and changing run controls](https://github.com/temet-ai/temet-work/blob/main/docs/commands.md#previewing-and-changing-run-controls) has the refusals and the versions the command checks.
+
 ## Stop one agent
 
 ```sh
@@ -89,16 +78,6 @@ temet-work start watch#12
 `AGENT` is the name `status` gives. `stop` stops the agent's terminal at once. From then on, nothing waits on it, and no agent of any role starts on its issue. The issue keeps its stage, work folders, plan and review rounds, and its other agents carry on: a reviewer still running gives its verdict, and the merge still runs.
 
 `start ISSUE`, without `--stage`, lets agents start on the issue again. The agent you stopped stays stopped, and a fresh one takes its role. `status` shows `stopped by a person` on the agent's line and on the issue's. [Stopping one agent](https://github.com/temet-ai/temet-work/blob/main/docs/commands.md#stopping-one-agent) has the details.
-
-## Stop the daemon
-
-Stop `temet-workd` with Ctrl-C when it runs in a terminal. The agents keep running in their terminals, and the next `temet-workd` carries on with them: it reads its state from the database. Stopping the service alone does not keep it down under systemd: the socket unit starts the daemon again on the next request from `temet-work`, the desktop app or an agent. To stop it and keep it down, stop both units:
-
-```sh
-systemctl --user stop temet-workd.socket temet-workd.service
-```
-
-They start again at your next login if enabled; `systemctl --user disable --now temet-workd.socket temet-workd.service` keeps them off. To keep the daemon running but make it start no work, use `temet-work hold`; the hold is recorded, so it survives a restart.
 
 ## Resume an ended session
 

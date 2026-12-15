@@ -12,7 +12,7 @@ Once the daemon runs, its group takes every open issue of its projects, and on t
 
 ## How an issue goes through it
 
-An issue goes through the stages of its project's flow. A project without a flow of its own runs on the default one: `plan`, where the refiner writes the plan; `plan-review`, where two reviewers check it; `implement`, where the author writes the code and opens the pull request; `review`, where a code reviewer approves it or asks for a revision; and `merge`. A REVISE at either review goes to an arbiter, which rules on each point. The daemon starts each agent, waits for CI, merges and closes the issue ([How an issue runs](how-an-issue-runs.md)).
+An issue goes through the stages of its project's flow. A project without a flow of its own runs on the default one: `plan`, where the refiner writes the plan; `plan-review`, where two reviewers check it; `implement`, where the author writes the code and opens the pull request; `review`, where a code reviewer approves it or asks for a revision; and `merge`. A request for a revision at either review goes to an arbiter, which rules on each point. The daemon starts each agent, waits for CI, merges and closes the issue ([How an issue runs](how-an-issue-runs.md)).
 
 You can overturn an arbiter's ruling. Before the merge, the overturn changes where the issue goes next. After the merge it is only recorded. Either way it proposes a rule for you to keep or drop ([Decisions and rules](decisions.md)).
 
@@ -28,12 +28,12 @@ Start
 
 Use it
 
-- [How an issue runs](how-an-issue-runs.md): the stages of the default flow, who works in each, and how a flow of your own changes them.
+- [How an issue runs](how-an-issue-runs.md): the stages of the default flow, who works in each, starting a stage or moving an issue to a stage by hand, and how a flow of your own changes them.
 - [How an issue's agents work together](working-together.md): messages between agents, notes, questions to the arbiter, and what you see of them.
 - [Watching the work](watching.md): status, issue views, the desktop app, the status page and the MCP server.
 - [Decisions and rules](decisions.md): arbiter rulings, choices agents record, overturning, rules, and who may run which command.
 - [Agents and runtimes](agents-and-runtimes.md): which runtime, model and effort each role runs.
-- [Holding and stopping](holding-and-stopping.md): holding the daemon, running or pausing an issue's workflow or a milestone, starting or moving a stage by hand, and stopping an agent.
+- [Holding and stopping](holding-and-stopping.md): holding the daemon, running or pausing a milestone or an issue's workflow, and stopping an agent.
 - [Schedules](schedules.md): runs at a time or on a change in the project, the shipped schedules and `temet-work schedule`.
 - [Work on other machines](machines.md): work folders reached over SSH.
 

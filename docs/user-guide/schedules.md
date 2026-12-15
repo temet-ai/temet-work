@@ -1,10 +1,10 @@
 # Schedules
 
-A schedule asks the daemon for a run at a time of day, at an interval, after another schedule, or when something changes in the project, such as an issue opening or a pull request merging. A run does one of four things: it runs a command, starts an agent session with a brief or a skill, opens an issue, or runs or pauses milestones.
+A schedule asks the daemon for a run at a time of day, at an interval, after another schedule, or when something changes in the project, such as an issue opening or a pull request merging. A run runs a command, starts an agent session with a brief or a skill, opens an issue, or runs or pauses milestones.
 
 ## A project's schedules and your own
 
-A project's schedules go in its `.temet/flow.toml`, beside its stages, so everyone who works on the project shares them. Your own schedules go in your machine file, `~/.config/temet-work/config.toml`, each naming the project it belongs to. Both kinds run the same way.
+A project's schedules go in its `.temet/flow.toml`, beside its stages, so everyone who works on the project shares them. Your own schedules go in your machine file, `~/.config/temet-work/config.toml`, each naming the project it belongs to. When several daemons share one database, only the daemon that has claimed the project decides its runs, and a hold of the daemon stops all decisions until `temet-work resume`.
 
 ```toml
 # .temet/flow.toml
@@ -27,7 +27,7 @@ run = "scripts/check-report"
 ```toml
 # ~/.config/temet-work/config.toml
 [[schedule]]
-project = "rota"
+project = "watch"
 name = "morning"
 every = "weekday"
 at = "06:30"
@@ -66,7 +66,7 @@ brief = "Check issue {event.number} in {repo} on {date}."
 report_on = "event"
 ```
 
-A filter is a glob, a list of globs with `!` for exclusions, or a regular expression after `re:`. `debounce` waits for a quiet period, so a burst of changes makes one run. The brief, a command's environment and an issue's text can use the change's fields as `{event.FIELD}` and a regular expression's named groups as `{match.NAME}`. `temet-work schedule PROJECT match KIND KEY PATTERN` tries a filter on the last 40 changes of that kind before you save it.
+A filter is a glob, a list of globs with `!` for exclusions, or a regular expression after `re:`. `debounce` waits for a quiet period, so a burst of changes makes one run. A brief and an issue's text can use the change's fields as `{event.FIELD}` and a regular expression's named groups as `{match.NAME}`. A command reads the same values from its environment, such as `$TEMET_WORK_EVENT_NUMBER` and `$TEMET_WORK_MATCH_TICKET`. `temet-work schedule PROJECT match KIND KEY PATTERN` tries a filter on the last 40 changes of that kind before you save it.
 
 ## What a run does
 
@@ -79,7 +79,7 @@ A filter is a glob, a list of globs with `!` for exclusions, or a regular expres
 
 A command or session runs on the first machine in `machines` that accepts the project and has a free command or session slot, else on another known machine. `checkout` says where it works: `worktree`, a fresh worktree at the head of the default branch and the default; `folder`, your checkout as it stands; or `readers`, the shared readers' folder. A session ends by sending its result with `temet-work note --run "$TEMET_WORK_RUN" -`.
 
-An issue table opens one issue at a time: while the last issue the schedule opened is still open, the run is skipped. A milestone table with `when_empty` waits until the milestones it names have no open issue, which lets the next milestone start once the last one is finished:
+An issue table opens one issue at a time: while the last issue the schedule opened is still open, the run is skipped. A milestone table with `when_empty` waits until each milestone it names is open with no open issue left. Keep that milestone open until the next one has started, because once no open milestone matches, the run goes on waiting:
 
 ```toml
 # .temet/flow.toml
@@ -98,8 +98,6 @@ when_empty = "Night Watch 1*"
 Each schedule has room for one waiting run. While a run is going, a new one waits by default; `overlap = "skip"` drops it and `overlap = "allow"` starts it alongside. `at_most = "3/h"` limits the starts over a rolling hour or day, and `retries` tries a failed run again after 30 minutes, then one hour, two and four.
 
 Every run keeps a report: a session's result note, a command's outcome and output, or what an issue or milestone table did. `report_on = "event"` puts it in a comment on the issue or pull request of the change that started the run, and `report_on = "issue:12"` on that issue; later runs edit the same comment. A run that fails, cannot start or was missed raises a notice, which `temet-work notices` lists and the project's `notify` address receives. `keep` sets how many finished runs a schedule keeps, 50 by default.
-
-Only the daemon that holds the project decides its runs, and a hold of the daemon stops all decisions until `temet-work resume`.
 
 ## The schedules temet-work ships
 
@@ -138,6 +136,6 @@ temet-work schedule watch add bells - < bells.toml
 | `off NAME`, `on NAME` | Turns the schedule off or on; `off` drops a waiting run and lets a started one finish |
 | `gallery`, `copy NAME`, `add NAME [-]` | The shipped schedules, as above; `add NAME -` reads your own `[[schedule]]` table from standard input |
 
-`run`, `on`, `off` and `add` are a person's; the others only read, and agents may use them. `test` previews a run and `run` starts one, so try `test` first.
+`run`, `on`, `off` and `add` are a person's; the others only read, and agents may use them.
 
 [Schedules](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#schedules) lists every key, and [Schedules of a project](https://github.com/temet-ai/temet-work/blob/main/docs/commands.md#schedules-of-a-project) every command.

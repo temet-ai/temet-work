@@ -48,6 +48,6 @@ A person who also works on the other machine copies the daemon's `~/.config/teme
 
 ## When a hop fails
 
-A failed hop says which part of the connection failed, in one line: `could not connect` for ssh in either direction, `no answer within 60 s`, `temet-work` is not on the other machine's PATH, or `no temet-work daemon answers at ...`, which means the daemon is not running there. A hop gives up after 10 seconds to connect and after 60 seconds in all. After `no answer within 60 s` the daemon may already have applied the command, so run `temet-work issue ISSUE` before sending it again.
+A failed hop says which part of the connection failed, in one line: `could not connect` for ssh in either direction, `no answer within 60 s`, a line saying that `temet-work` is not on the other machine's PATH, or `no temet-work daemon answers at ...`, which means the daemon is not running there. A hop gives up after 10 seconds to connect and after 60 seconds in all. After `no answer within 60 s` the daemon may already have applied the command, so run `temet-work issue ISSUE` before sending it again.
 
 [A checkout on another machine](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#a-checkout-on-another-machine) has the details, including how a daemon trusts a folder there. To reach the daemon over TCP on a private network instead of SSH, see [Reaching the daemon over TCP](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#reaching-the-daemon-over-tcp).

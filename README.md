@@ -55,11 +55,9 @@ and how to write one it can plan.
 </picture>
 
 An issue goes through the stages of its project's flow, `.temet/flow.toml`, or of the
-default flow above when the project has none. The refiner writes the plan, two reviewers check
-it, the author writes the code and opens the pull request, a code reviewer approves it or asks
-for a revision, and the daemon merges it. A REVISE goes to an arbiter, which rules on each
-point. You can set an issue to wait, run it only up to a stage, start or move a stage by hand,
-and run a milestone up to a stage ([Holding and stopping](docs/user-guide/holding-and-stopping.md)).
+default flow above when the project has none. A REVISE, a reviewer's request for a revision,
+goes to an arbiter. You can set an issue to wait, run it only up to a stage, start a stage or
+move an issue to a stage by hand, and run a milestone up to a stage ([Holding and stopping](docs/user-guide/holding-and-stopping.md)).
 [How an issue runs](docs/user-guide/how-an-issue-runs.md) has each stage, and
 [Schedules](docs/user-guide/schedules.md) covers work the daemon starts at a time or when
 something changes in the project.
