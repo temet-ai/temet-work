@@ -67,15 +67,17 @@ impl World {
             .find(|g| g.does(step) && self.takes(g, issue))
     }
 
-    /// The group whose agent does `step` on `issue` now: the group that holds
-    /// it, when that group does the step and still covers the issue, else the
-    /// one that does the step for the issue's project and milestone.
+    /// The group whose agent does `step` on `issue` now: the group that holds it, when that
+    /// group does the step, still covers the issue and is in the file of the machine it is
+    /// worked from, else the one that does the step for the issue's project and milestone.
     pub fn stage_group(&self, issue: &Issue, step: Step) -> Option<GroupId> {
         if let Some(id) = &issue.group {
             match self.groups.get(id) {
                 None => return Some(id.clone()),
                 Some(g)
-                    if g.does(step) && (self.in_scope(g, issue) || self.project_leaving(issue)) =>
+                    if g.does(step)
+                        && (self.in_scope(g, issue) || self.project_leaving(issue))
+                        && (self.serves(g, issue) || self.group_for(issue, step).is_none()) =>
                 {
                     return Some(id.clone());
                 }

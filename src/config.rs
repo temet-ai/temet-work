@@ -2179,12 +2179,21 @@ fn prepare_from(
 }
 
 impl Prepared {
-    /// Brings `host` in line with the file: its `daemon_host` and its machines' disk
-    /// limits, then its events; the host makes those a new list leads to. The only
+    /// Brings `host` in line with the file: its `daemon_host` and every machine's disk
+    /// limit, then its events; the host makes those a new list leads to. The only
     /// error is an event that cannot be logged.
     pub fn apply(self, host: &mut Host, _path: &Path, now_ms: u64) -> Result<(), String> {
         host.set_daemon_host(self.config.daemon_host.clone());
-        host.set_disk_limits(self.config.disk_limits(host.world().here()));
+        let world = host.world();
+        let mut limits = self.config.disk_limits(world.here());
+        for (_, other) in world.listings.iter().filter(|(m, _)| *m != world.here()) {
+            for (machine, l) in &other.limits {
+                if let Some(n) = l.disk_free_min {
+                    limits.entry(machine.clone()).or_insert(n);
+                }
+            }
+        }
+        host.set_disk_limits(limits);
         host.set_listed_agents(
             self.config
                 .agents

@@ -238,8 +238,9 @@ fn plan(project: &str, key: &str) -> temet_work_core::Command {
 
 pub fn a_project_on_both_machines_is_shared_and_worked_where_it_is_claimed() {
     let fake = Fake::default();
-    let ankh = Machine("ankh", file(9, &[("watch", 2), ("rota", 1)]));
-    let quirm = Machine("quirm", file(9, &[("watch", 2), ("post", 1)]));
+    let starts = |n: u64, text: String| format!("[settings]\nstarts = {n}\n\n{text}");
+    let ankh = Machine("ankh", starts(4, file(9, &[("watch", 2), ("rota", 1)])));
+    let quirm = Machine("quirm", starts(2, file(9, &[("watch", 2), ("post", 1)])));
     let mut a = Daemon::on(&fake, &ankh);
     a.pass();
     let mut b = Daemon::on(&fake, &quirm);
@@ -253,6 +254,18 @@ pub fn a_project_on_both_machines_is_shared_and_worked_where_it_is_claimed() {
         d.commit().expect("kept");
     }
     settle(&mut a, &mut b);
+    for d in [&a, &b] {
+        let set = d.world().settings.iter().find(|(k, _)| k.2 == "starts");
+        assert_eq!(
+            set.expect("set").1.value.to_string(),
+            "4",
+            "ankh came first"
+        );
+    }
+    let differs = |d: &Daemon| d.host.problems().get("machine file").cloned();
+    assert_eq!(differs(&a), None);
+    let why = differs(&b).expect("quirm's file differs");
+    assert!(why.contains("setting starts at global"), "{why}");
     let claimed = |d: &Daemon| ["watch", "rota", "post"].map(|p| d.claims_of(p));
     assert_eq!((claimed(&a), claimed(&b)), ([2, 1, 0], [2, 0, 1]));
     let homes: Vec<_> = events(&fake)

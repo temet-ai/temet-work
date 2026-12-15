@@ -232,7 +232,7 @@ impl Runners {
             .push(("TEMET_WORK_LEGACY".into(), u8::from(legacy).to_string()));
         let machine = match self.reach.host(&command.on) {
             Ok(machine) => machine,
-            Err(why) => return failed(why),
+            Err(why) => return Outcome::Failed(why),
         };
         let timeout = limit(command);
         self.after_merges.insert((project.clone(), key.clone()));

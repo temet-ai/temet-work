@@ -3252,9 +3252,10 @@ claims, so never copy the `machine` file to another machine.
 One project may be in two files, each with its own checkout. The second machine's folders are
 then called `watch@quirm/1`. A group or an area with one id in two files gets the projects,
 areas and milestones of both, and a group that names no milestone in one of them takes every
-issue. For anything else that two files give differently, such as a group's agent, a setting
-or an account's folder, the machine listed first is followed. The other daemon says what
-differs under Problems as `machine file`.
+issue. Its `refining_at_once` counts each machine's issues apart. For anything else that two
+files give differently, such as a group's agent, a setting or an account's folder, the
+machine listed first is followed. The other daemon says what differs under Problems as
+`machine file`.
 
 A daemon claims an issue when its own machine has a checkout of every repository the issue
 changes and a group in its own file covers the issue. Issues that more than one machine can
@@ -3267,8 +3268,10 @@ folder or a running agent there and gives the rest back, and another daemon that
 takes it over 30 s later.
 
 A daemon runs programs and reads disks, terminals and sessions only on its own machine and on
-the machines its own file has a checkout on. List a checkout over SSH in one machine's file
-only, and never on a machine that runs a daemon of its own, which lists its own checkouts.
+the machines its own file has a checkout on. A command whose `on`, or a role whose `machine`
+setting, names any other machine does not run, and Problems says so. List a checkout over SSH
+in one machine's file only, and never on a machine that runs a daemon of its own, which lists
+its own checkouts.
 
 Only the daemon holding a project's claim reads its tracker, and the others hear what it
 read. Its agents' ids carry the machine's name (`author-ankh-3`). A command about an issue

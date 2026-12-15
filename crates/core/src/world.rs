@@ -7113,17 +7113,21 @@ impl World {
         out
     }
 
+    /// The new issues `group` takes next for refining, in its order: as many as its
+    /// `refining_at_once` leaves room for, counted for each machine issues are worked from.
     pub(crate) fn next_refiners(
         &self,
         group: &Group,
         workflows: &mut crate::workflow::Pass,
     ) -> Vec<IssueId> {
-        let refining = self
-            .issues
-            .values()
-            .filter(|i| i.group.as_ref() == Some(&group.id) && i.stage == Stage::Refining)
-            .count();
-        if refining >= group.refining_at_once {
+        let mut refining: BTreeMap<Option<MachineId>, usize> = BTreeMap::new();
+        for i in self.issues.values() {
+            if i.group.as_ref() == Some(&group.id) && i.stage == Stage::Refining {
+                *refining.entry(self.home_of(i)).or_default() += 1;
+            }
+        }
+        let full = |n: &usize| *n >= group.refining_at_once;
+        if !self.several() && refining.values().any(full) {
             return Vec::new();
         }
         let mut new: Vec<&Issue> = self
@@ -7144,8 +7148,12 @@ impl World {
             .collect();
         let order = self.order(group);
         new.sort_by_key(|i| (order.get(&i.id).copied().unwrap_or(usize::MAX), &i.id));
-        new.iter()
-            .take(group.refining_at_once.saturating_sub(refining))
+        new.into_iter()
+            .filter(|i| {
+                let n = refining.entry(self.home_of(i)).or_default();
+                *n += 1;
+                *n <= group.refining_at_once
+            })
             .map(|i| i.id.clone())
             .collect()
     }
