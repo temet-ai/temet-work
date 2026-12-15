@@ -23,6 +23,7 @@ every = "weekday"
 at = "05:00-07:00"
 skill = "temet-work:morning-cleanup"
 plugins = ["temet-work@temet-ai"]
+allow = ["tidy"]
 checkout = "folder"
 "#,
     },
@@ -49,6 +50,7 @@ every = "mon"
 at = "06:00-09:00"
 skill = "temet-work:docs-check"
 plugins = ["temet-work@temet-ai"]
+allow = ["file"]
 brief = "Check the documents of {repo}. What changed since the last check is in $TEMET_WORK_CHANGES."
 "#,
     },
@@ -61,6 +63,7 @@ name = "triage"
 on = "opened"
 skill = "temet-work:triage"
 plugins = ["temet-work@temet-ai"]
+allow = ["labels", "milestone"]
 brief = "Triage issue {event.number} of {repo}."
 "#,
     },

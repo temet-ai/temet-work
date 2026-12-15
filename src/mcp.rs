@@ -712,6 +712,32 @@ fn tools() -> Vec<Tool> {
             }, "required": ["verb", "id"]}),
         },
         Tool {
+            name: "tracker",
+            description: "An issue's labels, milestone and version on its tracker, its writes not confirmed yet, and the labels and open milestones it can take. As JSON.",
+            acts: false,
+            schema: json!({"type": "object", "properties": {"issue": issue_field()}, "required": ["issue"]}),
+        },
+        Tool {
+            name: "label",
+            description: "Add labels its repository has to an issue, keeping the labels it has. A person's, or a scheduled session's whose schedule allows labels. expect is the version tracker gave; an issue changed since is refused.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {
+                "issue": issue_field(),
+                "labels": {"type": "array", "items": {"type": "string"}},
+                "expect": {"type": "string"}
+            }, "required": ["issue", "labels"]}),
+        },
+        Tool {
+            name: "assign_milestone",
+            description: "Put an issue that has no milestone in an open one, by its number on the tracker. It changes no workflow stage. A person's, or a scheduled session's whose schedule allows milestone. expect is the version tracker gave.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {
+                "issue": issue_field(),
+                "milestone": {"type": "integer", "minimum": 1},
+                "expect": {"type": "string"}
+            }, "required": ["issue", "milestone"]}),
+        },
+        Tool {
             name: "file",
             description: "An investigator can file an issue in a project or area its group covers. A refiner can file a piece in the same project with part_of naming the issue it is refining. A piece defaults to the parent's milestone. An investigator's issue defaults to the group's last milestone. If the group lists milestones, the new issue must have one of them. Each issue in depends_on is linked in the tracker as blocking the new one, once it is filed, or, for a tracker that does not link issues, named on a Depends on line at the end of the body; a link the tracker does not make is said in the reply with the depend that retries it, and the issue stays filed. The reply names the new issue, so a later one can depend on it.",
             acts: true,
@@ -1468,20 +1494,30 @@ pub fn handle(
                     ),
                 ));
             }
-            let reply = command(name, &args).and_then(|command| {
-                let request = Request {
-                    client_id: args
-                        .get("client_id")
-                        .and_then(Value::as_str)
-                        .map(String::from),
-                    by: by.filter(|b| !b.is_empty()).map(AgentId::new),
-                    secret: secret.filter(|s| !s.is_empty()).map(String::from),
-                    person: person.filter(|s| !s.is_empty()).map(String::from),
-                    relayed: false,
-                    command,
-                };
-                crate::socket::send_prepared(&request, send)
-            });
+            let labels = crate::labels::Ask::tool(name, &args).transpose();
+            let read = |ask: &Option<crate::labels::Ask>| match ask {
+                Some(ask) => Ok(ask.read()),
+                None => command(name, &args),
+            };
+            let reply = labels
+                .and_then(|ask| read(&ask).map(|c| (ask, c)))
+                .and_then(|(ask, command)| {
+                    let request = Request {
+                        client_id: args
+                            .get("client_id")
+                            .and_then(Value::as_str)
+                            .map(String::from),
+                        by: by.filter(|b| !b.is_empty()).map(AgentId::new),
+                        secret: secret.filter(|s| !s.is_empty()).map(String::from),
+                        person: person.filter(|s| !s.is_empty()).map(String::from),
+                        relayed: false,
+                        command,
+                    };
+                    match ask {
+                        Some(ask) => ask.run(&request, send, &mut crate::labels::pause),
+                        None => crate::socket::send_prepared(&request, send),
+                    }
+                });
             result(
                 id,
                 match reply {
@@ -1761,11 +1797,12 @@ mod tests {
                 "steps",
                 "text",
                 "thread",
-                "timeline"
+                "timeline",
+                "tracker"
             ]
         );
         let act = names(Level::Act);
-        assert_eq!(act.len(), 71);
+        assert_eq!(act.len(), 74);
         assert_eq!(act.iter().filter(|n| n.contains("schedule")).count(), 6);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }

@@ -51,6 +51,10 @@
   ([#665](https://github.com/temet-ai/temet-work/pull/665)), and ask reviewers
   for a verdict once per round when they exceed their request budget
   ([#666](https://github.com/temet-ai/temet-work/pull/666)).
+- Install the `temet-work` Claude Code plugin for the MCP tools and skills to
+  triage issues, report, clean up, check docs, draft releases and free disk
+  space. A schedule's `allow` list says what its session may change
+  ([#606](https://github.com/temet-ai/temet-work/issues/606)).
 - Enable an opt-in Claude Code shell sandbox per role
   ([#682](https://github.com/temet-ai/temet-work/pull/682)).
 

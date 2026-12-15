@@ -206,21 +206,6 @@ impl Execution {
             &self.id,
         )
     }
-
-    /// Whether this live session may run `command` under its own credential, besides its result.
-    pub(crate) fn may_send(&self, command: &crate::Command) -> bool {
-        use crate::Command;
-        let live = self.result.is_none() && matches!(self.phase, Phase::Launching | Phase::Running);
-        let cleans = matches!(&self.run.work.action, Action::Session { skill: Some(skill), .. }
-            if skill.trim_start_matches('/') == "temet-work:morning-cleanup");
-        live && match command {
-            Command::Tidy {
-                project: Some(project),
-                ..
-            } => cleans && *project == self.window.project,
-            command => !command.changes() && !command.person_only(),
-        }
-    }
 }
 
 /// What a session reads of the work earlier runs made and of the marker for its own.

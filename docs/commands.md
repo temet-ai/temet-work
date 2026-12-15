@@ -1061,11 +1061,48 @@ using only an area tracker, a build or service without listing support, or missi
 local data gives a refusal with the reason. A stale lookup that finishes after a
 newer listing can also be refused.
 
+## Labels and a milestone on an issue
+
+```sh
+temet-work tracker watch#12
+temet-work label watch#12 "area: lamps" --expect v1-3f9c
+temet-work assign-milestone watch#12 3 --expect v1-8b20
+```
+
+`tracker` prints JSON with the issue's `labels`, `milestone` and `version`, its
+writes not confirmed yet in `pending`, and in `can_take` the labels its
+repository has and its open milestones. `label` adds labels and keeps the ones
+the issue has. `assign-milestone` puts an issue that has no milestone in an
+open one, by number. Neither moves the issue to another workflow stage, which
+is what `move` does.
+
+Each command reads the repository once and sends at most one write. It then
+asks after that write once a second, for up to 30 seconds. `--expect` takes
+the `version` from `tracker`. Without it the command uses the version it just
+read. They are a person's commands, and those of a scheduled session whose
+schedule allows them. The MCP tools are `tracker`, `label` and
+`assign_milestone`.
+
+Nothing is sent when the issue has the labels or that milestone already. These
+are refused:
+
+- `changed (current version ...)`: the issue changed since the version given;
+- `... has no label area: dragons`: a new label is not made;
+- `... has no open milestone 9`;
+- `watch#12 is in milestone 3 and stays there`;
+- `... is not an open issue of its repository`;
+- `write ... is not confirmed yet`: it was sent, and `tracker` lists it until
+  the tracker confirms it.
+
+They work where the mirror part serves the project's tracker, which today is
+GitHub.
+
 ## Repositories for other clients
 
 The mirror part (`crates/parts/mirror`) serves GitHub repositories to clients such as
 TemeT on herdr. The daemon shares repository reads across clients and makes each write
 once. `repo`, `pull` and `write` accept a repository even when no project names it.
+`repo` and `write` also take a configured project's id for the repository of its tracker.
 `pulls` takes a configured project id.
 
 ```json
@@ -2387,14 +2424,16 @@ a file in place of `-`.
 printf '%s\n' 'All three lamps are lit.' | temet-work note --run "$TEMET_WORK_RUN" -
 ```
 
-The client reads the session credential from its environment. Only the
+The client reads the session credential from its environment. The same
+credential lets the live session use the commands that only read, except
+those that are a person's, and change what its schedule's
+[`allow` list](configuration.md#what-a-scheduled-session-may-change) names.
+Anything else is refused with the reason, such as `schedule triage does not
+allow file: its entry needs allow = ["file"]`. Only the
 live session can finish that run. The first nonempty result (up to
 1,000,000 bytes) ends the run and becomes its report, which the schedule's
 [`report_on`](configuration.md#where-a-run-reports) can put in a comment. The daemon
 refuses a second result, a missing credential or another run's id.
-While it is live the session can also use the commands that only read, except
-those that are a person's. A session whose schedule names the skill
-`temet-work:morning-cleanup` can run `temet-work tidy` for its own project.
 Issue notes use their own command form below.
 
 ## Notes on an issue

@@ -97,6 +97,8 @@ struct Running {
     scheduled: Receiver<u64>,
     ran: Arc<Mutex<usize>>,
     notes: Arc<Mutex<Vec<String>>>,
+    stopper: tokio::sync::oneshot::Sender<()>,
+    thread: std::thread::JoinHandle<()>,
 }
 
 impl Running {
@@ -147,13 +149,19 @@ impl Running {
         let inbox = daemon.inbox();
         let news = daemon.views().news();
         let progress = daemon.views().progress();
-        std::thread::spawn(move || {
+        let (stopper, stopped) = tokio::sync::oneshot::channel();
+        let thread = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_time()
                 .build()
                 .expect("runtime");
-            let _ = runtime.block_on(daemon.run());
+            runtime.block_on(async {
+                tokio::select! {
+                    _ = daemon.run() => {}
+                    Ok(()) = stopped => {}
+                }
+            });
         });
         let running = Self {
             news,
@@ -163,9 +171,17 @@ impl Running {
             scheduled,
             ran,
             notes,
+            stopper,
+            thread,
         };
         running.until(held);
         running
+    }
+
+    /// Ends the daemon, so it writes nothing beside the next one on its store.
+    fn stop(self) {
+        self.stopper.send(()).expect("the daemon runs");
+        self.thread.join().expect("the daemon's thread ends");
     }
 
     /// Sends a person's `command`; its reply comes on the receiver.
@@ -394,7 +410,13 @@ fn a_named_run_waits_for_commit() {
     );
     assert_eq!(stored.milestone_runs[&key].revision, 2);
     assert_eq!(*daemon.ran.lock().unwrap(), 0);
-    assert!(fake.events().is_empty());
+    let refused_kind = std::mem::discriminant(&accepted[0]);
+    assert!(
+        fake.events()
+            .iter()
+            .all(|(_, e)| std::mem::discriminant(e) != refused_kind),
+        "the refused run is not kept; the reloaded daemon may keep what it finds itself"
+    );
 }
 
 fn a_failed_commit_answers_why_and_reloads() {
@@ -1361,7 +1383,7 @@ fn schedule_report_delivery() {
         "once, and not for the commit that failed"
     );
     assert!(reports::holds(&threads, &first));
-    drop(daemon);
+    daemon.stop();
 
     let mut between = Host::new(
         store::tests::loaded(&fake).unwrap(),
@@ -1375,7 +1397,7 @@ fn schedule_report_delivery() {
         reports::calls(&threads).is_empty(),
         "the write whose answer was lost may still be under way"
     );
-    drop(daemon);
+    daemon.stop();
     let daemon = start(|| NOW + 4 + SENT_MS);
     until("the newer report is kept", &|| kept(sent) == 2);
     assert_eq!(
@@ -1384,7 +1406,7 @@ fn schedule_report_delivery() {
         "the comment is found again and takes the newest report"
     );
     assert!(reports::holds(&threads, &second));
-    drop(daemon);
+    daemon.stop();
     let daemon = start(|| NOW + 5 + 3 * SENT_MS);
     done(&daemon.send(Command::Status));
     assert!(

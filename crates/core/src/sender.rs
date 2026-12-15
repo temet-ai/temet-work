@@ -81,19 +81,15 @@ impl World {
             };
         }
         if let Some(proof) = &sender.proof
-            && let Some(run) = self
+            && let Some(e) = self
                 .schedule_runs
                 .values()
                 .find(|e| e.secret.as_ref() == Some(proof))
         {
-            if sender.by.is_none() && run.may_send(command) && self.decides(&run.slot.owner) {
-                return Ok(());
+            if sender.by.is_some() {
+                return Err("a scheduled session's credential names no agent".into());
             }
-            return Err(
-                "a scheduled session can only read and send its own run result, and tidy its \
-                 project when its schedule names temet-work:morning-cleanup"
-                    .into(),
-            );
+            return self.scheduled_may(self.live_result(&e.id)?, command);
         }
         let carried = sender.proof.as_ref().and_then(|p| self.holder(p));
         if command.changes()
@@ -718,7 +714,7 @@ mod tests {
         );
     }
 
-    fn a_scheduled_session_reads_and_tidies_its_project_for_the_cleanup_alone(
+    fn a_scheduled_session_reads_and_tidies_its_project_when_its_schedule_allows_it(
         w: &World,
         run: &crate::schedule_run::Execution,
     ) {
@@ -742,6 +738,10 @@ mod tests {
             skill: Some("temet-work:morning-cleanup".into()),
             brief: None,
         };
+        e.run
+            .work
+            .options
+            .insert("allow".into(), serde_json::json!(["tidy"]));
         let mut ended = cleanup.clone();
         ended.schedule_runs.get_mut(&run.key()).unwrap().result = Some(ResultOfRun::Passed);
         let mut away = cleanup.clone();
@@ -758,7 +758,12 @@ mod tests {
                 false,
             ),
             ("a run now", &cleanup, schedule(ring()), false),
-            ("another skill", w, tidy(Some("watch")), false),
+            (
+                "a schedule that allows nothing",
+                w,
+                tidy(Some("watch")),
+                false,
+            ),
             ("the cleanup", &cleanup, tidy(Some("watch")), true),
             ("another project", &cleanup, tidy(Some("yard")), false),
             ("every project", &cleanup, tidy(None), false),
@@ -818,7 +823,9 @@ mod tests {
         assert!(scheduled.admit(&session, &result("wrong".into())).is_err());
         assert!(scheduled.admit(&session, &Command::Hold).is_err());
         assert!(scheduled.admit(&session, &result(run.id.clone())).is_ok());
-        a_scheduled_session_reads_and_tidies_its_project_for_the_cleanup_alone(&scheduled, &run);
+        a_scheduled_session_reads_and_tidies_its_project_when_its_schedule_allows_it(
+            &scheduled, &run,
+        );
         let mut discussion = w.clone();
         discussion
             .agents

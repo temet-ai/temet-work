@@ -391,3 +391,184 @@ fn the_command_line_selects_the_desktop_or_prints_help_and_reports_io_errors() {
         version_prints_the_version_and_build_help_lists_it_and_the_reads_and_a_wrong_command_line_exits_2,
     );
 }
+
+/// The command line the plugin's manifest starts its MCP server with, `access` chosen.
+fn plugin_server(access: Option<&str>) -> Vec<String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(root.join("plugin/.claude-plugin/plugin.json")).unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let option = &manifest["userConfig"]["mcp_access"];
+    let access = access.unwrap_or_else(|| option["default"].as_str().expect("a default"));
+    let server = &manifest["mcpServers"]["temet-work"];
+    assert_eq!(server["command"], "temet-work");
+    let args = server["args"].as_array().expect("args");
+    args.iter()
+        .map(|a| {
+            a.as_str()
+                .unwrap()
+                .replace("${user_config.mcp_access}", access)
+        })
+        .collect()
+}
+
+#[test]
+fn plugin_mcp_permissions() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::{Arc, Mutex};
+    let dir = short_dir::ShortDir::new();
+    let socket = dir.path().join("daemon.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let asked = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let seen = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let reply = if request["person"] == "sam-vimes-person-token" {
+                serde_json::json!({"reply": "done", "text": "held"})
+            } else {
+                serde_json::json!({"reply": "refused", "why": "no person token"})
+            };
+            seen.lock().unwrap().push(request);
+            writeln!(&stream, "{reply}").unwrap();
+        }
+    });
+    let talk = |access: Option<&str>, person: &str| {
+        let args = plugin_server(access);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let mut child = temet_work(&args)
+            .env("TEMET_WORK_SOCKET", &socket)
+            .env("HOME", dir.path())
+            .env("TEMET_WORK_PERSON_TOKEN", person)
+            .env_remove("TEMET_WORK_AGENT")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        for line in [
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {"name": "hold", "arguments": {}}}),
+        ] {
+            let _ = writeln!(input, "{line}");
+        }
+        drop(input);
+        let out = child.wait_with_output().unwrap();
+        let said: Vec<serde_json::Value> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        (
+            out.status.code(),
+            said,
+            std::mem::take(&mut *asked.lock().unwrap()),
+        )
+    };
+    let tools = |said: &[serde_json::Value]| -> Vec<String> {
+        let listed = said[1]["result"]["tools"].as_array().unwrap();
+        listed
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let refused = |said: &[serde_json::Value]| said[2]["result"]["isError"] == true;
+
+    let (code, said, sent) = talk(None, "sam-vimes-person-token");
+    assert_eq!((code, said.len(), sent.len()), (Some(0), 3, 0));
+    assert_eq!(said[0]["result"]["serverInfo"]["name"], "temet-work");
+    let reads = tools(&said);
+    assert!(reads.iter().any(|t| t == "tracker") && !reads.iter().any(|t| t == "hold"));
+    assert!(refused(&said), "{said:?}");
+
+    for (person, held) in [("sam-vimes-person-token", true), ("", false)] {
+        let (code, said, sent) = talk(Some("act"), person);
+        assert_eq!((code, sent.len()), (Some(0), 1), "{sent:?}");
+        assert_eq!(sent[0]["command"]["command"], "hold");
+        assert_eq!(refused(&said), !held, "{said:?}");
+        let acts = tools(&said);
+        for name in ["hold", "label", "assign_milestone"] {
+            assert!(acts.iter().any(|t| t == name), "{name}");
+        }
+        assert!(reads.iter().all(|r| acts.contains(r)));
+    }
+
+    for wrong in ["", "all", "${user_config.mcp_access}"] {
+        let (code, said, sent) = talk(Some(wrong), "sam-vimes-person-token");
+        assert_eq!((code, said.len(), sent.len()), (Some(2), 0, 0), "{wrong:?}");
+    }
+}
+
+/// A skill's `temet-work` lines from its `sh` blocks: the line, its words and its heredoc.
+fn skill_lines(text: &str) -> Vec<(String, Vec<String>, String)> {
+    let mut found = Vec::new();
+    let mut lines = text.lines();
+    while let Some(fence) = lines.find(|l| l.trim() == "```sh") {
+        let indent = fence.len() - fence.trim_start().len();
+        let cut = |l: &str| l.get(indent..).unwrap_or("").to_string();
+        let mut block = lines.by_ref().take_while(|l| l.trim() != "```").map(cut);
+        while let Some(line) = block.next() {
+            if !line.contains("temet-work ") {
+                continue;
+            }
+            let (command, heredoc) = line.split_once("<<").unwrap_or((&line, ""));
+            let end = heredoc.trim().trim_matches('\'');
+            let mut input = String::new();
+            if !end.is_empty() {
+                for body in block.by_ref().take_while(|l| l != end) {
+                    input.push_str(&body);
+                    input.push('\n');
+                }
+            }
+            let (mut words, mut word, mut quote) = (Vec::new(), None::<String>, None);
+            for c in command.chars() {
+                match (quote, c) {
+                    (Some(q), c) if c == q => quote = None,
+                    (None, '"' | '\'') => {
+                        quote = Some(c);
+                        word.get_or_insert_default();
+                    }
+                    (None, ' ') => words.extend(word.take()),
+                    _ => word.get_or_insert_default().push(c),
+                }
+            }
+            words.extend(word);
+            found.push((line, words, input));
+        }
+    }
+    found
+}
+
+#[test]
+fn plugin_skill_lines_parse() {
+    let skills = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin/skills");
+    let (mut read, mut wrong) = (0, Vec::new());
+    for skill in std::fs::read_dir(skills).unwrap() {
+        let skill = skill.unwrap().path();
+        let text = std::fs::read_to_string(skill.join("SKILL.md")).unwrap();
+        for (line, words, input) in skill_lines(&text) {
+            read += 1;
+            let said = match words.split_first() {
+                Some((first, args)) if first == "temet-work" => {
+                    match temet_work::labels::Ask::parse(args) {
+                        Some(ask) => ask.map(drop),
+                        None => {
+                            temet_work::cli::request(args, None, |_| Ok(input.clone())).map(drop)
+                        }
+                    }
+                }
+                _ => Err("does not start with temet-work".into()),
+            };
+            if let Err(why) = said {
+                let name = skill.file_name().unwrap().to_string_lossy();
+                wrong.push(format!("{name}: {line}: {why}"));
+            }
+        }
+    }
+    assert!(read > 0, "the skills show no temet-work line");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

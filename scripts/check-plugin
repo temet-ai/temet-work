@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+"""Check the Claude Code plugin in plugin/, with no network and no daemon.
+
+    scripts/check-plugin                     check the plugin, its guide and its two helper scripts
+    scripts/check-plugin --marketplace FILE  also check the plugin's entry in a marketplace manifest
+
+It checks the manifest, the seven skills, the files and links they name, and that each
+temet-work command they show is one `temet-work help` lists. No skill may call TemeT's old
+`temet` command, or `gh` but for the two `gh release` commands that release-notes needs.
+Then it breaks copies of the plugin to see each fault reported, and runs the release-notes
+and disk-sweep scripts against stand-in programs and folders in a temporary directory.
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+GALLERY = ["disk-sweep", "docs-check", "morning-cleanup", "morning-report", "release-notes", "triage"]
+SKILLS = sorted([*GALLERY, "temet-schedules"])
+SERVER = {"temet-work": {"command": "temet-work",
+                         "args": ["mcp", "--allow", "${user_config.mcp_access}"]}}
+GUIDE = "docs/user-guide/watching.md"
+PICKER = "2.1.271"
+BLOB = "https://github.com/temet-ai/temet-work/blob/main/"
+
+
+def manifest_faults(plugin):
+    path = plugin / ".claude-plugin/plugin.json"
+    try:
+        m = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        return [f"plugin.json cannot be read: {e}"]
+    faults = []
+    if m.get("name") != "temet-work":
+        faults.append("the plugin's name is not temet-work")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", str(m.get("version"))):
+        faults.append("the version is not N.N.N")
+    if m.get("mcpServers") != SERVER:
+        faults.append("the MCP server is not temet-work mcp --allow ${user_config.mcp_access}")
+    access = m.get("userConfig", {})
+    if list(access) != ["mcp_access"]:
+        return faults + ["userConfig holds something other than mcp_access"]
+    access = access["mcp_access"]
+    if access.get("type") != "string" or access.get("options") != ["read", "act"]:
+        faults.append("mcp_access is not a choice of read and act")
+    if access.get("default") != "read":
+        faults.append("mcp_access does not default to read")
+    for key in ("hooks", "monitors", "lspServers"):
+        if key in m:
+            faults.append(f"the plugin declares {key}")
+    return faults
+
+
+def anchors(text):
+    found = set()
+    for line in text.splitlines():
+        if line.startswith("#"):
+            words = re.sub(r"[^\w\- ]", "", line.lstrip("#").strip().lower())
+            found.add(words.replace(" ", "-"))
+    return found
+
+
+def commands(text):
+    """The `temet-work` command words a skill shows."""
+    return set(re.findall(r"temet-work ([a-z][a-z-]*)", "\n".join(
+        re.findall(r"```sh\n(.*?)```", text, re.S) + re.findall(r"`([^`\n]+)`", text))))
+
+
+def skill_faults(plugin, known):
+    folder = plugin / "skills"
+    found = sorted(p.name for p in folder.iterdir() if p.is_dir()) if folder.is_dir() else []
+    faults = [] if found == SKILLS else [f"the skills are {', '.join(found)}"]
+    for name in found:
+        path = folder / name / "SKILL.md"
+        if not path.is_file():
+            faults.append(f"{name} has no SKILL.md")
+            continue
+        text = path.read_text()
+        head = re.match(r"---\nname: (.+)\ndescription: (.+)\n---\n", text)
+        if not head or head[1] != name or not 40 <= len(head[2]) <= 1024:
+            faults.append(f"{name} has no name and description of its own")
+        for file in re.findall(r"\$\{CLAUDE_SKILL_DIR\}/([\w./-]+)", text):
+            if not (path.parent / file).is_file():
+                faults.append(f"{name} names {file}, which it does not ship")
+        for link in re.findall(r"\]\(([^)]+)\)", text):
+            if link.startswith(BLOB):
+                file, _, anchor = link[len(BLOB):].partition("#")
+                target = ROOT / file
+                if not target.is_file() or (anchor and anchor not in anchors(target.read_text())):
+                    faults.append(f"{name} links to {link}, which is not there")
+            elif not link.startswith("https://") and not (path.parent / link).is_file():
+                faults.append(f"{name} links to {link}, which is not there")
+        for word in sorted(commands(text) - known):
+            faults.append(f"{name} shows temet-work {word}, which is no command")
+        for file in sorted(p for p in path.parent.rglob("*") if p.is_file()):
+            if "__pycache__" not in file.parts:
+                faults += calls(name, file)
+    return faults
+
+
+def calls(skill, file):
+    """The old `temet` commands and the `gh` commands a skill's file may not hold."""
+    text = file.read_text()
+    faults = []
+    if re.search(r"(?<![\w-])temet (?=\S)", text) or re.search(r"[\"']temet[\"']", text):
+        faults.append(f"{skill}/{file.name} calls temet")
+    spoken = re.findall(r"(?<![\w-])gh ([a-z]+) ([a-z-]+)", "\n".join(
+        re.findall(r"```sh\n(.*?)```", text, re.S) + re.findall(r"`([^`\n]+)`", text)))
+    written = re.findall(r"[\"']gh[\"'], *[\"'](\w+)[\"'], *[\"'](\w+)[\"']([^)]*)\)", text, re.S)
+    if len(written) != len(re.findall(r"[\"']gh[\"']", text)):
+        faults.append(f"{skill}/{file.name} calls gh in a way this check cannot read")
+    for group, verb, *rest in spoken + written:
+        allowed = skill == "release-notes" and (group, verb) in (
+            ("release", "view"), ("release", "create"))
+        if not allowed:
+            faults.append(f"{skill}/{file.name} calls gh {group} {verb}")
+        elif verb == "create" and rest and "--draft" not in rest[0]:
+            faults.append(f"{skill}/{file.name} creates a release that is no draft")
+    return faults
+
+
+def guide_faults(text):
+    wanted = ["claude plugin marketplace add temet-ai/ask-kit",
+              "claude plugin marketplace update temet-ai",
+              "claude plugin install temet-work@temet-ai",
+              "--config mcp_access=act", PICKER, "TEMET_WORK_PERSON_TOKEN"]
+    return [f"{GUIDE} does not name {w}" for w in wanted if w not in text]
+
+
+def marketplace_faults(text, version):
+    try:
+        m = json.loads(text)
+    except ValueError as e:
+        return [f"the marketplace manifest cannot be read: {e}"]
+    if m.get("name") != "temet-ai":
+        return ["the marketplace is not temet-ai"]
+    entries = [p for p in m["plugins"] if p["name"] == "temet-work"]
+    if len(entries) != 1:
+        return [f"the marketplace lists temet-work {len(entries)} times"]
+    source = entries[0].get("source")
+    want = {"source": "git-subdir", "url": "temet-ai/temet-work", "path": "plugin",
+            "ref": f"temet-work-plugin-{version}"}
+    if not isinstance(source, dict) or {k: source.get(k) for k in want} != want \
+            or not re.fullmatch(r"[0-9a-f]{40}", str(source.get("sha"))):
+        return [f"the marketplace's source is not {want} with a commit in sha"]
+    return []
+
+
+def known_commands():
+    usage = (ROOT / "src/cli.rs").read_text().split('pub const USAGE: &str = "', 1)[1]
+    return set(re.findall(r"^temet-work ([a-z][a-z-]*)", usage.split('";\n', 1)[0], re.M)) | {"help"}
+
+
+def broken_copies(plugin, known, scratch):
+    """Each way a plugin can be wrong is reported when it is put in a copy."""
+    def manifest(edit):
+        def apply(copy):
+            path = copy / ".claude-plugin/plugin.json"
+            m = json.loads(path.read_text())
+            edit(m)
+            path.write_text(json.dumps(m))
+        return apply
+
+    def add(file, text):
+        def apply(copy):
+            path = copy / "skills" / file
+            path.write_text(path.read_text() + text)
+        return apply
+
+    cases = {
+        "cannot be read": lambda c: (c / ".claude-plugin/plugin.json").write_text("{"),
+        "does not default to read": manifest(
+            lambda m: m["userConfig"]["mcp_access"].update(default="act")),
+        "not a choice": manifest(lambda m: m["userConfig"]["mcp_access"].pop("options")),
+        "the MCP server is not": manifest(
+            lambda m: m["mcpServers"]["temet-work"].update(args=["mcp", "--allow", "act"])),
+        "declares hooks": manifest(lambda m: m.update(hooks={})),
+        "the skills are": lambda c: shutil.rmtree(c / "skills/triage"),
+        "which it does not ship": lambda c: (c / "skills/disk-sweep/sweep.py").unlink(),
+        "which is not there": add("triage/SKILL.md", "\n[keys](keys.md)\n"),
+        "calls temet": add("triage/SKILL.md", "\n```sh\ntemet labels ankh-morpork/watch 12\n```\n"),
+        "calls gh issue view": add("triage/SKILL.md", "\n`gh issue view 12`\n"),
+        "calls gh release edit": add("release-notes/SKILL.md", "\n`gh release edit v1`\n"),
+        "which is no command": add("triage/SKILL.md", "\n`temet-work polish watch#12`\n"),
+        "that is no draft": add("release-notes/draft.py",
+                                '\nread("gh", "release", "create", "v1")\n'),
+    }
+    faults = []
+    for part, spoil in cases.items():
+        copy = scratch / "copy"
+        shutil.copytree(plugin, copy)
+        spoil(copy)
+        said = manifest_faults(copy) + skill_faults(copy, known)
+        if not any(part in fault for fault in said):
+            faults.append(f"a plugin spoiled so that a fault says {part!r} passes: {said}")
+        shutil.rmtree(copy)
+    return faults
+
+
+def marketplace_cases(version):
+    def entry(**source):
+        base = {"source": "git-subdir", "url": "temet-ai/temet-work", "path": "plugin",
+                "ref": f"temet-work-plugin-{version}", "sha": "c0ffee" + "0" * 34}
+        return json.dumps({"name": "temet-ai", "plugins": [
+            {"name": "temet-work", "source": {**base, **source}}]})
+    good = marketplace_faults(entry(), version)
+    bad = [marketplace_faults(text, version) for text in
+           [entry(ref="main"), entry(sha=None), entry(path="."), '{"name": "temet-ai", "plugins": []}']]
+    return [f"the marketplace check is wrong: {good} {bad}"] if good or not all(bad) else []
+
+
+def run(command, cwd, env=None):
+    done = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True)
+    return done.returncode, done.stdout + done.stderr
+
+
+def git(folder, *args):
+    subprocess.run(["git", "-C", str(folder), "-c", "user.name=Sam Vimes",
+                    "-c", "user.email=vimes@example.com", "-c", "commit.gpgsign=false",
+                    "-c", "core.hooksPath=/dev/null", *args],
+                   check=True, capture_output=True, text=True)
+
+
+def commit(folder, subject):
+    git(folder, "commit", "--allow-empty", "-m", subject)
+    return subprocess.run(["git", "-C", str(folder), "rev-parse", "HEAD"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+STAND_IN = """#!/usr/bin/env python3
+import json, os, sys
+said = json.load(open(os.environ["SAID"]))
+words = [os.path.basename(sys.argv[0]), *sys.argv[1:]]
+with open(os.environ["LOG"], "a") as log:
+    if "--notes-file" in words:
+        notes = words.index("--notes-file") + 1
+        words[notes] = open(words[notes]).read()
+    print(json.dumps(words), file=log)
+for start, answer in said:
+    if words[:len(start)] == start:
+        sys.stdout.write(answer.get("out", ""))
+        sys.stderr.write(answer.get("err", ""))
+        sys.exit(answer.get("code", 0))
+sys.exit(f"no answer for {words}")
+"""
+
+
+def release_faults(plugin, scratch):
+    """draft.py looks for the release once and drafts once, or not at all."""
+    scratch.mkdir()
+    repo = scratch / "watch"
+    repo.mkdir()
+    git(repo, "init", "-b", "main")
+    commit(repo, "Light the lamps (#1)")
+    git(repo, "tag", "v1.3")
+    git(repo, "tag", "temet-work-plugin-0.1.0")
+    bell = commit(repo, "Ring the bell at midnight (#12)")
+    commit(repo, "Wind the clock (#14)")
+    commit(repo, "Oil the hinge (#15)")
+    commit(repo, "Say where the kettle is")
+    release = commit(repo, "Release 1.4 (#57)")
+    commit(repo, "Feed the swans (#60)")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    bin_ = scratch / "bin"
+    bin_.mkdir()
+    for name in ("temet-work", "gh"):
+        (bin_ / name).write_text(STAND_IN)
+        (bin_ / name).chmod(0o755)
+
+    def change(*numbers):
+        return [{"project": "watch", "id": f"d-{n}", "at_ms": 1, "source": "read",
+                 "kind": "merged", "number": str(n)} for n in numbers]
+
+    def page(numbers, after=None):
+        return {"out": json.dumps({"changes": change(*numbers), "next": after})}
+
+    def merged(pull, title, labels, commit=None, repo="watch"):
+        return {"repo": repo, "pull": pull, "commit": commit, "title": title, "labels": labels}
+
+    elsewhere = merged("14", "A guild's ledger", ["area: ledgers"], "f" * 40, "guild")
+    first = ["temet-work", "changes", "watch", "--kind", "merged"]
+    known = [
+        [[*first, "--after", "d-12"], page([14, 15, 57])],
+        [first, page([1, 12], "d-12")],
+        [["temet-work", "pulls", "watch"], {"out": json.dumps([
+            {"number": 14, "title": "Wind the clock nightly", "state": "merged",
+             "issue": {"labels": [{"name": "area: clocks", "color": "#d94fb0"}]}},
+            {"number": 61, "title": "Open", "state": "open", "issue": None}])}],
+        [["temet-work", "merged", "watch"], {"out": json.dumps([
+            merged("14", "The clock is late", ["area: hours"]), elsewhere,
+            merged("15", "Oil the hinge", None),
+            merged("12", "Ring the bell", ["area: bells"], bell)])}],
+    ]
+    absent = [["gh", "release", "view"], {"code": 1, "err": "release not found\n"}]
+    made = [["gh", "release", "create"], {"out": "https://example.com/v1.4\n"}]
+    there = [["gh", "release", "view"], {"out": '{"isDraft":true,"url":"https://example.com"}'}]
+    locked = [["gh", "release", "view"], {"code": 4, "err": "gh auth login\n"}]
+    gap = [[known[0][0], page([15, 57])], known[1], [known[2][0], {"out": "[]"}],
+           [known[3][0], {"out": json.dumps([elsewhere])}]]
+    stuck = [[known[0][0], page([14], "d-12")], *known[1:]]
+    cases = {
+        "draft": ([*known, absent, made], [], 0, (1, 1), "with 3 pull requests"),
+        "dry run": (known, ["--dry-run"], 0, (0, 0), "v1.3.."),
+        "there already": ([*known, there], [], 0, (1, 0), "nothing changed"),
+        "no sign-in": ([*known, locked], [], 1, (1, 0), "could not say"),
+        "a gap": ([*gap, absent, made], [], 1, (0, 0), "no record of #14"),
+        "a stuck list": ([*stuck, absent, made], [], 1, (0, 0), "does not advance"),
+        "no such release pull": ([*known, absent, made], ["--pull", "99"], 1, (0, 0), "#99"),
+    }
+    faults = []
+    for case, (answers, more, code, count, part) in cases.items():
+        said, log = scratch / "said.json", scratch / "log"
+        said.write_text(json.dumps(answers))
+        log.write_text("")
+        env = {**os.environ, "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}",
+               "SAID": str(said), "LOG": str(log)}
+        script = plugin / "skills/release-notes/draft.py"
+        got, text = run([sys.executable, str(script), "watch", "1.4", "--pull", "57",
+                         "--repo", "ankh-morpork/watch", *more], repo, env)
+        sent = [json.loads(line) for line in log.read_text().splitlines()]
+        seen = tuple(sum(w[:3] == ["gh", "release", verb] for w in sent) for verb in ("view", "create"))
+        if (got, seen) != (code, count) or part not in text:
+            faults.append(f"release-notes, {case}: exit {got}, view and create {seen}: {text}")
+        if case == "draft":
+            drafted = next((w for w in sent if w[:3] == ["gh", "release", "create"]), [])
+            notes = drafted[drafted.index("--notes-file") + 1] if drafted else ""
+            want = ("## Bells\n\n- Ring the bell (#12)\n\n## Clocks\n\n- Wind the clock nightly (#14)"
+                    "\n\n## Other changes\n\n- Oil the hinge (#15)"
+                    "\n\n## Commits with no pull request\n\n- Say where the kettle is")
+            if "--draft" not in drafted or release not in drafted or not notes.startswith(want):
+                faults.append(f"release-notes drafted something else: {drafted}")
+    return faults
+
+
+def sweep_faults(plugin, scratch):
+    """sweep.py lists and removes only old, ignored, untracked build output of this project."""
+    scratch.mkdir()
+    scratch = scratch.resolve()
+    repo = scratch / "watch"
+    old = time.time() - 8 * 86400
+
+    def build(folder, when=old):
+        (folder / "deep").mkdir(parents=True)
+        (folder / "deep/lamp.o").write_text("wick")
+        for path in [folder / "deep/lamp.o", folder / "deep", folder]:
+            os.utime(path, (when, when))
+        return folder
+
+    repo.mkdir()
+    git(repo, "init", "-b", "main")
+    (repo / ".gitignore").write_text("target\n.next\nnode_modules\n__pycache__\nworktrees\nlinked\n")
+    tracked = build(repo / "docs/target")
+    git(repo, "add", "-f", ".gitignore", "docs")
+    commit(repo, "Light the lamps")
+    git(repo, "worktree", "add", "-b", "bell", str(repo / "worktrees/bell"))
+    other = scratch / "guild"
+    other.mkdir()
+    git(other, "init", "-b", "main")
+    going = [build(repo / "target"), build(repo / "web/.next"),
+             build(repo / "web/node_modules/.cache"), build(repo / "worktrees/bell/target")]
+    partly = build(repo / "app/target")
+    (partly / "deep/lamp.o").write_text("new wick")
+    os.utime(partly / "deep", (old, old))
+    inner = repo / "worktrees/stray"
+    inner.mkdir()
+    git(inner, "init", "-b", "main")
+    (repo / "linked").symlink_to(other)
+    staying = [tracked, partly, build(other / "target"), build(inner / "target"),
+               build(repo / "web/.cache")]
+    (repo / "tools").mkdir()
+    (repo / "tools/target").symlink_to(other / "target")
+    unignored = scratch / "watch/.gitignore"
+    script = [sys.executable, str(plugin / "skills/disk-sweep/sweep.py")]
+    faults = []
+    code, text = run(script, repo)
+    listed = sorted(re.findall(r"^would remove (.+), ", text, re.M))
+    if code or listed != sorted(map(str, going)) or not all(p.is_dir() for p in going):
+        faults.append(f"disk-sweep lists something else: {text}")
+    going[1].parent.chmod(0o555)
+    code, text = run([*script, "--apply"], repo)
+    going[1].parent.chmod(0o755)
+    root = os.geteuid() == 0
+    if not root and (code != 1 or f"failed {going[1]}" not in text):
+        faults.append(f"disk-sweep hides a folder it could not remove: {text}")
+    if any(p.exists() for p in [going[0], going[3]]) or "free space: " not in text:
+        faults.append(f"disk-sweep left what it may remove: {text}")
+    if not all((p / "deep/lamp.o").exists() for p in staying):
+        faults.append(f"disk-sweep removed what must stay: {text}")
+    unignored.write_text("")
+    build(repo / "target")
+    code, text = run([*script, "--apply"], repo)
+    if not (repo / "target/deep/lamp.o").exists():
+        faults.append(f"disk-sweep removed a folder Git does not ignore: {text}")
+    if run(script, scratch)[0] == 0:
+        faults.append("disk-sweep runs outside a checkout")
+    return faults
+
+
+def main():
+    ask = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ask.add_argument("--marketplace", metavar="FILE", help="the marketplace's marketplace.json")
+    given = ask.parse_args()
+    plugin, known = ROOT / "plugin", known_commands()
+    faults = manifest_faults(plugin) + skill_faults(plugin, known)
+    faults += guide_faults((ROOT / GUIDE).read_text())
+    if not faults:
+        version = json.loads((plugin / ".claude-plugin/plugin.json").read_text())["version"]
+        if given.marketplace:
+            faults += marketplace_faults(Path(given.marketplace).read_text(), version)
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            faults += broken_copies(plugin, known, scratch)
+            faults += marketplace_cases(version)
+            faults += release_faults(plugin, scratch / "release")
+            faults += sweep_faults(plugin, scratch / "sweep")
+    for fault in faults:
+        print(f"check-plugin: {fault}", file=sys.stderr)
+    if not faults:
+        print(f"check-plugin: the manifest, {len(SKILLS)} skills, the guide and both scripts hold")
+    return 1 if faults else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1196,6 +1196,37 @@ another run finishes, the oldest goes with its log and its report. Lowering
 comment is still to be written, stay. The comments themselves stay where they
 are, and a later run still edits them.
 
+### What a scheduled session may change
+
+A scheduled session reads what `temet-work` shows and sends its own result.
+To let it change something, name the change in the schedule's `allow` list.
+This entry lets the session label a new issue and put it in a milestone.
+
+```toml
+[[schedule]]
+name = "triage"
+on = "opened"
+skill = "temet-work:triage"
+allow = ["labels", "milestone"]
+```
+
+| Word | What the session may send |
+| --- | --- |
+| `labels` | `temet-work label` for the issue whose opening or reopening started the run |
+| `milestone` | `temet-work assign-milestone` for that issue |
+| `file` | `temet-work file` for the project, with no `--depends-on` or `--part-of` |
+| `tidy` | `temet-work tidy PROJECT`, with or without `--dry-run` |
+
+The list goes with a `skill` or `brief`. The daemon reads it from the schedule
+that started the run, so neither the skill's name nor anything the session
+reads adds to it. The permission ends with the run. A label or milestone
+write must carry the version the session read and cannot use force. Of
+repositories, the session can read only its project's own through `tracker`.
+
+Where several daemons share a database, labels, milestones and filings go
+through the one holding the global claim. A session run by another daemon is
+told so and changes nothing.
+
 ### What waits in the queue
 
 Each schedule has room for one waiting run. New arrivals join it.
@@ -1245,6 +1276,7 @@ name = "triage"
 on = "opened"
 skill = "temet-work:triage"
 plugins = ["temet-work@temet-ai"]
+allow = ["labels", "milestone"]
 brief = "Triage issue {event.number} of {repo}."
 ```
 
