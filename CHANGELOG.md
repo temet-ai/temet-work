@@ -94,6 +94,11 @@ build from source ([Install](docs/user-guide/install.md)).
   ([#689](https://github.com/temet-ai/temet-work/pull/689)). A worktree starts on the issue's open
   pull request or linked branch when it has one
   ([#692](https://github.com/temet-ai/temet-work/pull/692)).
+- Commands after a merge run one stage at a time for each project, and a failed one
+  reopens the issues it covers ([#691](https://github.com/temet-ai/temet-work/pull/691)).
+- When a result that agents have read changes, they are told, and
+  `temet-work notes ISSUE --step N --as-read` shows what a step read
+  ([#698](https://github.com/temet-ai/temet-work/pull/698)).
 - Install the `temet-work` Claude Code plugin for the MCP tools and skills to
   triage issues, report, clean up, check docs, draft releases and free disk
   space. A schedule's `allow` list says what its session may change
