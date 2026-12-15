@@ -1,34 +1,64 @@
 # Install
 
-There is no release yet, so the only way to install it is to build it from the repository.
+Homebrew, mise and a build from source each install two programs: `temet-workd`, the daemon, and `temet-work`, its command line. The releases are for Linux (glibc 2.35 or later) and macOS, on arm64 and x64.
 
 ## Prerequisites
 
-You need Rust 1.98 or later to build it. On the machine that runs it you also need:
+On the machine that runs it you need:
 
 - herdr-core (`hc`), a terminal server from [herdr.dev](https://herdr.dev), running: `hc ls` answers. Agents run in its terminals. Agents can run in tmux instead, with the `runner` setting described in [Agents in tmux](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#agents-in-tmux).
 - A GitHub token in `GITHUB_TOKEN` or `GH_TOKEN`, or `glab` signed in to GitLab, for the code host. `temet-work add` also opens a pull request through `gh` or `glab`.
 - An agent runtime, installed and signed in: `claude` (Claude Code), `codex`, `gemini` (Gemini CLI) or `opencode`. temet-work never signs in for you.
 - A PostgreSQL 19 database, or Bash, OpenSSL and access to a running Docker or Podman engine for `temet-work database start`.
 
-## Install the daemon and the command line
+## Install with Homebrew
+
+```sh
+brew install temet-ai/temet-work/temet-work
+```
+
+Give the full name. It picks this project's formula whatever else is called `temet-work`, and it needs no `brew trust` first.
+
+## Install with mise
+
+Put this in `~/.config/mise/config.toml`, or in the `mise.toml` of one folder:
+
+```toml
+[tools]
+"github:temet-ai/temet-work" = { version = "latest", prerelease = true, minimum_release_age = "0s" }
+```
+
+Then run:
+
+```sh
+mise install
+```
+
+`prerelease = true` lets `latest` find an alpha release, and `minimum_release_age = "0s"` installs a release on the day it comes out. In a folder's `mise.toml`, run `mise trust` first.
+
+## Build from source
+
+You need Rust 1.98 or later.
 
 ```sh
 cargo install --git https://github.com/temet-ai/temet-work --locked --root ~/.local temet-work
 ```
 
-This installs `temet-workd`, the daemon, and `temet-work`, its command line, into `~/.local/bin`, where the systemd unit that runs the daemon looks for it. Keep `~/.local/bin` on your `PATH`. Agents run `temet-work` to report each step, so it must be on the `PATH` their terminals get.
+This installs both programs into `~/.local/bin`. Keep it on your `PATH`.
 
-To check the install:
+## Check the install
 
 ```sh
 temet-work --version
+temet-workd --version
 temet-work parts
 ```
 
-`parts` prints the parts compiled in, among them the runtimes (`claude`, `codex`, `gemini`, `opencode`) and the runners (`herdr`, `tmux`).
+Both programs print the same version and build. Agents run `temet-work` to report each step, so it must be on the `PATH` their terminals get. `parts` prints the parts compiled in, among them the runtimes (`claude`, `codex`, `gemini`, `opencode`) and the runners (`herdr`, `tmux`).
 
 With both programs installed, run `temet-work database start` for a local server or `temet-work database use "$DATABASE_URL"` for an existing one. Check the selection with `temet-work database status` and apply migrations with `temet-workd migrate`. These steps need no checkout. See [Set it up](setup.md).
+
+The systemd unit in [`scripts/systemd`](https://github.com/temet-ai/temet-work/tree/main/scripts/systemd) runs `~/.local/bin/temet-workd`, where a build from source puts it. After installing with Homebrew or mise, set the unit's `ExecStart` to the path that `command -v temet-workd` prints. A path from mise names the version, so change it after each upgrade.
 
 ## Install the desktop app
 

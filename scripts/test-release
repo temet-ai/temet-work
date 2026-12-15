@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Exercise the release job with stand-ins for the two compiled programs.
+# Exercise the release's scripts with stand-ins for the two compiled programs, a local tap
+# and a fake gh. The tap job's downloads, commits and pushes are counted.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -58,4 +59,59 @@ grep -Fxq '    prefix.install "LICENSE", "THIRD-PARTY-NOTICES.md"' formula.rb
 for item in temet-work temet-workd; do
     grep -Fq "shell_output(\"#{bin}/$item --version\")" formula.rb
 done
-echo "Release package and formula passed."
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+vimes=(-c user.name="Sam Vimes" -c user.email=vimes@example.com)
+git init --quiet --bare --initial-branch=main tap.git
+git clone --quiet tap.git tap 2> /dev/null
+git -C tap "${vimes[@]}" commit --quiet --allow-empty -m "Start the tap"
+git -C tap push --quiet origin main
+mkdir fakes
+cat > fakes/gh <<EOF
+#!/bin/sh
+echo "gh \$*" >> "$work/calls"
+for dir; do :; done
+cp "$work/checksums.txt" "\$dir/"
+EOF
+cat > fakes/git <<EOF
+#!/bin/sh
+echo "git \$*" >> "$work/calls"
+exec "$(command -v git)" "\$@"
+EOF
+chmod +x fakes/gh fakes/git
+
+tap_job() {
+    : > calls
+    PATH="$work/fakes:$PATH" "$root/scripts/update-tap" "$@"
+}
+
+made() {
+    local seen
+    seen="$(grep -c '^gh ' calls || true) $(grep -c ' commit ' calls || true) $(grep -c ' push ' calls || true)"
+    if [[ "$seen" != "$2" ]]; then
+        echo "$1: expected $2 downloads, commits and pushes, got $seen" >&2
+        exit 1
+    fi
+}
+
+if HOMEBREW_TAP_TOKEN="" tap_job check > refusal; then
+    echo "the tap job ran without its token" >&2
+    exit 1
+fi
+grep -Fq "HOMEBREW_TAP_TOKEN is not set" refusal
+made "no token" "0 0 0"
+HOMEBREW_TAP_TOKEN=octarine tap_job check
+
+tap_job push "$version" ankh-morpork/watch tap > first
+made "first run" "1 1 1"
+grep -Fq "gh release download v$version --repo ankh-morpork/watch --pattern checksums.txt" calls
+git -C tap.git show main:Formula/temet-work.rb | cmp formula.rb -
+grep -Fxq "Formula commit: $(git -C tap.git rev-parse main)" first
+
+git -C tap "${vimes[@]}" commit --quiet --allow-empty -m "Describe the tap"
+git -C tap push --quiet
+rm -rf tap
+git clone --quiet tap.git tap
+tap_job push "$version" ankh-morpork/watch tap > again
+made "rerun" "1 0 0"
+grep -Fxq "$(cat first)" again
+echo "Release package, formula and tap update passed."
