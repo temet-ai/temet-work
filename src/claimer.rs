@@ -466,11 +466,18 @@ mod tests {
         let mine = split("ankh", &["ankh", "quirm"]);
         let theirs = split("quirm", &["ankh", "quirm"]);
         let kept = block_on(ankh.turn(&mine)).unwrap();
-        assert_eq!((of(&kept, "quirm"), kept.projects.len()), (0, 2), "{kept:?}");
+        assert_eq!(
+            (of(&kept, "quirm"), kept.projects.len()),
+            (0, 2),
+            "{kept:?}"
+        );
         assert_eq!((of(&kept, "ankh"), of(&kept, "both")), (2, 2));
         assert_eq!(fake.claim_calls().1, 1, "one release for all it gave back");
         let seen = block_on(quirm.turn(&theirs)).unwrap();
-        assert!(seen.issues.is_empty(), "a claim given back is watched first");
+        assert!(
+            seen.issues.is_empty(),
+            "a claim given back is watched first"
+        );
         CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
         let taken = block_on(quirm.turn(&theirs)).unwrap();
         assert_eq!((of(&taken, "quirm"), of(&taken, "ankh")), (2, 0));
@@ -482,7 +489,11 @@ mod tests {
             block_on(ankh.turn_when_due(&mine)).unwrap();
             block_on(quirm.turn_when_due(&theirs)).unwrap();
         }
-        assert_eq!(fake.claim_calls(), before, "idle turns claim and release nothing");
+        assert_eq!(
+            fake.claim_calls(),
+            before,
+            "idle turns claim and release nothing"
+        );
 
         let fake = Fake::default();
         let mut ankh = Claimer::new(Arc::new(fake.daemon("ankh")), clock);

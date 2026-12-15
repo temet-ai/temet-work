@@ -9,7 +9,7 @@ use temet_work_core::settings::Scope;
 use temet_work_core::tests_changed::BugRun;
 use temet_work_core::{Event, Outcome, World};
 
-use crate::{Called, Program, RunnerError, Runners, bug_test, place};
+use crate::{Called, Program, RunnerError, Runners, bug_test};
 
 /// Makes the case worktree `$1` of the checkout `$6` when it is missing. Runs
 /// before [`bug_test::COMMON`], which enters it.
@@ -231,7 +231,7 @@ impl Runners {
             tested.key,
             tested.project,
             tested.path,
-            place(&tested.machine),
+            self.reach.place(&tested.machine),
             match cases::judge(&run) {
                 Ok(()) => "kept".to_string(),
                 Err(r) => r.reason(),

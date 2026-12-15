@@ -163,9 +163,8 @@ impl World {
         machine: &MachineId,
         keeper: Option<&MachineId>,
     ) -> bool {
-        let holder = || {
-            self.decides(&project.map_or(Stream::Global, |p| Stream::Project(p.clone())))
-        };
+        let holder =
+            || self.decides(&project.map_or(Stream::Global, |p| Stream::Project(p.clone())));
         if !self.shared() {
             return holder();
         }
@@ -212,9 +211,7 @@ impl World {
     /// Whether `issue` waits for the daemon that claims it to say where it is worked:
     /// more than one machine has its repositories.
     pub(crate) fn awaits_home(&self, issue: &Issue) -> bool {
-        self.several()
-            && issue.home.is_none()
-            && self.keepers(&self.repos_of(issue)).len() > 1
+        self.several() && issue.home.is_none() && self.keepers(&self.repos_of(issue)).len() > 1
     }
 
     /// The machine the readers and commands of `issue` run on when nothing names one.
@@ -256,7 +253,12 @@ impl World {
 
     /// Group `id` with only what `machine`'s file gives it.
     fn own_group(&self, machine: &MachineId, id: &GroupId) -> Option<Group> {
-        let listed = self.listings.get(machine)?.groups.iter().find(|g| &g.id == id)?;
+        let listed = self
+            .listings
+            .get(machine)?
+            .groups
+            .iter()
+            .find(|g| &g.id == id)?;
         let mut group = self.groups.get(id)?.clone();
         group.projects.clone_from(&listed.projects);
         group.areas.clone_from(&listed.areas);

@@ -26,7 +26,7 @@ pub mod flow;
 pub mod follow;
 pub mod handover;
 pub mod health;
-mod here;
+pub mod here;
 pub mod history;
 pub mod host;
 pub mod ids;

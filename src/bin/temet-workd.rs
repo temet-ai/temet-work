@@ -191,8 +191,7 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("{}: {e}", config_path.display()))?;
     let (keep, machine) = runtime.block_on(store_for(&parsed, &config_path, &log_path))?;
     #[allow(unused_mut)]
-    let mut starting =
-        temet_work::starting_as(
+    let mut starting = temet_work::starting_as(
         machine.map(temet_work_core::ids::MachineId::new),
         &keep,
         &log_path,

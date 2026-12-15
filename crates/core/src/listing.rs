@@ -145,9 +145,11 @@ impl Joined {
                 }
             }
             for f in &l.folders {
-                if !all.folders.iter().any(|x| {
-                    (&x.project, &x.machine, &x.slot) == (&f.project, &f.machine, &f.slot)
-                }) {
+                if !all
+                    .folders
+                    .iter()
+                    .any(|x| (&x.project, &x.machine, &x.slot) == (&f.project, &f.machine, &f.slot))
+                {
                     all.folders.push(f.clone());
                     keepers.push(machine.clone());
                 }
@@ -204,7 +206,11 @@ impl Joined {
     fn ids(&self, world: &World) -> Vec<FolderId> {
         let mut out: Vec<FolderId> = Vec::new();
         for (f, keeper) in self.list.folders.iter().zip(&self.keepers) {
-            let known = world.folders.values().find(|w| f.is(w)).map(|w| w.id.clone());
+            let known = world
+                .folders
+                .values()
+                .find(|w| f.is(w))
+                .map(|w| w.id.clone());
             let id = known.unwrap_or_else(|| {
                 let plain = FolderId::new(format!("{}/{}", f.project, f.slot));
                 if keeper == &f.machine
@@ -515,7 +521,10 @@ impl World {
             if all.folders.iter().any(|x| {
                 (&x.project, &x.machine, &x.slot) == (&f.project, &f.machine, &f.slot) && x != f
             }) {
-                differs.push(format!("folder {} of {} on {}", f.slot, f.project, f.machine));
+                differs.push(format!(
+                    "folder {} of {} on {}",
+                    f.slot, f.project, f.machine
+                ));
             }
         }
         for a in &own.areas {

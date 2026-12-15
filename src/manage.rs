@@ -653,7 +653,9 @@ pub fn from_world(world: &World) -> String {
         let mut machines: Vec<&str> = world
             .folders
             .values()
-            .filter(|f| f.project == p.id && !f.leaving && !world.is_here(&f.machine) && world.keeps(f))
+            .filter(|f| {
+                f.project == p.id && !f.leaving && !world.is_here(&f.machine) && world.keeps(f)
+            })
             .map(|f| f.machine.0.as_str())
             .collect();
         machines.sort_unstable();

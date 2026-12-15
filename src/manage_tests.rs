@@ -234,7 +234,11 @@ fn the_file_written_from_the_world_reads_back_to_its_projects_groups_and_agents(
     assert_eq!(
         back.as_ref().map(|p| {
             let listed = |e: &&Event| !matches!(e, Event::MachineListed { .. });
-            p.events().iter().filter(listed).cloned().collect::<Vec<_>>()
+            p.events()
+                .iter()
+                .filter(listed)
+                .cloned()
+                .collect::<Vec<_>>()
         }),
         Ok(Vec::new()),
         "{written}"

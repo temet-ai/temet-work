@@ -1260,7 +1260,10 @@ impl World {
         let scope = self.agent_scope(&group.id, None);
         let machine = self
             .text_at(&scope, Some(Role::Analyst), "machine")
-            .map_or_else(|| self.here().clone(), |m| self.on(&MachineId::new(m)).clone());
+            .map_or_else(
+                || self.here().clone(),
+                |m| self.on(&MachineId::new(m)).clone(),
+            );
         let folder = self
             .readers
             .as_ref()

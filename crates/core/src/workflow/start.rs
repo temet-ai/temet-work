@@ -209,8 +209,7 @@ impl World {
         {
             return Err("no readers folder on an eligible machine".into());
         }
-        if !self.is_here(&machine) && self.daemon_host.as_deref().is_none_or(str::is_empty)
-        {
+        if !self.is_here(&machine) && self.daemon_host.as_deref().is_none_or(str::is_empty) {
             return Err("remote sessions need daemon_host".into());
         }
         if self.disk_short(&machine).is_some() {
@@ -261,7 +260,10 @@ impl World {
         machine: &MachineId,
     ) -> Result<(), String> {
         let machine = self.on(machine);
-        if !self.machine_listed(machine) || !self.reaches(machine) || !self.accepts(machine, project) {
+        if !self.machine_listed(machine)
+            || !self.reaches(machine)
+            || !self.accepts(machine, project)
+        {
             return Err(format!("machine {machine} is unavailable for {project}"));
         }
         if self

@@ -194,9 +194,7 @@ impl World {
                 ..
             } => match folder {
                 Some(f) => folder_machine(f),
-                None if *role == Role::Author => {
-                    Some(self.issue_machine(self.issues.get(issue)?))
-                }
+                None if *role == Role::Author => Some(self.issue_machine(self.issues.get(issue)?)),
                 None => Some(self.reader_place(self.issues.get(issue)?, *role).0),
             },
             Effect::StartReview { issue, .. } if self.running(issue, Role::Reviewer).is_none() => {
@@ -220,7 +218,10 @@ impl World {
             }
             Effect::RunAfterMerge { project } => {
                 let q = &self.projects.get(project)?.after_merge;
-                Some(self.on(&q.running.as_ref()?.commands.get(q.slot())?.on).clone())
+                Some(
+                    self.on(&q.running.as_ref()?.commands.get(q.slot())?.on)
+                        .clone(),
+                )
             }
             Effect::Prepare { folder, .. } => folder_machine(folder),
             Effect::PrepareReview { issue, repo, .. } => Some(

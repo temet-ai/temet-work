@@ -1,6 +1,6 @@
 use super::*;
-use temet_work_core::ids::FolderId;
 use temet_work_core::files::{File, KEYS};
+use temet_work_core::ids::FolderId;
 use temet_work_core::settings::{Choice, Takes};
 
 /// A machine file in the new shape: one project in worktrees, one agent, one
