@@ -42,8 +42,9 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 # HTTP for GitHub's REST client (crates/services/github/src/rest.rs), as radar's is built.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 # PostgreSQL for the store (crates/services/postgres), with runtime queries only: no
-# macros, no query cache and no database at build time.
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres"] }
+# macros, no query cache and no database at build time. Its TLS is rustls on ring with
+# the webpki roots, for a database reached over a network (sslmode=verify-full).
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls-ring-webpki"] }
 # Each family's contract as JSON Schema, generated from its wire types
 # (crates/parts/<family>/src/wire.rs, schema/<family>/v<major>.json).
 schemars = "1"
