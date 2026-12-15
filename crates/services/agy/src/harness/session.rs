@@ -124,7 +124,8 @@ mod tests {
         yard.line("", Some("Wind the clock"), 100);
         yard.line(NO_TASK, None, 100);
         assert!(!record_file(&yard.state, NO_TASK).unwrap().exists());
-        std::fs::write(yard.state.join("sessions/agy-torn.json"), "{").expect("torn");
+        const TORN: &str = "5f826cfe-6de5-4516-8c7d-445a17008e6b";
+        std::fs::write(record_file(&yard.state, TORN).unwrap(), "{").expect("torn");
         let cases = [
             (
                 "the first agent",
