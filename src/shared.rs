@@ -245,10 +245,11 @@ impl Shared {
         }
         if let Some(u) = page.unread {
             let projects: Vec<_> = match &u.stream {
-                Stream::Global => host.world().projects.keys().cloned().collect(),
+                Stream::Global | Stream::Origin(_) => {
+                    host.world().projects.keys().cloned().collect()
+                }
                 Stream::Project(p) => vec![p.clone()],
                 Stream::Issue(i) => vec![i.project.clone()],
-                Stream::Origin(_) => Vec::new(),
             };
             let why = format!(
                 "another daemon kept an event of kind {} on {} that this build cannot read \

@@ -8,6 +8,11 @@ use store::core as schedule_core;
 mod scheduled;
 
 use std::collections::BTreeMap;
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use common::Db;
 use postgres::store::PgStore;
@@ -28,6 +33,10 @@ fn what_one_daemon_commits_loads_back() {
             an_older_builds_limit_and_usage_events_and_rows_load_and_change_nothing,
         ),
         ("a variant round trips", variant_round_trips),
+        (
+            "an event is heard past a listener whose connection went silent without an error",
+            an_event_is_heard_past_a_listener_that_went_silent,
+        ),
         ("merge history and pending slots survive reload", merge_and_slot_facts),
         ("personal schedules and pending runs survive reload",schedules_round_trip),
         ("saved orders remain editable", saved_orders_remain_editable_after_load),
@@ -287,6 +296,78 @@ fn batches_cut_and_committed_at_random_load_as_their_events_replay(db: &Db) {
             "round {round}: the follower heard another list"
         );
         drop(follower);
+    }
+}
+
+/// The port of a relay to the server at `to` that swallows, once `cut` is set, every byte
+/// of a connection that sent a `LISTEN` before, and leaves it open.
+fn relay(to: (String, u16), cut: &Arc<AtomicBool>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("bound").port();
+    let cut = Arc::clone(cut);
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let server = TcpStream::connect((to.0.as_str(), to.1)).expect("the server");
+            let listens = Arc::new(AtomicBool::new(false));
+            for (mut from, mut to) in [
+                (
+                    client.try_clone().expect("a copy"),
+                    server.try_clone().expect("a copy"),
+                ),
+                (server, client),
+            ] {
+                let (cut, listens) = (Arc::clone(&cut), Arc::clone(&listens));
+                std::thread::spawn(move || {
+                    let mut buf = [0; 8192];
+                    while let Ok(n @ 1..) = from.read(&mut buf) {
+                        if listens.load(Ordering::SeqCst) && cut.load(Ordering::SeqCst) {
+                            continue;
+                        }
+                        if !cut.load(Ordering::SeqCst)
+                            && buf[..n].windows(7).any(|w| w == b"LISTEN ")
+                        {
+                            listens.store(true, Ordering::SeqCst);
+                        }
+                        if to.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        }
+    });
+    port
+}
+
+fn an_event_is_heard_past_a_listener_that_went_silent(db: &Db) {
+    let direct = db.options();
+    let cut = Arc::new(AtomicBool::new(false));
+    let port = relay((direct.get_host().into(), direct.get_port()), &cut);
+    let through = direct.host("127.0.0.1").port(port);
+    let heard_by = {
+        let _on = db.rt.enter();
+        PgStore::open_with(&through, "carrot").expect("the store opens")
+    };
+    heard_by.silent_after(Duration::from_millis(200));
+    let writer = db.store("vimes");
+    let mut follower = heard_by
+        .follow(Cursor::default(), vec![])
+        .expect("a follower");
+    let (all, _) = made(vec![
+        vec![Event::Held],
+        vec![Event::Resumed],
+        vec![Event::Held],
+    ]);
+    for (n, batch) in all.into_iter().enumerate() {
+        let event = batch.events[0].1.clone();
+        block_on(writer.commit(vec![batch])).expect("a commit");
+        let page = db
+            .rt
+            .block_on(async { tokio::time::timeout(Duration::from_secs(5), follower.next()).await })
+            .unwrap_or_else(|_| panic!("event {n} was not heard"))
+            .expect("the follower reads");
+        assert_eq!(page.events.last().map(|f| &f.event), Some(&event));
+        cut.store(true, Ordering::SeqCst);
     }
 }
 

@@ -1,7 +1,8 @@
 //! Following the kept events: a `LISTEN` on the store's channel, and a read after
 //! the cursor whenever a notification names a followed kind, read again until the
-//! notification's transaction is visible, and from the cursor after each connection.
+//! notification's transaction is visible, after each connection and after each silence.
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ::store::contract::{Cursor, Follower, Page, Update};
@@ -10,7 +11,14 @@ use serde_json::Value;
 use sqlx::postgres::PgListener;
 use tokio::task::JoinHandle;
 
-use super::{CHANNEL, PgStore};
+use super::{CHANNEL, PgStore, Pools, sql};
+
+/// How long a follower waits for a notification before it reads after its cursor and
+/// asks whether its listener's connection still answers.
+pub(super) const SILENT: Duration = Duration::from_secs(30);
+
+/// How long the listener's connection may take to answer a statement.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 
 /// How many events a follower reads at once.
 const PAGE: usize = 1_000;
@@ -80,10 +88,13 @@ impl State {
         let lost = |e: sqlx::Error| StoreError(format!("the database: following events: {e}"));
         loop {
             if self.listener.is_none() {
-                let mut l = PgListener::connect_with(&self.store.0.pools.listen)
+                let mut l = PgListener::connect_with(&Pools::listener(&self.store.0.options))
                     .await
                     .map_err(lost)?;
-                l.listen(CHANNEL).await.map_err(lost)?;
+                tokio::time::timeout(ANSWERS_WITHIN, l.listen(CHANNEL))
+                    .await
+                    .map_err(|_| lost(sqlx::Error::PoolTimedOut))?
+                    .map_err(lost)?;
                 self.listener = Some(l);
                 self.fresh = true;
             }
@@ -106,7 +117,18 @@ impl State {
                 }
             }
             let listener = self.listener.as_mut().expect("connected above");
-            match listener.try_recv().await.map_err(lost)? {
+            let silent = Duration::from_millis(self.store.0.silent_ms.load(Ordering::Relaxed));
+            let Ok(heard) = tokio::time::timeout(silent, listener.try_recv()).await else {
+                self.store.sent();
+                let asked = sqlx::query(sql::ROUND_TRIP).execute(listener);
+                let within = ANSWERS_WITHIN.min(silent);
+                if !matches!(tokio::time::timeout(within, asked).await, Ok(Ok(_))) {
+                    self.listener = None;
+                }
+                self.fresh = true;
+                continue;
+            };
+            match heard.map_err(lost)? {
                 Some(n) => {
                     let Ok(mut payload) = serde_json::from_str(n.payload()) else {
                         continue;

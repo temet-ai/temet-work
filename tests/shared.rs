@@ -466,6 +466,17 @@ fn an_event_this_build_cannot_read_pauses_its_project_and_is_not_passed() {
         again.events.is_empty() && again.unread.is_some(),
         "the reader stays in front of it"
     );
+
+    let fake = store();
+    let (mut vimes, _carrot) = two(&fake);
+    fake.write_unread(&Stream::Origin("carrot".into()), "Boiled");
+    let page = block_on(vimes.store.events_after(from, Vec::new(), 1_000)).unwrap();
+    vimes.shared.followed(&mut vimes.host, page);
+    assert_eq!(
+        vimes.starts(),
+        Vec::<String>::new(),
+        "a machine's own stream stops the reader for every project"
+    );
 }
 
 /// A follower of the view hears a workflow set another daemon kept when the
