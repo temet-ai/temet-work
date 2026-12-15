@@ -69,7 +69,7 @@ On a Mac, or wherever Homebrew is installed:
 brew install temet-ai/temet-work/temet-work
 ```
 
-Otherwise use [mise](https://mise.jdx.dev). If it is missing, install it with `curl -fsSL https://mise.run | sh`. Add this line under `[tools]` in `~/.config/mise/config.toml`, and make the file and the heading if they are not there:
+Otherwise, or when Homebrew cannot find the formula, use [mise](https://mise.jdx.dev), which works on a Mac too. If it is missing, install it with `curl -fsSL https://mise.run | sh`. Add this line under `[tools]` in `~/.config/mise/config.toml`, and make the file and the heading if they are not there:
 
 ```toml
 [tools]

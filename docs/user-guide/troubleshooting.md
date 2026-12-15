@@ -19,7 +19,7 @@ herdr-core's installer and a build from source put their programs in `~/.local/b
 
 `command -v temet-work` shows which copy runs. When `temet-work --version` and `temet-workd --version` print different builds, an older copy comes first on the `PATH`.
 
-If `brew` cannot find the formula, give its full name, `brew install temet-ai/temet-work/temet-work`. If `mise install` finds no version, check that the line in its `config.toml` has `prerelease = true` and `minimum_release_age = "0s"` ([Install](install.md#install-with-mise)).
+If `brew` cannot find the formula, give its full name, `brew install temet-ai/temet-work/temet-work`, or [install with mise](install.md#install-with-mise), which works on a Mac too. If `mise install` finds no version, check that the line in its `config.toml` has `prerelease = true` and `minimum_release_age = "0s"` ([Install](install.md#install-with-mise)).
 
 ## When `temet-work check` exits 2
 
