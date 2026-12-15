@@ -352,6 +352,40 @@ pub fn a_project_on_both_machines_is_shared_and_worked_where_it_is_claimed() {
     let left: Vec<_> = w.folders.values().filter(|f| f.leaving).collect();
     assert!(left.iter().all(|f| f.machine.0 == "quirm"), "{left:?}");
     assert_eq!(claimed(&b), [2, 0, 1], "kept while their folders are there");
+
+    b.host.handle(NOW, synced("watch", 5)).expect("synced");
+    let mut started = refiner("refiner-watch-5", "5");
+    if let Event::AgentStarted {
+        issue,
+        machine,
+        group,
+        ..
+    } = &mut started
+    {
+        *issue = Some(IssueId::new("watch", "5"));
+        *machine = b.world().here().clone();
+        *group = GroupId::new("watch");
+    }
+    b.host.handle(NOW, started).expect("started");
+    let stream = Stream::Issue(IssueId::new("watch", "5"));
+    assert!(
+        !Wants::of(b.world()).others.contains(&stream),
+        "an issue whose agent runs on the machine is kept"
+    );
+    b.host
+        .handle(
+            NOW,
+            Event::AgentChanged {
+                agent: AgentId::new("refiner-watch-5"),
+                state: temet_work_core::model::AgentState::Ended,
+                lost: false,
+            },
+        )
+        .expect("ended");
+    assert!(
+        Wants::of(b.world()).others.contains(&stream),
+        "and given back once the agent has ended"
+    );
 }
 
 /// What a daemon kept before its machine had a name: folders, an agent, a limit and an

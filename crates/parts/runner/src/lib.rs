@@ -9633,6 +9633,7 @@ mod tests {
         let [ankh, quirm, mac] = ["ankh", "quirm", "mac"].map(MachineId::new);
         let fake = FakeRunner::default().prints("-c", DF);
         let calls = fake.calls();
+        let replies = fake.clone();
         let mut part = Runners::default();
         part.add(Box::new(fake));
         let mut w = world();
@@ -9694,6 +9695,26 @@ mod tests {
             let want = (machine != quirm).then(|| runs.to_string());
             assert_eq!(ran, want.into_iter().collect(), "{folder}");
         }
+        calls.lock().expect("calls").clear();
+        let history = serde_json::to_string(&temet_work_core::project_reads::History::default())
+            .expect("a history");
+        for _ in 0..2 {
+            replies.print_next(&format!("{{\"Ok\":{{\"Sessions\":{history}}}}}"));
+        }
+        let read = part
+            .read(
+                &w,
+                &temet_work_core::Command::Sessions {
+                    project: ProjectId::new("ankh"),
+                },
+            )
+            .expect("read here")
+            .expect("a read");
+        let temet_work_core::Answer::Later(later) = read else {
+            panic!("sessions are read away from the loop");
+        };
+        later().expect("sessions");
+        assert_eq!(on(&calls), ["here", "mac"].map(String::from).into());
     }
 
     /// What `temet-work agent-usage` prints for Sam Vimes's session.
