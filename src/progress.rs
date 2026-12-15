@@ -114,7 +114,7 @@ impl Feed {
                 let _ = local.send(None);
                 loop {
                     let now = crate::daemon::now_ms();
-                    let why = retry.failed(now, 100, 5_000, &error.to_string());
+                    let why = retry.failed(now, 20, 5_000, &error.to_string());
                     if inbox
                         .send(crate::daemon::Input::Problem {
                             key: "store-progress",

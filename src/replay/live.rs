@@ -765,7 +765,7 @@ impl ReplayDaemon for Spawned {
                         tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
                     ));
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(20));
             }
         }
         Ok(())
