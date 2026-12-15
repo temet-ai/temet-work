@@ -37,7 +37,7 @@ A stage with reviewers has a number of rounds, set by `rounds`, and an arbiter. 
 
 The author starts once:
 
-- every issue that blocks it is done; dependencies can stay open through planning and plan review, but not past them;
+- every issue that blocks it is done. An open dependency does not stop the daemon from starting the refiner to plan the issue, but it holds plan review and the author;
 - a work folder is free in each repository the issue changes: a git worktree of your checkout that temet-work makes for the issue, or the checkout itself when the project says `authors = "main"`; a project with `authors = 2` has at most two authors working at once;
 - a machine that accepts the project has a free session ([Session and command slots](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#session-and-command-slots)).
 
