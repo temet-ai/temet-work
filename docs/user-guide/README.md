@@ -1,6 +1,6 @@
 # temet-work
 
-temet-work works through a project's issues with coding agents, from a plan to merged code. Its daemon, `temet-workd`, runs Claude Code, Codex, Gemini CLI or opencode sessions in terminals of herdr-core, a terminal server, or of tmux, and starts the next issue as soon as a work folder is free.
+temet-work works through a project's issues with coding agents, from a plan to merged code. Its daemon, `temet-workd`, runs Claude Code, Codex, Gemini CLI, opencode or Antigravity CLI sessions in terminals of herdr-core, a terminal server, or of tmux, and starts the next issue as soon as a work folder is free.
 
 It is alpha software. It runs on Linux and macOS.
 

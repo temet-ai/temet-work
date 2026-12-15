@@ -124,7 +124,7 @@ Under systemd the daemon has its own environment, so set the variable in the uni
 agent ID: its runtime RUNTIME's program PROGRAM does not run here: ...
 ```
 
-Install the program. temet-work never signs in for you: run `claude`, `codex`, `gemini` or `opencode` once by hand and sign in.
+Install the program. temet-work never signs in for you: run `claude`, `codex`, `gemini`, `opencode` or `agy` once by hand and sign in.
 
 An agent that is signed out stops at the runtime's sign-in screen. An agent that has never reported working is neither reminded nor replaced. After 30 minutes `status` lists it under Problems as `AGENT's terminal TERMINAL is idle and never reported working`, and `temet-work screen AGENT` shows what it waits on ([How an issue runs](how-an-issue-runs.md) has the reminder times for an agent that did work).
 

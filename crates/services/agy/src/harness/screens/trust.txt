@@ -1,0 +1,14 @@
+# Drawn by agy 1.5.21 on 15 December 2026; the folder, prompts and answers are made up.
+Accessing workspace:
+
+/srv/watch/lamps
+
+Do you trust the contents of this project?
+
+Antigravity CLI requires permission to read, edit, and execute files here.
+
+> Yes, I trust this folder
+  No, exit
+
+  ↑/↓ Navigate · enter Confirm
+                                      auto · Gemini 4 Carbon · low

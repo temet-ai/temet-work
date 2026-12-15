@@ -1574,8 +1574,8 @@ GitHub tracker in a project's file triggers one token check across all projects.
 It checks the signed-in user, so an accepted token may still lack access to a repository.
 
 Each distinct agent runtime gets one line in the current shell's environment.
-An account folder is checked separately. Gemini, opencode and runtime extensions
-print `Sign-in NAME: verify sign-in manually on this machine`. Manual checks leave
+An account folder is checked separately. Gemini, opencode, Antigravity CLI and
+runtime extensions print `Sign-in NAME: verify sign-in manually on this machine`. Manual checks leave
 the exit status unchanged. The database check reads the migration ledger without
 applying migrations. After a fix, rerun `check` with the same machine file.
 
@@ -3335,7 +3335,7 @@ same reference as a `step` string. For a command step, `called` prints the first
 line of the recorded result note or failure. `points` says a command step has no session.
 
 For a Claude Code or Codex session, the daemon asks the machine that ran the step.
-Gemini CLI and opencode do not offer these reads. `called` prints each agent's type and
+Gemini CLI, opencode and Antigravity CLI do not offer these reads. `called` prints each agent's type and
 the first line of its instructions. `points` prints a point id, UTC time, kind and excerpt
 in transcript order. An empty list prints “No matching records.” The socket reply
 `step_session` has a `rows` array. Each row has `kind` and `text`. A `called` row also
@@ -4028,7 +4028,7 @@ runtime in its user files on the machine it runs on, as the daemon does before a
 starts in a folder on its own machine. For a folder on another machine the daemon runs it
 on that machine through herdr-core. It exits 0 when the folder is trusted or already was,
 and 1 with the reason on one line of standard error otherwise; a runtime that needs no
-folder trusted, such as `gemini`, exits 0 and writes nothing. For `codex` it writes
+folder trusted, such as `gemini` or `agy`, exits 0 and writes nothing. For `codex` it writes
 `[projects."PATH"] trust_level = "trusted"` into `config.toml` under `CODEX_HOME`, keeping
 the file's comments and other keys; the daemon runs it only for an agent under an
 `[[account]]`, with `CODEX_HOME` set to the account's folder.

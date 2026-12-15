@@ -13,7 +13,7 @@ The agent follows the steps below, which you can also follow by hand. They end w
 Ask the person for these, together and before step 1:
 
 - The repository to add, on GitHub or GitLab, and the folder its checkout is in or should go in. A throwaway repository is a good first one. Adding a project opens a pull request there.
-- The coding agent that temet-work should run (`claude`, `codex`, `gemini` or `opencode`), and the model.
+- The coding agent that temet-work should run (`claude`, `codex`, `gemini`, `opencode` or `agy`), and the model.
 - How many agent sessions may run at once, and which milestones temet-work may work on. On the default flow each issue uses at least five sessions on the person's own account.
 - Permission for each program that has to be installed, and the database to use when neither Docker nor Podman runs here (step 3).
 
@@ -41,7 +41,7 @@ claude --version
 
 - `hc` is herdr-core, the terminal server the agents run in. Install it with `curl -fsSL https://releases.herdr.dev/core/install.sh | sh`, which puts it in `~/.local/bin`.
 - `gh` is [GitHub's command line](https://cli.github.com). The person signs in with `gh auth login`. A `GITHUB_TOKEN` set in one shell is not enough, because the daemon runs in another. Then run `gh auth setup-git`, so that `git` can clone and push over HTTPS with the same sign-in. For a project on GitLab use `glab` and `glab auth login` instead.
-- `claude` is Claude Code. If the person chose another coding agent, run `codex --version`, `gemini --version` or `opencode --version` instead. The person starts it once and signs in.
+- `claude` is Claude Code. If the person chose another coding agent, run `codex --version`, `gemini --version`, `opencode --version` or `agy --version` instead. The person starts it once and signs in.
 
 Then write the variables that temet-work needs to a file. Every later step reads it:
 
@@ -159,7 +159,7 @@ If they named milestones, add a line under the `[[group]]` that `add` wrote, wit
 temet-work check
 ```
 
-It worked when the last line is `Every value is true of this machine.` and the command exits 0. Otherwise it lists what to fix under `Not true of this machine:`, with the command that fixes it. Fix each line and run it again until it exits 0. For `gemini` and `opencode` it cannot check the sign-in, so ask the person to confirm that they are signed in.
+It worked when the last line is `Every value is true of this machine.` and the command exits 0. Otherwise it lists what to fix under `Not true of this machine:`, with the command that fixes it. Fix each line and run it again until it exits 0. For `gemini`, `opencode` and `agy` it cannot check the sign-in, so ask the person to confirm that they are signed in.
 
 Before step 5 this command has no machine file to read and exits 2.
 

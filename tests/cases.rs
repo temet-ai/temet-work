@@ -6,6 +6,7 @@
     feature = "harness-codex",
     feature = "harness-gemini",
     feature = "harness-opencode",
+    feature = "harness-agy",
     feature = "runner"
 ))]
 
@@ -610,6 +611,12 @@ agents = { refiner = "deep", author = "coder", reviewer = "gem", arbiter = "wide
         .into_iter()
         .find(|p| p.id() == "harness")
         .expect("the harness part");
+    let offered = &harness.choices()[0];
+    assert!(
+        offered.allowed.iter().any(|id| id == "agy"),
+        "{:?}",
+        offered.allowed
+    );
     let group = GroupId::new("build");
     let argv = |w: &World, harness: &mut Box<dyn Part>, role: Role| {
         let effect = Effect::StartAgent {

@@ -24,7 +24,7 @@ effort = "medium"
 escalate_to = "deep"
 ```
 
-`runtime` is the runtime's id in this build. `temet-work parts` lists them: `claude` (Claude Code), `codex` (Codex CLI), `gemini` (Gemini CLI) and `opencode`. The model and effort are named as the runtime names them, and an effort or model the runtime does not take is refused with the ones it takes.
+`runtime` is the runtime's id in this build. `temet-work parts` lists them: `claude` (Claude Code), `codex` (Codex CLI), `gemini` (Gemini CLI), `opencode` and `agy` (Antigravity CLI). The model and effort are named as the runtime names them, and an effort or model the runtime does not take is refused with the ones it takes.
 
 | Runtime | Models | Efforts |
 |---|---|---|
@@ -32,6 +32,7 @@ escalate_to = "deep"
 | `codex` | `gpt-*`, `o1*`, `o3*`, `o4*`, `codex-*` | `minimal`, `low`, `medium`, `high`, `xhigh` |
 | `gemini` | `gemini-*`, `auto`, `pro`, `flash`, `flash-lite` | none |
 | `opencode` | `provider/model`, such as `openrouter/google/gemini-2.5-pro` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, as the model's provider allows |
+| `agy` | `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-carbon`, `claude-opus-5-5`, `claude-sonnet-5-5` | `low`, `medium`, `high`, `xhigh`; a model without `xhigh` runs at `high` |
 
 The same changes from the command line, applied as a save of the file:
 

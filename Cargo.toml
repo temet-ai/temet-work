@@ -68,6 +68,7 @@ claude = { path = "crates/services/claude", default-features = false }
 codex = { path = "crates/services/codex", default-features = false }
 gemini = { path = "crates/services/gemini", default-features = false }
 opencode = { path = "crates/services/opencode", default-features = false }
+agy = { path = "crates/services/agy", default-features = false }
 webhook = { path = "crates/services/webhook", default-features = false }
 jsonl = { path = "crates/services/jsonl", default-features = false }
 postgres = { path = "crates/services/postgres", default-features = false }
@@ -95,7 +96,7 @@ publish.workspace = true
 # (`github::tracker`). `cargo run --no-default-features --features tracker`
 # builds one part alone. The build that ships, and the one CI checks, has every part.
 [features]
-default = ["tracker", "runner", "harness", "codehost", "store", "store-jsonl", "store-postgres", "mike", "tracker-github", "tracker-jira", "tracker-gitlab", "tracker-local", "runner-herdr", "runner-tmux", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "codehost-github", "codehost-gitlab", "codehost-local", "notify", "notify-webhook", "mirror", "mirror-github", "harness-bridge", "runner-bridge", "tracker-bridge", "ext-test", "mike-inspect"]
+default = ["tracker", "runner", "harness", "codehost", "store", "store-jsonl", "store-postgres", "mike", "tracker-github", "tracker-jira", "tracker-gitlab", "tracker-local", "runner-herdr", "runner-tmux", "harness-claude", "harness-codex", "harness-gemini", "harness-opencode", "harness-agy", "codehost-github", "codehost-gitlab", "codehost-local", "notify", "notify-webhook", "mirror", "mirror-github", "harness-bridge", "runner-bridge", "tracker-bridge", "ext-test", "mike-inspect"]
 tracker = ["dep:tracker"]
 runner = ["dep:runner"]
 harness = ["dep:harness"]
@@ -116,6 +117,7 @@ harness-claude = ["harness", "claude/harness"]
 harness-codex = ["harness", "codex/harness"]
 harness-gemini = ["harness", "gemini/harness"]
 harness-opencode = ["harness", "opencode/harness"]
+harness-agy = ["harness", "agy/harness"]
 codehost-github = ["codehost", "github/codehost"]
 codehost-gitlab = ["codehost", "gitlab/codehost"]
 codehost-local = ["codehost", "local/codehost"]
@@ -171,6 +173,7 @@ claude = { workspace = true, optional = true }
 codex = { workspace = true, optional = true }
 gemini = { workspace = true, optional = true }
 opencode = { workspace = true, optional = true }
+agy = { workspace = true, optional = true }
 webhook = { workspace = true, optional = true }
 jsonl = { workspace = true, optional = true }
 postgres = { workspace = true, optional = true }

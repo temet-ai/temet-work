@@ -322,8 +322,8 @@ contract. `temet-work ext test PROGRAM [ARG...]` runs the family's checks from
 line they exchange against the committed schema.
 
 Not built yet: grants and the narrowing of an extension's environment and folder (#83,
-with manifests), and a usage reader for a bridged runtime, which has none, as Gemini CLI
-and opencode have none.
+with manifests), and a usage reader for a bridged runtime, which has none, as Gemini CLI,
+opencode and Antigravity CLI have none.
 
 ### One-shot harness calls
 

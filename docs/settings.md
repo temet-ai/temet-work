@@ -75,7 +75,7 @@ which is the one in effect.
 
 | Setting | Written in | Per role | Read at | Built in | Read by |
 |---|---|---|---|---|---|
-| `runtime` | no file: the `[[agent]]` the group names for the role | yes | task | the build's default (`claude`) for an agent no group names | the harness part, which runs the runtime the agent's brief names (`claude`, `codex`, `gemini`, `opencode`, or the id of an `[[extension]]` of the family `runtime`: `docs/configuration.md`, "Runtimes, runners and trackers from outside the repository") |
+| `runtime` | no file: the `[[agent]]` the group names for the role | yes | task | the build's default (`claude`) for an agent no group names | the harness part, which runs the runtime the agent's brief names (`claude`, `codex`, `gemini`, `opencode`, `agy`, or the id of an `[[extension]]` of the family `runtime`: `docs/configuration.md`, "Runtimes, runners and trackers from outside the repository") |
 | `model` | no file: the `[[agent]]` the group names for the role | yes | task | the agent's model | the agent's brief, so the harness. A model belongs to one runtime: `model.<runtime>` names it, and a plain `model` is recorded for the runtime of the issue's agent ("Runtime, model and effort", below) |
 | `effort` | no file: the `[[agent]]` the group names for the role | yes | task | the agent's effort | the harness part, for a runtime that takes one ("What each runtime takes", below) |
 | `runner` | the machine file, `[settings] runner` | yes | every level | `herdr` when the build has it | the runner part, which picks its service by it: `herdr`, or `tmux` for agents in tmux on this machine (`docs/configuration.md`, "Agents in tmux") |
@@ -159,7 +159,8 @@ Set `summary_model = "codex:gpt-5.4-mini"` under the global `[settings]` to send
 summaries to Codex regardless of which runtime starts agents. A plain model name
 uses the global runtime. With no model set, the defaults are `haiku` for Claude Code,
 `gpt-5.4-mini` for Codex, `flash-lite` for Gemini CLI and `opencode/gpt-5.4-nano`
-for opencode. A bridge advertises its own default. An unavailable runtime or an
+for opencode. Antigravity CLI writes no summaries, so with `agy` as the global runtime
+`summary_model` must name another runtime. A bridge advertises its own default. An unavailable runtime or an
 invalid model appears in Problems and leaves the issue queued.
 
 A sync that first supplies the issue body makes it eligible, even if the body is
@@ -189,6 +190,20 @@ pattern in which `*` stands for any run of characters.
 | `codex` | `gpt-*`, `o1*`, `o3*`, `o4*`, `codex-*` | `minimal`, `low`, `medium`, `high`, `xhigh` | `-c model_reasoning_effort=E` |
 | `gemini` | `gemini-*`, `auto`, `pro`, `flash`, `flash-lite` | none: Gemini CLI 0.67 has no effort option | not passed on |
 | `opencode` | `*/*`, a provider and its model, such as `openrouter/google/gemini-2.5-pro` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; which of them a model has depends on its provider | the model's variant, `provider/model#E`, so only with a model |
+| `agy` | `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-carbon`, `claude-opus-5-5`, `claude-sonnet-5-5` | `low`, `medium`, `high`, `xhigh`; which of them a model has is below | `--effort E` |
+
+Antigravity CLI runs another model without saying so when it does not know a model's name,
+or does not have the model at the effort asked for. temet-work therefore takes the exact
+names only, and passes an effort a model lacks as that model's highest. With no model named,
+`xhigh` is passed as `high`, which every model has.
+
+| Model of `agy` | Efforts |
+|---|---|
+| `gemini-4-neon` | `low`, `medium`, `high`, `xhigh` |
+| `gemini-4-hydrogen` | `low`, `medium`, `high`, `xhigh` |
+| `gemini-4-carbon` | `low`, `medium`, `high` |
+| `claude-opus-5-5` | `low`, `medium`, `high` |
+| `claude-sonnet-5-5` | `low`, `medium`, `high` |
 
 The program each runtime starts, with the task as the first prompt:
 
@@ -198,6 +213,7 @@ The program each runtime starts, with the task as the first prompt:
 | `codex` | `codex FLAGS [--model M] [-c model_reasoning_effort=E] TASK` |
 | `gemini` | `gemini --approval-mode MODE --skip-trust [--model M] [--session-id ID] --prompt-interactive TASK` |
 | `opencode` | `opencode mini --standalone [--agent plan] [--model M[#E]] --prompt TASK` |
+| `agy` | `agy [PERMISSION FLAGS] [--model M] [--effort E] [--settings JSON] --prompt-interactive TASK` |
 
 The `claude` program's `--settings` sets temet-work's status line. For a refiner, reviewer,
 arbiter, investigator or analyst it also denies each command that puts a copy of a repository's code
@@ -211,7 +227,9 @@ The gemini and opencode programs are written from each CLI's `--help` and its ow
 (Gemini CLI 0.67.0, opencode 2.4.3), and each passes the harness contract. A second daemon
 from #294's branch started an opencode investigator on `openrouter/~google/gemini-pro-latest`
 with effort `high`, and its screen showed that model at that effort through OpenRouter. No
-gemini agent has been started: its CLI has no version set on this machine.
+gemini agent has been started: its CLI has no version set on this machine. The agy program is
+written from `agy --help` and `agy models` of Antigravity CLI 1.5.21 and from its recorded
+screens, and it passes the harness contract.
 
 A runtime from outside the repository, an `[[extension]]` of the family `runtime`, says what
 it takes itself: the daemon asks it for its models, efforts and `permission` values when it
@@ -222,14 +240,14 @@ takes any model, the efforts `low` and `high`, and every `permission` value, and
 
 How each `permission` value reaches each runtime:
 
-| `permission` | `claude` | `codex` | `gemini` | `opencode` |
-|---|---|---|---|---|
-| `default` | `--permission-mode default` | no flag: Codex's own configuration decides | `--approval-mode default` | nothing: opencode's own rules decide |
-| `acceptEdits` | `--permission-mode acceptEdits` | `--sandbox workspace-write --ask-for-approval on-request` | `--approval-mode auto_edit` | not taken |
-| `plan` | `--permission-mode plan` | `--sandbox read-only --ask-for-approval never` | `--approval-mode plan` | `--agent plan` |
-| `auto`, built in | `--permission-mode auto` | `--approve-for-me` | `--approval-mode yolo` | every tool use allowed |
-| `dontAsk` | `--permission-mode dontAsk` | `--sandbox workspace-write --ask-for-approval never` | not taken | not taken |
-| `bypassPermissions` | `--permission-mode bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--approval-mode yolo` | every tool use allowed |
+| `permission` | `claude` | `codex` | `gemini` | `opencode` | `agy` |
+|---|---|---|---|---|---|
+| `default` | `--permission-mode default` | no flag: Codex's own configuration decides | `--approval-mode default` | nothing: opencode's own rules decide | no flag: Antigravity CLI's own mode decides |
+| `acceptEdits` | `--permission-mode acceptEdits` | `--sandbox workspace-write --ask-for-approval on-request` | `--approval-mode auto_edit` | not taken | `--mode accept-edits` |
+| `plan` | `--permission-mode plan` | `--sandbox read-only --ask-for-approval never` | `--approval-mode plan` | `--agent plan` | `--mode plan` |
+| `auto`, built in | `--permission-mode auto` | `--approve-for-me` | `--approval-mode yolo` | every tool use allowed | `--dangerously-skip-permissions` |
+| `dontAsk` | `--permission-mode dontAsk` | `--sandbox workspace-write --ask-for-approval never` | not taken | not taken | not taken |
+| `bypassPermissions` | `--permission-mode bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--approval-mode yolo` | every tool use allowed | `--dangerously-skip-permissions` |
 
 - Codex: `--approve-for-me` keeps the workspace-write sandbox and sends each approval
   request to Codex's automatic review. With `--ask-for-approval never`, a command the
@@ -246,6 +264,11 @@ How each `permission` value reaches each runtime:
   `default`, opencode 2.4.3's own rules allow every tool and ask before a `.env` file is read
   or a pinned skill runs. `--standalone` gives the agent a server of its own under its
   terminal, so its tools run with the agent's environment and the server reads that rule.
+- Antigravity CLI's own `auto` mode asks before a command on a machine where its sandbox is
+  missing, and nobody answers an agent's terminal, so `auto` starts it with
+  `--dangerously-skip-permissions`, which approves every tool call. `--settings` holds
+  `{"trustedWorkspaces":["FOLDER"]}`, which trusts the agent's folder for its session only
+  and writes nothing to the person's `settings.json`.
 - A `permission` a runtime does not take is refused: the daemon refuses the machine file at
   start and on each save, and `temet-work check` names it, with the permissions that runtime
   takes.
@@ -821,9 +844,9 @@ Spaces at the end of such a line are not printed.
   harness part runs the runtime the loop names in the agent's brief (`Brief::runtime`),
   else the build's default, and the runner part picks its service by `runner`. The
   harness part's `runtime` choice carries what each runtime takes (`Harness::takes`,
-  "What each runtime takes", above). The build has four harnesses: `claude`, `codex`,
-  `gemini` and `opencode`; each runtime `[[extension]]` the daemon started is a fifth or
-  more, through `bridge::harness`.
+  "What each runtime takes", above). The build has five harnesses: `claude`, `codex`,
+  `gemini`, `opencode` and `agy`; each runtime `[[extension]]` the daemon started is a sixth
+  or more, through `bridge::harness`.
 - Every part is tested with two services compiled in at once, so "the first one wins"
   cannot come back unnoticed.
 - A value in a file does not overwrite one a person or an agent has set since, and a value
