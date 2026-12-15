@@ -688,6 +688,7 @@ mod tests {
             order: 7,
             from_outside: true,
             stage: Stage::InReview { round: 2 },
+            home: Some(MachineId::new("sto-lat")),
             group: Some(GroupId::new("watch")),
             folder: None,
             other_folders: vec![],
