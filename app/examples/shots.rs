@@ -51,7 +51,7 @@ use temet_work_app::composites::navigation::side_nav::{
 };
 use temet_work_app::composites::projects::add_project_dialog::{AddDraft, AddScreen, Answers};
 use temet_work_app::daemon::Problem;
-use temet_work_app::pages::project::{Grouping, Project, ViewMode};
+use temet_work_app::pages::project::{Grouping, Project, Screen, ViewMode};
 use temet_work_app::{launch, sample, theme, view_map};
 use temet_work_core::View;
 use temet_work_core::files::{self, RepoSays};
@@ -431,6 +431,8 @@ enum Source {
     Stale,
     /// No view: nothing listens at the socket.
     Down,
+    /// The sample's world of three projects.
+    World,
     /// The view in the JSON file `SHOTS_VIEW` names, with the first issue that has review rounds
     /// selected. These shots are skipped when the variable is not set.
     File,
@@ -445,6 +447,8 @@ struct Shot {
     mode: ViewMode,
     selected: Option<&'static str>,
     source: Source,
+    /// The page in the main column.
+    screen: fn() -> Screen,
     now: u64,
 }
 
@@ -456,11 +460,34 @@ const fn shot(name: &'static str, theme: &'static str, source: Source) -> Shot {
         mode: ViewMode::List,
         selected: Some("watch#4"),
         source,
+        screen: Screen::default,
         now: NOW_MS,
     }
 }
 
+/// A shot of a page across every project of the sample's world.
+const fn world(name: &'static str, theme: &'static str, screen: fn() -> Screen) -> Shot {
+    Shot {
+        selected: None,
+        screen,
+        now: sample::NOW_MS,
+        ..shot(name, theme, Source::World)
+    }
+}
+
+fn all_projects() -> Screen {
+    Screen::Projects { area: None }
+}
+
+fn all_agents() -> Screen {
+    Screen::Agents
+}
+
 const SHOTS: &[Shot] = &[
+    world("live-dark-1440-all-projects", "dark", all_projects),
+    world("live-light-1440-all-projects", "light", all_projects),
+    world("live-dark-1440-all-agents", "dark", all_agents),
+    world("live-light-1440-all-agents", "light", all_agents),
     Shot {
         creating: true,
         selected: None,
@@ -784,8 +811,11 @@ fn main() -> gpui::Result<()> {
         };
         let (mut cx, faces) = headless(s.theme)?;
         still(&mut cx);
-        let mut fixture: View = serde_json::from_str(&text).expect("the view parses");
-        if s.source != Source::File {
+        let mut fixture: View = match s.source {
+            Source::World => sample::world(),
+            _ => serde_json::from_str(&text).expect("the view parses"),
+        };
+        if !matches!(s.source, Source::File | Source::World) {
             fixture.projects.retain(|p| p.id.0 == "watch");
             sample::status(&mut fixture, s.now, s.name.ends_with("-machines"));
         }
@@ -833,6 +863,11 @@ fn main() -> gpui::Result<()> {
                 }
                 page.set_machines_open(s.name.ends_with("-machines"));
                 page.set_mode(s.mode);
+                match (s.screen)() {
+                    Screen::Projects { area } => page.show_projects(area),
+                    Screen::Agents => page.show_agents(),
+                    Screen::Project => {}
+                }
                 if s.creating {
                     page.set_issue_draft(temet_work_app::composites::issues::new_issue_form::Draft {
                         title:"Light the route to Pseudopolis Yard".into(),
@@ -1785,6 +1820,7 @@ fn in_the_shell(cx: &App) -> AnyElement {
                 agent("arbiter-3", "opus", Status::Idle),
             ],
             empty: None,
+            more: None,
         }]))
         .child(MeterList::new(
             "Machines",

@@ -5,7 +5,7 @@ use crate::composites::issues::agent_pane::AgentPane;
 use gpui::{Context, SharedString};
 use std::time::Duration;
 use temet_work_core::ids::AgentId;
-use temet_work_core::view::StateWord;
+use temet_work_core::view::{Agent, StateWord};
 use temet_work_core::{Command, Reply};
 
 impl Project {
@@ -24,7 +24,22 @@ impl Project {
         else {
             return;
         };
+        self.open_session(agent, cx);
+    }
+
+    /// Opens `agent`'s pane and reads its screen each second while the pane is open; an ended
+    /// agent has no screen to read.
+    pub(super) fn open_session(&mut self, agent: Agent, cx: &mut Context<Self>) {
         self.back_to_issue();
+        if agent.state == StateWord::Ended {
+            self.agent_pane = Some(AgentPane {
+                agent,
+                screen: "The session has ended".into(),
+                problem: None,
+            });
+            self.changed(cx);
+            return;
+        }
         self.agent_pane = Some(AgentPane {
             agent,
             screen: "Reading screen…".into(),

@@ -46,6 +46,7 @@ use crate::composites::board::stage_board::{
 use crate::composites::daemon::hold_control::{HoldCommand, HoldControl};
 use crate::composites::daemon::problem_list::{Problem, ProblemList};
 use crate::composites::daemon::status_items::{self, StatusData, StatusLights};
+use crate::composites::daemon::world_line::WorldFacts;
 use crate::composites::issues::issue_actions::{IssueActions, IssueActionsAgent};
 use crate::composites::issues::issue_card::Dismiss;
 use crate::composites::issues::issue_pane::{
@@ -69,6 +70,7 @@ use crate::composites::navigation::side_nav::{
 use crate::composites::projects::add_project_dialog::{
     self, AddDraft, AddEvent, AddProjectDialog, AddScreen, AddSending,
 };
+use crate::composites::projects::project_card::ProjectCardFacts;
 use crate::daemon::Watch;
 use crate::list_state::{self, rows_in_reach};
 use crate::pages::part::{Build, Counts, Part, Slot};
@@ -76,6 +78,9 @@ use crate::runs;
 use crate::stages::CardIssue;
 
 mod agent;
+mod all;
+use all::{AgentSideFacts, AllHeaderFacts};
+pub use all::{AllView, Screen};
 mod card;
 mod create;
 use create::Creation;
@@ -135,6 +140,8 @@ pub struct ProjectView {
     pub issues_url: Option<SharedString>,
     /// What the machine file lists, for Manage.
     pub machine: MachineView,
+    /// What the pages across every project show.
+    pub all: AllView,
 }
 
 /// What the status row says of the daemon: whether it answers, whether a person holds it, since
@@ -529,6 +536,8 @@ pub struct Project {
     left_at: Option<Instant>,
     /// The issue the pane drew last.
     drawn: Option<SharedString>,
+    /// Which page the main column shows.
+    screen: Screen,
     /// The project the person chose in SideNav; none until they choose, when the page shows the
     /// first.
     chosen: Option<SharedString>,
@@ -626,6 +635,7 @@ impl Project {
             previous: None,
             left_at: None,
             drawn: None,
+            screen: Screen::default(),
             chosen: None,
             source: None,
             nav_width: None,
@@ -688,11 +698,15 @@ impl Project {
         self.view = view.unwrap_or_default();
         self.creation.reconcile(&self.view);
         if let Some(pane) = &mut self.agent_pane {
-            let agent = self
-                .selected
-                .as_ref()
-                .and_then(|key| self.view.details.get(key))
-                .and_then(|detail| detail.agents.iter().find(|a| a.id == pane.agent.id));
+            let agents = if self.screen == Screen::Agents {
+                Some(&self.view.all.agents)
+            } else {
+                self.selected
+                    .as_ref()
+                    .and_then(|key| self.view.details.get(key))
+                    .map(|detail| &detail.agents)
+            };
+            let agent = agents.and_then(|all| all.iter().find(|a| a.id == pane.agent.id));
             if let Some(agent) = agent {
                 pane.agent = agent.clone();
                 if agent.state == temet_work_core::view::StateWord::Ended {
@@ -706,9 +720,10 @@ impl Project {
         if !self.blank && !self.opened {
             self.opened = true;
             let first = self
-                .view
-                .milestones
-                .iter()
+                .on_project()
+                .then_some(&self.view.milestones)
+                .into_iter()
+                .flatten()
                 .flat_map(|m| m.issues.iter())
                 .map(|i| i.key.clone())
                 .next();
@@ -728,14 +743,17 @@ impl Project {
         self.source = source;
     }
 
-    /// Shows the project `id`, as a click on it in SideNav does: the pane closes, and the page
-    /// maps the daemon's last view for it. Returns whether anything changed.
+    /// Shows the project `id`, as a click on it in SideNav does: the pane closes, a page across
+    /// every project makes way for it, and the page maps the daemon's last view for it. Returns whether anything changed.
     pub fn choose_project(&mut self, id: &SharedString) -> bool {
+        let back = !self.on_project();
+        self.screen = Screen::Project;
+        self.dirty |= back;
+        self.following.project = Some(ProjectId::new(id.to_string()));
         if self.chosen.as_ref() == Some(id) && &self.view.project == id {
-            return false;
+            return back;
         }
         self.chosen = Some(id.clone());
-        self.following.project = Some(ProjectId::new(id.to_string()));
         if &self.view.project != id {
             self.close();
             self.actions_open = false;
@@ -769,7 +787,8 @@ impl Project {
             .map_or(issue.as_ref(), |(p, _)| p)
             .to_string()
             .into();
-        let moved = project != self.view.project && self.choose_project(&project);
+        let moved =
+            (!self.on_project() || project != self.view.project) && self.choose_project(&project);
         self.select(&issue) || moved
     }
 
@@ -1108,26 +1127,30 @@ impl Project {
         self.follow = Some(Rc::new(follow));
     }
 
-    /// Follows the project the page shows, unless the window follows one already or the page
-    /// has no view.
+    /// Follows the project the page shows, unless the window follows one already, the page has no
+    /// view or it shows every project.
     pub fn follow_shown(&mut self, cx: &mut App) {
-        if self.following.project.is_none() && !self.blank {
+        if self.following.project.is_none() && !self.blank && self.on_project() {
             self.following.project = Some(ProjectId::new(self.view.project.to_string()));
         }
         self.tell_follow(cx);
     }
 
-    /// Tells `follow` what the window follows now, when it differs from what it was told last:
-    /// the issue it stops following first, then the project, then the issue it follows.
+    /// Tells `follow` what the window follows now, nothing while it shows every project, when it
+    /// differs from what it was told last: the issue it stops following first, then the project, then the issue it follows.
     fn tell_follow(&mut self, cx: &mut App) {
         let Some(follow) = self.follow.clone() else {
             return;
         };
-        if self.told == self.following {
+        let now = if self.on_project() {
+            self.following.clone()
+        } else {
+            Following::default()
+        };
+        if self.told == now {
             return;
         }
-        let was = std::mem::replace(&mut self.told, self.following.clone());
-        let now = self.following.clone();
+        let was = std::mem::replace(&mut self.told, now.clone());
         let mut calls = Vec::new();
         let issue_changed = was.issue != now.issue;
         if issue_changed && let Some(issue) = was.issue {
@@ -1790,6 +1813,8 @@ struct NavFacts {
     here: bool,
     collapsed: bool,
     managing: bool,
+    /// Every project or every agent is on show.
+    all: bool,
     menu: Option<SharedString>,
 }
 
@@ -1901,6 +1926,8 @@ struct PageFacts {
     mode: ViewMode,
     grouping: Grouping,
     shown: Option<SharedString>,
+    screen: Screen,
+    projects: Vec<SharedString>,
     panels: Vec<SharedString>,
     creations: Vec<temet_work_core::view::WriteLine>,
     options: Option<(Vec<String>, Vec<temet_work_core::pane::Label>)>,
@@ -1933,6 +1960,13 @@ struct Parts {
     filter: Option<Entity<Part<FilterFacts>>>,
     reaches: Rc<RefCell<HashMap<SharedString, Rc<Reach>>>>,
     groups: Option<Entity<Part<Vec<GroupListGroup>>>>,
+    all_header: Option<Entity<Part<AllHeaderFacts>>>,
+    world: Option<Entity<Part<WorldFacts>>>,
+    projects: Keyed<ProjectCardFacts>,
+    /// The ids of `projects`, in the order their cards are drawn.
+    project_order: Vec<SharedString>,
+    machines: Option<Entity<Part<Vec<GroupListGroup>>>>,
+    agent_side: Option<Entity<Part<AgentSideFacts>>>,
 }
 
 /// Gives `part` its `facts`, or makes it with them when there is none: while the window draws
@@ -2053,9 +2087,9 @@ impl Project {
         cx.notify();
     }
 
-    /// How often each part of the page has been drawn and its facts changed, by its id: `nav`,
-    /// `header`, `status`, `pane`, `milestone`, `board`, `groups`, `agent:PROJECT/AGENT`, `card:KEY`,
-    /// `panel:NAME` and `row:KEY`.
+    /// How often each part of the page has been drawn and its facts changed, by its id, such as
+    /// `nav`, `header`, `agent:PROJECT/AGENT`, `card:KEY`, `panel:NAME` and `row:KEY`; across
+    /// every project `world`, `card:project:ID` and `machines`.
     pub fn part_counts(&self, cx: &App) -> BTreeMap<String, Counts> {
         fn one<F: Clone + PartialEq + 'static>(
             all: &mut BTreeMap<String, Counts>,
@@ -2106,6 +2140,21 @@ impl Project {
         if let Some(part) = &p.filter {
             one(&mut all, "filter".into(), part, cx);
         }
+        if let Some(part) = &p.all_header {
+            one(&mut all, "header".into(), part, cx);
+        }
+        if let Some(part) = &p.world {
+            one(&mut all, "world".into(), part, cx);
+        }
+        for (id, part) in p.projects.borrow().iter() {
+            one(&mut all, format!("card:project:{id}"), part, cx);
+        }
+        if let Some(part) = &p.machines {
+            one(&mut all, "machines".into(), part, cx);
+        }
+        if let Some(part) = &p.agent_side {
+            one(&mut all, "pane".into(), part, cx);
+        }
         all
     }
 
@@ -2119,6 +2168,8 @@ impl Project {
             mode: self.mode,
             grouping: self.grouping,
             shown: self.shown().map(|i| i.key.clone()),
+            screen: self.screen.clone(),
+            projects: self.parts.project_order.clone(),
             creations: self.creations().cloned().collect(),
             options: self.creation.issue_open().then(|| {
                 (
@@ -2141,6 +2192,7 @@ impl Project {
         let page = cx.entity().downgrade();
         let focus = self.actions_focus(cx);
         self.sync_nav(&page, drawing, cx);
+        self.sync_all(&page, drawing, cx);
         let view = &self.view;
         let header = HeaderFacts {
             title: view.title.clone(),
@@ -2173,15 +2225,19 @@ impl Project {
             hold: self.hold.clone(),
         };
         let pane = self.pane_facts(clock::epoch_ms(cx));
-        let built = page.clone();
-        keep(
-            &mut self.parts.header,
-            header,
-            drawing,
-            Slot::Cached,
-            || header_build(built),
-            cx,
-        );
+        if self.on_project() {
+            let built = page.clone();
+            keep(
+                &mut self.parts.header,
+                header,
+                drawing,
+                Slot::Cached,
+                || header_build(built),
+                cx,
+            );
+        } else {
+            self.parts.header = None;
+        }
         let built = page.clone();
         keep(
             &mut self.parts.status,
@@ -2216,7 +2272,7 @@ impl Project {
             }
             None => self.parts.milestone = None,
         }
-        let mode = (!self.blank).then_some(self.mode);
+        let mode = (!self.blank && self.on_project()).then_some(self.mode);
         if mode == Some(ViewMode::Board) {
             self.sync_board(&page, drawing, cx);
         } else {
@@ -2278,6 +2334,17 @@ impl Project {
         } else {
             self.nav()
         };
+        let one = self.on_project() && !self.managing();
+        if !self.on_project() {
+            for p in areas
+                .iter_mut()
+                .flat_map(|a| a.projects.iter_mut())
+                .chain(projects.iter_mut())
+            {
+                let card = self.view.all.cards.iter().find(|c| c.id == p.id);
+                p.waiting = card.map_or(p.waiting, |c| c.waiting);
+            }
+        }
         let colours = side_nav::colours(&areas, &projects);
         let mut rows = Vec::new();
         for p in areas
@@ -2308,14 +2375,15 @@ impl Project {
             blank: self.blank,
             areas,
             projects,
-            selected: if self.managing() {
-                SharedString::default()
-            } else {
+            selected: if one {
                 self.view.project.clone()
+            } else {
+                SharedString::default()
             },
-            here: self.shown().is_none() && !self.managing(),
+            here: self.shown().is_none() && one,
             collapsed: self.nav_collapsed,
             managing: self.managing(),
+            all: !self.on_project() && !self.managing(),
             menu: self.nav_menu.clone(),
         };
         let built = page.clone();
@@ -2682,6 +2750,8 @@ fn nav_build(page: WeakEntity<Project>, agents: Keyed<AgentFacts>) -> Build<NavF
         let manage = page.clone();
         let groups = page.clone();
         let remove = page.clone();
+        let every = page.clone();
+        let area = page.clone();
         let agents = agents.clone();
         SideNav::new(f.areas.clone())
             .product("temet-work")
@@ -2692,6 +2762,22 @@ fn nav_build(page: WeakEntity<Project>, agents: Keyed<AgentFacts>) -> Build<NavF
             .collapsed(f.collapsed)
             .managing(f.managing)
             .menu_open(f.menu.clone())
+            .all_shown(f.all)
+            .on_all(move |_: &mut Window, cx: &mut App| {
+                every
+                    .update(cx, |p, cx| {
+                        p.show_projects(None);
+                        p.changed(cx);
+                    })
+                    .ok();
+            })
+            .on_open_area(move |id: &SharedString, _: &mut Window, cx: &mut App| {
+                area.update(cx, |p, cx| {
+                    p.show_projects(Some(id.clone()));
+                    p.changed(cx);
+                })
+                .ok();
+            })
             .on_add_project(add_opener(&page))
             .on_manage(move |_: &mut Window, cx: &mut App| {
                 manage
@@ -3342,6 +3428,29 @@ fn groups_build(page: WeakEntity<Project>) -> Build<Vec<GroupListGroup>> {
     )
 }
 
+/// The pane of the agent open beside the Agents page.
+fn agent_pane_build(page: WeakEntity<Project>) -> Build<AgentSideFacts> {
+    Rc::new(move |f: &AgentSideFacts, _: &mut Window, cx: &mut App| {
+        let close = page.clone();
+        f.pane
+            .draw(
+                None,
+                &f.decisions,
+                |_, _| {},
+                move |_, cx| {
+                    close
+                        .update(cx, |p, cx| {
+                            p.close();
+                            p.changed(cx);
+                        })
+                        .ok();
+                },
+                cx,
+            )
+            .into_any_element()
+    })
+}
+
 /// The pane of the issue open in it, and the one it held before closing as it opens.
 fn pane_build(page: WeakEntity<Project>, focus: FocusHandle) -> Build<PaneFacts> {
     Rc::new(move |f: &PaneFacts, _: &mut Window, cx: &mut App| {
@@ -3350,7 +3459,7 @@ fn pane_build(page: WeakEntity<Project>, focus: FocusHandle) -> Build<PaneFacts>
             let close = page.clone();
             return agent
                 .draw(
-                    &f.issue.key,
+                    Some(&f.issue.key),
                     f.detail.decisions.as_deref().unwrap_or_default(),
                     move |_, cx| {
                         back.update(cx, |p, cx| {
@@ -3635,6 +3744,18 @@ impl Render for Project {
                 .status(status.unwrap_or_else(|| gpui::div().into_any_element()))
                 .children(notice)
                 .child(manage)
+                .children(add)
+                .child(self.toaster(&page))
+                .into_any_element();
+        }
+
+        if !self.on_project() {
+            let shell = self
+                .shell(nav, &page)
+                .status(status.unwrap_or_else(|| gpui::div().into_any_element()))
+                .children(notice);
+            return self
+                .all_page(shell, cx)
                 .children(add)
                 .child(self.toaster(&page))
                 .into_any_element();

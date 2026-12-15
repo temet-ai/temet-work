@@ -83,6 +83,7 @@ fn main() {
                     cx.new(|_| Project::new(sample::project_view(), sample::selected()))
                 } else {
                     let page = cx.new(|_| Project::blank(None));
+                    page.update(cx, |page, _| page.show_projects(None));
                     let daemon = cx.new(Daemon::new);
                     page.update(cx, |page, cx| view_map::sync(page, daemon.read(cx)));
                     let socket = daemon.read(cx).path().to_path_buf();

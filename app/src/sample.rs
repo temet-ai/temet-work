@@ -1,6 +1,6 @@
 //! Sample data for the window's `--sample` mode, the tests and the screenshot tool: made-up
 //! Discworld names, as a daemon view the window maps through `view_map`. [`running`] starts the
-//! data's agents on `assets/sample-view.json`, the stopped daemon's view.
+//! data's agents on `assets/sample-view.json`, the stopped daemon's view; [`world`] is three projects.
 
 use gpui::SharedString;
 use temet_work_core::ids::{AgentId, GroupId, IssueId, MachineId};
@@ -247,6 +247,15 @@ pub fn running_view() -> ProjectView {
 /// The issue open in the pane when the window opens, as the radar page opens it.
 pub fn selected() -> Option<SharedString> {
     Some("clacks#212".into())
+}
+
+/// A world of three projects, edited by hand.
+const WORLD_VIEW: &str = include_str!("../assets/sample-world.json");
+
+/// Three projects with agents on two machines, one of them not reached, and one issue with a
+/// decision that waits on a person.
+pub fn world() -> View {
+    serde_json::from_str(WORLD_VIEW).expect("the sample world parses")
 }
 
 /// The Stages card's sample, edited by hand.

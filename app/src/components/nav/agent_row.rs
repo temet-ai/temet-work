@@ -13,7 +13,7 @@ use crate::components::Intent;
 use crate::components::labels::attention_text::AttentionText;
 use crate::components::labels::icon::{Icon, IconName};
 use crate::components::labels::stage_tag::Stage;
-use crate::components::labels::state_mark::StateMark;
+use crate::components::labels::state_mark::{AgentState, StateMark};
 use crate::components::labels::status_tag::Status;
 use crate::components::nav::bracket::{Bracket, Piece};
 use crate::components::nav::drag::{Hook, drag_hook};
@@ -177,6 +177,8 @@ pub struct AgentRow {
     colour: ProjectColour,
     piece: Option<Piece>,
     dense: bool,
+    ended: bool,
+    machine: Option<SharedString>,
     model: Option<SharedString>,
     activity: Option<SharedString>,
     context: Option<ContextFill>,
@@ -214,6 +216,8 @@ impl AgentRow {
             colour,
             piece: Some(piece),
             dense: false,
+            ended: false,
+            machine: None,
             model: None,
             activity: None,
             context: None,
@@ -302,7 +306,20 @@ impl AgentRow {
         self
     }
 
-    /// The model it runs on; a dense row's second column.
+    /// The agent has ended: its mark is the ended one, whatever its status.
+    pub fn ended(mut self, ended: bool) -> Self {
+        self.ended = ended;
+        self
+    }
+
+    /// The machine it runs on, in a column after the name; a dense row only. Without it the row
+    /// has no such column.
+    pub fn machine(mut self, machine: Option<SharedString>) -> Self {
+        self.machine = machine;
+        self
+    }
+
+    /// The model it runs on; a dense row's column after the name and any machine.
     pub fn model(mut self, model: Option<SharedString>) -> Self {
         self.model = model;
         self
@@ -403,7 +420,12 @@ impl AgentRow {
                 .child(since)
         });
         let mark = (self.show_mark || self.dense).then(|| {
-            StateMark::of(format!("mark-{}", self.id), self.status)
+            let state = if self.ended {
+                AgentState::Ended
+            } else {
+                AgentState::from_status(self.status)
+            };
+            StateMark::new(format!("mark-{}", self.id), state)
                 .stage(self.stage)
                 .since(self.since_at.clone())
         });
@@ -518,7 +540,11 @@ impl AgentRow {
             |_, _| Pixels::MAX,
         );
         let pad = space::s2(cx);
-        let shown = room(*width.read(cx) - pad * 2., &columns, gap);
+        let machine_column = match &self.machine {
+            Some(_) => columns.machine + gap,
+            None => Pixels::ZERO,
+        };
+        let shown = room(*width.read(cx) - pad * 2. - machine_column, &columns, gap);
         let tag = |what: &str| {
             let selector = format!("agent-{what}-{id}");
             move || selector
@@ -567,6 +593,16 @@ impl AgentRow {
                     .map(|on| quiet(div()).min_w_0().truncate().child(on)),
             )
             .children(shared);
+        let machine = self.machine.take().map(|machine| {
+            cell(columns.machine).child(
+                div()
+                    .debug_selector(tag("machine"))
+                    .min_w_0()
+                    .text_color(colour::muted(cx))
+                    .truncate()
+                    .child(machine),
+            )
+        });
         let model = cell(columns.model).children(self.model.take().map(|model| {
             div()
                 .debug_selector(tag("model"))
@@ -714,6 +750,7 @@ impl AgentRow {
             .text_size(text::small(cx))
             .hover(move |s| s.bg(hover))
             .child(name)
+            .children(machine)
             .child(model)
             .child(state)
             .child(activity)

@@ -21,7 +21,7 @@ use crate::composites::milestones::MeterList;
 use crate::daemon::Watch;
 use crate::theme::look::{self, State};
 use crate::theme::{colour, shape, space, text};
-use crate::view_map::clock as time;
+use crate::view_map::{clock as time, machine_reach};
 
 type Tracker = (ProjectId, TrackerState, Option<Channel>);
 
@@ -284,11 +284,7 @@ fn machine_row(m: &MachineLine, index: usize, cx: &App) -> AnyElement {
         names(&m.command_holders),
         m.accept.as_deref().map_or_else(|| "all".into(), names)
     );
-    let reached = match (m.reached, m.answered_ms) {
-        (true, _) => "reached".into(),
-        (false, Some(at)) => format!("not reached since {}", time(at)),
-        _ => "no answer yet".into(),
-    };
+    let reached = machine_reach(m);
     let slots = div()
         .text_color(if full {
             colour::attention(cx)

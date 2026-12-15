@@ -11,8 +11,8 @@ use temet_work_core::ids::ProjectId;
 use temet_work_core::milestone_run::MilestoneRun;
 use temet_work_core::model::{CheckState, Cost, Point};
 use temet_work_core::view::{
-    Agent, Decision, Group, Issue, Milestone as ViewMilestone, ProjectStage, StageLook,
-    StageRowState, StageWord, StateWord, StatusWord,
+    Agent, Decision, Group, Issue, MachineLine, Milestone as ViewMilestone, ProjectStage,
+    StageLook, StageRowState, StageWord, StateWord, StatusWord,
 };
 
 use crate::components::Intent;
@@ -23,8 +23,10 @@ use crate::components::labels::status_tag::Status;
 use crate::components::lists::issue_line::LineSquare;
 use crate::components::lists::work_line::WorkFacts;
 use crate::components::nav::agent_row::{ContextFill, Minute, SharedFolder, Used};
+use crate::components::nav::project_colour::ProjectColour;
 use crate::composites::board::stage_board::{BoardColumn, BoardIssue, BoardLane};
 use crate::composites::daemon::problem_list::Problem;
+use crate::composites::daemon::world_line::WorldFacts;
 use crate::composites::decisions::decision_row::{
     Decision as RowDecision, DecisionOption, UndoCost,
 };
@@ -37,12 +39,15 @@ use crate::composites::issues::refine_dialog::RefineCheck;
 use crate::composites::navigation::group_list::{GroupListAgent, GroupListGroup};
 use crate::composites::navigation::page_header::PageFact;
 use crate::composites::navigation::side_nav::{
-    SideNavAgent, SideNavArea, SideNavGroup, SideNavProject,
+    self, SideNavAgent, SideNavArea, SideNavGroup, SideNavProject,
+};
+use crate::composites::projects::project_card::{
+    ProjectCardFacts, ProjectCardIssue, ProjectCardMilestone,
 };
 use crate::daemon::{Daemon, Problem as DaemonProblem};
 use crate::list_state::{IssueStatus, StatusFacts, status_of};
 use crate::pages::project::{
-    DaemonView, FactValue, IssueDetail, IssueFact, Milestone, Notice, Project, ProjectView,
+    AllView, DaemonView, FactValue, IssueDetail, IssueFact, Milestone, Notice, Project, ProjectView,
 };
 use crate::theme::values::Rgba;
 
@@ -216,8 +221,10 @@ pub fn list_agent(view: &View, a: &Agent, now_ms: u64) -> GroupListAgent {
         id: s(a.id.0.clone()),
         name: s(a.id.0.clone()),
         on: a.issue.clone().map(SharedString::from),
+        machine: None,
         model: a.model.clone().map(SharedString::from),
         status,
+        ended: a.state == StateWord::Ended,
         since: a.state_since_ms.map(|since| in_state(now_ms, since)),
         since_at: a.state_since_ms.map(clock),
         stage: agent_stage(view, a),
@@ -234,7 +241,9 @@ pub fn list_agent(view: &View, a: &Agent, now_ms: u64) -> GroupListAgent {
             .into_iter()
             .map(|word| word.and_then(minute))
             .collect(),
-        shared: shared_folder(view, a),
+        shared: (a.state != StateWord::Ended)
+            .then(|| shared_folder(view, a))
+            .flatten(),
         stopped: a.stopped_by_person,
     }
 }
@@ -258,6 +267,66 @@ pub fn agent_groups(view: &View, project: &ProjectId, now_ms: u64) -> Vec<GroupL
                 .map(|a| list_agent(view, a, now_ms))
                 .collect(),
             empty: None,
+            more: None,
+        })
+        .collect()
+}
+
+/// Whether the daemon reaches a machine: "reached", "not reached since 14:02", or "no answer yet".
+pub fn machine_reach(m: &MachineLine) -> String {
+    match (m.reached, m.answered_ms) {
+        (true, _) => "reached".into(),
+        (false, Some(at)) => format!("not reached since {}", clock(at)),
+        _ => "no answer yet".into(),
+    }
+}
+
+/// How many of a machine's ended agents the Agents page lists; it counts the rest.
+pub const ENDED_LISTED: usize = 5;
+
+/// Every agent under its machine, for the Agents page: the view's machines in its order, then any
+/// that only an agent names. On a machine, the agents that need a person come first, then those
+/// working, the idle, and the last [`ENDED_LISTED`] to end, the latest first.
+pub fn all_agents(view: &View, now_ms: u64) -> Vec<GroupListGroup> {
+    let mut machines: Vec<(&str, String)> = view
+        .machines
+        .iter()
+        .map(|m| (m.name.0.as_str(), machine_reach(m)))
+        .collect();
+    for a in &view.agents {
+        if !machines.iter().any(|(name, _)| *name == a.machine.0) {
+            machines.push((&a.machine.0, "no answer yet".into()));
+        }
+    }
+    let row = |a: &Agent| GroupListAgent {
+        machine: Some(s(a.machine.0.clone())),
+        ..list_agent(view, a, now_ms)
+    };
+    machines
+        .into_iter()
+        .map(|(name, reach)| {
+            let here = || view.agents.iter().filter(|a| a.machine.0 == name);
+            let mut agents: Vec<GroupListAgent> = here()
+                .filter(|a| a.state != StateWord::Ended)
+                .map(row)
+                .collect();
+            agents.sort_by_key(|a| match a.status {
+                Status::Blocked | Status::Failed => 0u8,
+                Status::Running => 1,
+                _ => 2,
+            });
+            let mut ended: Vec<&Agent> = here().filter(|a| a.state == StateWord::Ended).collect();
+            ended.sort_by_key(|a| std::cmp::Reverse((a.state_since_ms, a.started)));
+            let more = ended.len().saturating_sub(ENDED_LISTED);
+            agents.extend(ended.into_iter().take(ENDED_LISTED).map(row));
+            GroupListGroup {
+                id: s(format!("machine-{name}")),
+                name: s(name),
+                note: Some(s(reach)),
+                agents,
+                empty: None,
+                more: (more > 0).then(|| s(format!("{more} more ended"))),
+            }
         })
         .collect()
 }
@@ -347,6 +416,17 @@ pub fn pane_decision(d: &Decision) -> RowDecision {
         overturned_to,
         overturn_reason: (d.overturned_to.is_some() && !d.overturn_reason.is_empty())
             .then(|| s(d.overturn_reason.clone())),
+    }
+}
+
+/// A decision as a pane lists it, with no overturn begun.
+fn issue_decision(d: &Decision) -> IssueDecision {
+    IssueDecision {
+        id: s(d.id.to_string()),
+        decision: pane_decision(d),
+        draft: None,
+        pending: false,
+        error: None,
     }
 }
 
@@ -447,6 +527,155 @@ fn projects(
         }
     }
     (areas, loose)
+}
+
+/// Puts `cards` in SideNav's order, the projects of `areas` first and then `loose`, each with the
+/// area, colour and tile SideNav gives its project. A card SideNav has no project for is left out.
+pub fn place_cards(
+    cards: &[ProjectCardFacts],
+    areas: &[SideNavArea],
+    loose: &[SideNavProject],
+) -> Vec<ProjectCardFacts> {
+    let placed: Vec<(Option<&SharedString>, &SideNavProject)> = areas
+        .iter()
+        .flat_map(|a| a.projects.iter().map(move |p| (Some(&a.id), p)))
+        .chain(loose.iter().map(|p| (None, p)))
+        .collect();
+    let colours = side_nav::colours(areas, loose);
+    let names: Vec<_> = placed
+        .iter()
+        .map(|(_, p)| (p.id.clone(), p.name.clone()))
+        .collect();
+    let letters = side_nav::tile_text(&names);
+    placed
+        .into_iter()
+        .filter_map(|(area, p)| {
+            let card = cards.iter().find(|c| c.id == p.id)?;
+            Some(ProjectCardFacts {
+                area: area.cloned(),
+                icon: p.icon,
+                colour: colours.get(&p.id).copied().unwrap_or(card.colour),
+                letters: letters.get(&p.id).cloned().map(s).unwrap_or_default(),
+                ..card.clone()
+            })
+        })
+        .collect()
+}
+
+/// Every project as its card shows it, in the order SideNav lists `areas` and `loose`, from what
+/// the summary holds: the issues with an agent on them or that a person stopped, the open
+/// milestones, the decisions that wait and the count of the done.
+pub fn all_projects(
+    view: &View,
+    areas: &[SideNavArea],
+    loose: &[SideNavProject],
+) -> Vec<ProjectCardFacts> {
+    let waiting = waiting(view);
+    let mut live: HashMap<&str, Vec<StateWord>> = HashMap::new();
+    for a in running(view) {
+        if let Some(issue) = a.issue.as_deref() {
+            live.entry(issue).or_default().push(a.state);
+        }
+    }
+    let square = |p: &temet_work_core::view::Project, i: &Issue| {
+        let agents = live.get(i.id.as_str()).map_or(&[][..], Vec::as_slice);
+        if agents.is_empty() && i.stopped.is_none() {
+            return None;
+        }
+        let has = |state| agents.contains(&state);
+        let needs = agents.is_empty()
+            || has(StateWord::Blocked)
+            || has(StateWord::Errored)
+            || waiting.iter().any(|d| d.issue == i.id);
+        let stage = p
+            .stages
+            .iter()
+            .find(|st| i.column.as_deref() == Some(&st.name));
+        Some(ProjectCardIssue {
+            key: s(i.id.clone()),
+            title: s(i.title.clone()),
+            stage: stage.map_or_else(|| s(i.loop_word().name()), |st| s(st.name.clone())),
+            colour: stage.and_then(|st| st.color.as_deref().and_then(Rgba::parse_hex)),
+            look: if needs {
+                SquareLook::Needs { sent_back: false }
+            } else {
+                SquareLook::AtWork {
+                    idle: has(StateWord::Idle) && !has(StateWord::Working),
+                }
+            },
+        })
+    };
+    let cards: Vec<ProjectCardFacts> = view
+        .projects
+        .iter()
+        .map(|p| {
+            let own = |i: &&Issue| project_of(&i.id) == p.id.0;
+            let mut milestones: Vec<ProjectCardMilestone> = view
+                .milestones
+                .iter()
+                .filter(|m| m.project == p.id && m.done < m.total)
+                .map(|m| ProjectCardMilestone {
+                    name: s(m.id.0.clone()),
+                    figures: Some((m.done, m.total)),
+                    issues: Vec::new(),
+                })
+                .collect();
+            let mut loose = Vec::new();
+            for i in view.issues.iter().filter(own) {
+                let Some(square) = square(p, i) else { continue };
+                let line = i
+                    .milestone
+                    .as_ref()
+                    .and_then(|m| milestones.iter_mut().find(|l| l.name.as_ref() == m.0));
+                match line {
+                    Some(line) => line.issues.push(square),
+                    None => loose.push(square),
+                }
+            }
+            if !loose.is_empty() {
+                milestones.push(ProjectCardMilestone {
+                    name: s("No milestone"),
+                    figures: None,
+                    issues: loose,
+                });
+            }
+            ProjectCardFacts {
+                id: s(p.id.0.clone()),
+                name: s(p.id.0.clone()),
+                area: None,
+                icon: None,
+                colour: ProjectColour::nth(0),
+                letters: SharedString::default(),
+                at_work: view
+                    .issues
+                    .iter()
+                    .filter(own)
+                    .filter(|i| live.contains_key(i.id.as_str()))
+                    .count(),
+                waiting: waiting
+                    .iter()
+                    .filter(|d| project_of(&d.issue) == p.id.0)
+                    .count(),
+                done: p.done,
+                milestones,
+            }
+        })
+        .collect();
+    place_cards(&cards, areas, loose)
+}
+
+/// The figures over every project: what the cards count, and the agents that run, as the status
+/// row counts them, with how many machines they run on.
+pub fn world_facts(view: &View, cards: &[ProjectCardFacts]) -> WorldFacts {
+    let agents: Vec<&Agent> = running(view).filter(|a| !a.stopped_by_person).collect();
+    let machines: std::collections::HashSet<&str> =
+        agents.iter().map(|a| a.machine.0.as_str()).collect();
+    WorldFacts {
+        at_work: cards.iter().map(|c| c.at_work).sum(),
+        waiting: cards.iter().map(|c| c.waiting).sum(),
+        agents: agents.len(),
+        machines: machines.len(),
+    }
 }
 
 /// The groups that work on `project`.
@@ -899,16 +1128,7 @@ fn detail(view: &View, issue: &Issue, counts: &Counts) -> IssueDetail {
         .collect();
     own.sort_by_key(|d| (rank(undo_cost(d.cost)), d.id));
     let open = counts.get(&issue.id).map_or(0, |c| c.1);
-    let decisions: Vec<IssueDecision> = own
-        .into_iter()
-        .map(|d| IssueDecision {
-            id: s(d.id.to_string()),
-            decision: pane_decision(d),
-            draft: None,
-            pending: false,
-            error: None,
-        })
-        .collect();
+    let decisions: Vec<IssueDecision> = own.into_iter().map(issue_decision).collect();
     IssueDetail {
         version: issue.version,
         editor: issue.editor.clone(),
@@ -1285,7 +1505,16 @@ pub fn project_view_with(
         .collect();
     let milestones = milestones(view, id, now_ms, counts);
     let (areas, projects) = projects(view, id, now_ms);
+    let cards = all_projects(view, &areas, &projects);
+    let all = AllView {
+        line: world_facts(view, &cards),
+        cards,
+        machines: all_agents(view, now_ms),
+        agents: view.agents.clone(),
+        decisions: waiting(view).into_iter().map(issue_decision).collect(),
+    };
     Some(ProjectView {
+        all,
         areas,
         projects,
         project: s(id.0.clone()),

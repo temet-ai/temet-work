@@ -1,0 +1,1116 @@
+{
+ "projects": [
+  {
+   "id": "ankh-morpork/guild",
+   "tracker_name": "ankh-morpork/guild",
+   "issues_url": "https://tracker.example.com/ankh-morpork/guild/issues",
+   "code_url": "https://git.example.com/ankh-morpork/guild",
+   "area": {
+    "id": "ankh-morpork",
+    "name": "Ankh-Morpork",
+    "issues_url": null
+   },
+   "done": 23,
+   "stages": [
+    {
+     "column": 0,
+     "name": "plan",
+     "kind": "session"
+    },
+    {
+     "column": 1,
+     "name": "plan-review",
+     "kind": "review",
+     "after": [
+      "plan"
+     ]
+    },
+    {
+     "column": 2,
+     "name": "implement",
+     "kind": "session",
+     "after": [
+      "plan-review"
+     ]
+    },
+    {
+     "column": 3,
+     "name": "review",
+     "kind": "review",
+     "after": [
+      "implement"
+     ]
+    },
+    {
+     "column": 4,
+     "name": "merge",
+     "kind": "merge",
+     "after": [
+      "review"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "ankh-morpork/watch",
+   "tracker_name": "ankh-morpork/watch",
+   "issues_url": "https://tracker.example.com/ankh-morpork/watch/issues",
+   "code_url": "https://git.example.com/ankh-morpork/watch",
+   "area": {
+    "id": "ankh-morpork",
+    "name": "Ankh-Morpork",
+    "issues_url": null
+   },
+   "done": 57,
+   "stages": [
+    {
+     "column": 0,
+     "name": "plan",
+     "kind": "session"
+    },
+    {
+     "column": 1,
+     "name": "plan-review",
+     "kind": "review",
+     "after": [
+      "plan"
+     ]
+    },
+    {
+     "column": 2,
+     "name": "implement",
+     "kind": "session",
+     "after": [
+      "plan-review"
+     ]
+    },
+    {
+     "column": 3,
+     "name": "review",
+     "kind": "review",
+     "after": [
+      "implement"
+     ]
+    },
+    {
+     "column": 4,
+     "name": "merge",
+     "kind": "merge",
+     "after": [
+      "review"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "lancre/coven",
+   "tracker_name": "lancre/coven",
+   "issues_url": "https://tracker.example.com/lancre/coven/issues",
+   "code_url": "https://git.example.com/lancre/coven",
+   "area": null,
+   "done": 12,
+   "stages": [
+    {
+     "column": 0,
+     "name": "plan",
+     "kind": "session"
+    },
+    {
+     "column": 1,
+     "name": "plan-review",
+     "kind": "review",
+     "after": [
+      "plan"
+     ]
+    },
+    {
+     "column": 2,
+     "name": "implement",
+     "kind": "session",
+     "after": [
+      "plan-review"
+     ]
+    },
+    {
+     "column": 3,
+     "name": "review",
+     "kind": "review",
+     "after": [
+      "implement"
+     ]
+    },
+    {
+     "column": 4,
+     "name": "merge",
+     "kind": "merge",
+     "after": [
+      "review"
+     ]
+    }
+   ]
+  }
+ ],
+ "milestones": [
+  {
+   "project": "ankh-morpork/guild",
+   "id": "The Hogsfather ball",
+   "listed": true,
+   "done": 1,
+   "total": 6,
+   "due": null
+  },
+  {
+   "project": "ankh-morpork/guild",
+   "id": "Roof inspections",
+   "listed": true,
+   "done": 4,
+   "total": 4,
+   "due": null
+  },
+  {
+   "project": "ankh-morpork/watch",
+   "id": "Hogswatch",
+   "listed": true,
+   "done": 4,
+   "total": 9,
+   "due": "2026-12-24"
+  },
+  {
+   "project": "ankh-morpork/watch",
+   "id": "The Clacks",
+   "listed": true,
+   "done": 2,
+   "total": 5,
+   "due": null
+  },
+  {
+   "project": "ankh-morpork/watch",
+   "id": "Snuff",
+   "listed": true,
+   "done": 3,
+   "total": 3,
+   "due": null
+  },
+  {
+   "project": "lancre/coven",
+   "id": "Lords and Ladies",
+   "listed": true,
+   "done": 6,
+   "total": 8,
+   "due": null
+  },
+  {
+   "project": "lancre/coven",
+   "id": "Maskerade",
+   "listed": true,
+   "done": 0,
+   "total": 3,
+   "due": null
+  }
+ ],
+ "groups": [
+  {
+   "id": "night-watch",
+   "name": "Night Watch",
+   "projects": [
+    "ankh-morpork/watch"
+   ],
+   "milestones": [],
+   "refining_at_once": 1,
+   "does": [
+    "refine",
+    "author",
+    "review",
+    "arbitrate"
+   ]
+  },
+  {
+   "id": "guild-hall",
+   "name": "Guild Hall",
+   "projects": [
+    "ankh-morpork/guild"
+   ],
+   "milestones": [],
+   "refining_at_once": 1,
+   "does": [
+    "refine",
+    "author",
+    "review",
+    "arbitrate"
+   ]
+  },
+  {
+   "id": "witches",
+   "name": "Witches",
+   "projects": [
+    "lancre/coven"
+   ],
+   "milestones": [],
+   "refining_at_once": 1,
+   "does": [
+    "refine",
+    "author",
+    "review",
+    "arbitrate"
+   ]
+  }
+ ],
+ "issues": [
+  {
+   "id": "ankh-morpork/guild#3",
+   "title": "Count the spoons after each banquet",
+   "stage": "implement",
+   "column": "implement",
+   "status": "busy",
+   "loop_word": "working",
+   "stage_text": "implement",
+   "milestone": "The Hogsfather ball",
+   "group": null,
+   "depends_on": [],
+   "round": 0,
+   "pulls": [],
+   "review_ok": false,
+   "checks_ok": null,
+   "agents": [
+    "author-9"
+   ],
+   "updated_ms": 1795872240000,
+   "checks": [],
+   "person_checks": [],
+   "reviews": [],
+   "moves": [],
+   "stopped": null,
+   "stopped_since": null,
+   "assignable": [],
+   "waits": null,
+   "notes": [],
+   "used": [],
+   "messages": []
+  },
+  {
+   "id": "ankh-morpork/guild#5",
+   "title": "Post the roof rota by the east door",
+   "stage": "plan",
+   "column": "plan",
+   "status": "busy",
+   "loop_word": "refining",
+   "stage_text": "plan",
+   "milestone": "The Hogsfather ball",
+   "group": null,
+   "depends_on": [],
+   "round": 0,
+   "pulls": [],
+   "review_ok": false,
+   "checks_ok": null,
+   "agents": [
+    "refiner-4"
+   ],
+   "updated_ms": 1795872240000,
+   "checks": [],
+   "person_checks": [],
+   "reviews": [],
+   "moves": [],
+   "stopped": null,
+   "stopped_since": null,
+   "assignable": [],
+   "waits": null,
+   "notes": [],
+   "used": [],
+   "messages": []
+  },
+  {
+   "id": "ankh-morpork/guild#6",
+   "title": "Order new grappling hooks",
+   "stage": "plan",
+   "column": "plan",
+   "status": "new",
+   "loop_word": "new",
+   "stage_text": "plan",
+   "milestone": "The Hogsfather ball",
+   "group": null,
+   "depends_on": [],
+   "round": 0,
+   "pulls": [],
+   "review_ok": false,
+   "checks_ok": null,
+   "agents": [],
+   "updated_ms": 1795872240000,
+   "checks": [],
+   "person_checks": [],
+   "reviews": [],
+   "moves": [],
+   "stopped": null,
+   "stopped_since": null,
+   "assignable": [],
+   "waits": null,
+   "notes": [],
+   "used": [],
+   "messages": []
+  },
+  {
+   "id": "ankh-morpork/watch#12",
+   "title": "Ring the bell when a clacks message arrives",
+   "stage": "implement",
+   "column": "implement",
+   "status": "busy",
+   "loop_word": "working",
+   "stage_text": "implement",
+   "milestone": "Hogswatch",
+   "group": null,
+   "depends_on": [],
+   "round": 0,
+   "pulls": [],
+   "review_ok": false,
+   "checks_ok": null,
+   "agents": [
+    "author-12"
+   ],
+   "updated_ms": 1795872240000,
+   "checks": [],
+   "person_checks": [],
+   "reviews": [],
+   "moves": [],
+   "stopped": null,
+   "stopped_since": null,
+   "assignable": [],
+   "waits": null,
+   "notes": [],
+   "used": [],
+   "messages": []
+  },
+  {
+   "id": "ankh-morpork/watch#14",
+   "title": "Read the night watch rota from the clacks",
+   "stage": "review",
+   "column": "review",
+   "status": "busy",
+   "loop_word": "in_review",
+   "stage_text": "review",
+   "milestone": "Hogswatch",
+   "group": null,
+   "depends_on": [],
+   "round": 1,
+   "pulls": [],
+   "review_ok": false,
+   "checks_ok": null,
+   "agents": [
+    "reviewer-7",
+    "author-10"
+   ],
+   "updated_ms": 1795872240000,
+   "checks": [],
+   "person_checks": [],
+   "reviews": [],
+   "moves": [],
+   "stopped": null,
+   "stopped_since": null,
+   "assignable": [],
+   "waits": null,
+   "notes": [],
+   "used": [],
+   "messages": []
+  },
+  {
+   "id": "ankh-morpork/watch#15",
+   "title": "Light the lamps on Treacle Mine Road before dusk",
+   "stage": "plan",
+   "column": "plan",
+   "status": "busy",
+   "loop_word": "refining",
+   "stage_text": "plan",
+   "milestone": "The Clacks",
+   "group": null,
+   "depends_on": [],
+   "round": 0,
+   "pulls": [],
+   "review_ok": false,
+   "checks_ok": null,
+   "agents": [
+    "refiner-5"
+   ],
+   "updated_ms": 1795872240000,
+   "checks": [],
+   "person_checks": [],
+   "reviews": [],
+   "moves": [],
+   "stopped": null,
+   "stopped_since": null,
+   "assignable": [],
+   "waits": null,
+   "notes": [],
+   "used": [],
+   "messages": []
+  },
+  {
+   "id": "ankh-morpork/watch#16",
+   "title": "Feed the swamp dragons at the change of shift",
+   "stage": "implement",
+   "column": "implement",
+   "status": "busy",
+   "loop_word": "working",
+   "stage_text": "implement",
+   "milestone": null,
+   "group": null,
+   "depends_on": [],
+   "round": 0,
+   "pulls": [],
+   "review_ok": false,
+   "checks_ok": null,
+   "agents": [
+    "author-11"
+   ],
+   "updated_ms": 1795872240000,
+   "checks": [],
+   "person_checks": [],
+   "reviews": [],
+   "moves": [],
+   "stopped": null,
+   "stopped_since": null,
+   "assignable": [],
+   "waits": null,
+   "notes": [],
+   "used": [],
+   "messages": []
+  },
+  {
+   "id": "ankh-morpork/watch#18",
+   "title": "Replace the night watch boots",
+   "stage": "plan",
+   "column": "plan",
+   "status": "new",
+   "loop_word": "new",
+   "stage_text": "plan",
+   "milestone": "Hogswatch",
+   "group": null,
+   "depends_on": [],
+   "round": 0,
+   "pulls": [],
+   "review_ok": false,
+   "checks_ok": null,
+   "agents": [],
+   "updated_ms": 1795872240000,
+   "checks": [],
+   "person_checks": [],
+   "reviews": [],
+   "moves": [],
+   "stopped": null,
+   "stopped_since": null,
+   "assignable": [],
+   "waits": null,
+   "notes": [],
+   "used": [],
+   "messages": []
+  },
+  {
+   "id": "lancre/coven#7",
+   "title": "Keep the stone circle closed on midsummer night",
+   "stage": "merge",
+   "column": "merge",
+   "status": "busy",
+   "loop_word": "merging",
+   "stage_text": "merge",
+   "milestone": "Lords and Ladies",
+   "group": null,
+   "depends_on": [],
+   "round": 1,
+   "pulls": [],
+   "review_ok": false,
+   "checks_ok": null,
+   "agents": [
+    "merger-2"
+   ],
+   "updated_ms": 1795872240000,
+   "checks": [],
+   "person_checks": [],
+   "reviews": [],
+   "moves": [],
+   "stopped": null,
+   "stopped_since": null,
+   "assignable": [],
+   "waits": null,
+   "notes": [],
+   "used": [],
+   "messages": []
+  }
+ ],
+ "done": 92,
+ "agents": [
+  {
+   "id": "author-9",
+   "group": "guild-hall",
+   "role": "author",
+   "issue": "ankh-morpork/guild#3",
+   "machine": "morpork",
+   "folder": null,
+   "state": "idle",
+   "state_text": "idle",
+   "started": 21,
+   "started_ms": 1795869720000,
+   "runtime": "claude",
+   "model": "sonnet",
+   "effort": "high",
+   "activity": null,
+   "state_since_ms": 1795869720000,
+   "recent": [
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle"
+   ],
+   "context": {
+    "tokens": 61000,
+    "window": 200000
+   },
+   "usage": {
+    "tokens": 740000
+   }
+  },
+  {
+   "id": "refiner-4",
+   "group": "guild-hall",
+   "role": "refiner",
+   "issue": "ankh-morpork/guild#5",
+   "machine": "ankh",
+   "folder": null,
+   "state": "working",
+   "state_text": "working: reading the east door's hinges",
+   "started": 22,
+   "started_ms": 1795870500000,
+   "runtime": "claude",
+   "model": "opus",
+   "effort": "high",
+   "activity": "reading the east door's hinges",
+   "state_since_ms": 1795872060000,
+   "recent": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working"
+   ],
+   "context": {
+    "tokens": 38000,
+    "window": 200000
+   },
+   "usage": {
+    "tokens": 210000
+   }
+  },
+  {
+   "id": "author-12",
+   "group": "night-watch",
+   "role": "author",
+   "issue": "ankh-morpork/watch#12",
+   "machine": "ankh",
+   "folder": null,
+   "state": "working",
+   "state_text": "working: adding the bell to the clacks listener",
+   "started": 23,
+   "started_ms": 1795870500000,
+   "runtime": "claude",
+   "model": "opus",
+   "effort": "high",
+   "activity": "adding the bell to the clacks listener",
+   "state_since_ms": 1795871760000,
+   "recent": [
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working"
+   ],
+   "context": {
+    "tokens": 96000,
+    "window": 200000
+   },
+   "usage": {
+    "tokens": 1250000
+   }
+  },
+  {
+   "id": "author-10",
+   "group": "night-watch",
+   "role": "author",
+   "issue": "ankh-morpork/watch#14",
+   "machine": "ankh",
+   "folder": null,
+   "state": "idle",
+   "state_text": "idle",
+   "started": 24,
+   "started_ms": 1795870500000,
+   "runtime": "claude",
+   "model": "opus",
+   "effort": "high",
+   "activity": null,
+   "state_since_ms": 1795871340000,
+   "recent": [
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle",
+    "idle"
+   ],
+   "context": {
+    "tokens": 122000,
+    "window": 200000
+   },
+   "usage": {
+    "tokens": 1900000
+   }
+  },
+  {
+   "id": "reviewer-7",
+   "group": "night-watch",
+   "role": "reviewer",
+   "issue": "ankh-morpork/watch#14",
+   "machine": "morpork",
+   "folder": null,
+   "state": "working",
+   "state_text": "working: reading the rota's tests",
+   "started": 25,
+   "started_ms": 1795870080000,
+   "runtime": "claude",
+   "model": "opus",
+   "effort": "high",
+   "activity": "reading the rota's tests",
+   "state_since_ms": 1795870080000,
+   "recent": [
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working"
+   ],
+   "context": {
+    "tokens": 54000,
+    "window": 200000
+   },
+   "usage": {
+    "tokens": 330000
+   }
+  },
+  {
+   "id": "refiner-5",
+   "group": "night-watch",
+   "role": "refiner",
+   "issue": "ankh-morpork/watch#15",
+   "machine": "ankh",
+   "folder": null,
+   "state": "blocked",
+   "state_text": "blocked: which lamps have no oil?",
+   "started": 26,
+   "started_ms": 1795870500000,
+   "runtime": "claude",
+   "model": "sonnet",
+   "effort": "high",
+   "activity": "which lamps have no oil?",
+   "state_since_ms": 1795872240000,
+   "recent": [
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "blocked",
+    "blocked",
+    "blocked",
+    "blocked",
+    "blocked",
+    "blocked"
+   ],
+   "context": {
+    "tokens": 27000,
+    "window": 200000
+   },
+   "usage": {
+    "tokens": 95000
+   }
+  },
+  {
+   "id": "author-11",
+   "group": "night-watch",
+   "role": "author",
+   "issue": "ankh-morpork/watch#16",
+   "machine": "ankh",
+   "folder": null,
+   "state": "working",
+   "state_text": "working: weighing the dragons' coal",
+   "started": 27,
+   "started_ms": 1795870500000,
+   "runtime": "claude",
+   "model": "sonnet",
+   "effort": "high",
+   "activity": "weighing the dragons' coal",
+   "state_since_ms": 1795872420000,
+   "recent": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    "working",
+    "working",
+    "working"
+   ],
+   "context": {
+    "tokens": 18000,
+    "window": 200000
+   },
+   "usage": {
+    "tokens": 60000
+   }
+  },
+  {
+   "id": "merger-2",
+   "group": "witches",
+   "role": "author",
+   "issue": "lancre/coven#7",
+   "machine": "morpork",
+   "folder": null,
+   "state": "working",
+   "state_text": "working: waiting for the checks on the stone circle",
+   "started": 28,
+   "started_ms": 1795869960000,
+   "runtime": "claude",
+   "model": "sonnet",
+   "effort": "high",
+   "activity": "waiting for the checks on the stone circle",
+   "state_since_ms": 1795869960000,
+   "recent": [
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working",
+    "working"
+   ],
+   "context": {
+    "tokens": 33000,
+    "window": 200000
+   },
+   "usage": {
+    "tokens": 180000
+   }
+  },
+  {
+   "id": "refiner-3",
+   "group": "night-watch",
+   "role": "refiner",
+   "issue": "ankh-morpork/watch#12",
+   "machine": "ankh",
+   "folder": null,
+   "state": "ended",
+   "state_text": "ended",
+   "started": 14,
+   "started_ms": 1795868100000,
+   "runtime": "claude",
+   "model": "sonnet",
+   "effort": "high",
+   "activity": null,
+   "state_since_ms": 1795868100000,
+   "recent": [
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended",
+    "ended"
+   ],
+   "context": null,
+   "usage": {
+    "tokens": 410000
+   }
+  }
+ ],
+ "decisions": [
+  {
+   "id": 4,
+   "issue": "ankh-morpork/watch#14",
+   "by": "author-10",
+   "question": "Where is the rota kept once it is read?",
+   "options": [
+    "On the watch house board",
+    "In the Patrician's ledger"
+   ],
+   "chosen": 1,
+   "reason": "Every watchman passes the board at the start of a shift",
+   "overturned_to": null,
+   "overturn_reason": "",
+   "cost": "high",
+   "point": {
+    "at": "merge",
+    "passed": false
+   }
+  },
+  {
+   "id": 5,
+   "issue": "ankh-morpork/watch#12",
+   "by": "author-12",
+   "question": "How loud is the bell?",
+   "options": [
+    "As loud as the tea bell",
+    "Louder"
+   ],
+   "chosen": 1,
+   "reason": "The night shift sleeps upstairs",
+   "overturned_to": null,
+   "overturn_reason": "",
+   "cost": "low",
+   "point": {
+    "at": "merge",
+    "passed": false
+   }
+  }
+ ],
+ "problems": {},
+ "held": false,
+ "held_since": null,
+ "as_of_ms": 1795872600000,
+ "machines": [
+  {
+   "name": "ankh",
+   "sessions": 6,
+   "commands": 2,
+   "holders": [
+    "ankh-morpork/watch#12",
+    "ankh-morpork/watch#14",
+    "ankh-morpork/watch#15",
+    "ankh-morpork/watch#16",
+    "ankh-morpork/guild#5"
+   ],
+   "disk_limit_gb": 20,
+   "disk_free_bytes": 32000000000,
+   "answered_ms": 1795872585000,
+   "reached": true
+  },
+  {
+   "name": "morpork",
+   "sessions": 4,
+   "commands": 2,
+   "holders": [
+    "ankh-morpork/guild#3",
+    "ankh-morpork/watch#14",
+    "lancre/coven#7"
+   ],
+   "disk_limit_gb": 20,
+   "disk_free_bytes": 14500000000,
+   "answered_ms": 1795870140000,
+   "reached": false
+  }
+ ]
+}

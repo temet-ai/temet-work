@@ -1027,7 +1027,7 @@ fn open_refine(vcx: &mut VisualTestContext) {
 /// a click in it, select all, then typing.
 fn type_in(vcx: &mut VisualTestContext, selector: &'static str, text: &str) {
     click(vcx, selector);
-    vcx.simulate_keystrokes("ctrl-a");
+    vcx.simulate_keystrokes("secondary-a");
     vcx.simulate_input(text);
     draw(vcx);
 }
@@ -1253,6 +1253,7 @@ impl gpui::Render for Board {
             note: None,
             agents: vec![GroupListAgent::new("author-71", Status::Idle)],
             empty: None,
+            more: None,
         }])
         .draggable_agents(self.handlers);
         let calls = self.calls.clone();
@@ -3728,4 +3729,261 @@ fn pane_reads_are_once_per_version_throttled_and_retry_and_labels_are_local() {
         [3, 2, 2, 3],
         "an issue without a pull reads only its text and activity"
     );
+}
+
+/// The pages across every project, on the sample's world as its daemon summarises it.
+mod all_pages {
+    use super::*;
+    use temet_work_app::components::motion::clock::Clock;
+    use temet_work_app::pages::part::Counts;
+    use temet_work_app::pages::project::Screen;
+    use temet_work_core::View;
+    use temet_work_core::follow::Snapshot;
+
+    const WATCH: &str = "ankh-morpork/watch";
+    const WATCH_CARD: &str = "project-card-ankh-morpork/watch";
+
+    /// The page, what it followed, sent and read, and its window.
+    struct Every {
+        page: Entity<Project>,
+        follows: Follows,
+        sent: Rc<RefCell<Vec<Command>>>,
+        reads: Rc<RefCell<Vec<Command>>>,
+        vcx: &'static mut VisualTestContext,
+    }
+
+    impl Every {
+        /// The window as it opens: on every project, before the daemon's first answer.
+        fn open() -> Self {
+            let cx = part_cx();
+            cx.update(|cx| {
+                cx.set_global(Clock::Fixed(sample::NOW_MS));
+                cx.set_reduce_motion(true);
+            });
+            let follows = Follows::default();
+            let sent: Rc<RefCell<Vec<Command>>> = Rc::default();
+            let reads: Rc<RefCell<Vec<Command>>> = Rc::default();
+            let (told, asked, read) = (follows.clone(), sent.clone(), reads.clone());
+            let page = cx.new(move |_| {
+                let mut page = Project::blank(None);
+                page.show_projects(None);
+                page.set_follow(move |followed, on, _| told.borrow_mut().push((followed, on)));
+                page.set_sender(move |command, _| {
+                    asked.borrow_mut().push(command);
+                    gpui::Task::ready(Err("not asked of the daemon here".into()))
+                });
+                page.set_reader(move |command, _| {
+                    let screen = matches!(command, Command::Screen { .. });
+                    read.borrow_mut().push(command);
+                    gpui::Task::ready(if screen {
+                        Ok(temet_work_core::Reply::Done {
+                            text: sample::AGENT_SCREEN.into(),
+                        })
+                    } else {
+                        Err("not asked of the daemon here".into())
+                    })
+                });
+                page
+            });
+            let root = page.clone();
+            let (_, vcx) = cx.add_window_view(move |window, cx| Root::new(root, window, cx));
+            vcx.update(|window, _| window.activate_window());
+            let mut every = Self {
+                page,
+                follows,
+                sent,
+                reads,
+                vcx,
+            };
+            every.hears(&sample::world(), sample::NOW_MS);
+            every
+        }
+
+        /// Takes in the summary of `world` at `now`, as the window does for each change of the
+        /// daemon and each minute, and draws until the page is still.
+        fn hears(&mut self, world: &View, now: u64) {
+            let view = Snapshot::of(world, 1).heard_by(&Default::default()).view();
+            self.page.update(self.vcx, |page, cx| {
+                let path = std::path::Path::new("/run/user/1000/temet-work.sock");
+                view_map::show(page, Some(&view), None, path, now);
+                page.follow_shown(cx);
+                page.apply(cx);
+            });
+            self.settle();
+        }
+
+        fn settle(&mut self) {
+            for _ in 0..3 {
+                draw(self.vcx);
+            }
+        }
+
+        fn followed(&self) -> Vec<(Followed, bool)> {
+            std::mem::take(&mut *self.follows.borrow_mut())
+        }
+
+        fn counts(&mut self) -> std::collections::BTreeMap<String, Counts> {
+            self.vcx.read_entity(&self.page, |p, cx| p.part_counts(cx))
+        }
+
+        /// The cards and the agents list whose facts changed, or that were drawn again, since
+        /// `before`.
+        fn redrawn(&mut self, before: &std::collections::BTreeMap<String, Counts>) -> Vec<String> {
+            self.counts()
+                .into_iter()
+                .filter(|(id, _)| id.starts_with("card:") || id == "machines")
+                .filter(|(id, now)| before.get(id) != Some(now))
+                .map(|(id, _)| id)
+                .collect()
+        }
+
+        fn shown(&mut self) -> (Screen, String, Option<String>) {
+            self.vcx.read_entity(&self.page, |p, _| {
+                (
+                    p.screen().clone(),
+                    p.view().project.to_string(),
+                    p.selected().map(ToString::to_string),
+                )
+            })
+        }
+    }
+
+    fn project(id: &str) -> Followed {
+        Followed::Project(ProjectId::new(id))
+    }
+
+    fn cards(vcx: &mut VisualTestContext) -> [bool; 3] {
+        [
+            "project-card-ankh-morpork/guild",
+            WATCH_CARD,
+            "project-card-lancre/coven",
+        ]
+        .map(|card| drawn(vcx, card))
+    }
+
+    #[test]
+    fn all_projects_clicks_open_a_project_and_an_issue() {
+        let mut w = Every::open();
+        let every = Screen::Projects { area: None };
+        assert_eq!(w.shown().0, every);
+        click(w.vcx, WATCH_CARD);
+        assert_eq!(w.shown(), (Screen::Project, WATCH.into(), None));
+        assert!(!drawn(w.vcx, WATCH_CARD), "the project is in its place");
+
+        click(w.vcx, "all-projects");
+        assert_eq!(w.shown().0, every);
+        w.settle();
+        click(w.vcx, "project-square-lancre/coven#7");
+        let coven = "lancre/coven#7";
+        assert_eq!(
+            w.shown(),
+            (Screen::Project, "lancre/coven".into(), Some(coven.into())),
+            "a click on the square opens its issue, not the card's project alone"
+        );
+        assert!(drawn(w.vcx, "pane-close-lancre/coven#7"));
+
+        click(w.vcx, "all-projects");
+        w.settle();
+        assert_eq!(cards(w.vcx), [true; 3]);
+        click(w.vcx, "area-ankh-morpork");
+        w.settle();
+        assert_eq!(cards(w.vcx), [true, true, false], "the area's projects");
+        click(w.vcx, "agent-refiner-5");
+        assert_eq!(
+            w.shown(),
+            (
+                Screen::Project,
+                WATCH.into(),
+                Some("ankh-morpork/watch#15".into())
+            ),
+            "SideNav opens an agent's issue from any page"
+        );
+    }
+
+    #[test]
+    fn an_agent_row_opens_its_pane_and_reads_its_screen() {
+        let mut w = Every::open();
+        w.page.update(w.vcx, |p, cx| {
+            p.show_agents();
+            p.changed(cx);
+        });
+        w.settle();
+        let screens = |w: &Every| w.reads.borrow().clone();
+        assert!(screens(&w).is_empty());
+        click(w.vcx, "agent-row-reviewer-7");
+        let read = Command::Screen {
+            agent: AgentId::new("reviewer-7"),
+        };
+        assert_eq!(screens(&w), [read.clone()]);
+        assert!(drawn(w.vcx, "agent-pane") && drawn(w.vcx, "terminal-screen"));
+        assert!(!drawn(w.vcx, "agent-back"), "it came from no issue");
+        click(w.vcx, "agent-row-reviewer-7");
+        w.hears(&sample::world(), sample::NOW_MS);
+        assert_eq!(screens(&w), [read], "the open agent is not read anew");
+        assert!(drawn(w.vcx, "agent-pane"), "a daemon change keeps the pane");
+
+        click(w.vcx, "agent-row-refiner-3");
+        w.vcx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        draw(w.vcx);
+        assert_eq!(screens(&w).len(), 1, "an ended agent has no screen");
+        click(w.vcx, "agent-close");
+        assert!(!drawn(w.vcx, "agent-pane") && drawn(w.vcx, "agent-row-refiner-3"));
+        assert!(w.followed().is_empty());
+    }
+
+    #[test]
+    fn the_all_pages_follow_nothing_and_redraw_only_what_changed() {
+        let mut w = Every::open();
+        let mut world = sample::world();
+        for agents in [false, true] {
+            if agents {
+                w.page.update(w.vcx, |p, cx| {
+                    p.show_agents();
+                    p.changed(cx);
+                });
+                w.settle();
+            }
+            let mut before = w.counts();
+            w.settle();
+            assert_eq!(w.redrawn(&before), [""; 0], "frames with no change");
+            let title = format!("Ring the bell twice, agents {agents}");
+            let issue = world
+                .issues
+                .iter_mut()
+                .find(|i| i.id == "ankh-morpork/watch#12")
+                .expect("in the world");
+            issue.title = title;
+            w.hears(&world, sample::NOW_MS);
+            let card = ["card:project:ankh-morpork/watch"];
+            let changed = w.redrawn(&before);
+            assert_eq!(changed, if agents { &[][..] } else { &card[..] });
+            before = w.counts();
+            w.hears(&world, sample::NOW_MS + 60_000);
+            let changed = w.redrawn(&before);
+            assert_eq!(
+                changed,
+                if agents { &["machines"][..] } else { &[][..] },
+                "a minute's tick moves the agents' times and no card"
+            );
+            w.hears(&world, sample::NOW_MS);
+        }
+        assert!(w.followed().is_empty(), "neither page follows anything");
+        assert!(w.sent.borrow().is_empty() && w.reads.borrow().is_empty());
+
+        w.page.update(w.vcx, |p, cx| {
+            p.show_projects(None);
+            p.changed(cx);
+        });
+        w.settle();
+        for _ in 0..2 {
+            click(w.vcx, WATCH_CARD);
+            w.hears(&world, sample::NOW_MS);
+            assert_eq!(w.followed(), [(project(WATCH), true)]);
+            click(w.vcx, "all-projects");
+            w.hears(&world, sample::NOW_MS);
+            assert_eq!(w.followed(), [(project(WATCH), false)]);
+        }
+    }
 }

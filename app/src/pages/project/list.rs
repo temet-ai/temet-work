@@ -139,15 +139,20 @@ impl Project {
         true
     }
 
+    /// Reads the list again when it next shows a project.
+    pub(super) fn forget_list(&mut self) {
+        self.list.read_for = None;
+    }
+
     /// Reads what the list shows when it first shows a project: its order and view records and
-    /// its repository's state.
+    /// its repository's state. A page across every project reads nothing.
     pub(super) fn read_list(&mut self, cx: &mut Context<Self>) {
         let project = self.list_project();
         let repo = self
             .issue_repo()
             .map(str::to_owned)
             .or_else(|| project.as_ref().map(|p| p.0.clone()));
-        if self.sender.is_none() || self.blank || repo.is_none() {
+        if self.sender.is_none() || self.blank || !self.on_project() || repo.is_none() {
             return;
         }
         if self.list.read_for.as_ref() == Some(&self.view.project) {
