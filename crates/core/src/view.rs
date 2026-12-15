@@ -52,6 +52,10 @@ pub struct View {
     /// without times, and when the daemon does not send it.
     #[serde(default)]
     pub as_of_ms: Option<u64>,
+    /// The name the daemon's own machine has in `machines`, agents and steps. Absent from a
+    /// daemon whose machine has no name but `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_machine: Option<MachineId>,
     /// What came of the reviews and rulings, as the field `outcomes` of the
     /// view's JSON. Boxed, since a view travels inside every reply: the list
     /// costs a reply one pointer.
@@ -1361,6 +1365,7 @@ impl View {
             held: world.held,
             held_since: world.held_since,
             as_of_ms: world.activity.as_of_ms(),
+            own_machine: world.here.clone(),
             judged: Box::new(Judged {
                 outcomes: outcomes(world),
             }),
@@ -4295,6 +4300,7 @@ checkout = "worktree"
             let mut w = crate::text::stages::split();
             let without_time = |w: &World| View {
                 as_of_ms: None,
+                own_machine: None,
                 ..View::new(w, &BTreeMap::new())
             };
             let before = without_time(&w);

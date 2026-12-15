@@ -583,7 +583,8 @@ whole of it, for a front end that shows every project and opens one at a time; t
 app follows this way. The answer is `{"reply":"changed","version":N,"changes":[...]}`, and
 each later change on the connection is another `changed` reply with only what changed. A
 change is `{"put":ITEM}` (an item's new value, new or not) or `{"gone":KEY}`. An item sits at a
-key: `"daemon"` (whether the daemon is held, since when, the time of its last timed event,
+key: `"daemon"` (whether the daemon is held, since when, its own machine's name as
+`own_machine`, which machines, agents and steps carry, the time of its last timed event,
 how many issues are done, the outcome counts), `"problems"`, `{"project":ID}` (the project, how
 many open issues are at each stage, its milestones, its issues with an agent on them or stopped,
 and the decisions waiting on a person), `{"group":ID}`, `{"agent":ID}`, `{"issue":"project#key"}`

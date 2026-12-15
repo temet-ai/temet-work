@@ -64,6 +64,9 @@ pub struct DaemonLine {
     pub held_since: Option<u64>,
     /// The time of the last timed event the daemon applied, in milliseconds since 1970.
     pub as_of_ms: Option<u64>,
+    /// The name the daemon's own machine has ([`View::own_machine`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_machine: Option<crate::ids::MachineId>,
     /// How many issues are done, over every project.
     pub done: usize,
     /// How many verdicts and rulings came to each outcome.
@@ -418,6 +421,7 @@ impl Snapshot {
             held: view.held,
             held_since: view.held_since,
             as_of_ms: view.as_of_ms,
+            own_machine: view.own_machine.clone(),
             done: view.done,
             outcomes: view.judged.outcomes.clone(),
         }));
@@ -595,6 +599,7 @@ impl Snapshot {
             held: false,
             held_since: None,
             as_of_ms: None,
+            own_machine: None,
             judged: Box::default(),
             machine: Box::default(),
         };
@@ -613,6 +618,7 @@ impl Snapshot {
                     view.held = d.held;
                     view.held_since = d.held_since;
                     view.as_of_ms = d.as_of_ms;
+                    view.own_machine.clone_from(&d.own_machine);
                     view.done = d.done;
                     view.judged.outcomes = d.outcomes.clone();
                 }

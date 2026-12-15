@@ -454,6 +454,11 @@ pub fn a_lone_daemon_records_no_home_and_keeps_its_checkout_over_ssh() {
     let mut quirm = Daemon::on(&fake, &Machine("quirm", file(9, &[("post", 1)])));
     settle(&mut d, &mut quirm);
     let mac = MachineId::new("mac");
+    for (daemon, name) in [(&d, "ankh"), (&quirm, "quirm")] {
+        let sent = temet_work_core::follow::Snapshot::of(&daemon.host.view(), 1);
+        let machine = sent.view().own_machine;
+        assert_eq!(machine, Some(MachineId::new(name)), "a client knows whose");
+    }
     assert!(d.world().reaches(&mac) && !quirm.world().reaches(&mac));
     assert!(!quirm.world().disk_machines().contains(&mac));
     assert!(!d.world().reaches(&MachineId::new("quirm")));

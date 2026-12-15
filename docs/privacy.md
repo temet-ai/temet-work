@@ -108,7 +108,7 @@ lifts. A window follows these details for the selected project.
 The database stores machine ids, session and command limits, accepted project ids
 and disk floors in `MachineSet`. Slot requests, grants and releases record the owning
 issue, project or global stream, machine, kind of work, job description and ticket.
-The view sends machine names, limits, accepted projects and the holders of both pools,
+The view sends machine names, with which one is the daemon's own (`own_machine`), limits, accepted projects and the holders of both pools,
 disk limits, free bytes and the time of the last disk reading. The window shows
 a machine as reached for three minutes after that answer. Account entries include
 the runtime, machine, configured account name, failure line and retry time, and
