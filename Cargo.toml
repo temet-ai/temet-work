@@ -206,8 +206,11 @@ debug = false
 [profile.dev]
 debug = "line-tables-only"
 
-# The daemon's tests run many integration cases, so the root package is optimised in
-# them, with debug assertions and overflow checks on. The core is not: it is large, the
-# rest of the workspace waits for it, and its tests keep to the budget without.
+# The daemon and core process the same workflows across many integration cases. Without
+# this the core's tests go over their 15 s on CI's slower machines. Debug assertions and
+# overflow checks stay on.
+[profile.test.package.temet-work-core]
+opt-level = 1
+
 [profile.test.package.temet-work]
 opt-level = 1
