@@ -51,7 +51,8 @@ pub enum Kind {
     File,
 }
 
-pub fn line(text: &str) -> String {
+/// The first line of `text` that is not blank, without escapes and control characters.
+pub fn first_line(text: &str) -> String {
     static ESCAPE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))").unwrap()
     });
@@ -60,9 +61,11 @@ pub fn line(text: &str) -> String {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or_default()
-        .chars()
-        .take(240)
-        .collect()
+        .to_owned()
+}
+
+pub fn line(text: &str) -> String {
+    first_line(text).chars().take(240).collect()
 }
 
 pub fn display(rows: &[Row]) -> String {

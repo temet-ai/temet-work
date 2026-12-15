@@ -485,6 +485,8 @@ pub struct Host {
     /// The version and a digest of the body of each record this host set, in
     /// memory only, so a set of the same body at that version makes no event.
     pub(crate) record_bodies: BTreeMap<(crate::ids::ProjectId, String, String), (u64, u64)>,
+    /// The summary inputs that could be tried once more when this host started.
+    summary_retries: Vec<(crate::ids::IssueId, String)>,
 }
 
 /// The longest time, in milliseconds, before work a part refused takes a slot again.
@@ -661,7 +663,10 @@ impl Host {
             whole_at_ms: 0,
             diffs: Diffs::default(),
             record_bodies: BTreeMap::new(),
+            summary_retries: Vec::new(),
         };
+        host.summary_retries = host.world.summary_retries();
+        host.world.queue_summary_retries(&host.summary_retries);
         host.notices = host.parts.iter().any(|p| p.delivers_notices());
         host.put_addresses();
         host.restore_summary_problems();
@@ -985,6 +990,8 @@ impl Host {
         if let Event::SummarySettled {
             reservation,
             outcome: Some(result),
+            said,
+            ..
         } = event
             && self.world.summaries.budget.active.as_ref() == Some(reservation)
         {
@@ -994,7 +1001,7 @@ impl Host {
                 result
                     .as_ref()
                     .err()
-                    .map(|e| format!("{id} {}", e.reason())),
+                    .map(|why| crate::summary::problem(id, *why, said.as_deref())),
             );
         }
         self.disk_scope_changed |= matches!(
@@ -3047,8 +3054,10 @@ impl Host {
         self.problems.retain(|key, _| !key.starts_with("summary "));
         for (id, history) in &self.world.summaries.history {
             if let Some(why) = history.failure {
-                self.problems
-                    .insert(format!("summary {id}"), format!("{id} {}", why.reason()));
+                self.problems.insert(
+                    format!("summary {id}"),
+                    crate::summary::problem(id, why, history.said.as_deref()),
+                );
             }
         }
     }
@@ -3073,6 +3082,8 @@ impl Host {
                 Event::SummarySettled {
                     reservation: active.clone(),
                     outcome: Some(Err(crate::summary::Failure::Lost)),
+                    said: None,
+                    unsent: false,
                 },
             )?;
         }
@@ -3539,6 +3550,7 @@ impl Host {
         self.raise_all = true;
         self.relist = true;
         self.schedules_changed = true;
+        world.queue_summary_retries(&self.summary_retries);
         self.snapshot = Snapshot::of(&world);
         self.world = world;
         self.unheld = Default::default();

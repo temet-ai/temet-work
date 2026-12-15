@@ -900,7 +900,11 @@ impl World {
             Event::SummarySettled {
                 reservation,
                 outcome,
-            } => self.summaries.settle(at, reservation, outcome),
+                said,
+                unsent,
+            } => self
+                .summaries
+                .settle(at, reservation, outcome, said, *unsent),
             Event::FolderAdded {
                 folder,
                 project,
