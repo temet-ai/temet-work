@@ -313,22 +313,16 @@ mod tests {
     #[test]
     fn the_command_runs_the_temet_work_the_daemon_names_whatever_path_the_shell_has() {
         let dir = temp("bin");
-        let bin = dir.join("daemon-temet-work");
-        std::fs::write(&bin, "#!/bin/sh\necho \"daemon's build: $*\"\n").expect("bin");
         let old = dir.join("old");
         std::fs::create_dir_all(&old).expect("old");
-        std::fs::write(old.join("temet-work"), "#!/bin/sh\nexit 2\n").expect("old bin");
-        for f in [&bin, &old.join("temet-work")] {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).expect("mode");
-        }
+        std::os::unix::fs::symlink("/usr/bin/false", old.join("temet-work")).expect("old bin");
         let run = |with_bin: bool| {
             let mut c = std::process::Command::new("sh");
             c.arg("-c")
                 .arg(COMMAND)
                 .env("PATH", format!("{}:/bin:/usr/bin", old.display()));
             if with_bin {
-                c.env(::harness::BIN_VAR, &bin);
+                c.env(::harness::BIN_VAR, "/bin/echo");
             } else {
                 c.env_remove(::harness::BIN_VAR);
             }
@@ -337,9 +331,9 @@ mod tests {
         let named = run(true);
         assert_eq!(
             String::from_utf8_lossy(&named.stdout),
-            "daemon's build: statusline claude\n"
+            "statusline claude\n"
         );
-        assert_eq!(run(false).status.code(), Some(2));
+        assert_eq!(run(false).status.code(), Some(1));
         assert!(
             settings_arg().contains("TEMET_WORK_BIN"),
             "{}",

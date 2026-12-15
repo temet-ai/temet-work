@@ -514,12 +514,17 @@ the same prompt and model. The provider and extension can keep their own copies.
 The issue line exposes the short text. The full view and followed issue detail
 also carry the sentences and stage lines.
 
-Built-in calls run in a private temporary directory with a fresh home and a
-restricted environment. Codex runs in ephemeral mode with a temporary copy of its
-sign-in file when present. Claude Code uses print mode without session persistence.
-Gemini CLI and opencode can write runtime files under the temporary home. The
-daemon removes that directory when the call returns. A crash can leave files
-behind. The daemon records a failure category and omits process diagnostics.
+Built-in calls run in a private temporary directory with a restricted environment,
+which includes the daemon's `HTTPS_PROXY`, `NO_PROXY` and `NODE_EXTRA_CA_CERTS` when
+they are set. Codex, Gemini CLI and opencode get a fresh home in that directory. Codex
+runs in ephemeral mode with a temporary copy of its sign-in file when present. Gemini
+CLI and opencode can write runtime files under the temporary home. Claude Code uses
+print mode without session persistence, with the real home folder, the user's name and
+an empty config folder in the temporary directory. It signs in with the machine's own
+Claude Code login, or with an API key or token the daemon has. It reads that login where
+it is kept and can refresh it there, and the daemon makes no copy of it. The daemon
+removes the temporary directory when the call returns. A crash can leave files behind.
+The daemon records a failure category and omits process diagnostics.
 
 ### Issue creation
 

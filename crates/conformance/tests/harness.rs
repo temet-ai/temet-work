@@ -27,9 +27,14 @@ impl harness::Execute for Print<'_> {
         assert_eq!(call.program, self.runtime);
         assert_eq!(prompt, "Who winds the clock?");
         assert!(call.args.windows(2).any(|p| p == ["--model", "watch/imp"]));
+        for key in ["HOME", "USER"] {
+            let named = call.keys.contains(&key);
+            assert_eq!(named, self.runtime == "claude", "{}: {key}", self.runtime);
+        }
         let flag = match self.runtime {
             "claude" => {
-                assert!(call.args.contains(&"--bare"));
+                assert!(call.args.contains(&"--safe-mode"));
+                assert!(!call.args.contains(&"--bare"));
                 assert!(call.args.windows(2).any(|p| p == ["--tools", ""]));
                 "--print"
             }
