@@ -125,7 +125,7 @@ fn ready(key: &str) -> Event {
     }
 }
 
-/// CI passed on issue `key`'s change, which starts its reviewer.
+/// CI passed on issue `key`'s change.
 fn passed(key: &str) -> Event {
     Event::ChecksFinished {
         issue: issue(key),
@@ -338,18 +338,21 @@ fn one_session_hands_off_after_the_idle_holder_ends_and_the_author_can_fix() {
     let stop = |name| Effect::StopAgent {
         agent: AgentId::new(name),
     };
+    w.apply(&changed(
+        "author-1",
+        AgentState::Working {
+            doing: "writing its result".into(),
+        },
+    ));
     assert!(reviews(&w.missing().start).is_empty());
+    assert!(!w.missing().start.contains(&stop("author-1")));
     w.apply(&changed("author-1", AgentState::Idle));
     let mut outside = sync("2", 2);
     if let Event::IssueSynced { from_outside, .. } = &mut outside {
         *from_outside = true;
     }
     w.apply(&outside);
-    for id in ["1", "2"] {
-        assert!(w.capacity_waits(&w.issues[&issue(id)]).is_empty(), "{id}");
-    }
-    assert!(!w.missing().start.contains(&stop("author-1")));
-    w.apply(&passed("1"));
+    assert!(w.capacity_waits(&w.issues[&issue("2")]).is_empty());
     assert!(
         w.capacity_waits(&w.issues[&issue("1")])
             .iter()

@@ -134,7 +134,7 @@ fn reviewer_brief(w: &World) -> String {
 }
 
 #[test]
-fn a_bug_test_holds_the_review_until_its_run_for_the_round_whatever_it_shows_and_without_one_ci_suffices()
+fn a_bug_test_holds_the_review_until_its_run_for_the_round_whatever_it_shows_and_without_one_it_starts_at_the_ready()
  {
     let id = IssueId::new("ankh", "12");
     let mut log = crate::world::tests::review_submission();
@@ -211,6 +211,12 @@ fn a_bug_test_holds_the_review_until_its_run_for_the_round_whatever_it_shows_and
         waiting.issues[&id].tests.as_ref().unwrap().head.as_deref(),
         Some(HEAD)
     );
+    let mut unfinished = waiting.clone();
+    unfinished.issues.get_mut(&id).unwrap().checks_ok = None;
+    assert!(
+        unfinished.apply(&result).is_empty() && unfinished.missing().start.is_empty(),
+        "a review a person asks for waits for CI after the bug test"
+    );
     waiting.apply(&result);
     assert!(matches!(
         waiting.missing().start.as_slice(),
@@ -227,12 +233,20 @@ fn a_bug_test_holds_the_review_until_its_run_for_the_round_whatever_it_shows_and
     let missing = w.missing().start;
     assert!(missing.contains(&run_bug_test(1)), "{missing:?}");
     assert!(!missing.iter().any(reviews), "{missing:?}");
+    w.apply(&crate::tell::tests::started("angua", Role::Reviewer));
+    assert!(
+        !w.issues[&watch_12()].told,
+        "a reviewer recorded during the bug test has not heard its run"
+    );
     let effects = w.apply(&ran(1, run(RunOutcome::Failed, RunOutcome::Passed)));
-    assert!(!effects.iter().any(reviews), "{effects:?}");
+    assert_eq!(effects.iter().filter(|e| reviews(e)).count(), 1);
     assert!(!w.missing().start.contains(&run_bug_test(1)));
-    assert!(!w.missing().start.iter().any(reviews));
+    w.apply(&Event::Told {
+        issue: watch_12(),
+        upto: 0,
+    });
     let effects = w.apply(&ci_passed());
-    assert!(effects.iter().any(reviews), "{effects:?}");
+    assert!(!effects.iter().any(reviews), "{effects:?}");
     assert_eq!(
         w.issues[&watch_12()]
             .tests
@@ -251,7 +265,7 @@ fn a_bug_test_holds_the_review_until_its_run_for_the_round_whatever_it_shows_and
 
     let mut w = working(None);
     let effects = w.apply(&ready(vec![]));
-    assert!(!effects.iter().any(reviews), "{effects:?}");
+    assert!(effects.iter().any(reviews), "{effects:?}");
     assert!(
         !effects
             .iter()
@@ -264,8 +278,6 @@ fn a_bug_test_holds_the_review_until_its_run_for_the_round_whatever_it_shows_and
             .iter()
             .any(|e| matches!(e, Effect::RunBugTest { .. }))
     );
-    let effects = w.apply(&ci_passed());
-    assert!(effects.iter().any(reviews), "{effects:?}");
 
     let mut w = working(Some(BUG_TEST));
     w.apply(&ready(vec![]));
@@ -324,8 +336,6 @@ fn the_bug_test_runs_again_for_a_commit_awaiting_a_person_and_holds_the_first_wo
     assert_eq!(report.head.as_deref(), Some("d0d0"));
     assert_eq!(report.changes, None, "no ready check read the change");
     let effects = w.apply(&ran(2, run(RunOutcome::Failed, RunOutcome::Passed)));
-    assert!(!effects.iter().any(reviews), "CI first: {effects:?}");
-    let effects = w.apply(&ci_passed());
     assert!(effects.iter().any(reviews), "{effects:?}");
 
     let mut w = working(Some(BUG_TEST));

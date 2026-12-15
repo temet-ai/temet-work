@@ -1609,14 +1609,8 @@ merge = "squash"
     }
     run_cmd(&mut w, &mut log, &checks, &approve);
     assert_eq!(w.issues[&id].stage, Stage::Merging);
-    assert!(
-        !push_event(&mut w, &mut log, head("def"))
-            .iter()
-            .any(starts_a_reviewer)
-    );
+    let starts = push_event(&mut w, &mut log, head("def"));
     assert_eq!(w.issues[&id].stage, Stage::InReview { round: 2 });
-    assert!(!w.missing().start.iter().any(starts_a_reviewer));
-    let starts = push_event(&mut w, &mut log, green);
     assert_eq!(starts.iter().filter(|e| starts_a_reviewer(e)).count(), 1);
     w = World::from_loaded(w.objects(), w.catalog.clone());
     assert_eq!(
@@ -1632,6 +1626,8 @@ merge = "squash"
         let (seat, _) = start_role(&mut w, &mut log, Role::Reviewer, None);
         run_cmd(&mut w, &mut log, &seat, &approve);
     }
+    assert!(matches!(w.issues[&id].stage, Stage::InReview { .. }));
+    push_event(&mut w, &mut log, green);
     assert_eq!(w.issues[&id].stage, Stage::Merging);
     assert_eq!(World::replay(&log).0.issues[&id], w.issues[&id]);
 }

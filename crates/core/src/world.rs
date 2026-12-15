@@ -1543,13 +1543,13 @@ impl World {
                         }
                     }
                 }
+                let open = issue.as_ref().is_some_and(|id| self.review_open(id));
                 if let Some(i) = issue.as_ref().and_then(|id| self.issues.get_mut(id))
                     && (i.to_tell() == Some(*role)
                         || (*role == Role::Reviewer && i.active_review().is_some()))
                 {
                     if *role == Role::Reviewer {
                         i.revised_from.clear();
-                        let ready = i.checks_ok == Some(true);
                         if let Some(rev) = i
                             .flow
                             .as_mut()
@@ -1557,10 +1557,10 @@ impl World {
                             && let Some(seat_name) = seat.as_ref()
                         {
                             rev.seat_state.entry(seat_name.clone()).or_default().told =
-                                rev.pre_worktree || ready;
+                                rev.pre_worktree || open;
                             i.sync_review();
                         } else {
-                            i.told = ready;
+                            i.told = open;
                         }
                     } else {
                         i.told = true;
@@ -1584,6 +1584,7 @@ impl World {
                 } else {
                     None
                 };
+                let open = matches!(&target, Some((_, Some(id), _)) if self.review_open(id));
                 if let Some((Role::Reviewer, Some(issue), prev_seat)) = target
                     && let Some(i) = self.issues.get_mut(&issue)
                     && let Some(flow) = i.flow.as_mut()
@@ -1602,7 +1603,7 @@ impl World {
                         && let Some(name) = seat
                     {
                         rev.seat_state.entry(name.clone()).or_default().told =
-                            rev.pre_worktree || i.checks_ok == Some(true);
+                            rev.pre_worktree || open;
                     }
                     if flow.review.is_some() {
                         i.sync_review();
@@ -2339,14 +2340,13 @@ impl World {
             } => self.finish_command(issue, *step, result, at, &mut out, &mut workflows),
             Event::BugTestRan { issue, round, run } => {
                 let due = self.issues.get(issue).and_then(|i| self.bug_test_due(i));
-                let def = workflows.flow(self, issue);
                 if due == Some(*round)
                     && let Some(i) = self.issues.get_mut(issue)
                     && let Some(tests) = i.tests.as_mut()
                 {
                     tests.bug = Some(run.clone());
-                    if i.checks_ok == Some(true) {
-                        Self::offer_reviews(i, *round, def, &mut out);
+                    if i.review_request().is_some() {
+                        self.offer_requested(issue, &mut out);
                     }
                 }
             }
@@ -3905,7 +3905,14 @@ impl World {
                 self.recheck_member(&id, &mut out, &mut workflows);
             }
         }
-        if let Event::BugTestRan { issue, .. } | Event::ChecksFinished { issue, .. } = event
+        if let Event::PullRequestReady { issue, .. }
+        | Event::PullHead { issue, .. }
+        | Event::ReviewWorkFinished { issue, .. }
+        | Event::BugTestRan { issue, .. } = event
+        {
+            self.offer_due_review(issue, &mut out, &mut workflows);
+        }
+        if let Event::ChecksFinished { issue, .. } = event
             && self
                 .issues
                 .get(issue)
@@ -4711,7 +4718,7 @@ impl World {
         let i = self.issues.get(issue)?;
         let mut pass = crate::workflow::Pass::default();
         let def = pass.flow(self, issue);
-        let plan_only = i.checks_ok != Some(true) && i.active_reviews().any(|r| r.pre_worktree);
+        let plan_only = !i.code_review_open() && i.active_reviews().any(|r| r.pre_worktree);
         i.active_reviews()
             .filter(|r| {
                 !r.arbitrating
@@ -4999,7 +5006,7 @@ impl World {
                         }
                         continue;
                     }
-                    if !rev.pre_worktree && i.checks_ok != Some(true) {
+                    if !rev.pre_worktree && !i.code_review_open() {
                         continue;
                     }
 
@@ -5104,7 +5111,7 @@ impl World {
                     (Role::Author, start.remove(0))
                 }
                 Stage::InReview { .. } | Stage::Arbitration { .. } if i.review_ok => continue,
-                Stage::InReview { .. } if i.checks_ok != Some(true) => continue,
+                Stage::InReview { .. } if !i.code_review_open() => continue,
                 Stage::InReview { round } => (
                     Role::Reviewer,
                     Effect::StartReview {
@@ -6101,6 +6108,49 @@ impl World {
         }
     }
 
+    /// Whether a code reviewer of `issue` hears its change now: the review is
+    /// open ([`Issue::code_review_open`]) and waits on no bug test.
+    pub fn review_open(&self, issue: &IssueId) -> bool {
+        self.issues
+            .get(issue)
+            .is_some_and(|i| i.code_review_open() && self.bug_test_due(i).is_none())
+    }
+
+    /// Whether the code review of `i` is to be offered: it is open, unapproved
+    /// and not told, no command runs before it and no person asked for it.
+    pub(crate) fn review_due(&self, i: &Issue) -> bool {
+        matches!(i.stage, Stage::InReview { .. })
+            && !i.review_ok
+            && !i.told
+            && i.review_request().is_none()
+            && !i.in_pre_worktree_review()
+            && (i.pending_command().is_none() || i.active_review().is_some())
+            && self.review_open(&i.id)
+    }
+
+    fn offer_due_review(
+        &self,
+        issue: &IssueId,
+        out: &mut Vec<Effect>,
+        pass: &mut crate::workflow::Pass,
+    ) {
+        if let Some(i) = self.issues.get(issue).filter(|i| self.review_due(i))
+            && let Stage::InReview { round } = i.stage
+            && !out.iter().any(|e| {
+                matches!(
+                    e,
+                    Effect::StartReview { .. }
+                        | Effect::StartAgent {
+                            role: Role::Reviewer,
+                            ..
+                        }
+                )
+            })
+        {
+            Self::offer_reviews(i, round, pass.flow(self, issue), out);
+        }
+    }
+
     pub(crate) fn stop_reviews(
         &self,
         id: &IssueId,
@@ -6135,6 +6185,7 @@ impl World {
         };
         let alongside_session = i.in_session() && i.review_for(Some(stage)).is_some();
         let fixing = i.fixing_in_review();
+        let open = i.code_review_open();
         let Some(flow) = i.flow.as_mut() else { return };
         flow.completed.insert(stage.to_owned());
         if fixing
@@ -6170,9 +6221,10 @@ impl World {
             return;
         }
         if let Some(group) = &i.group {
-            for rev in flow.reviews().filter(|r| {
-                r.generation > previous && (r.pre_worktree || i.checks_ok == Some(true))
-            }) {
+            for rev in flow
+                .reviews()
+                .filter(|r| r.generation > previous && (r.pre_worktree || open))
+            {
                 out.extend(rev.seats.iter().map(|_| Effect::StartAgent {
                     group: group.clone(),
                     role: Role::Reviewer,
@@ -6440,7 +6492,7 @@ impl World {
                 i.revised_from.clear();
                 i.told = false;
                 i.fix = points;
-                if (target_pre || i.checks_ok == Some(true))
+                if (target_pre || i.code_review_open())
                     && let Some(group) = group
                 {
                     for _ in &target.reviewers {
@@ -6483,10 +6535,10 @@ impl World {
         let round = self.issues[issue].round;
         let step = self.failed_again(issue, round, reason, false);
         let i = self.issues.get_mut(issue).expect("checked issue");
+        i.tells_from = self.applied;
         if matches!(i.stage, Stage::InReview { .. }) && !i.revised_from.is_empty() {
             i.fix.clone_from(&points);
             i.told = false;
-            i.tells_from = self.applied;
             out.push(Effect::RequestFix {
                 issue: issue.clone(),
                 points,
@@ -6651,7 +6703,7 @@ impl World {
 
     /// Records that a commit pushed to `repo`'s pull request while `i` is in
     /// review moved its head on from `before`, at `at` events applied. The round
-    /// stays and waits for CI on the new head ([`Issue::revised_from`]).
+    /// stays and its reviewer is told of the new head ([`Issue::revised_from`]).
     fn revised(i: &mut Issue, repo: &ProjectId, before: &str, at: u64) {
         if i.told || !i.revised_from.is_empty() {
             i.revised_from

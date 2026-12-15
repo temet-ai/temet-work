@@ -60,7 +60,7 @@ to write one it can plan.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/user-guide/images/default-flow-dark.svg">
-  <img alt="The default flow. plan by the refiner, then plan-review by plan-architect and plan-specialist, then implement by the author, then review by code-reviewer after CI, then merge (squash, after CI), and the issue closes. Each review has one round. A REVISE at either review goes to the arbiter. Points it upholds go back to plan or to implement, and once they are fixed the issue goes past that review without running it again. With none upheld, the issue goes on to the next stage." src="docs/user-guide/images/default-flow-light.svg" width="100%">
+  <img alt="The default flow. plan by the refiner, then plan-review by plan-architect and plan-specialist, then implement by the author, then review by code-reviewer while CI runs, then merge (squash, after CI), and the issue closes. Each review has one round. A REVISE at either review goes to the arbiter. Points it upholds go back to plan or to implement, and once they are fixed the issue goes past that review without running it again. With none upheld, the issue goes on to the next stage." src="docs/user-guide/images/default-flow-light.svg" width="100%">
 </picture>
 
 An issue goes through the stages of its project's flow, `.temet/flow.toml`, or of the

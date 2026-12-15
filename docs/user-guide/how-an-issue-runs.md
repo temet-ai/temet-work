@@ -8,7 +8,7 @@ A step is one run of a stage, by one agent session or one command. `temet-work i
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/default-flow-dark.svg">
-  <img alt="The default flow. plan by the refiner, then plan-review by plan-architect and plan-specialist, then implement by the author, then review by code-reviewer after CI, then merge (squash, after CI), and the issue closes. Each review has one round. A REVISE at either review goes to the arbiter. Points it upholds go back to plan or to implement, and once they are fixed the issue goes past that review without running it again. With none upheld, the issue goes on to the next stage." src="images/default-flow-light.svg" width="100%">
+  <img alt="The default flow. plan by the refiner, then plan-review by plan-architect and plan-specialist, then implement by the author, then review by code-reviewer while CI runs, then merge (squash, after CI), and the issue closes. Each review has one round. A REVISE at either review goes to the arbiter. Points it upholds go back to plan or to implement, and once they are fixed the issue goes past that review without running it again. With none upheld, the issue goes on to the next stage." src="images/default-flow-light.svg" width="100%">
 </picture>
 
 | Stage | Who works on it | What ends it |
@@ -47,9 +47,9 @@ The author works in that folder until the change merges, writes the code and ope
 
 ## Review
 
-Before code review the daemon rebases the issue's branch on the default branch when it is behind, runs the review stage's `check` when it has one, and waits for CI on the new head. Red CI sends the issue back to its author in the same round, and no reviewer sees that change. Once CI has passed, `code-reviewer` starts and checks each of the plan's checks against the change.
+Before code review the daemon rebases the issue's branch on the default branch when it is behind, and runs the review stage's `check` when it has one. Then `code-reviewer` starts, while CI runs on the new head, and checks each of the plan's checks against the change. Red CI sends the issue back to its author in the same round, also after an approve, and the next ready starts the review again.
 
-The author and reviewer talk through the review ([How an issue's agents work together](working-together.md)): the author pushes fixes while the issue is in review, and the reviewer judges the new head in the same round once its checks pass. The reviewer then approves or blocks:
+The author and reviewer talk through the review ([How an issue's agents work together](working-together.md)): the author pushes fixes while the issue is in review, and the reviewer judges the new head in the same round. The reviewer then approves or blocks:
 
 - Approves with `temet-work review ISSUE approve`. Every check is marked passed and the issue goes to `merge`.
 - Blocks, the verdict REVISE, with `temet-work review ISSUE block POINT...`, naming each check that does not hold with `--failed N`. A block that names none is advice: it is recorded with its points and counts as an approve.

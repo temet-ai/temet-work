@@ -242,7 +242,7 @@ fn two_with_the_arbiter() -> World {
 }
 
 #[test]
-fn a_persons_assign_of_a_reviewer_moves_it_with_a_fresh_brief_only_past_ci_and_its_old_issue_gets_another()
+fn a_persons_assign_of_a_reviewer_moves_it_with_a_fresh_brief_while_ci_runs_and_its_old_issue_gets_another()
  {
     let mut w = two_in_review();
     let events = w.events(None, &assign("2", "reviewer-1")).expect("taken");
@@ -294,24 +294,22 @@ fn a_persons_assign_of_a_reviewer_moves_it_with_a_fresh_brief_only_past_ci_and_i
         tests: None,
     });
     assert_eq!(stage(&w, "2"), Stage::InReview { round: 2 });
-    assert_eq!(World::stage_needs(&w.issues[&issue("2")]), None);
-    assert_eq!(
-        refused(&w, &assign("2", "reviewer-1")),
-        format!(
-            "ankh#2 is {}, and its code is reviewed only once CI has passed on it, so no \
-             reviewer is assigned to it before then",
-            crate::text::stage(Stage::InReview { round: 2 })
-        )
-    );
-    assert_eq!(w.assignable(&issue("2")), Vec::<AgentId>::new());
-    assert_eq!(
-        person(&mut w, &assign("1", "reviewer-2")),
-        vec![stop("reviewer-1"), brief("reviewer-2", "1")]
-    );
-    assert_eq!(w.apply(&ci_passed("2")), vec![round("2", 2)]);
     assert_eq!(
         World::stage_needs(&w.issues[&issue("2")]),
         Some(Role::Reviewer)
+    );
+    assert_eq!(w.assignable(&issue("2")), [by("reviewer-1")]);
+    let mut red = w.clone();
+    let mut failed = ci_passed("2");
+    if let Event::ChecksFinished { passed, .. } = &mut failed {
+        *passed = false;
+    }
+    red.apply(&failed);
+    assert_eq!(red.assignable(&issue("2")), Vec::<AgentId>::new());
+    assert!(refused(&red, &assign("2", "reviewer-1")).contains("needs an author now"));
+    assert_eq!(
+        person(&mut w, &assign("1", "reviewer-2")),
+        vec![stop("reviewer-1"), brief("reviewer-2", "1"), round("2", 2)]
     );
 
     let mut w = two_in_review();

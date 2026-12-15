@@ -37,7 +37,7 @@ the due date its tracker gives. The other objects are not built yet.
 
 A group takes an issue; the refiner writes its plan; an author works on it in a work folder
 and opens a pull request; CI runs on each change the author pushes, and red CI goes back to
-the author; a reviewer reviews each change once CI has passed on it, in rounds, and an
+the author; a reviewer reviews each change in rounds while CI runs on it, and an
 arbiter settles a dispute; it merges in each repository in turn; the issue closes and the
 group takes the next one. Each choice along the way is a decision a person
 can overturn, and overturns change the rules agents work by.

@@ -2001,8 +2001,15 @@ impl Runners {
                         .is_some_and(|(i, a)| {
                             !world.agent_is_active_for_stage(a, i)
                                 || (!m.sending
-                                    && matches!(a.role, Role::Author | Role::Refiner)
-                                    && m.upto < i.tells_from)
+                                    && match a.role {
+                                        Role::Author | Role::Refiner => m.upto < i.tells_from,
+                                        Role::Reviewer => {
+                                            !i.review_for(a.stage.as_deref())
+                                                .is_some_and(|r| r.pre_worktree)
+                                                && !world.review_open(&i.id)
+                                        }
+                                        _ => false,
+                                    })
                         }))
         });
         for mut m in std::mem::take(&mut self.outbox) {
@@ -6230,7 +6237,7 @@ impl Part for Runners {
                         .filter(|rev| {
                             rev.round == *round
                                 && !rev.arbitrating
-                                && (rev.pre_worktree || i.checks_ok == Some(true))
+                                && (rev.pre_worktree || world.review_open(issue))
                         })
                         .find_map(|rev| {
                             rev.seats
@@ -6250,7 +6257,7 @@ impl Part for Runners {
                                     })
                                 })
                         })
-                } else if i.flow.is_none() {
+                } else if i.flow.is_none() && world.review_open(issue) {
                     world.running(issue, Role::Reviewer)
                 } else {
                     return Outcome::done();
@@ -6271,22 +6278,28 @@ impl Part for Runners {
                     return Outcome::Failed(why);
                 }
                 let text = prompt.text();
-                self.outbox
-                    .retain(|m| !(m.agent == reviewer.id.0 && m.tells && m.text != text));
-                self.queue(Message {
-                    id: 0,
-                    agent: reviewer.id.0.clone(),
-                    issue: Some(issue.clone()),
-                    text,
-                    tells: true,
-                    upto: world.applied,
-                    briefs: false,
-                    hears: None,
-                    sending: false,
-                    prompt: Some(Box::new(prompt)),
-                    review: None,
-                    reminder: false,
+                self.outbox.retain(|m| {
+                    !(m.agent == reviewer.id.0
+                        && m.tells
+                        && (m.text != text || !m.sending && m.upto < i.tells_from))
                 });
+                self.queue_since(
+                    Message {
+                        id: 0,
+                        agent: reviewer.id.0.clone(),
+                        issue: Some(issue.clone()),
+                        text,
+                        tells: true,
+                        upto: world.applied,
+                        briefs: false,
+                        hears: None,
+                        sending: false,
+                        prompt: Some(Box::new(prompt)),
+                        review: None,
+                        reminder: false,
+                    },
+                    i.tells_from,
+                );
                 self.deliver_to(world, &reviewer.id.0)
             }
             Effect::Brief { agent, issue } => self.brief_moved(world, agent, issue),
@@ -7044,6 +7057,7 @@ mod tests {
                 code_host: None,
                 repo: None,
             });
+            at_stage(&mut w, temet_work_core::model::Stage::Working);
             w.apply(&pull_ready("7"));
             let mut part = runners();
             assert_eq!(carry(&mut part, &next, &w), Outcome::NotMine);
@@ -7103,6 +7117,109 @@ mod tests {
                 "{screen}"
             );
         }
+        commits_pushed_while_the_reviewer_is_busy_leave_one_message_for_the_newest();
+    }
+
+    fn commits_pushed_while_the_reviewer_is_busy_leave_one_message_for_the_newest() {
+        let (mut part, handle) = shared();
+        let mut w = two_in_review(&mut part);
+        let id = IssueId::new("ankh", "1");
+        let t1 = TerminalId("t1".into());
+        let push = |head: &str| Event::PullHead {
+            issue: id.clone(),
+            repo: id.project.clone(),
+            number: "7".into(),
+            head: head.into(),
+        };
+        let passed = Event::ChecksFinished {
+            issue: id.clone(),
+            passed: true,
+            failing: vec![],
+            on_main: vec![],
+        };
+        let offered = |part: &mut Runners, w: &mut World, event: &Event| {
+            let effects = w.apply(event);
+            let reviews: Vec<_> = effects
+                .iter()
+                .filter(|e| matches!(e, Effect::StartReview { .. }))
+                .collect();
+            for effect in &reviews {
+                assert_eq!(carry(part, effect, w), Outcome::done(), "it is busy");
+            }
+            reviews.len()
+        };
+        handle.fake.lock().expect("lock").keep_working(&t1);
+        carry(
+            &mut part,
+            &Effect::StartReview {
+                issue: id.clone(),
+                round: 1,
+            },
+            &w,
+        );
+        step(&mut part, &mut w, 0);
+        let reviewer = w.running(&id, Role::Reviewer).expect("running").id.clone();
+        assert!(matches!(
+            w.agents[&reviewer].state,
+            AgentState::Working { .. }
+        ));
+        w.apply(&pull_ready("7"));
+        w.apply(&push("c0ffee"));
+        w.apply(&Event::ReviewFinished {
+            size: None,
+            opened: None,
+            took_ms: None,
+            issue: id.clone(),
+            round: 1,
+            verdict: temet_work_core::Verdict::Block {
+                points: vec!["It strikes thirteen.".into()],
+            },
+            failed: None,
+            open: None,
+        });
+        assert_eq!(offered(&mut part, &mut w, &pull_ready("7")), 1);
+        let first = part.outbox[0].text.clone();
+        w.apply(&push("feed"));
+        for (now, heads) in [(1_000, ["c0ffee", "dead"]), (2_000, ["beef", "fade"])] {
+            let mut text = String::new();
+            for head in heads {
+                assert_eq!(offered(&mut part, &mut w, &push(head)), 1, "{head}");
+                assert_eq!(part.waiting(), 1, "{head}");
+                let waiting = &part.outbox[0];
+                assert!(waiting.upto >= w.issues[&id].tells_from, "{head}");
+                text.clone_from(&waiting.text);
+                assert_eq!(text == first, head == "c0ffee", "{head}: {text}");
+            }
+            assert!(text.contains(heads[1]) && !text.contains(heads[0]));
+            assert_eq!(offered(&mut part, &mut w, &passed), 1);
+            assert_eq!(part.waiting(), 1, "CI passing adds no message");
+            handle.fake.lock().expect("lock").unblock(&t1);
+            let events = still(&mut part, &mut w, now);
+            let told = events.iter().filter(|e| matches!(e, Event::Told { .. }));
+            assert_eq!(told.count(), 1, "{events:?}");
+            assert_eq!(part.waiting(), 0);
+            assert_eq!(screen_of(&handle.fake).matches(&text).count(), 1);
+            assert_eq!(offered(&mut part, &mut w, &passed), 0, "told once");
+            handle.fake.lock().expect("lock").keep_working(&t1);
+            let effects = w.apply(&push("ebb"));
+            let Outcome::Done { events, .. } = carry(&mut part, &effects[0], &w) else {
+                panic!("sent at once");
+            };
+            apply(&mut w, &events);
+            still(&mut part, &mut w, now + 500);
+        }
+        let mut failed = passed.clone();
+        if let Event::ChecksFinished { passed, .. } = &mut failed {
+            *passed = false;
+        }
+        assert_eq!(offered(&mut part, &mut w, &push("last")), 1);
+        w.apply(&failed);
+        handle.fake.lock().expect("lock").unblock(&t1);
+        let events = still(&mut part, &mut w, 3_000);
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::Told { .. })) && part.waiting() == 0,
+            "its author fixes it, so the reviewer is not told: {events:?}"
+        );
     }
 
     #[test]
@@ -7161,6 +7278,7 @@ mod tests {
             issue: issue.clone(),
             arm: Arm::Variant,
         });
+        at_stage(&mut w, temet_work_core::model::Stage::Working);
         w.apply(&pull_ready("7"));
         let mut part = runners();
         let launch = w
@@ -7243,6 +7361,7 @@ mod tests {
         for e in &events {
             w.apply(e);
         }
+        at_stage(&mut w, temet_work_core::model::Stage::Working);
         for number in ["7", "8"] {
             w.apply(&pull_ready(number));
             carry(&mut part, &next, &w);
@@ -8344,6 +8463,7 @@ mod tests {
                 source_note: None,
             });
             w.apply(&pull_ready("7"));
+            w.issues.get_mut(&id).unwrap().checks_ok = Some(false);
             for (stage, expected) in [("security", "brass"), ("review", "copper")] {
                 let events = run_as(&mut part, &mut w, Role::Reviewer, &["cat"]);
                 assert!(
@@ -8356,7 +8476,7 @@ mod tests {
                     "{stage}: {events:?}"
                 );
             }
-            w.issues.get_mut(&id).unwrap().checks_ok = Some(true);
+            w.issues.get_mut(&id).unwrap().checks_ok = None;
             let next = Effect::StartReview {
                 issue: id.clone(),
                 round: 1,
@@ -10111,7 +10231,7 @@ mod tests {
                             .map(|(_, value)| value.clone())
                     })
                     .collect();
-                assert_eq!(starts, ["184000"; 3], "paused={paused}");
+                assert_eq!(starts, ["183000"; 3], "paused={paused}");
             }
         }
     }

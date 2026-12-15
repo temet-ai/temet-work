@@ -4,8 +4,112 @@ use crate::launch::Fresh;
 use crate::model::{StepKind, StepResult, StepStart};
 use crate::{Command, Host, Reply, View};
 
+/// When each reviewer's step on watch#12 started and ended, by agent.
+fn reviews(w: &World) -> Vec<(String, u64, Option<u64>)> {
+    w.steps_of(Some(&watch_12()), None, false)
+        .iter()
+        .filter_map(|s| {
+            let l = s.by_loop.as_ref()?;
+            (l.role == Some(Role::Reviewer))
+                .then(|| (l.agent.clone().unwrap().0, s.started_ms, s.ended_ms))
+        })
+        .collect()
+}
+
+fn a_running_reviewers_next_step_starts_when_its_review_is_offered() {
+    let step = |agent: &str, start, end| (agent.to_string(), start, end);
+    let push = |head: &str| Event::PullHead {
+        issue: watch_12(),
+        repo: crate::ids::ProjectId::new("watch"),
+        number: "57".into(),
+        head: head.into(),
+    };
+    let mut w = world();
+    for (at, event) in rows() {
+        if at <= 6_000 && at != 5_100 {
+            w.apply_at(at, &event);
+        }
+    }
+    let second = [
+        step("angua", 4_200, Some(5_000)),
+        step("angua", 6_000, None),
+    ];
+    assert_eq!(reviews(&w), second);
+    let mut untold = w.clone();
+    untold.apply_at(6_100, &checks());
+    assert_eq!(reviews(&untold), second);
+    w.apply_at(6_010, &push("c0ffee"));
+    w.apply_at(
+        6_020,
+        &Event::Told {
+            issue: watch_12(),
+            upto: 0,
+        },
+    );
+    w.apply_at(6_030, &reviewed(2, Verdict::Approve));
+    let mut decided = w.clone();
+    decided.apply_at(6_100, &checks());
+    let mut seen = vec![
+        step("angua", 4_200, Some(5_000)),
+        step("angua", 6_000, Some(6_030)),
+    ];
+    assert_eq!(reviews(&decided), seen);
+    w.apply_at(6_040, &push("feed"));
+    w.apply_at(6_100, &checks());
+    seen.push(step("angua", 6_040, None));
+    assert_eq!(reviews(&w), seen);
+
+    let [project, group, folder, sync] = setup();
+    let flow = Event::SettingSet {
+        scope: crate::settings::Scope::Project(crate::ids::ProjectId::new("watch")),
+        role: None,
+        key: crate::flow::FLOW_SETTING.into(),
+        value: crate::settings::Value::Text(
+            "[[stage]]\nname='plan'\n[[stage]]\nname='implement'\ncheckout='worktree'\n\
+             [[stage]]\nname='review'\nreviewers=['angua','cheery']\n\
+             [[stage]]\nname='merge'\nmerge=true"
+                .into(),
+        ),
+        by: "person".into(),
+    };
+    let entered = Event::StageEntered {
+        issue: watch_12(),
+        stage: "plan".into(),
+        source_note: None,
+    };
+    let mut w = World::replay(&[project, group, flow, folder, sync, entered]).0;
+    for (at, event) in rows().into_iter().filter(|(at, _)| *at <= 4_000) {
+        w.apply_at(at, &event);
+    }
+    for agent in ["angua", "cheery"] {
+        w.apply_at(4_050, &start(agent, Role::Reviewer, "ankh", "opus"));
+    }
+    let approve = Command::Review {
+        issue: watch_12(),
+        verdict: Verdict::Approve,
+        failed: vec![],
+        open: vec![],
+    };
+    for event in w
+        .events(Some(&AgentId::new("angua")), &approve)
+        .expect("approved while the checks run")
+    {
+        w.apply_at(4_060, &event);
+    }
+    w.apply_at(4_070, &ended("cheery"));
+    let decided = [
+        step("angua", 4_050, Some(4_060)),
+        step("cheery", 4_050, Some(4_070)),
+    ];
+    assert_eq!(reviews(&w), decided);
+    w.apply_at(4_100, &checks());
+    assert!(!w.issues[&watch_12()].review_ok, "cheery's seat is open");
+    assert_eq!(reviews(&w), decided, "angua's seat has its verdict");
+}
+
 #[test]
 fn loop_steps_share_the_issue_history_with_clients() {
+    a_running_reviewers_next_step_starts_when_its_review_is_offered();
     let issue = watch_12();
     let mut log: Vec<_> = setup().into_iter().map(|e| (0, e)).collect();
     let note = "0193a1b2-7c3d-4e4f-8a5b-000000000012";

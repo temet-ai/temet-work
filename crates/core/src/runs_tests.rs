@@ -12,11 +12,21 @@ pub(crate) fn watch_12() -> crate::ids::IssueId {
 }
 
 pub(crate) fn start(id: &str, role: Role, machine: &str, model: &str) -> Event {
+    start_on(&watch_12(), id, role, machine, model)
+}
+
+pub(crate) fn start_on(
+    issue: &crate::ids::IssueId,
+    id: &str,
+    role: Role,
+    machine: &str,
+    model: &str,
+) -> Event {
     Event::AgentStarted {
         agent: AgentId::new(id),
         group: GroupId::new("watch"),
         role,
-        issue: Some(watch_12()),
+        issue: Some(issue.clone()),
         machine: MachineId::new(machine),
         folder: (role == Role::Author).then(|| FolderId::new("w1")),
         fresh: Some(crate::launch::Fresh::FirstOfRole),

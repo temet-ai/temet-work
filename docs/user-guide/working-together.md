@@ -52,7 +52,7 @@ The brief also holds the plan's checks, the review points and the author's reply
 
 ## How a review is settled inside a round
 
-A review round is settled inside the round, with no `ready`. Before it blocks, the reviewer tells the author each point and the fix it has in mind, and asks for a fix to be pushed now rather than left for a later round. The author reports back by point. A new commit on the pull request keeps the round: CI runs on the new head, and once it passes the reviewer is told what changed since the commit it last heard of, then gives its verdict. When CI fails on that head, the author is told the failing checks as a fix. A block lists only what the author's answers left open.
+A review round is settled inside the round, with no `ready`. Before it blocks, the reviewer tells the author each point and the fix it has in mind, and asks for a fix to be pushed now rather than left for a later round. The author reports back by point. A new commit on the pull request keeps the round: the reviewer is told at once what changed since the commit it last heard of, while CI runs on the new head, then gives its verdict. When CI fails on that head, the author is told the failing checks as a fix. A block lists only what the author's answers left open.
 
 ## Questions to the arbiter
 

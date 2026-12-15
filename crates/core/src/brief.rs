@@ -1005,7 +1005,7 @@ fn in_review_author(issue: &IssueId) -> String {
         "{issue} is in review. When a reviewer's point shows the work must change, change it now: \
          commit and push to the pull request, then tell the reviewer what changed, by point \
          (temet-work tell {issue} reviewer -). Do not run temet-work ready: the issue is already \
-         in review, and its reviewer judges the head you push once its checks pass."
+         in review, and its reviewer judges the commit once you push it."
     )
 }
 
@@ -1302,6 +1302,7 @@ fn role_parts(
             ))];
             parts.extend(to_judge(issue, round, &pointer));
             parts.extend(person_checks(issue, "The person's checks:\n", &pointer));
+            parts.push(Part::Whole(checks_may_run(id)));
             parts.extend(passage_text(
                 passages,
                 &Passage::Review,
@@ -2275,7 +2276,16 @@ fn push_in_review(issue: &IssueId) -> String {
         "Then commit and push to the pull request, and tell the reviewer what changed: \
          temet-work tell {issue} reviewer -\n\
          Do not run temet-work ready: {issue} is already in review, and its reviewer judges the \
-         head you push once its checks pass."
+         commit once you push it."
+    )
+}
+
+/// What a code reviewer of `issue` hears about checks that may still run.
+fn checks_may_run(issue: &IssueId) -> String {
+    format!(
+        "The checks may still be running: read the change against the plan and its done-when \
+         lines now and do not wait for them. The merge waits for them, and temet-work ci {issue} \
+         shows their state.\n"
     )
 }
 
@@ -2588,8 +2598,9 @@ fn round_parts(
         "{leave}\n\
          temet-work change {id} prints the change as it is now, and temet-work ci {id} CI's results \
          for it.\n\
-         {hold}\n",
+         {running}{hold}\n",
         leave = leave_the_folder(reads),
+        running = checks_may_run(id),
         hold = hold_to_the_issue(id),
     )));
     parts.extend(since_last(id, heard));
@@ -2635,8 +2646,8 @@ impl crate::World {
 }
 
 /// What a running reviewer of round `round` of `issue`, in a folder `reads`
-/// describes, hears once CI has passed: the round ([`next_round_hearing`]), or
-/// what changed since the head it last heard of ([`revision_hearing`]).
+/// describes, hears when its review is offered: the round
+/// ([`next_round_hearing`]), or what changed since the head it last heard of.
 pub fn review_hearing(
     issue: &Issue,
     round: u8,
@@ -2649,7 +2660,7 @@ pub fn review_hearing(
         .unwrap_or_else(|| next_round_hearing(issue, round, pulls, notes, heard, reads))
 }
 
-/// What a running reviewer hears once CI has passed on a commit pushed to the
+/// What a running reviewer hears of a commit pushed to the
 /// pull request during round `round` of `issue`, with the notes `heard` since
 /// its last message. None when no head moved on since it heard of the round.
 pub fn revision_hearing(
@@ -2672,12 +2683,12 @@ fn revision_parts(issue: &Issue, round: u8, pulls: &[Pulled], heard: &[Note]) ->
     let said = match moved.as_slice() {
         [] => return None,
         [(to, from, _)] if !several(pulls) => format!(
-            "The author pushed {to} during this review, and its checks passed: judge what changed \
-             since {from}, then give your verdict."
+            "The author pushed {to} during this review: judge what changed since {from}, then \
+             give your verdict."
         ),
         [(to, from, repo)] => format!(
-            "The author pushed {to} to {repo} during this review, and its checks passed: judge \
-             what changed since {from}, then give your verdict."
+            "The author pushed {to} to {repo} during this review: judge what changed since \
+             {from}, then give your verdict."
         ),
         _ => {
             let pushed: Vec<String> = moved
@@ -2689,8 +2700,8 @@ fn revision_parts(issue: &Issue, round: u8, pulls: &[Pulled], heard: &[Note]) ->
                 .map(|(_, from, repo)| format!("{from} in {repo}"))
                 .collect();
             format!(
-                "The author pushed {} during this review, and their checks passed: judge what \
-                 changed since {}, then give your verdict.",
+                "The author pushed {} during this review: judge what changed since {}, then give \
+                 your verdict.",
                 pushed.join(" and "),
                 since.join(" and ")
             )
@@ -2700,7 +2711,8 @@ fn revision_parts(issue: &Issue, round: u8, pulls: &[Pulled], heard: &[Note]) ->
         "{said} {id} is still in review round {round}.\n\
          temet-work change {id} --by-commit prints each commit of the change with its id: the \
          commits after the one named are what changed. temet-work change {id} prints the change \
-         whole, and temet-work ci {id} CI's results for it.\n"
+         whole, and temet-work ci {id} CI's results for it.\n{running}",
+        running = checks_may_run(id),
     ))];
     parts.extend(since_last(id, heard));
     parts.push(Part::Command(how_to_judge(
@@ -4348,7 +4360,7 @@ pub(crate) mod tests {
     const PUSH_NOW: &str = "When a reviewer's point shows the work must change, change it now: \
         commit and push to the pull request, then tell the reviewer what changed, by point \
         (temet-work tell watch#31 reviewer -). Do not run temet-work ready: the issue is already \
-        in review, and its reviewer judges the head you push once its checks pass.";
+        in review, and its reviewer judges the commit once you push it.";
 
     #[test]
     fn an_author_working_while_its_issue_is_in_review_pushes_and_runs_no_ready() {
@@ -4441,8 +4453,8 @@ pub(crate) mod tests {
         let text = review_hearing(&issue, 1, &[], &[], &[], &ReadersFolder::Empty);
         assert!(
             text.starts_with(
-                "temet-work: The author pushed feedface0123 during this review, and its checks passed: judge \
-                 what changed since c0ffee012345, then give your verdict. watch#31 is still in \
+                "temet-work: The author pushed feedface0123 during this review: judge what \
+                 changed since c0ffee012345, then give your verdict. watch#31 is still in \
                  review round 1.\n"
             ),
             "{text}"
@@ -4452,6 +4464,17 @@ pub(crate) mod tests {
             "{text}"
         );
         assert!(!text.contains("this is review round"), "{text}");
+        let running = "The checks may still be running: read the change against the plan and its \
+            done-when lines now and do not wait for them. The merge waits for them, and \
+            temet-work ci watch#31 shows their state.\n";
+        for heard in [
+            &text,
+            &next_round(&issue, 1, &[], &[]),
+            &lamp_task(Role::Reviewer, &issue),
+        ] {
+            assert_eq!(heard.matches(running).count(), 1, "{heard}");
+            assert!(!heard.contains("checks passed"), "{heard}");
+        }
         issue.revised_from.clear();
         assert_eq!(
             review_hearing(&issue, 1, &[], &[], &[], &ReadersFolder::Empty),

@@ -662,6 +662,51 @@ pub(crate) mod tests {
         w.apply(&submission(w, id))
     }
 
+    /// `id` worked by a group that does its reviews.
+    fn group(w: &mut World, id: &IssueId) {
+        let group = GroupId::new("watch");
+        w.apply(&Event::GroupCreated {
+            group: group.clone(),
+            name: "Night watch".into(),
+            projects: vec![id.project.clone()],
+            areas: Vec::new(),
+            milestones: Vec::new(),
+            refining_at_once: 1,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: None,
+            agents: Default::default(),
+        });
+        w.issues.get_mut(id).unwrap().group = Some(group);
+    }
+
+    fn pushed(id: &IssueId, head: &str) -> Event {
+        Event::PullHead {
+            issue: id.clone(),
+            repo: id.project.clone(),
+            number: "57".into(),
+            head: head.into(),
+        }
+    }
+
+    /// How many reviewers `effects` start or tell.
+    fn reviewers(effects: &[Effect]) -> usize {
+        effects
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Effect::StartReview { .. }
+                        | Effect::StartAgent {
+                            role: Role::Reviewer,
+                            ..
+                        }
+                )
+            })
+            .count()
+    }
+
     fn submission(w: &World, id: &IssueId) -> Event {
         let mut tests = w.before_review(id, true);
         if let Some(t) = tests.as_mut() {
@@ -868,6 +913,16 @@ pub(crate) mod tests {
         use crate::world::tests::{named, observed, review_submission};
         let mut log = review_submission();
         let id = IssueId::new("ankh", "12");
+        let (mut released, _) = World::replay(&log);
+        assert!(released.issues[&id].waiting_for_review());
+        let mut workflow = released.workflows[&id].clone();
+        workflow.runs = true;
+        workflow.until = None;
+        workflow.at_ms += 1;
+        let effects = released.apply(&Event::WorkflowSet { workflow });
+        assert_eq!(reviewers(&effects), 1, "{effects:?}");
+        assert_eq!(released.issues[&id].checks_ok, None, "CI still runs");
+        assert_eq!(reviewers(&released.missing().start), 1);
         add_check(&mut log, &id, "review", true);
         let (mut w, _) = World::replay(&log);
         assert!(
@@ -1020,7 +1075,8 @@ pub(crate) mod tests {
             ("on_revise='plan'", Stage::Refining),
         ] {
             let (mut w, id) = watch("", &format!("check='make review'\n{target}"), true);
-            submit(&mut w, &id);
+            group(&mut w, &id);
+            assert_eq!(reviewers(&submit(&mut w, &id)), 0);
             assert!(matches!(
                 w.issues[&id].preparing().unwrap().action,
                 Action::Rebase { .. }
@@ -1036,6 +1092,7 @@ pub(crate) mod tests {
                 on_main: vec![],
             };
             assert!(w.apply(&ci).is_empty());
+            assert_eq!(reviewers(&w.missing().start), 0);
             let result = Update {
                 head: "feed".into(),
                 base: "beef".into(),
@@ -1051,15 +1108,24 @@ pub(crate) mod tests {
             ));
             let review = w.issues[&id].prepare_effect().unwrap();
             waits_for_command_and_runs_after_release(&mut w, &review, held);
+            let mut passed = w.clone();
+            passed.apply(&crate::runs::tests::start_on(
+                &id,
+                "angua",
+                Role::Reviewer,
+                "morpork",
+                "opus",
+            ));
+            assert!(
+                !passed.issues[&id].told,
+                "a reviewer recorded during the stage's check is not told"
+            );
+            let effects = finish(&mut passed, &id, check("feed", true));
+            assert_eq!(reviewers(&effects), 0, "the rebased commit is not seen yet");
+            assert_eq!(reviewers(&passed.apply(&pushed(&id, "feed"))), 1);
+            assert_eq!(passed.issues[&id].checks_ok, None, "CI still runs");
             let effects = finish(&mut w, &id, check("feed", false));
-            assert!(!effects.iter().any(|e| matches!(
-                e,
-                Effect::StartReview { .. }
-                    | Effect::StartAgent {
-                        role: Role::Reviewer,
-                        ..
-                    }
-            )));
+            assert_eq!(reviewers(&effects), 0);
             assert_eq!(w.issues[&id].send_backs, 1, "{target}");
             assert_eq!(w.issues[&id].stage, expected, "{target}");
             assert!(w.issues[&id].fix[0].contains("third lamp"));
@@ -1072,6 +1138,7 @@ pub(crate) mod tests {
             "check='make lamps'\n[[stage]]\nname='watch'\nafter='implement'\nreviewers=['carrot']\ncheck='make boots'",
             true,
         );
+        group(&mut w, &id);
         let mut gated = w.clone();
         gated.apply(&Event::IssueFlowsEnabled);
         let Event::WorkflowSet { mut workflow } =
@@ -1178,14 +1245,7 @@ pub(crate) mod tests {
                 assert_eq!(w.issues[&id].preparation.jobs.len(), 1);
             }
             let out = finish(&mut w, &id, check("beef", true));
-            assert!(!out.iter().any(|e| matches!(
-                e,
-                Effect::StartReview { .. }
-                    | Effect::StartAgent {
-                        role: Role::Reviewer,
-                        ..
-                    }
-            )));
+            assert_eq!(reviewers(&out), 0);
             assert_eq!(w.issues[&id].preparation.jobs.len(), remaining);
         }
         assert_eq!(w.issues[&id].active_reviews().count(), 2);
@@ -1197,13 +1257,8 @@ pub(crate) mod tests {
         };
         assert!(w.apply(&ci).is_empty());
         assert_eq!(w.issues[&id].checks_ok, None);
-        for head in ["beef", "fade"] {
-            w.apply(&Event::PullHead {
-                issue: id.clone(),
-                repo: id.project.clone(),
-                number: "57".into(),
-                head: head.into(),
-            });
+        for (head, starts) in [("beef", 2), ("fade", 0)] {
+            assert_eq!(reviewers(&w.apply(&pushed(&id, head))), starts, "{head}");
         }
         let jobs = &w.issues[&id].preparation.jobs;
         assert_eq!(jobs.len(), 2);
@@ -1212,8 +1267,10 @@ pub(crate) mod tests {
                 .all(|j| j.head == "fade" && matches!(j.action, Action::Check { .. }))
         );
         assert!(w.apply(&ci).is_empty());
-        finish(&mut w, &id, check("fade", true));
-        finish(&mut w, &id, check("fade", true));
+        for starts in [0, 2] {
+            let effects = finish(&mut w, &id, check("fade", true));
+            assert_eq!(reviewers(&effects), starts);
+        }
         w.apply(&ci);
         assert_eq!(w.issues[&id].checks_ok, Some(true));
     }
