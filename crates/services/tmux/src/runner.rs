@@ -96,6 +96,7 @@ pub struct Tmux {
     log: Option<PathBuf>,
     scripts: Option<PathBuf>,
     by_hand: bool,
+    settle: Duration,
     next: Arc<AtomicU64>,
     shared: Arc<Mutex<Shared>>,
 }
@@ -113,6 +114,7 @@ impl Default for Tmux {
             log: None,
             scripts: None,
             by_hand: false,
+            settle: crate::server::PASTE_SETTLE,
             next: Arc::new(AtomicU64::new(now)),
             shared: Arc::default(),
         }
@@ -355,6 +357,13 @@ impl Tmux {
         self
     }
 
+    /// Waits `settle` between a paste and its Enter, as [`Server::settle`] says.
+    #[must_use]
+    pub fn settle(mut self, settle: Duration) -> Self {
+        self.settle = settle;
+        self
+    }
+
     /// The socket of the server this runner uses.
     pub fn socket_name(&self) -> String {
         self.socket
@@ -372,7 +381,7 @@ impl Tmux {
                 .unwrap_or_else(std::env::temp_dir)
                 .join(format!("{socket}-scripts"))
         });
-        Server::new(Arc::clone(&self.shell), socket, scripts)
+        Server::new(Arc::clone(&self.shell), socket, scripts).settle(self.settle)
     }
 
     /// Reads every session once on this thread, as the poll thread does each
