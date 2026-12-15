@@ -14,7 +14,6 @@ before you change code.
 | Lint and test what the branch changed, as CI does | `scripts/check-changed` (`--plan` says what it would run) |
 | Check the comments the branch adds to `.rs` files (`--staged` for the staged change) | `scripts/check-comments` |
 | Check the Claude Code plugin in `plugin/` after changing it, its guide or a command it shows | `scripts/check-plugin` |
-| Check every mix of parts | `scripts/check-mixes` |
 | Licences and advisories | `cargo deny check` |
 | Check the desktop app, a workspace of its own in `app/` | `(cd app && cargo clippy --all-targets -- -D warnings && cargo nextest run)` |
 | See what the desktop app draws, offscreen | `(cd app && cargo run --example shots --features shots -- target/shots)` |
@@ -23,7 +22,7 @@ Test the crate you changed as you work. CI runs `scripts/check-changed` on every
 request and push to main, so a change that hits one crate runs that crate's checks: clippy
 and tests for the crates it touches and the crates that depend on them. The root package
 is the integration layer, which should be very small; on a pull request it is checked when
-it or the core changed, and on main after every change that lands. The whole workspace, the mixes and `cargo deny` run when a shared file changed
+it or the core changed, and on main after every change that lands. The whole workspace and `cargo deny` run when a shared file changed
 (the root `Cargo.toml`, `Cargo.lock`, `.cargo/`, `.config/`, CI). CI builds with
 `--locked`, so commit a `Cargo.lock` that changed.
 

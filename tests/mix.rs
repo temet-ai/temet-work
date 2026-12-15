@@ -1,6 +1,5 @@
-//! One smoke per mix of parts: `parts()` returns exactly the parts this build
-//! compiled in, each once, in the registration order. scripts/check-mixes runs
-//! it in every mix that matters.
+//! `parts()` returns exactly the parts this build compiled in, each once, in the
+//! registration order.
 
 mod each;
 
