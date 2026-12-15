@@ -4,6 +4,8 @@
 #![cfg(feature = "store")]
 
 mod each;
+#[path = "shared/machines.rs"]
+mod machines;
 #[cfg(feature = "tracker")]
 mod reports;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1970,6 +1972,16 @@ fn two_daemons_on_one_store_follow_each_others_events() {
         a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue,
         a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts_again,
         a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload,
+    );
+}
+
+#[test]
+fn daemons_on_several_machines_each_work_what_their_own_file_lists() {
+    each::cases!(
+        machines::both_hold_what_either_file_lists_whichever_starts_first_or_again,
+        machines::a_project_on_both_machines_is_shared_and_worked_where_it_is_claimed,
+        machines::an_older_store_goes_on_under_the_machines_name_and_is_written_once,
+        machines::a_lone_daemon_records_no_home_and_keeps_its_checkout_over_ssh,
     );
 }
 

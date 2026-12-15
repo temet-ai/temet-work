@@ -9573,6 +9573,7 @@ mod tests {
     fn every_machine_is_read_once_a_minute_at_once_when_its_limit_changes_and_kept_until_it_leaves()
     {
         reads_only_held_worktrees_on_the_disk_cadence();
+        nothing_runs_on_a_machine_another_daemon_looks_after();
         assert_eq!(READ_DISK_EVERY_MS, 60_000);
         let fake = FakeRunner::default().prints("-c", DF);
         let calls = fake.calls();
@@ -9624,6 +9625,75 @@ mod tests {
             part.disk_free().keys().collect::<Vec<_>>(),
             [&MachineId::new(LOCAL)]
         );
+    }
+
+    /// Ankh's daemon with folders on its own machine, on one its file reaches over SSH
+    /// and on quirm, whose own daemon lists that one.
+    fn nothing_runs_on_a_machine_another_daemon_looks_after() {
+        let [ankh, quirm, mac] = ["ankh", "quirm", "mac"].map(MachineId::new);
+        let fake = FakeRunner::default().prints("-c", DF);
+        let calls = fake.calls();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = world();
+        w.here = Some(ankh.clone());
+        w.worktrees = Some("/srv/state/worktrees".into());
+        w.readers = Some("/srv/state/readers".into());
+        for (id, machine) in [("f1", &ankh), ("f2", &mac), ("f3", &quirm)] {
+            w.apply(&Event::FolderAdded {
+                folder: FolderId::new(id),
+                project: ProjectId::new("ankh"),
+                machine: machine.clone(),
+                path: format!("/srv/{machine}/ankh"),
+                kind: FolderKind::Worktree {
+                    checkout: format!("/srv/{machine}/checkout"),
+                },
+            });
+            if machine != &mac {
+                w.listings.insert(machine.clone(), Default::default());
+            }
+        }
+        w.apply(&Event::FolderKept {
+            folder: FolderId::new("f2"),
+            keeper: ankh.clone(),
+        });
+        let on = |calls: &fake::Calls| -> BTreeSet<String> {
+            calls_of(calls)
+                .iter()
+                .filter_map(|c| c.strip_prefix("exec on ")?.split(':').next())
+                .map(String::from)
+                .collect()
+        };
+        due_here(&mut part, &w, 1_000);
+        assert_eq!(on(&calls), ["here", "mac"].map(String::from).into());
+        for (folder, runs) in [("f1", "here"), ("f2", "mac"), ("f3", "quirm")] {
+            calls.lock().expect("calls").clear();
+            let machine = w.folders[&FolderId::new(folder)].machine.clone();
+            for effect in [
+                Effect::RemoveWorktree {
+                    folder: FolderId::new(folder),
+                    project: ProjectId::new("ankh"),
+                    machine: machine.clone(),
+                    checkout: format!("/srv/{machine}/checkout"),
+                    path: format!("/srv/{machine}/ankh"),
+                },
+                Effect::SwitchBack {
+                    machine: machine.clone(),
+                    path: format!("/srv/{machine}/checkout"),
+                },
+            ] {
+                let outcome = carry_out_here(&mut part, &effect, &w, 2_000);
+                if machine == quirm {
+                    let Outcome::Failed(why) = &outcome else {
+                        panic!("{effect:?} went on: {outcome:?}");
+                    };
+                    assert!(why.contains("not a machine ankh looks after"), "{why}");
+                }
+            }
+            let ran = on(&calls);
+            let want = (machine != quirm).then(|| runs.to_string());
+            assert_eq!(ran, want.into_iter().collect(), "{folder}");
+        }
     }
 
     /// What `temet-work agent-usage` prints for Sam Vimes's session.

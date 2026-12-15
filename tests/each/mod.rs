@@ -19,7 +19,7 @@ pub fn run(cases: &[(&str, fn())]) {
 
 /// Runs the listed case functions through [`run`], each named by its function's name.
 macro_rules! cases {
-    ($($(#[$attr:meta])* $case:ident),+ $(,)?) => {{
+    ($($(#[$attr:meta])* $case:path),+ $(,)?) => {{
         let mut list: Vec<(&str, fn())> = Vec::new();
         $(
             $(#[$attr])*
