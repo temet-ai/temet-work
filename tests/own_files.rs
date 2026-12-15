@@ -390,6 +390,59 @@ fn stage_texts() -> Vec<(Role, &'static str)> {
     ]
 }
 
+/// A text of both temet-work's own stage files and the default ones, by the role,
+/// stage and reviewer whose brief holds it.
+fn shared_stage_texts() -> Vec<(Role, &'static str, Option<&'static str>, &'static str)> {
+    let moved = "A Done when line the plan moved to its \"After merge\" section is neither left \
+                 out nor changed.";
+    let (architect, specialist) = (Some("plan-architect"), Some("plan-specialist"));
+    vec![
+        (
+            Role::Refiner,
+            "plan",
+            None,
+            "a Done when line names no check or needs a deploy, add ",
+        ),
+        (
+            Role::Refiner,
+            "plan",
+            None,
+            "No issue waits for a deploy before it merges: a Done when line is something the \
+             branch and its checks can show, and a deploy, a wait for machines or a live figure \
+             read after a deploy goes in an \"After merge\" section of the plan, not in its \
+             checks. A change must work while some machines still run the old build: when it \
+             changes something both builds read or write, such as a table, a message or a file, \
+             the plan adds the new form first and leaves removing the old one to a later change.",
+        ),
+        (Role::Reviewer, "plan-review", architect, moved),
+        (Role::Reviewer, "plan-review", specialist, moved),
+        (
+            Role::Reviewer,
+            "plan-review",
+            architect,
+            ". The plan breaks a machine that still runs the old build: it changes something both \
+             builds read or write, such as a table, a message or a file, and removes or stops \
+             writing the old form in the same change.\n",
+        ),
+        (
+            Role::Reviewer,
+            "plan-review",
+            specialist,
+            "or it can never pass, or it needs a deploy, a wait for machines or a live figure \
+             read after a deploy, which belongs in the plan's \"After merge\" section. A check \
+             the plan names as a person's step, with who runs it, is fine when it can be done \
+             before the merge.\n",
+        ),
+        (
+            Role::Author,
+            "implement",
+            None,
+            "Never deploy to a shared or production machine, and never wait for a deploy before \
+             marking the pull request ready.",
+        ),
+    ]
+}
+
 /// temet-work's own stage file and the role files it names, by path.
 fn own_stage_files() -> BTreeMap<String, String> {
     let flow = read(".temet/flow.toml");
@@ -459,6 +512,24 @@ fn temet_works_own_stage_file_puts_each_stage_text_into_its_role_and_a_project_w
             );
         }
     }
+    let (group, issue) = (GroupId::new("core"), IssueId::new("temet-work", "12"));
+    for (role, stage, seat, said) in shared_stage_texts() {
+        for (files, w) in [("its own", &own), ("the default", &bare)] {
+            let what = format!("{role:?} {seat:?} on {files} stage files");
+            let text = w.stage_text_for(&issue, &issue.project, role, Some(stage), seat);
+            assert!(text.contains(said), "{what} has {said}:\n{text}");
+            let whole = w
+                .launch_for(&group, role, &issue, None, Some(stage), seat, 0)
+                .expect("known")
+                .brief
+                .task;
+            assert!(whole.contains(said), "{what}: the brief has {said}");
+            assert!(whole.len() <= 102_400, "{what}: {} bytes", whole.len());
+        }
+    }
+    for (role, whole) in own_briefs.iter().chain(&bare_briefs) {
+        assert!(whole.len() <= 102_400, "{role:?}: {} bytes", whole.len());
+    }
     for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
         let theirs = &bare_briefs[&role];
         assert!(
@@ -491,6 +562,23 @@ fn temet_works_own_stage_file_puts_each_stage_text_into_its_role_and_a_project_w
         conflict(&own).contains("temet-work's own rules in your brief"),
         "{}",
         conflict(&own)
+    );
+}
+
+fn the_docs_put_a_deploy_after_the_merge() {
+    let runs = "docs/user-guide/how-an-issue-runs.md";
+    for page in [runs, "docs/user-guide/first-issue.md", "docs/objects.md"] {
+        let text = read(page);
+        for said in [
+            "\"After merge\" section",
+            "a wait for machines or a live figure read after a deploy",
+        ] {
+            assert!(text.contains(said), "{page}: {said}");
+        }
+    }
+    assert!(
+        read(runs).contains("work while some machines still run the old build"),
+        "{runs}"
     );
 }
 
@@ -643,6 +731,7 @@ fn temet_works_own_files_read_and_say_what_they_mean() {
         every_example_in_the_docs_reads_and_carries_each_keys_comment,
         schedules_in_the_examples_belong_to_their_project,
         temet_works_own_stage_file_puts_each_stage_text_into_its_role_and_a_project_without_one_runs_the_default,
+        the_docs_put_a_deploy_after_the_merge,
         an_issues_worktree_is_in_the_repository_on_its_own_branch,
         temet_workds_reviewer_gets_the_instruction_text_temet_gives_its_review_stage,
         the_moved_texts_are_in_no_rust_outside_tests,

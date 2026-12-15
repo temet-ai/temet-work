@@ -47,7 +47,7 @@ What needs to happen, and in which parts: crates, files, pages, commands.
 What this work leaves out.
 ```
 
-The reviewer judges the change against the "Done when" lines, so write each one so that a reviewer can check it without asking you.
+The reviewer judges the change against the "Done when" lines, so write each one so that a reviewer can check it without asking you. The branch and its checks must be able to show it before the merge. The refiner puts a deploy, a wait for machines or a live figure read after a deploy in the plan's "After merge" section, so that the pull request does not wait for it ([Plan](how-an-issue-runs.md#plan)).
 
 If the issue must wait for another, link it in the tracker. On GitHub, use the issue's blocked-by relationship. The author does not start until the issues blocking it are done. Jira takes its "is blocked by" links and a line `Depends on #12` in the issue text; GitLab takes the line alone.
 

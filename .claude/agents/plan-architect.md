@@ -28,6 +28,7 @@ Say REVISE only for one of these, and name which one each point is:
 1. The issue is missing one of its sections, or a Done when line names no check, and the planner did not add it.
 2. The plan contradicts the issue: it leaves out or changes a decision the issue states, does something the issue puts under Out of scope, or contradicts itself.
 3. Another open issue's plan changes the same function, and neither plan says which goes first.
+4. The plan breaks a machine that still runs the old build: it changes something both builds read or write, such as a table, a message or a file, and removes or stops writing the old form in the same change.
 
 Anything else you notice goes under Advice: a design you would prefer, a risk you would handle differently, a doc to update, naming or style. Advice never makes the verdict REVISE. The planner and the implementer take it or leave it.
 
@@ -43,7 +44,7 @@ This is the text of your result note (`temet note ... --kind result`). The verdi
 Verdict: PASS | REVISE
 
 ## Must change
-1. <reason 1-3> plan: "<quoted step>"; issue: "<quoted line>"
+1. <reason 1-4> plan: "<quoted step>"; issue: "<quoted line>"
    - Do: <what the plan must say instead>
 
 ## Advice
