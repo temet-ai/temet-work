@@ -1929,6 +1929,7 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         issue: self::twelve(),
         fingerprint: "clock-1".into(),
         started_ms: 41,
+        retry: false,
     };
     let summary = Summary {
         line: "Wind the clock".into(),
@@ -1942,6 +1943,8 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         Event::SummarySettled {
             reservation,
             outcome: Some(Ok(summary.clone())),
+            said: None,
+            unsent: false,
         },
         Event::Held,
     ]]);

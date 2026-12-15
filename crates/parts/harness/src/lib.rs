@@ -1379,18 +1379,11 @@ impl Part for Harnesses {
             let lost = request.clone();
             return Outcome::later(Work::blocking_or(
                 move || {
-                    let deadline = call
-                        .reservation
-                        .started_ms
-                        .saturating_add(temet_work_core::summary::START_WINDOW_MS);
-                    let result = if oneshot::now_ms() > deadline {
-                        Err(Failure::Lost)
-                    } else {
-                        runtime.one_shot(&call.model, &call.prompt, &Process)
-                    };
+                    let now = oneshot::now_ms();
+                    let result = oneshot::ask(runtime.as_ref(), &call, now, oneshot::execute);
                     oneshot::Answer(call, result)
                 },
-                move |_| oneshot::Answer(lost, Err(Failure::Lost)),
+                move |_| oneshot::Answer(lost, Err(Failure::Lost.into())),
             ));
         }
 

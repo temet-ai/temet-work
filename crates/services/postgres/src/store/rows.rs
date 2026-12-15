@@ -839,7 +839,9 @@ mod tests {
                         sentences: vec!["The clock stopped.".into(), "Wind it.".into()],
                         stages: [("plan".into(), "Check the key".into())].into(),
                     }),
-                    failure: Some(::store::core::summary::Failure::Lost),
+                    failure: Some(::store::core::summary::Failure::Exit),
+                    said: Some(String::new()),
+                    unsent: Some("bell".into()),
                 }),
             ),
             (

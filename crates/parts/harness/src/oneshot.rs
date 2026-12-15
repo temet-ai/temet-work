@@ -1,19 +1,26 @@
 //! A bounded, non-interactive runtime invocation.
 
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::Failure;
+use temet_work_core::summary::{Failed, Request, START_WINDOW_MS};
+use temet_work_core::transcript::first_line;
 
-pub(crate) struct Answer(
-    pub Box<temet_work_core::summary::Request>,
-    pub Result<String, Failure>,
-);
+use crate::{Failure, Harness};
+
+/// How much of a program's standard error is kept.
+const ERRORS: usize = 8 * 1024;
+/// The longest wait for standard error to end once its program has.
+const ERRORS_WAIT: Duration = Duration::from_millis(500);
+
+pub(crate) struct Answer(pub Box<Request>, pub Result<String, Failed>);
 
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
@@ -71,18 +78,105 @@ impl Drop for Scratch {
 
 impl Execute for Process {
     fn execute(&self, call: CommandLine<'_>, prompt: &str) -> Result<String, Failure> {
-        if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|s| !s.is_empty()) {
-            return Err(Failure::NotOffered);
-        }
-        let dir = std::env::temp_dir().join(format!("summary-{}-{}", std::process::id(), now_ms()));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|_| Failure::Exit)?;
-        let scratch = Scratch(dir);
-        let cmd = command(&call, &scratch.0, |key| std::env::var_os(key))?;
-        run(cmd, prompt)
+        execute(call, prompt).map_err(|broken| broken.why)
     }
+}
+
+/// How far the program of a call that gave no answer got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum End {
+    NotStarted,
+    ExitedWithFailure,
+    Other,
+}
+
+/// A call that gave no answer, with the first lines its program wrote.
+#[derive(Clone, Debug)]
+pub(crate) struct Broken {
+    why: Failure,
+    said: String,
+    end: End,
+}
+
+impl Broken {
+    fn not_started(program: &str, why: impl std::fmt::Display) -> Self {
+        Self {
+            why: Failure::Exit,
+            said: format!("cannot start {program}: {why}"),
+            end: End::NotStarted,
+        }
+    }
+}
+
+/// Runs a call's program, unless this is a sandbox, where nothing is run.
+pub(crate) fn execute(call: CommandLine<'_>, prompt: &str) -> Result<String, Broken> {
+    if std::env::var_os("TEMET_WORK_SANDBOX").is_some_and(|s| !s.is_empty()) {
+        return Err(Broken {
+            why: Failure::NotOffered,
+            said: String::new(),
+            end: End::Other,
+        });
+    }
+    start(call, prompt)
+}
+
+fn start(call: CommandLine<'_>, prompt: &str) -> Result<String, Broken> {
+    let dir = std::env::temp_dir().join(format!("summary-{}-{}", std::process::id(), now_ms()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| Broken::not_started(call.program, e))?;
+    let scratch = Scratch(dir);
+    let cmd = command(&call, &scratch.0, |key| std::env::var_os(key))
+        .map_err(|_| Broken::not_started(call.program, "its files could not be prepared"))?;
+    run(cmd, call.program, prompt)
+}
+
+/// Runs calls with `start` and keeps how the last one failed.
+struct Recorded<F> {
+    start: F,
+    last: RefCell<Option<Broken>>,
+}
+
+impl<F: Fn(CommandLine<'_>, &str) -> Result<String, Broken>> Execute for Recorded<F> {
+    fn execute(&self, call: CommandLine<'_>, prompt: &str) -> Result<String, Failure> {
+        let result = (self.start)(call, prompt);
+        self.last.replace(result.as_ref().err().cloned());
+        result.map_err(|broken| broken.why)
+    }
+}
+
+/// Asks `runtime` for a summary at `now`, its programs run by `start`. A failure says
+/// what its program wrote and whether the call is known not to have reached the model.
+pub(crate) fn ask(
+    runtime: &dyn Harness,
+    call: &Request,
+    now: u64,
+    start: impl Fn(CommandLine<'_>, &str) -> Result<String, Broken>,
+) -> Result<String, Failed> {
+    if now > call.reservation.started_ms.saturating_add(START_WINDOW_MS) {
+        return Err(Failed {
+            unsent: true,
+            ..Failure::Lost.into()
+        });
+    }
+    let run = Recorded {
+        start,
+        last: RefCell::default(),
+    };
+    let result = runtime.one_shot(&call.model, &call.prompt, &run);
+    result.map_err(|why| match run.last.into_inner() {
+        None => why.into(),
+        Some(broken) => Failed {
+            why,
+            said: Some(broken.said),
+            unsent: match broken.end {
+                End::NotStarted => true,
+                End::ExitedWithFailure => runtime.signed_in().is_ok_and(|s| !s.signed_in),
+                End::Other => false,
+            },
+        },
+    })
 }
 
 /// The daemon's proxy variables every call is given.
@@ -103,7 +197,7 @@ pub fn command(
         .args(call.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .process_group(0);
     for key in PROXY {
         if let Some(value) = get(key).filter(|v| !v.is_empty()) {
@@ -147,10 +241,42 @@ pub fn command(
     Ok(cmd)
 }
 
-fn run(mut cmd: Command, prompt: &str) -> Result<String, Failure> {
-    let mut child = cmd.spawn().map_err(|_| Failure::Exit)?;
+/// Keeps the first [`ERRORS`] bytes written to it and takes the rest.
+#[derive(Clone, Default)]
+struct Kept(Arc<Mutex<Vec<u8>>>);
+
+impl Kept {
+    fn first_line(&self) -> String {
+        let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        first_line(&String::from_utf8_lossy(&bytes))
+    }
+}
+
+impl Write for Kept {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let room = ERRORS.saturating_sub(kept.len()).min(bytes.len());
+        kept.extend_from_slice(&bytes[..room]);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn run(mut cmd: Command, program: &str, prompt: &str) -> Result<String, Broken> {
+    let mut child = cmd.spawn().map_err(|e| Broken::not_started(program, e))?;
     let mut stdin = child.stdin.take().expect("piped input");
     let stdout = child.stdout.take().expect("piped output");
+    let mut stderr = child.stderr.take().expect("piped errors");
+    let errors = Kept::default();
+    let (errors_open, errors_ended) = std::sync::mpsc::channel::<()>();
+    let mut kept = errors.clone();
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut stderr, &mut kept);
+        drop(errors_open);
+    });
     let prompt = prompt.to_owned();
     let start = Instant::now();
     let timeout = Duration::from_secs(30);
@@ -173,11 +299,13 @@ fn run(mut cmd: Command, prompt: &str) -> Result<String, Failure> {
             });
         let _ = tx.send(result);
     });
+    let mut output = String::new();
     let result = rx
         .recv_timeout(timeout)
         .map_err(|_| Failure::Timeout)
         .and_then(|v| v)
         .and_then(|text| {
+            output = text;
             wait_for_exit(
                 || {
                     child
@@ -187,17 +315,37 @@ fn run(mut cmd: Command, prompt: &str) -> Result<String, Failure> {
                 },
                 || start.elapsed() >= timeout,
                 || std::thread::sleep(Duration::from_millis(10)),
-            )?;
-            Ok(text)
+            )
         });
-    if result.is_err() && !matches!(child.try_wait(), Ok(Some(_))) {
+    let Err(why) = result else {
+        return Ok(output);
+    };
+    let status = child.try_wait().ok().flatten();
+    if status.is_none() {
         let _ = Command::new("/bin/kill")
             .args(["-KILL", "--", &format!("-{}", child.id())])
             .status();
         let _ = child.kill();
         let _ = child.wait();
     }
-    result
+    let exited = why == Failure::Exit && status.is_some_and(|s| !s.success());
+    if exited {
+        let _ = errors_ended.recv_timeout(ERRORS_WAIT);
+    }
+    let mut lines = vec![errors.first_line()];
+    if exited {
+        lines.push(first_line(&output));
+    }
+    lines.retain(|line| !line.is_empty());
+    Err(Broken {
+        why,
+        said: lines.join("; "),
+        end: if exited {
+            End::ExitedWithFailure
+        } else {
+            End::Other
+        },
+    })
 }
 
 fn wait_for_exit(
@@ -237,6 +385,146 @@ mod tests {
             );
             assert_eq!((result, calls.get(), sleeps), (expected, 2, 1), "{end:?}");
         }
+    }
+
+    /// A runtime whose one-shot call runs `program` with a script.
+    struct Scripted<'a> {
+        program: &'a str,
+        script: &'a str,
+        signed_in: Result<bool, ()>,
+        checks: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Harness for Scripted<'_> {
+        fn id(&self) -> &'static str {
+            "scripted"
+        }
+        fn program(&self, brief: &crate::Brief) -> crate::Program {
+            crate::FakeHarness.program(brief)
+        }
+        fn one_shot(&self, _: &str, prompt: &str, run: &dyn Execute) -> Result<String, Failure> {
+            run.execute(CommandLine::new(self.program, &["-c", self.script]), prompt)
+        }
+        fn signed_in(&self) -> Result<crate::SignIn, String> {
+            self.checks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            match self.signed_in {
+                Ok(true) => Ok(crate::SignIn::yes()),
+                Ok(false) => Ok(crate::SignIn::no("no badge")),
+                Err(()) => Err("cannot ask".into()),
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_call_says_why() {
+        let call = Request {
+            reservation: temet_work_core::summary::Reservation {
+                issue: crate::IssueId::new("ankh", "1"),
+                fingerprint: "clock".into(),
+                started_ms: 1,
+                retry: false,
+            },
+            runtime: "scripted".into(),
+            model: "imp".into(),
+            prompt: "Who winds the clock?".into(),
+            stages: vec![],
+        };
+        let ended = |why, unsent, said: Option<&str>| {
+            Err(Failed {
+                why,
+                said: said.map(str::to_owned),
+                unsent,
+            })
+        };
+        let exited = |unsent, said| ended(Failure::Exit, unsent, Some(said));
+        let flood =
+            "echo 'No key' >&2; head -c 200000 /dev/zero | tr '\\0' x >&2; echo Late; exit 1";
+        for (case, script, signed_in, expected, checks) in [
+            (
+                "answered",
+                "echo hm >&2; cat",
+                Ok(false),
+                Ok(call.prompt.clone()),
+                0,
+            ),
+            (
+                "errors",
+                "echo; echo 'No key' >&2; echo more >&2; exit 1",
+                Ok(false),
+                exited(true, "No key"),
+                1,
+            ),
+            (
+                "output",
+                "echo ' Not logged in'; echo more; exit 1",
+                Ok(false),
+                exited(true, "Not logged in"),
+                1,
+            ),
+            (
+                "both",
+                "echo Who; echo 'No key' >&2; exit 2",
+                Ok(true),
+                exited(false, "No key; Who"),
+                1,
+            ),
+            ("neither", "exit 1", Err(()), exited(false, ""), 1),
+            (
+                "more than a pipe holds",
+                flood,
+                Ok(true),
+                exited(false, "No key; Late"),
+                1,
+            ),
+            (
+                "errors left open",
+                "echo 'No key' >&2; sleep 2 >/dev/null & exit 1",
+                Ok(true),
+                exited(false, "No key"),
+                1,
+            ),
+        ] {
+            let runtime = Scripted {
+                program: "/bin/sh",
+                script,
+                signed_in,
+                checks: Default::default(),
+            };
+            let began = Instant::now();
+            assert_eq!(ask(&runtime, &call, 1, start), expected, "{case}");
+            assert!(began.elapsed() < Duration::from_secs(2), "{case}");
+            assert_eq!(runtime.checks.into_inner(), checks, "{case}");
+        }
+        let absent = Scripted {
+            program: "/watch/none",
+            script: "",
+            signed_in: Ok(false),
+            checks: Default::default(),
+        };
+        let unstarted = ask(&absent, &call, 1, start).unwrap_err();
+        assert!(unstarted.unsent);
+        let said = unstarted.said.unwrap();
+        assert!(
+            said.starts_with("cannot start /watch/none: No such file"),
+            "{said}"
+        );
+        let slow = |_: CommandLine<'_>, _: &str| {
+            Err(Broken {
+                why: Failure::Timeout,
+                said: "Winding".into(),
+                end: End::Other,
+            })
+        };
+        assert_eq!(
+            ask(&absent, &call, START_WINDOW_MS + 1, slow),
+            ended(Failure::Timeout, false, Some("Winding"))
+        );
+        assert_eq!(
+            ask(&absent, &call, START_WINDOW_MS + 2, |_, _| unreachable!()),
+            ended(Failure::Lost, true, None)
+        );
+        assert_eq!(absent.checks.into_inner(), 0);
     }
 
     #[test]
