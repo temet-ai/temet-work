@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use temet_work_core::event::{Event, Verdict};
 use temet_work_core::ids::{AgentId, FolderId, GroupId, IssueId, MachineId, ProjectId};
 use temet_work_core::model::{AgentState, Channel, Check, Note, NoteKind, Plan, Role, Stage};
+use temet_work_core::summary::{Reservation, Summary};
 use temet_work_core::work::block_on;
 use temet_work_core::{Batch, Host, Object, ObjectKey, Stream, World};
 
@@ -1913,5 +1914,43 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
             && facts[0].body.as_deref().is_some_and(|b| b.contains('2')),
         &format!("a load did not give back the newest kept answers, less the dropped: {facts:?}"),
     )?;
-    Ok(())
+
+    block_on(other.claim(Stream::Global))
+        .map_err(|e| format!("a claim failed: {e}"))?
+        .ok_or("the free global claim was not granted")?;
+    loaded(holder.as_ref())?;
+    ensure(
+        !loaded(other.as_ref())?.held,
+        "the store was held before the hold",
+    )?;
+    let (retold, _) = made(vec![vec![told]]);
+    block_on(holder.commit(retold)).map_err(|e| format!("the holder's commit failed: {e}"))?;
+    let reservation = Reservation {
+        issue: self::twelve(),
+        fingerprint: "clock-1".into(),
+        started_ms: 41,
+    };
+    let summary = Summary {
+        line: "Wind the clock".into(),
+        sentences: vec!["The clock stopped.".into(), "Wind it.".into()],
+        stages: Default::default(),
+    };
+    let (summarised, _) = made(vec![vec![
+        Event::SummaryStarted {
+            reservation: reservation.clone(),
+        },
+        Event::SummarySettled {
+            reservation,
+            outcome: Some(Ok(summary.clone())),
+        },
+        Event::Held,
+    ]]);
+    block_on(other.commit(summarised))
+        .map_err(|e| format!("a summary of an issue another daemon wrote was refused: {e}"))?;
+    let world = loaded(other.as_ref())?;
+    let history = world.summaries.history.get(&self::twelve());
+    ensure(
+        world.held && history.and_then(|h| h.latest.as_ref()) == Some(&summary),
+        &format!("a summary and the hold committed with it were not both kept: {history:?}"),
+    )
 }

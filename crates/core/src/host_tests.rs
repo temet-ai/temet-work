@@ -4209,11 +4209,30 @@ impl SummaryCalls {
                 .count(),
             1
         );
-        let guards = flush.batch.guarded_streams();
-        let issue = &host.world().summaries.budget.active.as_ref().unwrap().issue;
-        assert!(guards.contains(&crate::Stream::Global));
-        assert!(guards.contains(&crate::Stream::Project(issue.project.clone())));
-        assert!(guards.contains(&crate::Stream::Issue(issue.clone())));
+        let batch = &flush.batch;
+        let (events, streams) = (0..)
+            .zip(&batch.events)
+            .filter(|(_, (_, e))| {
+                matches!(
+                    e,
+                    Event::SummaryStarted { .. } | Event::SummarySettled { .. }
+                )
+            })
+            .map(|(n, e)| (e.clone(), batch.stream_of(n)))
+            .unzip();
+        let summaries = Batch {
+            events,
+            streams,
+            ..Batch::default()
+        };
+        assert_eq!(
+            summaries.guarded_streams(),
+            [crate::Stream::Global].into(),
+            "{now}"
+        );
+        let guards = batch.guarded_streams();
+        assert!(guards.contains(&crate::Stream::Global), "{now}");
+        assert_eq!(guards, batch.writes(), "{now}");
         flush.jobs.pop().unwrap()
     }
 

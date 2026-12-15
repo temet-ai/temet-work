@@ -286,21 +286,9 @@ impl Batch {
     /// Streams whose versions must still hold, including the source of personal schedules.
     pub fn guarded_streams(&self) -> BTreeSet<crate::Stream> {
         let mut streams = self.writes();
-        for (_, event) in &self.events {
-            match event {
-                Event::ScheduleChanged { .. } => {
-                    streams.insert(crate::Stream::Global);
-                }
-                Event::SummaryStarted { reservation }
-                | Event::SummarySettled {
-                    reservation,
-                    outcome: Some(Ok(_)),
-                } => {
-                    streams.insert(crate::Stream::Issue(reservation.issue.clone()));
-                    streams.insert(crate::Stream::Project(reservation.issue.project.clone()));
-                }
-                _ => {}
-            }
+        let scheduled = |(_, e): &(u64, Event)| matches!(e, Event::ScheduleChanged { .. });
+        if self.events.iter().any(scheduled) {
+            streams.insert(crate::Stream::Global);
         }
         streams
     }
