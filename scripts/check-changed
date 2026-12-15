@@ -12,7 +12,7 @@ or REV) and the working tree, untracked files included. Each file counts as foll
 
 - a .md file anywhere, or anything under docs/: nothing to check;
 - a shared file (the root Cargo.toml, Cargo.lock, .cargo/, .config/, deny.toml, CI and the
-  check scripts): the whole workspace, its mixes, cargo deny and the desktop app;
+  check scripts): the whole workspace, cargo deny and the desktop app;
 - a file in a crate's folder: that crate, and the workspace crates that depend on it;
 - a file under schema/, the families' committed contracts: the conformance crate, whose
   tests check them;
@@ -22,8 +22,9 @@ or REV) and the working tree, untracked files included. Each file counts as foll
 
 The root package is checked when its own files change or the core does, not for a change
 in any other crate on a pull request. With --integration (CI on a push to main) it is
-checked whenever a crate changed, so its tests run once for every change that lands. A crate's Cargo.toml also brings the mixes and cargo deny. The desktop
-app, a workspace of its own in app/, is checked when app/ or a crate it uses changes.
+checked whenever a crate changed, so its tests run once for every change that lands. A
+crate's Cargo.toml also brings cargo deny. The desktop app, a workspace of its own in app/,
+is checked when app/ or a crate it uses changes.
 Anything else (scripts, .claude/, assets outside the crates) has no Rust check.
 """
 
@@ -37,7 +38,7 @@ ROOT = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], check=True,
                           capture_output=True, text=True).stdout.strip())
 SHARED_FILES = {"Cargo.toml", "Cargo.lock", "deny.toml", "rust-toolchain", "rust-toolchain.toml",
                 "clippy.toml", "rustfmt.toml", ".github/workflows/ci.yml",
-                "scripts/check-changed", "scripts/check-mixes", "scripts/test-budget"}
+                "scripts/check-changed", "scripts/test-budget", "scripts/test-database-install"}
 SHARED_DIRS = (".cargo/", ".config/")
 # The crate whose tests need the PostgreSQL test server, and the scripts that run it,
 # which a change tests through that crate. The root package's tests need it too: the
@@ -142,7 +143,7 @@ def plan(files, crates, integration=False):
         "rust": full or bool(affected),
         "full": full,
         "packages": sorted(affected),
-        "mixes": full or manifests or root in touched,
+        "install": full or root in affected,
         "deny": full or manifests,
         "app": app,
         "database": DATABASE_CRATE in crates
@@ -188,15 +189,15 @@ def main():
 
     if a.github_output:
         with open(a.github_output, "a") as out:
-            for k in ("rust", "full", "mixes", "deny", "app", "database"):
+            for k in ("rust", "full", "install", "deny", "app", "database"):
                 print(f"{k}={'true' if p[k] else 'false'}", file=out)
             print(f"packages={' '.join(args_for(p))}", file=out)
     if a.plan or a.github_output:
         print("\n".join(p["reasons"]) or "nothing to check: only .md files, docs/ or files with no Rust check")
         if p["rust"]:
             print("crates: " + ("the whole workspace" if p["full"] else " ".join(p["packages"])))
-        print("mixes: %s, cargo deny: %s, desktop app: %s" % tuple(
-            "yes" if p[k] else "no" for k in ("mixes", "deny", "app")))
+        print("cargo deny: %s, desktop app: %s" % tuple(
+            "yes" if p[k] else "no" for k in ("deny", "app")))
         if p["database"]:
             print("test database: scripts/test-postgres up, as the postgres crate or the root "
                   "package is tested")
@@ -209,8 +210,6 @@ def main():
             ok &= run(["scripts/test-postgres", "up"])
         ok &= run(["cargo", "clippy", *pkgs, "--all-features", "--all-targets", "--", "-D", "warnings"])
         ok &= run(["cargo", "nextest", "run", *pkgs, "--all-features"])
-        if p["mixes"]:
-            ok &= run(["scripts/check-mixes"])
         if p["deny"]:
             ok &= run(["cargo", "deny", "check"])
     if p["app"]:
