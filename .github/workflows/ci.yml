@@ -29,7 +29,7 @@ jobs:
     outputs:
       rust: ${{ steps.plan.outputs.rust }}
       packages: ${{ steps.plan.outputs.packages }}
-      mixes: ${{ steps.plan.outputs.mixes }}
+      install: ${{ steps.plan.outputs.install }}
       deny: ${{ steps.plan.outputs.deny }}
       app: ${{ steps.plan.outputs.app }}
       database: ${{ steps.plan.outputs.database }}
@@ -93,11 +93,10 @@ jobs:
       # A crate whose suite passes 15 s fails the build (docs/architecture.md, "Tests").
       - name: Test time budget
         run: scripts/test-budget target/nextest/ci/junit.xml --seconds 15
-      # No parts, each part alone, all parts, each adapter with its family: when the root
-      # package, a manifest or a shared file changed.
-      - name: Mixes
-        if: needs.changes.outputs.mixes == 'true'
-        run: scripts/check-mixes
+      # The programs the tests built, started by a new user with nothing configured.
+      - name: Installed programs
+        if: needs.changes.outputs.install == 'true'
+        run: scripts/test-database-install
 
   # The desktop app is a workspace of its own (docs/ui.md), so the job above does not
   # build it. It runs when app/ or a crate the app builds with (the core) changed, so a

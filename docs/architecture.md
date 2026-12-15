@@ -1239,11 +1239,10 @@ analyst as another user or in a sandbox would stop that.
 | Only a front end uses a UI library. | `no_ui_library_outside_a_front_end` |
 | Only the postgres service depends on a database driver (sqlx, tokio-postgres, diesel, rusqlite and the rest in `DB_DRIVERS`). | `only_the_postgres_service_uses_a_database_driver` |
 | Each part, and each service in each part it serves, has one feature line in `Cargo.toml` and one `#[cfg]` block in `src/lib.rs`, and the root takes a service with none of its parts on. | `the_root_registers_each_part_and_service_behind_its_feature` |
-| Every mix that matters builds, and `parts()` returns exactly the parts compiled in. | `tests/mix.rs` through `scripts/check-mixes` |
+| `parts()` returns exactly the parts compiled in. | `tests/mix.rs` |
 
-The mixes are: no parts, each part alone, all parts, each service with each part it serves, and
-everything. A test of every combination is not run: the guard keeps parts from depending
-on each other, so what two parts do together shows up in the all-parts build.
+temet-work ships as one build with every part and service in it, and that is the only build
+the checks make.
 
 ## Adding a service in this repository
 
@@ -1260,7 +1259,7 @@ on each other, so what two parts do together shows up in the all-parts build.
 4. Put the stand-in its tests run on (a recorded transport, a fake of the API) in
    `src/fixture.rs`, behind a feature `fixture` that turns on the part it serves, add its
    run to the conformance crate's `tests/<part>.rs` (and a live run to `tests/live.rs`),
-   then run `cargo nextest run -p temet-work-conformance` and `scripts/check-mixes`.
+   then run `cargo nextest run -p temet-work-conformance`.
 
 ## Extending from outside the repository
 
@@ -1305,7 +1304,7 @@ it is the one reason the root package depends on `temet-work-conformance`.
 | Every store service runs the store part's contract (`store::tests::check`); the daemon's writer is tested over the store's fake (`tests/writer.rs`). The event log's tests write a fresh file per test under `CARGO_TARGET_TMPDIR`. | `crates/parts/store/src/tests.rs` |
 | The postgres service's tests run against the PostgreSQL test server, `temet-work-test-pg` on 127.0.0.1:5433, which `scripts/test-postgres up` starts in Docker without flushing to disk, and which `scripts/check-changed` and CI start whenever they test the crate or the root package. The root package's tests that start a `temet-workd` give each daemon a database of its own the same way (`tests/with_database`), name it in the machine file as `[store] database = "env:TEMET_WORK_TEST_STORE"`, and move an older log in with `temet-workd import` first. Each test copies a database of its own from a template made once from the migrations, in milliseconds, and drops it after. A test of several named cases (`tests/common`) runs them on its one database, emptying every table between cases, and names each case that fails. A reader there waits for every older transaction on the server, in any database, so the crate's tests run one at a time (`.config/nextest.toml`) and a test reads with a short deadline instead of once. They count each method's statements in `pg_stat_statements`, check that the frequent reads can use their indexes, compare every migration with `migrations/CHECKSUMS`, and CI runs squawk on each migration a change adds (`crates/services/postgres/.squawk.toml`). | `.cargo/config.toml` (`TEMET_WORK_TEST_DATABASE`), `crates/services/postgres/tests/` |
 | A crate's tests test that crate with its own fixtures. A change that fails another crate's tests is a coupling fault to fix, not a snapshot to record again. | |
-| While working, run only the changed crate: `cargo nextest run -p <crate>`. CI runs the crates a change touches and the crates that depend on them, with the budget; the root package, the integration layer, when it or the core changed, and on main for every change; the workspace, the mixes and `cargo deny` when a shared file changed; nothing for `.md` files and `docs/`. | `scripts/check-changed`, `.github/workflows/ci.yml` |
+| While working, run only the changed crate: `cargo nextest run -p <crate>`. CI runs the crates a change touches and the crates that depend on them, with the budget; the root package, the integration layer, when it or the core changed, and on main for every change; the workspace and `cargo deny` when a shared file changed; nothing for `.md` files and `docs/`. | `scripts/check-changed`, `.github/workflows/ci.yml` |
 | Every test runs sandboxed (`TEMET_WORK_SANDBOX=1`) and in UTC. | `.cargo/config.toml` |
 
 ## What comes next
