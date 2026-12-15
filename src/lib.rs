@@ -323,6 +323,8 @@ fn harnesses_with(extensions: &ext::Extensions) -> Result<harness::Harnesses, St
     );
     #[cfg(feature = "harness-agy")]
     part.add_checked(Box::new(agy::harness::Agy), agy::harness::readiness());
+    #[cfg(feature = "harness-agy")]
+    part.add_status_lines(Box::new(agy::harness::Agy));
     #[cfg(feature = "harness-bridge")]
     for r in &extensions.runtimes {
         let id = harness::Harness::id(r);

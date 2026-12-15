@@ -94,10 +94,61 @@ fn a_session_with_no_transcript_prints_nothing_and_a_runtime_the_build_lacks_fai
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(feature = "harness-agy")]
+fn an_agy_session_is_kept_by_its_status_line_found_and_accepted_for_a_resume() {
+    let dir = scratch("agy");
+    let agy = dir.join("home/.gemini/antigravity-cli");
+    let watch = dir.join("watch");
+    std::fs::create_dir_all(agy.join("conversations")).expect("agy's folder");
+    std::fs::create_dir_all(&watch).expect("work folder");
+    std::fs::write(
+        agy.join("settings.json"),
+        r#"{"statusLine":{"type":"command","command":"echo Vimes on the night watch"}}"#,
+    )
+    .expect("settings");
+    let task = "5e".repeat(32);
+    let input = dir.join("input.json");
+    let line = serde_json::json!({"cwd": watch, "conversation_id": SESSION});
+    std::fs::write(&input, line.to_string()).expect("input");
+    let folder = watch.to_str().expect("utf-8");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_temet-work"))
+            .args(args)
+            .env("HOME", dir.join("home"))
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("TEMET_WORK_TASK_SHA256", &task)
+            .env_remove("TEMET_WORK_STATUSLINE")
+            .stdin(std::fs::File::open(&input).expect("input"))
+            .output()
+            .expect("runs")
+    };
+    let shown = run(&["statusline", "agy"]);
+    assert_eq!(shown.stdout, b"Vimes on the night watch\n", "{shown:?}");
+    let found = run(&[
+        "agent-usage",
+        "agy",
+        "--folder",
+        folder,
+        "--started",
+        "1795000000000",
+        "--task-sha256",
+        &task,
+    ]);
+    let found: serde_json::Value = serde_json::from_slice(&found.stdout).expect("json");
+    assert_eq!(found, serde_json::json!({"session_id": SESSION}));
+    let check = || run(&["has-session", "agy", folder, SESSION]).status.code();
+    assert_eq!(check(), Some(1), "agy holds no such conversation");
+    std::fs::write(agy.join(format!("conversations/{SESSION}.db")), "").expect("conversation");
+    assert_eq!(check(), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn agent_usage_prints_what_a_sessions_transcript_holds() {
     each::cases!(
         a_claude_session_is_read_from_its_transcript_and_printed_as_one_json_line,
         a_session_with_no_transcript_prints_nothing_and_a_runtime_the_build_lacks_fails,
     );
+    #[cfg(feature = "harness-agy")]
+    each::cases!(an_agy_session_is_kept_by_its_status_line_found_and_accepted_for_a_resume);
 }

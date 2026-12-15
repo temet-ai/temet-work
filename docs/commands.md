@@ -4047,12 +4047,15 @@ The hidden command `temet-work agent-usage RUNTIME [--folder PATH] [--started MS
 [--task-sha256 HEX] [--session-id ID]` reads an agent's session from the runtime's own files
 on the machine it runs on and prints one line of JSON: `context_tokens`, `context_window` when
 it is known, `total_tokens`, and `cost_cents` where the runtime reports a cost. For a session
-given no `--session-id`, as a Codex agent's, the line also holds `session_id`, the id the
-runtime's files give the session, when they give one. It prints
+given no `--session-id`, as a Codex or Antigravity CLI agent's, the line also holds
+`session_id`, the id the runtime's files give the session, when they give one. For `agy` the
+line holds nothing else, and the id is that of the earliest record its status line kept (below)
+at or after `--started` with the same folder and task digest; without all three it finds none,
+and the daemon then does not run the command. It prints
 nothing when the files say nothing about the session, and exits 0 either way; a runtime the
 build lacks exits 1 with the reason on standard error. The daemon runs it once a minute on
-each live agent's machine through herdr-core, and shows what it prints in the view
-(`docs/findings/session-usage.md`).
+each live agent's machine through herdr-core, for `agy` only until the agent's id is found, and
+shows what it prints in the view (`docs/findings/session-usage.md`).
 The hidden command `temet-work statusline RUNTIME` is the status line command each Claude
 Code agent starts with, given through `--settings` as `"${TEMET_WORK_BIN:-temet-work}"
 statusline claude`. Claude Code runs a status line through the person's login shell, which
@@ -4066,13 +4069,21 @@ its `.claude/settings.json` and `settings.json` in the Claude home, run with `sh
 project folder and `TEMET_WORK_STATUSLINE=1` set. It writes that command's output and exits
 with its code, so the person's line looks as before; with no command of the person's it
 writes nothing and exits 0. Run with `TEMET_WORK_STATUSLINE` set, it does nothing.
+Each Antigravity CLI agent starts with `"${TEMET_WORK_BIN:-temet-work}" statusline agy` in the
+same way, shown below Antigravity CLI's own line (`stack_with_default`). On the first line that
+names a conversation the command keeps its folder, the digest of the agent's task, which the
+agent's environment holds in `TEMET_WORK_TASK_SHA256`, and the time in
+`sessions/agy-CONVERSATION.json` under the same state folder; it never changes that file. It
+then runs `statusLine.command` from `~/.gemini/antigravity-cli/settings.json` as above. A record
+that cannot be written is reported on standard error, and the person's command still runs.
 The hidden command `temet-work has-session RUNTIME FOLDER ID` says whether the runtime can
 resume its session ID in FOLDER on the machine it runs on: the id is a UUID and the session's
 own file is the one a resume in FOLDER would open, a Claude Code transcript in the folder's own
-project under `CLAUDE_CONFIG_DIR` (else `~/.claude`), or a Codex rollout that ran in FOLDER
-under `CODEX_HOME` (else `~/.codex`). It exits 0 when it can, and 1 with the reason on one line
+project under `CLAUDE_CONFIG_DIR` (else `~/.claude`), a Codex rollout that ran in FOLDER
+under `CODEX_HOME` (else `~/.codex`), or an Antigravity CLI conversation whose record names
+FOLDER and whose file is `conversations/ID.db` under `~/.gemini/antigravity-cli`. It exits 0 when it can, and 1 with the reason on one line
 of standard error when it cannot or the runtime resumes no session. It reads whether the file is
-there, and for Codex the rollout's first line, and writes nothing. The daemon runs it on an
+there, for Codex the rollout's first line and for `agy` the record, and writes nothing. The daemon runs it on an
 agent's machine before it resumes a lost agent's session there.
 `docs/configuration.md`, "A checkout on another machine", says how to set up a checkout on
 another machine.
