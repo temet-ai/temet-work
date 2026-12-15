@@ -13418,7 +13418,7 @@ mod tests {
             .expect("lock")
             .end_in_error(&t1, OVERLOADED);
         step(&mut part, &mut w, at(16, 28));
-        for (hh, mm) in [(16, 37), (16, 38), (16, 48), (16, 57)] {
+        for (hh, mm) in [(16, 37), (16, 38), (16, 42)] {
             let polled = step(&mut part, &mut w, at(hh, mm));
             assert!(!ended(&polled, &author), "stopped at {hh}:{mm:02}");
             assert_eq!(
@@ -13428,11 +13428,11 @@ mod tests {
             );
         }
         assert_eq!(continues(&handle.fake), 1);
-        step(&mut part, &mut w, at(16, 58));
+        step(&mut part, &mut w, at(16, 43));
         assert_eq!(
             continues(&handle.fake),
             2,
-            "one further recovery attempt after 30 minutes"
+            "an error that names no limit does not lengthen the wait"
         );
     }
 
@@ -14028,6 +14028,8 @@ mod tests {
         /// Whether its feed says its updates are coming in; `follow` leaves it.
         stopped_following: Arc<std::sync::atomic::AtomicBool>,
         follows: Arc<std::sync::atomic::AtomicUsize>,
+        /// The call at which the program's startup ends and its input box empties.
+        started_up_at: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl Watched {
@@ -14069,6 +14071,9 @@ mod tests {
         }
         fn screen(&self, t: &TerminalId) -> Result<String, RunnerError> {
             self.called();
+            if self.count() == self.started_up_at.load(std::sync::atomic::Ordering::SeqCst) {
+                self.fake.clone().show_input(t, Some(""));
+            }
             self.fake.screen(t)
         }
         fn stop(&self, t: &TerminalId) -> Result<(), RunnerError> {

@@ -8,7 +8,7 @@ fn first_prompt_delivery_is_bounded() {
     let terminal = TerminalId("t1".into());
     let id = AgentId::new("author-1");
     for case in [
-        "ready", "quota", "timeout", "refused", "stuck", "cancel", "late", "gone", "missing", "restart",
+        "ready", "quota", "timeout", "refused", "stuck", "slow", "unseen", "cancel", "late", "gone", "missing", "restart",
         "failed", "fallback", "resumed", "message",
     ] {
         let mut w = world();
@@ -188,10 +188,14 @@ fn first_prompt_delivery_is_bounded() {
                 "gone" => fake.end_program(&terminal),
                 "refused" => fake.fail_sends(RunnerError::Busy),
                 "missing" => fs::remove_file(&path).unwrap(),
-                "stuck" => {
+                "stuck" | "slow" => {
                     fake.answer_sends(Delivery::NotStarted);
                     fake.leave_sent_text(None);
+                    if case == "slow" {
+                        watched.started_up_at.store(before + 12, std::sync::atomic::Ordering::SeqCst);
+                    }
                 }
+                "unseen" => fake.answer_sends(Delivery::NotStarted),
                 "fallback" => assert!(
                     events
                         .iter()
@@ -204,12 +208,14 @@ fn first_prompt_delivery_is_bounded() {
                 "gone" => 1,
                 "missing" | "fallback" => 2,
                 "refused" => 3,
-                "stuck" => 8,
+                "stuck" => 8 + deliver::STARTUP_LOOKS,
+                "slow" => 12,
+                "unseen" => 4 + deliver::STARTUP_LOOKS,
                 _ => unreachable!(),
             };
             assert_eq!(watched.count(), before + calls, "{case}");
         }
-        let success = matches!(case, "ready" | "quota" | "fallback");
+        let success = matches!(case, "ready" | "quota" | "fallback" | "slow");
         assert_eq!(
             fake.calls()
                 .lock()
@@ -227,7 +233,7 @@ fn first_prompt_delivery_is_bounded() {
                 .iter()
                 .filter(|k| matches!(k, Keyed::Send(..)))
                 .count(),
-            usize::from(success || case == "stuck"),
+            usize::from(success || matches!(case, "stuck" | "unseen")),
             "{case}"
         );
         assert_eq!(
@@ -235,7 +241,7 @@ fn first_prompt_delivery_is_bounded() {
                 .iter()
                 .filter(|k| matches!(k, Keyed::Enter(_)))
                 .count(),
-            if case == "stuck" { 2 } else { 0 },
+            if matches!(case, "stuck" | "slow") { 2 } else { 0 },
             "{case}"
         );
         assert!(!path.exists(), "{case}");

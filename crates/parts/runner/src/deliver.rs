@@ -15,6 +15,10 @@ pub const HOLD_POLLS: u32 = 3;
 /// How many more times Enter is pressed when the sent text stays in the box.
 pub const ENTERS: usize = 2;
 
+/// How many more times the box is looked at for a first prompt, which a runtime may
+/// hold in its box until its own startup is over.
+pub const STARTUP_LOOKS: usize = 20;
+
 /// How much of the sent text, from its start, is looked for in the box.
 const PIECE: usize = 24;
 
@@ -28,6 +32,8 @@ pub struct Pauses {
     pub observe: Duration,
     /// From each extra Enter to the look after it.
     pub after_enter: [Duration; ENTERS],
+    /// Between two of the [`STARTUP_LOOKS`].
+    pub startup: Duration,
 }
 
 impl Default for Pauses {
@@ -36,6 +42,7 @@ impl Default for Pauses {
         Self {
             observe: Duration::from_millis(220),
             after_enter: [Duration::from_millis(250), Duration::from_millis(350)],
+            startup: Duration::from_millis(500),
         }
     }
 }
@@ -46,6 +53,7 @@ impl Pauses {
         Self {
             observe: Duration::ZERO,
             after_enter: [Duration::ZERO; ENTERS],
+            startup: Duration::ZERO,
         }
     }
 }
@@ -138,23 +146,32 @@ pub(super) fn submit(
     let piece = piece(text);
     let mut seen_stuck = false;
     let mut presses = 0;
+    let mut looks = 0;
     loop {
         let stuck = match runner.screen(terminal) {
             Ok(screen) => {
                 let shown = check.read(&screen);
                 let remains = stuck(&shown, &piece);
+                let working = || {
+                    runner
+                        .feed()
+                        .latest(terminal)
+                        .is_some_and(|s| s == crate::Status::Working)
+                };
                 if first
                     && !remains
                     && (matches!(shown, InputBox::Draft { .. } | InputBox::Dialog(_))
-                        || (delivery == Delivery::NotStarted
+                        || (((delivery == Delivery::NotStarted
                             && !seen_stuck
                             && shown != InputBox::Working)
-                        || (shown == InputBox::Unrecognised
-                            && !runner
-                                .feed()
-                                .latest(terminal)
-                                .is_some_and(|s| s == crate::Status::Working)))
+                            || shown == InputBox::Unrecognised)
+                            && !working()))
                 {
+                    if looks < STARTUP_LOOKS {
+                        looks += 1;
+                        std::thread::sleep(pauses.startup);
+                        continue;
+                    }
                     return Err(RunnerError::Other("first prompt was not confirmed".into()));
                 }
                 remains
@@ -185,6 +202,11 @@ pub(super) fn submit(
             });
         }
         seen_stuck = true;
+        if first && presses == ENTERS && looks < STARTUP_LOOKS {
+            looks += 1;
+            std::thread::sleep(pauses.startup);
+            continue;
+        }
         if presses == ENTERS {
             log.push(format!(
                 "the sent text is still in the box after {ENTERS} more Enter presses"

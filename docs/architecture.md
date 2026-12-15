@@ -410,13 +410,18 @@ account wait. Existing sessions are kept. After 15 minutes the global stream adm
 recovery turn, preferring an existing session still needed by its work. Only that session is
 sent `continue`; when none remains, one eligible launch is admitted. A successful recovery
 turn clears the pause, including a completed first turn reported before any working status
-was seen. A failed recovery waits 30 minutes, then 60, then 2 hours each time.
+was seen, and so does one that its runner has reported as working for 3 minutes without a
+limit. A recovery that ends on a limit waits 30 minutes, then 60, then 2 hours each time. One
+that ends in any other way says nothing about the quota and does not lengthen these waits: the
+next attempt may start a minute after a session that ended, as when its start failed, and 15
+minutes after another error. A pause whose time is over, with no work waiting for the account, is not listed
+under Problems.
 The cooldown, selected probe and whether it was sent survive a restart. While a sent
 probe has no result, Problems shows `probe outcome unknown` with the agent and machine.
-The account stays paused even if that machine goes offline. Another runner's terminal
+The account stays paused if that machine goes offline before it reports the turn. Another runner's terminal
 list cannot establish that the turn ended. A runner can confirm the end explicitly or
 report the terminal missing after it previously saw it. A confirmed end without success
-starts the failed recovery delay before another machine can try.
+lets another attempt start a minute later, on any machine.
 
 Other sessions' errors do not extend the wait or admit more probes. The reset time
 printed by the runtime is not parsed. The migration seeds account pauses from sessions

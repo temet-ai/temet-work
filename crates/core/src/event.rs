@@ -637,7 +637,8 @@ pub enum Event {
         /// When it opened, in milliseconds since 1970.
         opens_ms: u64,
     },
-    /// Admit one recovery start after an account outage cooldown.
+    /// Admit one recovery start after an account's quota cooldown or, with no probe
+    /// while the admitted turn runs, lift the wait.
     QuotaProbe {
         /// The quota shared by the runtime's account on every machine.
         account: crate::quota::Key,

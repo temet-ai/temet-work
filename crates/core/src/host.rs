@@ -2091,7 +2091,7 @@ impl Host {
         self.problems.extend(self.world.outage_problems());
         self.problems
             .retain(|key, _| !key.starts_with("quota ") && !key.starts_with("launch "));
-        self.problems.extend(self.world.quota_problems());
+        self.problems.extend(self.world.quota_problems(now_ms));
         self.problems.extend(self.world.launch_problems());
         self.problems.retain(|k, _| !k.starts_with("analyst of "));
         self.problems.extend(self.world.analyst_problems());

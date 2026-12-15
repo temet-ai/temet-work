@@ -101,6 +101,44 @@ fn quota_pauses_every_machine_preserves_one_probe_and_reopens_only_after_its_suc
         w.quota_events(due + MINUTE).is_empty(),
         "no second probe while this one runs"
     );
+    let mut lifted = w.clone();
+    assert!(
+        lifted.quota_events(due + 3 * MINUTE).is_empty(),
+        "no runner reported the turn"
+    );
+    lifted.apply_at(due + 1, &working("refiner-1"));
+    assert_eq!(
+        lifted.quota_due_ms(due + MINUTE),
+        Some(due + 1 + 3 * MINUTE),
+        "the daemon wakes to look at the running turn"
+    );
+    lifted.apply_at(
+        due + 2 * MINUTE,
+        &changed(
+            "refiner-1",
+            AgentState::Working {
+                doing: "Counting the lamps".into(),
+            },
+        ),
+    );
+    let lift = lifted.quota_events(due + 1 + 3 * MINUTE);
+    assert_eq!(lift.len(), 1);
+    lifted.apply_at(due + 1 + 3 * MINUTE, &lift[0]);
+    assert!(lifted.quotas.is_empty(), "a turn that runs is no limit");
+    let mut lost = w.clone();
+    end(&mut lost, "refiner-2");
+    lost.apply_at(due + 1, &changed("refiner-1", AgentState::Ended));
+    let q = lost.quotas[&key].clone();
+    assert_eq!(
+        (q.failures, q.retry_ms, q.agent),
+        (1, due + 1 + MINUTE, None),
+        "an end that names no limit is not another limit"
+    );
+    assert!(lost.quota_problems(due + MINUTE).len() == 1);
+    assert!(
+        lost.quota_problems(due + 2 * MINUTE).is_empty(),
+        "a wait that is over is no problem"
+    );
     let mut w = World::from_loaded(w.objects(), BTreeMap::new());
     launch.account = None;
     let wait = w.launch_wait(&launch, "hex", due + MINUTE).unwrap();
@@ -109,7 +147,6 @@ fn quota_pauses_every_machine_preserves_one_probe_and_reopens_only_after_its_suc
         wait.reason
             .contains("probe outcome unknown for refiner-1 on local")
     );
-    assert_eq!(w.quota_due_ms(due + MINUTE), None);
     w.apply_at(due + 1, &limit);
     assert_eq!(w.quotas[&key].failures, 2);
     assert_eq!(w.quotas[&key].retry_ms, due + 1 + 30 * MINUTE);
