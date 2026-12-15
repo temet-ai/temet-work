@@ -8,7 +8,7 @@ key in them does, and example setups to start from.
 | The project file | `.temet-work/config.toml` in the project's repository, read at the head of its default branch | What is true of the project on any machine: where its issues are, whether its CI decides a merge, how it merges, its review rounds, the command that sets up a checkout, and the project's own text for each role's brief |
 | The machine file | `$XDG_CONFIG_HOME/temet-work/config.toml` (`~/.config/temet-work/config.toml`), or `temet-workd --config FILE` | What is true of this machine: where each project's checkout is and how many authors work in it, the agents that can run here, the groups that divide the work, the areas, and how this daemon runs agents |
 | Worktrees | `worktrees/<project>/<n>` beside the event log (`~/.local/state/temet-work/worktrees/rota/1`) | The git worktrees temet-work makes for authors, and removes |
-| The database | A PostgreSQL database, whose address is in the variable or the file that the machine file's `[store] database` names ("The database", below) | Everything the daemon did, and the state that made, which the daemon loads at start |
+| The database | A PostgreSQL database, whose address `temet-work database start` or `use` saves, or the machine file's `[store] database` names ("The database", below) | Everything the daemon did, and the state that made, which the daemon loads at start |
 | State folder | `$XDG_STATE_HOME/temet-work/` (`~/.local/state/temet-work/`), the folder of `temet-workd --log FILE` | The worktrees, the readers' folders and the copies of repositories; `events.jsonl` there is the event log daemons kept before the database, which `temet-workd import` moves into it |
 
 The project file lives in the repository so that everyone who works on the project gets the
@@ -2984,38 +2984,18 @@ examples of each family, in Python.
 
 ## The database
 
-The daemon keeps everything in a PostgreSQL database and does not start without one. The
-machine file names where its address is, never the address itself, since the address holds
-the password:
+Run `temet-work database start` with Bash, OpenSSL and a running Docker or Podman engine, or `temet-work database use "$DATABASE_URL"` with the URL of an existing PostgreSQL database. Check the saved address with `temet-work database status`. See [Set it up](user-guide/setup.md) for the installation steps.
 
-```toml
-# ~/.config/temet-work/config.toml
-[store]
-database = "file:/home/vimes/.config/temet-work/database"  # where the database's address is: env:NAME or file:PATH, the variable or the file only you may read that holds postgres://...; the daemon does not start without it
-```
+At startup and for each database command, `temet-workd` takes the first setting present in this order.
 
-`env:NAME` reads the address from the variable `NAME`, and `file:PATH` from the file at `PATH`,
-which the daemon refuses when anyone but you may read or write it. The address is
-`postgres://ROLE:PASSWORD@HOST:PORT/DATABASE`. A machine file without `[store] database` stops
-the daemon at start with a message naming the key, and a change to it while the daemon runs
-applies when the daemon starts again. The daemon's id among the daemons that share a database
-is `daemon_host`, or the machine's host name when that is not set.
+1. `--database env:NAME` or `--database file:PATH`.
+2. `TEMET_WORK_DATABASE` holding the URL.
+3. `[store] database` in the machine file, for example `database = "env:WATCH_DATABASE"` under `[store]`.
+4. For the default machine file only, `$XDG_CONFIG_HOME/temet-work/database` (default `~/.config/temet-work/database`).
 
-`scripts/postgres-server NAME PORT` starts a PostgreSQL 19 server in Docker, listening on
-127.0.0.1:PORT only, with the database `temet_work`, the role `temet_work` that the daemon
-signs in as, and `pg_stat_statements` loaded. It writes the role's password once to
-`$XDG_CONFIG_HOME/temet-work/postgres/NAME/temet_work`, with mode 0600, and never prints it.
-It changes no other container.
+A bad setting fails the command. An alternative `--config FILE` skips the last step. A reference reads the URL from the named variable or file. Keep address files private (mode 0600). Restart the daemon to change databases.
 
-`temet-workd --database env:NAME|file:PATH`, or the variable `TEMET_WORK_DATABASE` holding
-the address itself, names the database without the machine file, and the daemon then starts
-with no file at all: it loads its projects, groups and agents from the database, and writes
-the file from them (projects with their checkouts, areas, agents and groups; the settings,
-accounts, machines and variants a file once set stay in the database as they are, and are not
-written). With a file, the flag, then the variable, then `[store] database` decide which
-database it is. Without the file and without either, it refuses to start, as before. `listen`,
-`web`, extensions and `daemon_host` are read from the file at start, so a daemon that started
-without one has none of them until a file with them is there and the daemon starts again.
+With a database selected and no machine file, the daemon loads projects, groups and agents from the database and writes the machine file. Settings, accounts, machines and variants stay in the database. The daemon reads `listen`, `web`, extensions and `daemon_host` from the file at startup. Without `daemon_host` it uses the machine's host name. Running `temet-workd migrate` alone creates no machine file.
 
 Three commands of `temet-workd` work on the database and exit. Each takes the same `--config`
 as the daemon:
@@ -3043,12 +3023,13 @@ service and the paths of "Starting the daemon when anything asks", below, and a 
 `temet-work-pg` on port 5432:
 
 ```sh
-scripts/postgres-server temet-work-pg 5432
-(umask 077 && printf 'postgres://temet_work:%s@127.0.0.1:5432/temet_work\n' \
-  "$(cat ~/.config/temet-work/postgres/temet-work-pg/temet_work)" \
-  > ~/.config/temet-work/database)
-printf '\n[store]\ndatabase = "file:%s/.config/temet-work/database"\n' "$HOME" \
-  >> ~/.config/temet-work/config.toml
+temet-work database start
+temet-work database status
+```
+
+Check that the selected database is the intended empty destination and that no override points elsewhere before importing.
+
+```sh
 systemctl --user stop temet-workd.socket temet-workd.service
 temet-workd migrate
 temet-workd import ~/.local/state/temet-work/events.jsonl
@@ -3056,10 +3037,7 @@ temet-workd verify
 systemctl --user start temet-workd.socket temet-workd.service
 ```
 
-The `[store]` table goes at the end of the machine file only when the file does not end in
-a table whose keys would take it in; otherwise add it by hand before the first `[[...]]`
-table. `events.jsonl` stays where it was. The daemon no longer reads or writes it, and it can
-be deleted once `verify` agrees.
+Keep `events.jsonl` until `verify` agrees.
 
 ### More than one daemon on one database
 

@@ -156,3 +156,130 @@ fn a_daemon_checks_its_database_imports_once_starts_without_reading_events_and_r
     );
     refuses_missing_database_or_migrations(&db);
 }
+
+fn isolated(program: &str, home: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .current_dir(home)
+        .env("XDG_CONFIG_HOME", home)
+        .env("XDG_STATE_HOME", home)
+        .env("TEMET_WORK_SOCKET", home.join("no-daemon.sock"))
+        .env_remove("TEMET_WORK_DATABASE")
+        .env_remove("MISSING_WATCH_DATABASE")
+        .env_remove("TEMET_WORK_DAEMON");
+    command
+}
+
+#[test]
+fn database_use_checks_address() {
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+
+    let db = Database::new();
+    let home = dir("database-use");
+    let path = home.join("temet-work/database");
+    let (server, name) = db.url().rsplit_once('/').unwrap();
+    let good = format!("{server}/{name}?password=WatchSecret");
+    let bad = format!("{server}/missing_watch?password=WatchSecret");
+    let run = |args: &[&str], success| {
+        let out = isolated(env!("CARGO_BIN_EXE_temet-work"), &home)
+            .arg("database")
+            .args(args)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!text.contains("WatchSecret"));
+        assert_eq!(out.status.success(), success, "{text}");
+        text
+    };
+    run(&["use", &bad], false);
+    assert!(!path.exists());
+    assert!(run(&["status"], false).contains("temet-work database start"));
+    let calls = || db.calls_like("SELECT $1");
+    let before = calls();
+    run(&["use", &good], true);
+    assert_eq!(calls(), before + 1);
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    let saved = format!("{good}\n");
+    run(&["use", &bad], false);
+    let status = run(&["status"], true);
+    assert!(
+        status.contains(name) && status.contains("127.0.0.1:5433") && status.contains("answers"),
+        "{status}"
+    );
+    assert_eq!(calls(), before + 2);
+    assert_eq!(fs::read(&path).unwrap(), saved.as_bytes());
+    fs::write(&path, &bad).unwrap();
+    let down = run(&["status"], false);
+    assert!(
+        down.contains("missing_watch")
+            && down.contains("127.0.0.1:5433")
+            && down.contains("did not answer"),
+        "{down}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), bad);
+    run(&["use", &good], true);
+    assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+}
+
+#[test]
+fn database_file_is_a_daemon_fallback() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let db = Database::new();
+    let home = dir("database-fallback");
+    let file = home.join("temet-work/config.toml");
+    let selection = file.with_file_name("database");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&selection, db.url()).unwrap();
+    fs::set_permissions(&selection, fs::Permissions::from_mode(0o600)).unwrap();
+    let migrate = |args: &[&str], override_url: Option<&str>, success| {
+        let mut command = isolated(env!("CARGO_BIN_EXE_temet-workd"), &home);
+        if let Some(url) = override_url {
+            command.env("TEMET_WORK_DATABASE", url);
+        }
+        let out = command
+            .env("WATCH_DATABASE", db.url())
+            .arg("migrate")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), success, "{args:?} {out:?}");
+    };
+    migrate(&[], None, true);
+    assert!(!file.exists());
+    let round = isolated(env!("CARGO_BIN_EXE_temet-workd"), &home)
+        .env("HOME", &home)
+        .env("TEMET_WORK_SANDBOX", "1")
+        .arg("--once")
+        .output()
+        .unwrap();
+    assert!(round.status.success(), "{round:?}");
+    migrate(&["--config", "other.toml"], None, false);
+    fs::write(home.join("other.toml"), "").unwrap();
+    migrate(&["--config", "other.toml"], None, false);
+    migrate(&["--config", "other.toml"], Some(db.url()), true);
+    fs::write(&file, "").unwrap();
+    migrate(&[], None, true);
+    let bad = "postgres://127.0.0.1:5433/missing_watch";
+    fs::write(&file, "[store]\ndatabase = 'env:MISSING_WATCH_DATABASE'").unwrap();
+    migrate(&[], None, false);
+    migrate(&[], Some(db.url()), true);
+    migrate(
+        &["--database", "env:MISSING_WATCH_DATABASE"],
+        Some(db.url()),
+        false,
+    );
+    fs::write(&selection, bad).unwrap();
+    fs::write(&file, "[store]\ndatabase = 'env:WATCH_DATABASE'").unwrap();
+    migrate(&[], None, true);
+    migrate(&[], Some(bad), false);
+    migrate(&["--database", "env:WATCH_DATABASE"], Some(bad), true);
+    fs::write(&file, "invalid = [").unwrap();
+    migrate(&[], Some(db.url()), false);
+}

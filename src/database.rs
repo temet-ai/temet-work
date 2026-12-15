@@ -1,6 +1,7 @@
-//! The daemon's database, PostgreSQL through the postgres service: where its
-//! address is (`[store] database` in the machine file), opening it for a
-//! daemon, and the commands `temet-workd migrate`, `import FILE` and `verify`.
+//! PostgreSQL selection, setup and daemon operations.
+
+mod selection;
+pub use selection::command;
 
 use std::path::Path;
 
@@ -10,13 +11,14 @@ use store::Store;
 use crate::Catalog;
 use crate::config::Config;
 
-/// Why the daemon does not start without `[store] database`, naming the key.
+/// The configuration error when there is no database selection.
 pub fn missing(config_path: &Path) -> String {
     format!(
-        "{} has no [store] database, and the daemon keeps its state in PostgreSQL: add \
-         [store] database = \"file:PATH\" (or \"env:NAME\"), naming the file only you may read \
-         (or the environment variable) that holds the database's address, postgres://...; \
-         docs/configuration.md says how to start a database and move an event log into it",
+        "{} has no [store] database, and the daemon keeps its state in PostgreSQL: for the \
+         default machine file run temet-work database start or temet-work database use URL, or \
+         add [store] database = \"file:PATH\" (or \"env:NAME\"), naming the file only you may \
+         read (or the environment variable) that holds the database's address, postgres://...; \
+         docs/configuration.md says how to move an event log into it",
         config_path.display()
     )
 }
@@ -66,14 +68,26 @@ pub fn address(reference: &str) -> Result<String, String> {
     Ok(found.to_string())
 }
 
-/// The connection options of the database `config` names, refused when it
-/// names none.
+/// The address file beside the default machine file.
+fn selection_path() -> std::path::PathBuf {
+    crate::config::default_config().with_file_name("database")
+}
+
+/// The default selection when the daemon uses its standard machine file.
+pub fn fallback(config_path: &Path) -> Option<String> {
+    let path = selection_path();
+    (config_path == crate::config::default_config() && path.exists())
+        .then(|| format!("file:{}", path.display()))
+}
+
+/// The connection options for the configured store or the default selection.
 pub fn options(config: &Config, config_path: &Path) -> Result<PgConnectOptions, String> {
     let reference = config
         .store_database
-        .as_deref()
+        .clone()
+        .or_else(|| fallback(config_path))
         .ok_or_else(|| missing(config_path))?;
-    postgres::store::options(&address(reference)?).map_err(|e| e.to_string())
+    postgres::store::options(&address(&reference)?).map_err(|e| e.to_string())
 }
 
 /// Checks the selected database and its migration ledger without changing them.
