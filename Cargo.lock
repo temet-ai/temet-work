@@ -173,7 +173,7 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 
 [[package]]
 name = "bridge"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "harness",
  "runner",
@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "claude"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "harness",
  "jiff",
@@ -256,7 +256,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "codehost"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "rustix",
  "schemars",
@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "codex"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "harness",
  "jiff",
@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "gemini"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "harness",
 ]
@@ -636,7 +636,7 @@ dependencies = [
 
 [[package]]
 name = "github"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "codehost",
  "jiff",
@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "gitlab"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "codehost",
  "jiff",
@@ -670,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "harness"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "nix",
  "regex",
@@ -717,7 +717,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "herdr"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "runner",
  "serde_json",
@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "inspect"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "mike",
  "reqwest",
@@ -1028,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "jira"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde_json",
  "tracker",
@@ -1047,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "jsonl"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1127,7 +1127,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "local"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "codehost",
  "serde",
@@ -1174,7 +1174,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "mike"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde_json",
  "temet-work-core",
@@ -1199,7 +1199,7 @@ dependencies = [
 
 [[package]]
 name = "mirror"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde_json",
  "temet-work-core",
@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "notify"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "temet-work-core",
 ]
@@ -1365,7 +1365,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "opencode"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "harness",
  "serde_json",
@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "postgres"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1716,7 +1716,7 @@ dependencies = [
 
 [[package]]
 name = "runner"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "jiff",
  "rustix",
@@ -2109,7 +2109,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "store"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde_json",
  "temet-work-core",
@@ -2193,7 +2193,7 @@ dependencies = [
 
 [[package]]
 name = "temet-work"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "bridge",
  "claude",
@@ -2237,7 +2237,7 @@ dependencies = [
 
 [[package]]
 name = "temet-work-conformance"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "bridge",
  "claude",
@@ -2261,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "temet-work-core"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "base64 0.22.1",
  "jiff",
@@ -2341,7 +2341,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tmux"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "runner",
  "rustix",
@@ -2527,7 +2527,7 @@ dependencies = [
 
 [[package]]
 name = "tracker"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "jiff",
  "schemars",
@@ -2778,7 +2778,7 @@ dependencies = [
 
 [[package]]
 name = "webhook"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "notify",
  "reqwest",

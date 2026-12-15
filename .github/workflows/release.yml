@@ -16,7 +16,11 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - uses: rui314/setup-mold@v1
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - name: Check tag and workspace version
         shell: bash
         run: |
@@ -27,8 +31,13 @@ jobs:
           test "$version" = "$actual"
       - name: Check release packaging and the Homebrew formula
         run: scripts/test-release
+      # The tests of the postgres crate and of the daemon use this server, as in ci.yml.
+      - name: Test database
+        run: scripts/test-postgres up
+      # nextest as in ci.yml: its test groups in .config/nextest.toml keep the tests that
+      # share the database or run git from waiting on each other.
       - name: Test workspace
-        run: cargo test --workspace --locked
+        run: cargo nextest run --workspace --all-features --locked --profile ci
 
   build:
     strategy:
@@ -50,6 +59,7 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - uses: rui314/setup-mold@v1
         if: runner.os == 'Linux'
       # A step that builds something a later step embeds writes its output to a
@@ -94,30 +104,27 @@ jobs:
           gh release create "$GITHUB_REF_NAME" ./*.tar.gz checksums.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag $pre --title "temet-work $version" \
             --notes "temet-work $version. Install with \`brew install temet-ai/temet-work/temet-work\`, or mise with \`github:temet-ai/temet-work\`. Each archive holds \`temet-work\`, \`temet-workd\`, LICENSE and THIRD-PARTY-NOTICES.md."
-      # The tap's formula, rendered from this release's checksums. Needs
-      # HOMEBREW_TAP_TOKEN, a fine-grained token that can write only to
-      # temet-ai/homebrew-temet-work; without it the step warns and
-      # docs/RELEASING.md's manual step applies.
+
+  # The tap's formula, rendered from the published release's checksums.txt. It is a job of
+  # its own, so a failure here is fixed and rerun alone, against the same assets. Needs
+  # HOMEBREW_TAP_TOKEN, a fine-grained token that can write only to
+  # temet-ai/homebrew-temet-work (docs/RELEASING.md).
+  update-tap:
+    needs: publish
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require HOMEBREW_TAP_TOKEN
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: scripts/update-tap check
       - uses: actions/checkout@v4
         with:
-          path: src
-      - name: Update the Homebrew tap
+          repository: temet-ai/homebrew-temet-work
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+          fetch-depth: 0
+      - name: Commit the formula
         env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::warning::HOMEBREW_TAP_TOKEN is not set: update temet-ai/homebrew-temet-work by hand (docs/RELEASING.md)"
-            exit 0
-          fi
-          version="${GITHUB_REF_NAME#v}"
-          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/temet-ai/homebrew-temet-work.git" tap
-          mkdir -p tap/Formula
-          python3 src/scripts/render-homebrew-formula "$version" "$GITHUB_REPOSITORY" dist/checksums.txt > tap/Formula/temet-work.rb
-          cd tap
-          git config user.name "temet-work release"
-          git config user.email "temet-work-release@users.noreply.github.com"
-          git add Formula/temet-work.rb
-          git commit -m "temet-work $version"
-          git push
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/update-tap push "${GITHUB_REF_NAME#v}" "$GITHUB_REPOSITORY" tap

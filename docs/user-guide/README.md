@@ -2,7 +2,7 @@
 
 temet-work works through a project's issues with coding agents, from a plan to merged code. Its daemon, `temet-workd`, runs Claude Code, Codex, Gemini CLI or opencode sessions in terminals of herdr-core, a terminal server, or of tmux, and starts the next issue as soon as a work folder is free.
 
-It is alpha software, built from source; there is no release yet. It runs on Linux, and a work folder can be on a Mac.
+It is alpha software. It runs on Linux, and a work folder can be on a Mac.
 
 ## Who it is for
 
@@ -22,7 +22,7 @@ Three programs talk to the daemon: the command line `temet-work`, an MCP server 
 
 Start
 
-- [Install](install.md): prerequisites and installing from source.
+- [Install](install.md): prerequisites, and installing with Homebrew, with mise or from source.
 - [Set it up](setup.md): the database, the machine file, the first project and the daemon.
 - [Your first issue](first-issue.md): which issues the group takes and how to write one the refiner can plan.
 

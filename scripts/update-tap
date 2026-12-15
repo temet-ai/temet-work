@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Commit a published release's formula to a checkout of the Homebrew tap and push it.
+#
+#   scripts/update-tap check                     fail when HOMEBREW_TAP_TOKEN is empty
+#   scripts/update-tap push VERSION REPO TAP     REPO is the release's owner/repo, TAP the
+#                                                tap's checkout with its whole history
+#
+# push downloads the tag's checksums.txt with gh, renders Formula/temet-work.rb from it and
+# prints the commit that holds it. When the tap already has the same formula, as on a rerun
+# after a push whose answer was lost, it commits nothing and prints the earlier commit.
+set -euo pipefail
+
+usage() {
+    echo "usage: scripts/update-tap check | push VERSION REPO TAP" >&2
+    exit 2
+}
+
+case "${1:-}" in
+check)
+    [[ $# == 1 ]] || usage
+    if [[ -z "${HOMEBREW_TAP_TOKEN:-}" ]]; then
+        echo "::error::HOMEBREW_TAP_TOKEN is not set. Set it on this repository, then rerun this job (docs/RELEASING.md)."
+        exit 1
+    fi
+    ;;
+push)
+    [[ $# == 4 ]] || usage
+    version=$2
+    repo=$3
+    tap=$4
+    root=$(cd "$(dirname "$0")/.." && pwd)
+    formula=Formula/temet-work.rb
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+
+    gh release download "v$version" --repo "$repo" --pattern checksums.txt --dir "$work"
+    "$root/scripts/render-homebrew-formula" "$version" "$repo" "$work/checksums.txt" > "$work/formula.rb"
+    if cmp -s "$work/formula.rb" "$tap/$formula"; then
+        echo "The tap already has this formula."
+    else
+        mkdir -p "$tap/Formula"
+        cp "$work/formula.rb" "$tap/$formula"
+        git -C "$tap" add "$formula"
+        git -C "$tap" -c user.name="temet-work release" \
+            -c user.email="temet-work-release@users.noreply.github.com" \
+            commit --quiet -m "temet-work $version"
+        git -C "$tap" push --quiet
+    fi
+    echo "Formula commit: $(git -C "$tap" log -1 --format=%H -- "$formula")"
+    ;;
+*) usage ;;
+esac

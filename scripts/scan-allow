@@ -2,6 +2,10 @@
 git@github.com
 gathered@vimes-2.txt
 
+# The database address the setup writes, with a password filled in as it runs.
+postgres://temet_work:{password}@
+postgres://temet_work:{}@
+
 # Public MIT copyright lines from the notices generator. Each hash allows only
 # an email on that exact line in THIRD-PARTY-NOTICES.md.
 notice fd4ed7865bddb0b3fdfca5400634fed0b4c5252d2c8c8bfcc33e3d2015ea21f6
