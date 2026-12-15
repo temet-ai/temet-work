@@ -59,7 +59,7 @@ hc ls
 
 Leave out the `GITHUB_TOKEN` line when the project and its issues are on GitLab. The file holds no token: it asks `gh` for one each time it is read. If your shell forgets variables between commands, put `. ~/.config/temet-work/env.sh &&` before each command in the steps below.
 
-It worked when `hc ls` prints a list, which may be empty, and no error. In a container `hc server start` also prints `no systemd user manager here`, which you can ignore when `hc ls` answers.
+It worked when `hc ls` prints a list, which may be empty, and no error. On Linux without systemd, as in a container, `hc server start` also prints `no systemd user manager here: the core ends with whatever started it`. herdr-core, and the daemon from step 7 that runs in it, can then stop when you log out or the container stops. Start both again after that, as step 7 says.
 
 ## 2. Install temet-work
 
