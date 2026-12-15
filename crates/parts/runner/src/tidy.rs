@@ -1,7 +1,7 @@
 //! Checkouts and finished terminals run on the machine that owns them.
 use super::{
-    AgentId, Arc, BTreeMap, BTreeSet, Event, FolderId, FolderKind, Held, IssueId, LOCAL, MachineId,
-    Mutex, Outcome, PoisonError, Program, Role, Runners, Scope, TerminalId, Work, World,
+    AgentId, Arc, BTreeMap, BTreeSet, Event, FolderId, FolderKind, Held, IssueId, MachineId, Mutex,
+    Outcome, PoisonError, Program, Role, Runners, Scope, TerminalId, Work, World,
 };
 use std::time::Duration;
 pub use temet_work_core::tidy::{Action, Item, Terminal};
@@ -254,8 +254,9 @@ impl Runners {
                 }
                 self.tidying = Some(request.id);
                 let lost = request.clone();
+                let reach = world.reached();
                 Outcome::later(Work::blocking_or(
-                    move || Progress::Complete(run(request, answers, jobs, locks)),
+                    move || Progress::Complete(run(request, answers, jobs, locks, &reach)),
                     move |_| Progress::Lost(lost, "checking machines"),
                 ))
             }
@@ -332,6 +333,7 @@ fn run(
     mut answers: Answers,
     jobs: Vec<Job>,
     locks: RepositoryLocks,
+    reach: &temet_work_core::here::Reach,
 ) -> Vec<Event> {
     if !request.dry_run {
         for (source, answer) in &mut answers {
@@ -350,7 +352,15 @@ fn run(
     for job in jobs {
         let machine = job.machine;
         let mut report = request.report(&machine);
-        let on = (machine.0 != LOCAL).then_some(machine.0.as_str());
+        let on = match reach.host(&machine) {
+            Ok(on) => on,
+            Err(why) => {
+                report.item("machine".into(), Action::Keep(why));
+                reports.insert(machine, report);
+                continue;
+            }
+        };
+        let on = on.as_deref();
         for checkout in job.checkouts {
             let mut checkout = checkout;
             report.items.append(&mut checkout.kept);

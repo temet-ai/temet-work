@@ -1,6 +1,4 @@
-use super::{
-    Answer, FolderKind, Held, LOCAL, MachineId, Program, ProjectId, Role, Runners, Scope, World,
-};
+use super::{Answer, FolderKind, Held, MachineId, Program, ProjectId, Role, Runners, Scope, World};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -116,6 +114,8 @@ fn folders(world: &World, project: &ProjectId) -> BTreeMap<MachineId, Folders> {
             places.roots.insert(path);
         }
     }
+    let reach = world.reached();
+    all.retain(|machine, _| reach.host(machine).is_ok());
     all
 }
 
@@ -135,7 +135,7 @@ fn checkouts(world: &World, project: &ProjectId) -> BTreeMap<MachineId, PathBuf>
 
 fn probe(
     runner: &Held,
-    machine: &MachineId,
+    target: Option<&str>,
     request: Probe,
     within: Duration,
 ) -> Result<Output, String> {
@@ -147,7 +147,6 @@ fn probe(
         argv: vec!["temet-work".into(), "project-read".into(), input],
         env: vec![],
     };
-    let target = (machine.0 != LOCAL).then_some(machine.0.as_str());
     let text = runner
         .exec_within(target, &program, within)
         .map_err(|_| "project helper failed or timed out")?;
@@ -160,6 +159,7 @@ fn probe(
 
 fn collect(
     runner: Held,
+    reach: temet_work_core::here::Reach,
     jobs: BTreeMap<MachineId, Probe>,
     mut accept: impl FnMut(&MachineId, Output) -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
@@ -170,6 +170,7 @@ fn collect(
     let (send, receive) = mpsc::channel();
     for _ in 0..total.min(4) {
         let (runner, queue, send) = (runner.clone(), queue.clone(), send.clone());
+        let reach = reach.clone();
         std::thread::Builder::new()
             .spawn(move || {
                 loop {
@@ -180,12 +181,10 @@ fn collect(
                     let Some((machine, request)) = queue.lock().unwrap().next() else {
                         break;
                     };
-                    let result = probe(
-                        &runner,
-                        &machine,
-                        request,
-                        left.min(Duration::from_secs(20)),
-                    );
+                    let result = reach.host(&machine).and_then(|host| {
+                        let within = left.min(Duration::from_secs(20));
+                        probe(&runner, host.as_deref(), request, within)
+                    });
                     if send.send((machine, result)).is_err() {
                         break;
                     }
@@ -229,6 +228,7 @@ impl Runners {
             return None;
         }
         let runner = self.project_runner(world, project);
+        let reach = world.reached();
         let project = project.clone();
         Some(Box::new(move || {
             let jobs = targets
@@ -241,7 +241,7 @@ impl Runners {
                 errors: vec![],
             };
             let mut bytes = 0;
-            let errors = collect(runner?, jobs, |machine, out| {
+            let errors = collect(runner?, reach, jobs, |machine, out| {
                 let Output::Files(files) = out else {
                     return Err("expected instruction list".into());
                 };
@@ -276,18 +276,21 @@ impl Runners {
         if !checkout::allowed(path) {
             return Err("not a local instruction path".into());
         }
+        let machine = world.on(machine);
         let root = checkouts(world, project)
             .remove(machine)
             .ok_or_else(|| format!("no checkout of {project} on {machine}"))?;
         let runner = self.project_runner(world, project)?;
         let machine = machine.clone();
+        let reach = world.reached();
         let request = Probe::Files {
             root,
             path: Some(path.into()),
         };
         Ok(Answer::Later(Box::new(move || {
             let mut content = None;
-            collect(runner, BTreeMap::from([(machine, request)]), |_, out| {
+            let jobs = BTreeMap::from([(machine, request)]);
+            collect(runner, reach, jobs, |_, out| {
                 let Output::Files(files) = out else {
                     return Err("expected an instruction file".into());
                 };
@@ -301,6 +304,7 @@ impl Runners {
     pub(super) fn sessions(&self, world: &World, project: &ProjectId) -> Result<Answer, String> {
         let targets = folders(world, project);
         let runner = self.project_runner(world, project);
+        let reach = world.reached();
         let project = project.clone();
         Ok(Answer::Later(Box::new(move || {
             let mut result = History::default();
@@ -318,7 +322,7 @@ impl Runners {
                 .collect();
             if !jobs.is_empty() {
                 let mut bytes = 0;
-                let errors = collect(runner?, jobs, |machine, out| {
+                let errors = collect(runner?, reach, jobs, |machine, out| {
                     let Output::Sessions(history) = out else {
                         return Err("expected a session list".into());
                     };

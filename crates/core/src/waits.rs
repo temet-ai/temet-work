@@ -6,7 +6,7 @@ use crate::model::{Issue, Role, Stage, Step};
 use crate::placement::Why;
 use crate::text;
 use crate::view::{Dependency, StageWord, Wait, WaitKind};
-use crate::world::{LOCAL, World};
+use crate::world::World;
 use std::collections::{BTreeSet, VecDeque};
 
 impl World {
@@ -245,7 +245,9 @@ impl World {
                 let repos = self.repos_of(issue);
                 let pinned = self.machine_for(&issue.id, Role::Author);
                 let allowed = |f: &crate::model::Folder| {
-                    pinned.as_ref().is_none_or(|p| p == &f.machine) && self.worktree_allowed(f)
+                    pinned.as_ref().is_none_or(|p| p == &f.machine)
+                        && self.at_home(issue, f)
+                        && self.worktree_allowed(f)
                 };
                 let accepted =
                     |f: &crate::model::Folder| allowed(f) && self.accepts(&f.machine, &f.project);
@@ -264,7 +266,7 @@ impl World {
                 return self
                     .running(&issue.id, Role::Author)
                     .is_none()
-                    .then(|| folder().unwrap_or_else(|| MachineId::new(LOCAL)));
+                    .then(|| folder().unwrap_or_else(|| self.issue_machine(issue)));
             }
             Stage::InReview { .. } if issue.review_waived || self.bug_test_due(issue).is_some() => {
                 return None;

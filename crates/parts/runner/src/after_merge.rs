@@ -230,7 +230,10 @@ impl Runners {
         program
             .env
             .push(("TEMET_WORK_LEGACY".into(), u8::from(legacy).to_string()));
-        let machine = command.on.clone();
+        let machine = match self.reach.host(&command.on) {
+            Ok(machine) => machine,
+            Err(why) => return Outcome::Failed(why),
+        };
         let timeout = limit(command);
         self.after_merges.insert((project.clone(), key.clone()));
         let held = std::sync::Arc::clone(&self.adapters[runner].runner);
@@ -241,11 +244,7 @@ impl Runners {
                 key,
                 project,
                 commit,
-                result: held.exec_within(
-                    (machine.0 != temet_work_core::world::LOCAL).then_some(machine.0.as_str()),
-                    &program,
-                    timeout,
-                ),
+                result: held.exec_within(machine.as_deref(), &program, timeout),
             },
             move |why| Called::AfterMerge {
                 key: lost.2,

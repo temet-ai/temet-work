@@ -245,10 +245,11 @@ impl Shared {
         }
         if let Some(u) = page.unread {
             let projects: Vec<_> = match &u.stream {
-                Stream::Global => host.world().projects.keys().cloned().collect(),
+                Stream::Global | Stream::Origin(_) => {
+                    host.world().projects.keys().cloned().collect()
+                }
                 Stream::Project(p) => vec![p.clone()],
                 Stream::Issue(i) => vec![i.project.clone()],
-                Stream::Origin(_) => Vec::new(),
             };
             let why = format!(
                 "another daemon kept an event of kind {} on {} that this build cannot read \
@@ -398,12 +399,6 @@ impl Shared {
                 | Command::Unset { .. }
                 | Command::Hold
                 | Command::Resume
-                | Command::AddProject { .. }
-                | Command::Machine { .. }
-                | Command::Schedule {
-                    verb: Verb::Add { .. },
-                    ..
-                }
                 | Command::Write { .. }
                 | Command::File { part_of: None, .. }
                 | Command::Investigated { .. }
@@ -418,8 +413,8 @@ impl Shared {
                 .get(&Stream::Global)
                 .map_or("another daemon", |d| d);
             return Some(format!(
-                "settings, groups, holds and outside writes are {holder}'s, which holds the \
-                 global claim: send this to that daemon"
+                "settings, holds and outside writes are {holder}'s, which holds the global claim: \
+                 send this to that daemon"
             ));
         }
         None

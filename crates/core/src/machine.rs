@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::ProjectId;
 use crate::model::{FolderKind, Step};
-use crate::world::{LOCAL, World};
+use crate::world::World;
 
 /// Machine settings that govern admission across projects.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,9 +379,8 @@ impl MachineView {
     /// What `world` holds of the machine's projects, groups and agents.
     pub fn of(world: &World) -> Self {
         let groups: Vec<MachineGroup> = world
-            .groups
-            .values()
-            .filter(|g| !g.leaving)
+            .own_groups()
+            .iter()
             .map(|g| {
                 let mut agents: Vec<&str> = g.agents.values().map(|a| a.id.as_str()).collect();
                 agents.sort_unstable();
@@ -403,12 +402,12 @@ impl MachineView {
         let projects = world
             .projects
             .values()
-            .filter(|p| !p.leaving)
+            .filter(|p| !p.leaving && world.own_project(&p.id))
             .map(|p| {
                 let here: Vec<_> = world
                     .folders
                     .values()
-                    .filter(|f| f.project == p.id && !f.leaving && f.machine.0 == LOCAL)
+                    .filter(|f| f.project == p.id && !f.leaving && world.is_here(&f.machine))
                     .collect();
                 let main = here.iter().find(|f| f.kind == FolderKind::Main);
                 let (authors, path) = match (main, here.first()) {
@@ -472,15 +471,20 @@ impl World {
     /// project or agent not listed, an agent still named, or authors that is not a count or
     /// `main`. What the file itself would refuse, `temet-work check` says.
     pub fn machine_refusal(&self, change: &MachineChange) -> Option<String> {
-        let project = |id: &str| {
-            self.projects
+        let own = self.listings.get(self.here()).filter(|_| self.shared());
+        let project = |id: &str| match own {
+            Some(l) => l.projects.iter().any(|p| p.id.0 == id),
+            None => self
+                .projects
                 .get(&ProjectId::new(id))
-                .is_some_and(|p| !p.leaving)
+                .is_some_and(|p| !p.leaving),
         };
-        let group = |id: &str| {
-            self.groups
+        let group = |id: &str| match own {
+            Some(l) => l.groups.iter().any(|g| g.id.0 == id),
+            None => self
+                .groups
                 .get(&crate::ids::GroupId::new(id))
-                .is_some_and(|g| !g.leaving)
+                .is_some_and(|g| !g.leaving),
         };
         let agent = |id: &str| self.listed_agents.iter().any(|a| a.id == id);
         let unknown = |what: &str, id: &str| Some(format!("there is no {what} {id}"));

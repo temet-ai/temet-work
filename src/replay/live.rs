@@ -1019,7 +1019,10 @@ fn main_inner(args: &[String]) -> Result<(String, bool), String> {
         case_limit: temet_work_core::cases::CASE_WITHIN,
         state: state.clone(),
         checkout,
-        machine: MachineId::new(crate::database::daemon_id(&config)),
+        machine: MachineId::new(crate::database::daemon_id(
+            &config,
+            &state.join("events.jsonl"),
+        )),
         stop,
         tick: Duration::from_secs(2),
         spawner: spawner.clone(),
@@ -1043,7 +1046,7 @@ fn main_inner(args: &[String]) -> Result<(String, bool), String> {
     let mut daemon = Spawned::new(
         &state,
         server,
-        crate::database::daemon_id(&config),
+        crate::database::daemon_id(&config, &state.join("events.jsonl")),
         spawner.clone(),
         Box::new(move |t| {
             stopper

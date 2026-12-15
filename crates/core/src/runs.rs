@@ -637,10 +637,14 @@ impl Fold {
                     start: run.start.unwrap_or(StepStart::Unknown),
                     not_started: matches!(run.end, RunEnd::NotStarted { .. }),
                 };
-                let mut step = record.step(issue, flow, index as u32 + 1, run.started_ms);
-                if let Some(machine) = run.machine {
-                    step.machine = machine;
-                }
+                let mut step = record.step(
+                    issue,
+                    flow,
+                    run.machine
+                        .unwrap_or_else(|| MachineId::new(crate::world::LOCAL)),
+                    index as u32 + 1,
+                    run.started_ms,
+                );
                 step.runtime = run.runtime;
                 step.model = run.model;
                 step.effort = run.effort;

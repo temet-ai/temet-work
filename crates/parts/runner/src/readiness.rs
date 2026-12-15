@@ -345,7 +345,7 @@ impl Runners {
         let key = Key::for_launch(launch);
         let agent = launch.agent.0.clone();
         let runner = target.runner;
-        let machine = (launch.machine.0 != LOCAL).then(|| launch.machine.0.clone());
+        let machine = self.reach.host(&launch.machine).unwrap_or_default();
         let cleanup = launch
             .check
             .as_ref()

@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 
 use temet_work_core::accounts;
 use temet_work_core::files::{self, Authors, File};
-use temet_work_core::ids::{FolderId, GroupId, MachineId, MilestoneId, ProjectId};
+use temet_work_core::ids::{GroupId, MachineId, MilestoneId, ProjectId};
+use temet_work_core::listing::{self, ListedFolder, ListedGroup, ListedProject, Listing};
 use temet_work_core::machine::Limits;
-use temet_work_core::model::{AgentSpec, FolderKind, INVESTIGATE_EVERY, Role, Step};
+use temet_work_core::model::{AccountFolder, AgentSpec, Area, FolderKind, Role, Step};
 use temet_work_core::settings::{self, FILE, Key, Scope, Value};
 use temet_work_core::variants::{Do, Piece, Place, Variant};
 use temet_work_core::world::LOCAL;
@@ -105,11 +106,18 @@ pub struct MachineConf {
 }
 
 impl Config {
-    /// The limit of each machine that has one, in gigabytes.
-    pub fn disk_limits(&self) -> BTreeMap<MachineId, u64> {
+    /// The limit of each machine that has one, in gigabytes, `local` as `here`.
+    pub fn disk_limits(&self, here: &MachineId) -> BTreeMap<MachineId, u64> {
         self.machines
             .iter()
-            .filter_map(|m| Some((MachineId::new(&m.id), m.limits.disk_free_min?)))
+            .filter_map(|m| {
+                let id = if m.id == LOCAL {
+                    here.clone()
+                } else {
+                    MachineId::new(&m.id)
+                };
+                Some((id, m.limits.disk_free_min?))
+            })
             .collect()
     }
 
@@ -347,56 +355,6 @@ impl Config {
         Ok(out)
     }
 
-    /// The events that bring the world's variants in line with the file, as
-    /// [`Config::account_events`] does for accounts. An agent already running
-    /// keeps the variant it started with.
-    fn variant_events(&self, world: &World) -> Vec<Event> {
-        let mut out: Vec<Event> = world
-            .variants
-            .keys()
-            .filter(|id| !self.variants.iter().any(|v| &v.id == *id))
-            .map(|id| Event::VariantRemoved { id: id.clone() })
-            .collect();
-        for v in &self.variants {
-            if world.variants.get(&v.id) != Some(v) {
-                out.push(Event::VariantSet {
-                    id: v.id.clone(),
-                    variant: v.clone(),
-                });
-            }
-        }
-        out
-    }
-
-    /// The events that bring the world's accounts in line with the file: one for each
-    /// account that is new or changed, and one for each the file no longer declares.
-    fn account_events(&self, world: &World) -> Vec<Event> {
-        let mut out: Vec<Event> = world
-            .account_folders
-            .keys()
-            .filter(|name| !self.accounts.iter().any(|a| &a.id == *name))
-            .map(|name| Event::AccountRemoved {
-                account: name.clone(),
-            })
-            .collect();
-        for a in &self.accounts {
-            let now = temet_work_core::model::AccountFolder {
-                runtime: a.runtime.clone(),
-                machine: MachineId::new(&a.machine),
-                folder: a.folder.clone(),
-            };
-            if world.account_folders.get(&a.id) != Some(&now) {
-                out.push(Event::AccountSet {
-                    account: a.id.clone(),
-                    runtime: now.runtime,
-                    machine: now.machine,
-                    folder: now.folder,
-                });
-            }
-        }
-        out
-    }
-
     /// Each `[[account]]` whose runtime this build lacks or takes no account.
     fn accounts_refused(&self, runtimes: &settings::Choice) -> Vec<String> {
         let taking: Vec<&str> = runtimes.accounts.iter().map(String::as_str).collect();
@@ -419,21 +377,6 @@ impl Config {
                     }
                 )
             })
-            .collect()
-    }
-
-    fn slot_events(&self, world: &World) -> Vec<Event> {
-        let mut given = BTreeMap::new();
-        for m in &self.machines {
-            given.insert(MachineId::new(&m.id), m.limits.clone());
-        }
-        for id in world.slots.keys() {
-            given.entry(id.clone()).or_default();
-        }
-        given
-            .into_iter()
-            .filter(|(id, limits)| world.slots.get(id).unwrap_or(&Limits::default()) != limits)
-            .map(|(machine, limits)| Event::MachineSet { machine, limits })
             .collect()
     }
 }
@@ -1930,12 +1873,9 @@ impl Config {
             Err(e) => return vec![e],
         };
         let mut world = world.clone();
-        for e in self.account_events(&world) {
-            world.apply(&e);
-        }
-        for e in self.variant_events(&world) {
-            world.apply(&e);
-        }
+        let own = self.listing(&world);
+        world.account_folders.extend(own.accounts);
+        world.variants.extend(own.variants);
         let mut out: Vec<String> = wanted
             .iter()
             .filter_map(|((scope, _, key), value)| {
@@ -1988,185 +1928,101 @@ impl Config {
         out
     }
 
-    /// The events that bring `world` in line with this file: one for each project,
-    /// folder or group that is new, changed, or no longer listed, removals first. One
-    /// already leaving is not removed again, and one leaving that is listed again is added.
-    pub fn events(&self, world: &World) -> Vec<Event> {
-        let mut out = self.slot_events(world);
-        out.extend(self.account_events(world));
-        out.extend(self.variant_events(world));
-        if self.schedules != world.personal_schedules {
-            out.push(Event::PersonalSchedulesSet {
-                definitions: self.schedules.clone(),
-            });
-        }
-        let groups: BTreeSet<&str> = self.groups.iter().map(|g| g.id.as_str()).collect();
-        for g in world.groups.values() {
-            if !g.leaving && !groups.contains(g.id.0.as_str()) {
-                out.push(Event::GroupRemoved {
-                    group: g.id.clone(),
-                });
+    /// What this file lists, for the machine `world` is kept on: `local` is that
+    /// machine's name, and worktrees go in the folder that world names.
+    pub fn listing(&self, world: &World) -> Listing {
+        let here = world.here();
+        let on = |machine: &str| {
+            if machine == LOCAL {
+                here.clone()
+            } else {
+                MachineId::new(machine)
             }
-        }
-        let folders = self.folders(&worktrees_of(world));
-        let ids: BTreeSet<&str> = folders.iter().map(|f| f.id.as_str()).collect();
-        for f in world.folders.values() {
-            if !f.leaving && !ids.contains(f.id.0.as_str()) {
-                out.push(Event::FolderRemoved {
-                    folder: f.id.clone(),
-                });
-            }
-        }
-        let projects: BTreeSet<&str> = self.projects.iter().map(|p| p.id.as_str()).collect();
-        for p in world.projects.values() {
-            if !p.leaving && !projects.contains(p.id.0.as_str()) {
-                out.push(Event::ProjectRemoved {
-                    project: p.id.clone(),
-                });
-            }
-        }
-        for p in &self.projects {
-            let id = ProjectId::new(&p.id);
-            let area_tracks = self
+        };
+        let ids = |names: &[String]| names.iter().map(ProjectId::new).collect::<Vec<_>>();
+        Listing {
+            since_ms: world.listings.get(here).map_or(0, |l| l.since_ms),
+            projects: self
+                .projects
+                .iter()
+                .map(|p| ListedProject {
+                    id: ProjectId::new(&p.id),
+                    host: p.host.clone(),
+                    name: p.name.clone(),
+                })
+                .collect(),
+            folders: self
+                .folders(&worktrees_of(world))
+                .into_iter()
+                .map(|f| ListedFolder {
+                    project: ProjectId::new(&f.project),
+                    machine: on(&f.machine),
+                    slot: f.id.rsplit('/').next().unwrap_or_default().to_string(),
+                    path: f.path,
+                    kind: f.kind,
+                    clones: f.clones,
+                })
+                .collect(),
+            areas: self
                 .areas
                 .iter()
-                .any(|a| a.tracker.is_some() && a.projects.contains(&p.id));
-            let tracker = if area_tracks {
-                String::new()
-            } else {
-                p.host.clone()
-            };
-            let same = world.projects.get(&id).is_some_and(|w| {
-                w.listed == (tracker.clone(), p.name.clone())
-                    && w.code_host == p.host
-                    && w.repo == p.name
-                    && !w.leaving
-            });
-            if !same {
-                out.push(Event::ProjectAdded {
-                    project: id,
-                    tracker,
-                    name: p.name.clone(),
-                    code_host: Some(p.host.clone()),
-                    repo: Some(p.name.clone()),
-                });
-            }
-        }
-        for a in &self.areas {
-            let id = ProjectId::new(&a.id);
-            let name = a.name.clone().unwrap_or_else(|| a.id.clone());
-            let projects: Vec<ProjectId> = a.projects.iter().map(ProjectId::new).collect();
-            let tracker = a.tracker.clone().unwrap_or_default();
-            let tracker_name = a.tracker_project.clone().unwrap_or_default();
-            let same = world.areas.get(&id).is_some_and(|w| {
-                w.name == name
-                    && w.projects == projects
-                    && w.tracker == tracker
-                    && w.tracker_name == tracker_name
-            });
-            if !same {
-                out.push(Event::AreaDefined {
-                    area: id,
-                    name,
-                    projects,
-                    tracker,
-                    tracker_name,
-                });
-            }
-        }
-        for f in &folders {
-            let id = FolderId::new(&f.id);
-            let same = world.folders.get(&id).is_some_and(|w| {
-                w.project.0 == f.project
-                    && w.machine.0 == f.machine
-                    && w.path == f.path
-                    && w.kind == f.kind
-                    && !w.leaving
-            });
-            if !same {
-                out.push(Event::FolderAdded {
-                    folder: id.clone(),
-                    project: ProjectId::new(&f.project),
-                    machine: MachineId::new(&f.machine),
-                    path: f.path.clone(),
-                    kind: f.kind.clone(),
-                });
-            }
-            let clones = world.folders.get(&id).is_some_and(|w| w.clones);
-            if clones != f.clones {
-                out.push(Event::FolderClones {
-                    folder: id,
-                    clones: f.clones,
-                });
-            }
-        }
-        if let Ok(wanted) = self.wanted() {
-            for (key, value) in &wanted {
-                let current = world.settings.get(key);
-                if current.is_none_or(|e| e.by == FILE && &e.value != value) {
-                    out.push(Event::SettingSet {
-                        scope: key.0.clone(),
-                        role: key.1,
-                        key: key.2.clone(),
-                        value: value.clone(),
-                        by: FILE.into(),
-                    });
-                }
-            }
-            let unlisted = |p: &ProjectId| {
-                world.projects.contains_key(p) && !self.projects.iter().any(|c| c.id == p.0)
-            };
-            for (key, entry) in &world.settings {
-                let finishing = match &key.0 {
-                    Scope::Project(p) | Scope::Milestone { of: p, .. } => unlisted(p),
-                    _ => false,
-                };
-                if entry.by == FILE && !wanted.contains_key(key) && !finishing {
-                    out.push(Event::SettingUnset {
-                        scope: key.0.clone(),
-                        role: key.1,
-                        key: key.2.clone(),
-                        by: FILE.into(),
-                    });
-                }
-            }
-        }
-        for g in &self.groups {
-            let id = GroupId::new(&g.id);
-            let name = g.name.clone().unwrap_or_else(|| g.id.clone());
-            let projects: Vec<ProjectId> = g.projects.iter().map(ProjectId::new).collect();
-            let areas: Vec<ProjectId> = g.areas.iter().map(ProjectId::new).collect();
-            let milestones: Vec<MilestoneId> = g.milestones.iter().map(MilestoneId::new).collect();
-            let agents = self.agents_of(g);
-            let same = world.groups.get(&id).is_some_and(|w| {
-                w.name == name
-                    && w.projects == projects
-                    && w.areas == areas
-                    && w.milestones == milestones
-                    && w.refining_at_once == g.refining_at_once
-                    && w.queue_low == g.queue_low
-                    && w.investigate_every == g.investigate_every.unwrap_or(INVESTIGATE_EVERY)
-                    && w.does == g.does
-                    && w.agents == agents
-                    && !w.leaving
-            });
-            if !same {
-                out.push(Event::GroupCreated {
-                    group: id,
-                    name,
-                    projects,
-                    areas,
-                    milestones,
+                .map(|a| Area {
+                    id: ProjectId::new(&a.id),
+                    name: a.name.clone().unwrap_or_else(|| a.id.clone()),
+                    projects: ids(&a.projects),
+                    tracker: a.tracker.clone().unwrap_or_default(),
+                    tracker_name: a.tracker_project.clone().unwrap_or_default(),
+                })
+                .collect(),
+            groups: self
+                .groups
+                .iter()
+                .map(|g| ListedGroup {
+                    id: GroupId::new(&g.id),
+                    name: g.name.clone().unwrap_or_else(|| g.id.clone()),
+                    projects: ids(&g.projects),
+                    areas: ids(&g.areas),
+                    milestones: g.milestones.iter().map(MilestoneId::new).collect(),
                     refining_at_once: g.refining_at_once,
-                    model: None,
                     queue_low: g.queue_low,
                     investigate_every: g.investigate_every,
-                    does: Some(g.does.clone()),
-                    agents,
-                });
-            }
+                    does: g.does.clone(),
+                    agents: self.agents_of(g),
+                })
+                .collect(),
+            limits: self
+                .machines
+                .iter()
+                .map(|m| (on(&m.id), m.limits.clone()))
+                .collect(),
+            accounts: self
+                .accounts
+                .iter()
+                .map(|a| {
+                    let folder = AccountFolder {
+                        runtime: a.runtime.clone(),
+                        machine: on(&a.machine),
+                        folder: a.folder.clone(),
+                    };
+                    (a.id.clone(), folder)
+                })
+                .collect(),
+            variants: self
+                .variants
+                .iter()
+                .map(|v| (v.id.clone(), v.clone()))
+                .collect(),
+            schedules: self.schedules.clone(),
+            settings: self.wanted().unwrap_or_default().into_iter().collect(),
         }
-        out
+    }
+
+    /// The events that bring `world` in line with this file and the other machines'
+    /// lists it holds, as [`listing::events`] gives them.
+    pub fn events(&self, world: &World) -> Vec<Event> {
+        let mut listings = world.listings.clone();
+        listings.insert(world.here().clone(), self.listing(world));
+        listing::events(world, &listings)
     }
 }
 
@@ -2266,6 +2122,29 @@ pub fn prepare_listed(world: &World, path: &Path, text: &str) -> Result<Prepared
     prepare_from(world, path, text, true)
 }
 
+/// Gives `listing`, read from a text with no settings, machines, accounts, variants or
+/// schedules, those `world` keeps for this machine's file.
+fn keep_stored(listing: &mut Listing, world: &World) {
+    if let Some(own) = world.listings.get(world.here()) {
+        listing.settings.clone_from(&own.settings);
+        listing.limits.clone_from(&own.limits);
+        listing.accounts.clone_from(&own.accounts);
+        listing.variants.clone_from(&own.variants);
+        listing.schedules.clone_from(&own.schedules);
+    } else if !world.shared() {
+        listing.settings = world
+            .settings
+            .iter()
+            .filter(|(_, e)| e.by == FILE)
+            .map(|(k, e)| (k.clone(), e.value.clone()))
+            .collect();
+        listing.limits.clone_from(&world.slots);
+        listing.accounts.clone_from(&world.account_folders);
+        listing.variants.clone_from(&world.variants);
+        listing.schedules.clone_from(&world.personal_schedules);
+    }
+}
+
 fn prepare_from(
     world: &World,
     path: &Path,
@@ -2276,23 +2155,22 @@ fn prepare_from(
     let config = Config::parse(text).map_err(at)?;
     config.check_paths(&worktrees_of(world)).map_err(at)?;
     config.check_build(world).map_err(at)?;
-    let mut events = config.events(world);
+    let mut listing = config.listing(world);
     if listed_only {
-        events.retain(|e| {
-            !matches!(
-                e,
-                Event::SettingSet { .. }
-                    | Event::SettingUnset { .. }
-                    | Event::MachineSet { .. }
-                    | Event::AccountSet { .. }
-                    | Event::AccountRemoved { .. }
-                    | Event::VariantSet { .. }
-                    | Event::VariantRemoved { .. }
-                    | Event::PersonalSchedulesSet { .. }
-            )
+        keep_stored(&mut listing, world);
+    }
+    let here = world.here();
+    let mut events = Vec::new();
+    if !world.lists_as(here, &listing) {
+        events.push(Event::MachineListed {
+            machine: here.clone(),
+            listing: Box::new(listing),
         });
     }
     let (after, _) = world.clone().replay_onto(&events);
+    let changes = after.listing_events();
+    let (after, _) = after.replay_onto(&changes);
+    events.extend(changes);
     let unready = after.unready();
     if !unready.is_empty() {
         return Err(at(unready.join("; ")));
@@ -2301,12 +2179,21 @@ fn prepare_from(
 }
 
 impl Prepared {
-    /// Brings `host` in line with the file: its `daemon_host` and its
-    /// machines' disk limits, then its events. The only error is an event that
-    /// cannot be logged.
+    /// Brings `host` in line with the file: its `daemon_host` and every machine's disk
+    /// limit, then its events; the host makes those a new list leads to. The only
+    /// error is an event that cannot be logged.
     pub fn apply(self, host: &mut Host, _path: &Path, now_ms: u64) -> Result<(), String> {
         host.set_daemon_host(self.config.daemon_host.clone());
-        host.set_disk_limits(self.config.disk_limits());
+        let world = host.world();
+        let mut limits = self.config.disk_limits(world.here());
+        for (_, other) in world.listings.iter().filter(|(m, _)| *m != world.here()) {
+            for (machine, l) in &other.limits {
+                if let Some(n) = l.disk_free_min {
+                    limits.entry(machine.clone()).or_insert(n);
+                }
+            }
+        }
+        host.set_disk_limits(limits);
         host.set_listed_agents(
             self.config
                 .agents
@@ -2320,13 +2207,20 @@ impl Prepared {
                 })
                 .collect(),
         );
+        let listed = self
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::MachineListed { .. }));
         for event in self.events {
-            host.handle(now_ms, event)?;
+            if !listed || matches!(event, Event::MachineListed { .. }) {
+                host.handle(now_ms, event)?;
+            }
         }
         Ok(())
     }
 
-    /// The events it applies.
+    /// The events it leads to: the machine's list when it changed, then what the world
+    /// holds differently for it.
     pub fn events(&self) -> &[Event] {
         &self.events
     }

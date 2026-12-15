@@ -150,7 +150,8 @@ impl Database {
         std::fs::write(&file, &text).expect("a config");
         let options: postgres::store::PgConnectOptions =
             self.url.parse().map_err(|e| format!("{e}"))?;
-        let daemon = temet_work::database::daemon_id(&temet_work::config::Config::parse(&text)?);
+        let config = temet_work::config::Config::parse(&text)?;
+        let daemon = temet_work::database::daemon_id(&config, &log);
         let store = runtime.block_on(temet_work::database::open(&options, &daemon))?;
         let keep = temet_work::Keep::store(std::sync::Arc::new(store));
         let parts = temet_work::parts_with(Some(&log));

@@ -112,6 +112,7 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
             serde_json::to_string(a).unwrap_or_else(|_| String::new()),
         ),
         ObjectKey::Account(name) => fact("account", name),
+        ObjectKey::Listing(machine) => fact("machine_listing", machine),
         ObjectKey::PersonalSchedules(p) => fact("personal_schedule", p.to_string()),
         ObjectKey::ScheduleRun(p, id) => fact("schedule_run", format!("{p} {id}")),
         ObjectKey::ScheduleQueue(p) => fact("schedule_queue", p.to_string()),
@@ -257,6 +258,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Launches(v) => to(v)?,
         Object::Quota(v) => to(v)?,
         Object::Account(v) => to(v)?,
+        Object::Listing(v) => to(v)?,
         Object::PersonalSchedules(v) => to(v)?,
         Object::ScheduleRun(v) => to(v)?,
         Object::ScheduleQueue(v) => to(v)?,
@@ -423,6 +425,10 @@ pub(crate) fn get(
         ("facts", "account") => (
             ObjectKey::Account(key.to_string()),
             Object::Account(from::<AccountFolder>(v)?),
+        ),
+        ("facts", "machine_listing") => (
+            ObjectKey::Listing(MachineId::new(key)),
+            Object::Listing(from(v)?),
         ),
         ("facts", "personal_schedule") => (
             ObjectKey::PersonalSchedules(ProjectId::new(key)),
@@ -682,6 +688,7 @@ mod tests {
             order: 7,
             from_outside: true,
             stage: Stage::InReview { round: 2 },
+            home: Some(MachineId::new("sto-lat")),
             group: Some(GroupId::new("watch")),
             folder: None,
             other_folders: vec![],
@@ -936,6 +943,29 @@ mod tests {
                     machine: MachineId::new("sto-lat"),
                     folder: "/home/vimes/.claude-night".into(),
                 }),
+            ),
+            (
+                ObjectKey::Listing(MachineId::new("ankh")),
+                Object::Listing(Box::new(::store::core::listing::Listing {
+                    since_ms: 7,
+                    folders: vec![::store::core::listing::ListedFolder {
+                        project: ProjectId::new("watch"),
+                        machine: MachineId::new("ankh"),
+                        slot: "main".into(),
+                        path: "/srv/watch".into(),
+                        kind: ::store::core::model::FolderKind::Main,
+                        clones: false,
+                    }],
+                    settings: vec![(
+                        (
+                            ::store::core::settings::Scope::Global,
+                            Some(Role::Author),
+                            "starts".into(),
+                        ),
+                        ::store::core::settings::Value::Number(4),
+                    )],
+                    ..Default::default()
+                })),
             ),
             (
                 ObjectKey::PersonStop(AgentId::new("author-1")),

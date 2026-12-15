@@ -1,6 +1,6 @@
 //! Resolve a folder outside the listed checkouts with a single origin read.
 
-use super::{Answer, LOCAL, MachineId, Program, ProjectId, Role, Runners, Scope, World};
+use super::{Answer, MachineId, Program, ProjectId, Role, Runners, Scope, World};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,7 +54,7 @@ impl Runners {
     ) -> Result<Answer, String> {
         let index = self.pick(world, &Scope::Global, Role::Author)?;
         let runner = Arc::clone(&self.adapters[index].runner);
-        let machine = (machine.0 != LOCAL).then(|| machine.0.clone());
+        let machine = world.reached().host(machine)?;
         let known: Vec<_> = world
             .clone_addresses
             .iter()

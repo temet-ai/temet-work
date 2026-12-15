@@ -228,6 +228,10 @@ pub struct Issue {
     pub from_outside: bool,
     /// Where it is in the loop.
     pub stage: Stage,
+    /// The machine it is worked from, when more than one machine has its
+    /// repositories ([`crate::event::Event::IssueHomed`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<MachineId>,
     /// The group that took it.
     pub group: Option<GroupId>,
     /// The work folder it holds while an author works on it: the one of the
@@ -1929,6 +1933,10 @@ pub struct Folder {
     /// file's `folders_in` asks ([`crate::event::Event::FolderClones`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clones: bool,
+    /// The machine whose file lists it, when that is not the machine it is on
+    /// ([`crate::event::Event::FolderKept`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keeper: Option<MachineId>,
     /// The commit the folder's HEAD was at when it was prepared for
     /// [`Self::prepared`] ([`crate::event::Event::FolderPrepared`]); none when
     /// the part did not report it, and once the folder is let go.

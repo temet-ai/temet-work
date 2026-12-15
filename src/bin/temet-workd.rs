@@ -189,10 +189,16 @@ fn run() -> Result<(), String> {
     let parts =
         temet_work::parts_with_listener(Some(&log_path), &extensions, local_socket.as_deref())
             .map_err(|e| format!("{}: {e}", config_path.display()))?;
-    let keep = runtime.block_on(store_for(&parsed, &config_path))?;
+    let (keep, machine) = runtime.block_on(store_for(&parsed, &config_path, &log_path))?;
     #[allow(unused_mut)]
-    let mut starting =
-        temet_work::starting(&keep, &log_path, parts, &config_path, text.as_deref())?;
+    let mut starting = temet_work::starting_as(
+        machine.map(temet_work_core::ids::MachineId::new),
+        &keep,
+        &log_path,
+        parts,
+        &config_path,
+        text.as_deref(),
+    )?;
     let text = match starting.written().map(str::to_string) {
         Some(written) => {
             if !once {
@@ -317,7 +323,7 @@ fn database_command(
 ) -> Result<(), String> {
     use temet_work::database;
     let options = database::options(parsed, config_path)?;
-    let daemon = database::daemon_id(parsed);
+    let daemon = database::daemon_id(parsed, log_path);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -361,28 +367,34 @@ fn database_command(
     Err("this build has no database: it was built without the store-postgres feature".into())
 }
 
-/// The store the daemon keeps its state in: the database the machine file
-/// names, once it has every migration this build has; refused, naming
+/// The store the daemon keeps its state in and this machine's name there: the database
+/// the machine file names, once it has every migration this build has; refused, naming
 /// `[store] database`, when the file names none.
 #[cfg(feature = "store-postgres")]
 async fn store_for(
     parsed: &Config,
     config_path: &std::path::Path,
-) -> Result<temet_work::Keep, String> {
+    log_path: &std::path::Path,
+) -> Result<(temet_work::Keep, Option<String>), String> {
     let options = temet_work::database::options(parsed, config_path)?;
-    let daemon = temet_work::database::daemon_id(parsed);
+    let daemon = temet_work::database::keep_daemon_id(parsed, log_path)?;
     let store = temet_work::database::open(&options, &daemon).await?;
-    Ok(temet_work::Keep::store(std::sync::Arc::new(store)))
+    let keep = temet_work::Keep::store(std::sync::Arc::new(store));
+    Ok((keep, Some(daemon)))
 }
 
 /// A build without the database keeps nothing between runs.
 #[cfg(not(feature = "store-postgres"))]
-async fn store_for(_: &Config, _: &std::path::Path) -> Result<temet_work::Keep, String> {
+async fn store_for(
+    _: &Config,
+    _: &std::path::Path,
+    _: &std::path::Path,
+) -> Result<(temet_work::Keep, Option<String>), String> {
     eprintln!(
         "temet-workd: this build has no database (the store-postgres feature), so it keeps \
          nothing between runs"
     );
-    Ok(temet_work::Keep::nothing())
+    Ok((temet_work::Keep::nothing(), None))
 }
 
 /// The start records this run writes to, once it is a daemon's run.

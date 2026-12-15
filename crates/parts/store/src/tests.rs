@@ -1726,6 +1726,38 @@ pub fn shared(harness: &mut dyn Harness) -> Result<(), String> {
         "a renewal lost a claim its daemon holds",
     )?;
 
+    let post = Stream::Project(ProjectId::new("post"));
+    let given = block_on(b.claim(post.clone()))
+        .map_err(|e| format!("a claim failed: {e}"))?
+        .ok_or("a free claim was not granted")?;
+    block_on(b.release(vec![post.clone()])).map_err(|e| format!("a release failed: {e}"))?;
+    let listed = block_on(a.claims()).map_err(|e| format!("the claims listing failed: {e}"))?;
+    let seen = listed
+        .held
+        .iter()
+        .find(|h| h.claim.on == post)
+        .ok_or("the claims listing left out a released claim")?;
+    ensure(
+        seen.claim.until_ms <= listed.now_ms && seen.claim.epoch == given.epoch,
+        &format!("a released claim is not listed as lapsed: {seen:?}"),
+    )?;
+    ensure(
+        block_on(b.renew())
+            .map_err(|e| format!("a renewal failed: {e}"))?
+            .iter()
+            .all(|c| c.on != post),
+        "a renewal brought a released claim back",
+    )?;
+    ensure(
+        block_on(a.claim(post.clone()))
+            .map_err(|e| format!("a claim failed: {e}"))?
+            .is_none(),
+        "a released claim was granted as a free one",
+    )?;
+    block_on(a.take_over(seen.claim.clone()))
+        .map_err(|e| format!("a takeover failed: {e}"))?
+        .ok_or("a released claim was not taken over")?;
+
     let twelve = Stream::Issue(twelve());
     let no_folder: Vec<Event> = setup
         .into_iter()

@@ -2,6 +2,7 @@
 //! daemon writes from what it holds reads back to the same projects, groups and agents.
 
 use super::*;
+use temet_work_core::Event;
 use temet_work_core::machine::MachineView;
 
 const FILE: &str = r#"# My machine.
@@ -231,7 +232,14 @@ fn the_file_written_from_the_world_reads_back_to_its_projects_groups_and_agents(
     let again = crate::config::Config::parse(&written).unwrap_or_else(|e| panic!("{e}\n{written}"));
     let back = crate::config::prepare_listed(&world, path, &written);
     assert_eq!(
-        back.as_ref().map(|p| p.events().to_vec()),
+        back.as_ref().map(|p| {
+            let listed = |e: &&Event| !matches!(e, Event::MachineListed { .. });
+            p.events()
+                .iter()
+                .filter(listed)
+                .cloned()
+                .collect::<Vec<_>>()
+        }),
         Ok(Vec::new()),
         "{written}"
     );

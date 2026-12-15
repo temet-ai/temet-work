@@ -10,7 +10,14 @@ use crate::runs::{self, RunVerdict};
 use crate::{Event, Stream, Verdict, World};
 
 impl LoopStep {
-    pub(crate) fn step(self, issue: &IssueId, flow: &Flow, number: u32, at: u64) -> IssueStep {
+    pub(crate) fn step(
+        self,
+        issue: &IssueId,
+        flow: &Flow,
+        machine: MachineId,
+        number: u32,
+        at: u64,
+    ) -> IssueStep {
         let stage = match self.role {
             Some(role) => {
                 let step = Step::of(role);
@@ -29,7 +36,7 @@ impl LoopStep {
             },
             by_loop: Some(self),
             seat: None,
-            machine: MachineId::new(crate::world::LOCAL),
+            machine,
             started_ms: at,
             ended_ms: None,
             result: None,
@@ -126,7 +133,8 @@ impl World {
             not_started: false,
         };
         let n = self.next_step_number(issue);
-        let mut step = record.step(issue, pass.definition(self, issue), n, at);
+        let machine = self.step_machine(issue);
+        let mut step = record.step(issue, pass.definition(self, issue), machine, n, at);
         if let Some(a) = a {
             step.machine = a.machine.clone();
             step.runtime.clone_from(&a.runtime);

@@ -11,7 +11,7 @@ use crate::ids::{MachineId, ProjectId};
 use crate::model::Stage;
 use crate::settings::Scope;
 use crate::tests_changed::{BugRun, RunOutcome};
-use crate::world::{LOCAL, World};
+use crate::world::World;
 
 /// How many canaries each side holds once it has that many kept cases.
 pub const CANARIES_PER_SIDE: usize = 5;
@@ -486,8 +486,8 @@ impl World {
     pub fn case_machine(&self, project: &ProjectId) -> MachineId {
         self.folders
             .values()
-            .find(|f| &f.project == project)
-            .map_or_else(|| MachineId::new(LOCAL), |f| f.machine.clone())
+            .find(|f| &f.project == project && self.keeps(f))
+            .map_or_else(|| self.here().clone(), |f| f.machine.clone())
     }
 
     /// What the cases need done: each project's listing while one is due,

@@ -55,8 +55,6 @@ pub(crate) struct Pools {
     pub write: PgPool,
     /// Loads and reads.
     pub read: PgPool,
-    /// The follower's one connection.
-    pub listen: PgPool,
 }
 
 fn with_timeouts(base: &PgConnectOptions, statement: &str, transaction: &str) -> PgConnectOptions {
@@ -78,11 +76,16 @@ impl Pools {
                 .max_connections(4)
                 .acquire_timeout(Duration::from_secs(3))
                 .connect_lazy_with(with_timeouts(base, "15s", "15s")),
-            listen: PgPoolOptions::new()
-                .max_connections(1)
-                .acquire_timeout(Duration::from_secs(5))
-                .connect_lazy_with(base.clone()),
         }
+    }
+
+    /// A pool of one connection for one listener. A listener dropped on a dead
+    /// connection keeps its connection until the system gives up on it.
+    fn listener(base: &PgConnectOptions) -> PgPool {
+        PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_lazy_with(base.clone())
     }
 }
 
@@ -104,7 +107,9 @@ struct Inner {
     statements: AtomicU64,
     /// Whether the next commit runs and is then rolled back: for tests.
     fail: AtomicBool,
-    /// The database's address, for an import's connection of its own.
+    /// How long, in milliseconds, a follower waits on a silent listener.
+    silent_ms: AtomicU64,
+    /// The database's address, for a connection an import or a follower has to itself.
     options: PgConnectOptions,
     /// What each statement had cost, sampled over the last hour, oldest
     /// first.
@@ -239,6 +244,9 @@ impl PgStore {
             runtime,
             statements: AtomicU64::new(0),
             fail: AtomicBool::new(false),
+            silent_ms: AtomicU64::new(
+                u64::try_from(follow::SILENT.as_millis()).unwrap_or(u64::MAX),
+            ),
             options: options.clone(),
             samples: Mutex::default(),
         })))
@@ -298,6 +306,13 @@ impl PgStore {
     #[doc(hidden)]
     pub fn fail_next_commit(&self) {
         self.0.fail.store(true, Ordering::SeqCst);
+    }
+
+    /// Sets how long a follower waits on a silent listener: for tests.
+    #[doc(hidden)]
+    pub fn silent_after(&self, wait: Duration) {
+        let ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        self.0.silent_ms.store(ms, Ordering::SeqCst);
     }
 
     /// The pools, for this crate's tests and measurements.
@@ -1539,6 +1554,44 @@ impl Store for PgStore {
             let mut mine = me.held();
             mine.retain(|on, _| !held.contains_key(on) || kept.iter().any(|c| &c.on == on));
             Ok(kept)
+        })
+    }
+
+    fn release(&self, streams: Vec<Stream>) -> Call<'_, Result<(), StoreError>> {
+        let me = self.clone();
+        let mut given: Vec<(Stream, u64)> = Vec::new();
+        {
+            let mut held = me.held();
+            for on in streams {
+                if let Some(epoch) = held.remove(&on) {
+                    given.push((on, epoch));
+                }
+            }
+        }
+        self.spawn(async move {
+            if given.is_empty() {
+                return Ok(());
+            }
+            me.sent();
+            sqlx::query(sql::RELEASE)
+                .bind(&me.0.daemon)
+                .bind(
+                    given
+                        .iter()
+                        .map(|(s, _)| s.kind().to_string())
+                        .collect::<Vec<_>>(),
+                )
+                .bind(given.iter().map(|(s, _)| s.key()).collect::<Vec<_>>())
+                .bind(
+                    given
+                        .iter()
+                        .map(|(_, e)| i64::try_from(*e).unwrap_or(i64::MAX))
+                        .collect::<Vec<_>>(),
+                )
+                .execute(&me.0.pools.write)
+                .await
+                .map_err(db("releasing claims"))?;
+            Ok(())
         })
     }
 }

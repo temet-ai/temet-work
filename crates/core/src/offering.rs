@@ -16,7 +16,7 @@ use crate::model::{AgentState, Group, Role, Stage, Step};
 use crate::settings::Scope;
 use crate::trend::{DAY_MS, TrendsRead, stage_of};
 use crate::variants::{Do, Piece, Place};
-use crate::world::{LOCAL, World};
+use crate::world::World;
 
 /// How many times a working-set replay runs before a loss to restarts is a
 /// loss at the gate.
@@ -1075,7 +1075,10 @@ impl World {
         let mut names: Vec<String> = Vec::new();
         let mut taken: BTreeSet<String> = BTreeSet::new();
         for g in self.analyst_groups() {
-            if self.analyst_budget(&g.id) == 0 || self.analysing(&g.id).is_some() {
+            if self.analyst_budget(&g.id) == 0
+                || self.analysing(&g.id).is_some()
+                || !self.own_list_has(&g.id)
+            {
                 continue;
             }
             if !self
@@ -1257,7 +1260,10 @@ impl World {
         let scope = self.agent_scope(&group.id, None);
         let machine = self
             .text_at(&scope, Some(Role::Analyst), "machine")
-            .map_or_else(|| MachineId::new(LOCAL), MachineId::new);
+            .map_or_else(
+                || self.here().clone(),
+                |m| self.on(&MachineId::new(m)).clone(),
+            );
         let folder = self
             .readers
             .as_ref()
@@ -1683,7 +1689,7 @@ impl World {
     /// configuration's folders: a main folder's path, else a worktree's
     /// checkout.
     pub fn checkout_path(&self, project: &ProjectId) -> Option<String> {
-        let mine = |f: &&crate::model::Folder| &f.project == project && f.machine.0 == LOCAL;
+        let mine = |f: &&crate::model::Folder| &f.project == project && self.is_here(&f.machine);
         self.folders
             .values()
             .filter(mine)

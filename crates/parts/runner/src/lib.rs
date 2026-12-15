@@ -939,6 +939,8 @@ impl Terminals {
 /// updates into agent events, and delivers text to an agent between its turns.
 #[derive(Default)]
 pub struct Runners {
+    /// Which machines this daemon runs programs on, from the world the part last saw.
+    reach: temet_work_core::here::Reach,
     observations: Vec<Observation>,
     schedules: schedule::Schedules,
     tidying: Option<u64>,
@@ -2252,14 +2254,16 @@ impl Runners {
                 next.at(due);
                 continue;
             }
+            let Ok(machine) = world
+                .agents
+                .get(id)
+                .map_or(Ok(None), |a| self.reach.host(&a.machine))
+            else {
+                continue;
+            };
             self.read_at.insert(agent.clone(), now_ms);
             next.at(now_ms.saturating_add(READ_USAGE_EVERY_MS));
             self.usage_reads.insert(agent.clone());
-            let machine = world
-                .agents
-                .get(id)
-                .map(|a| a.machine.0.clone())
-                .filter(|m| m != LOCAL);
             let mut program = program.clone();
             if machine.is_none()
                 && let Ok(env) = daemon_env(None, None, None, self.programs.0.as_deref())
@@ -2386,6 +2390,9 @@ impl Runners {
                 .or_insert_with(|| default_probe(account));
         }
         for (account, program) in &programs {
+            let Ok(host) = self.reach.host(&account.machine) else {
+                continue;
+            };
             if self.sign_in_reads.contains(account) {
                 continue;
             }
@@ -2424,7 +2431,7 @@ impl Runners {
             next.at(now_ms.saturating_add(CHECK_SIGN_IN_EVERY_MS));
             self.sign_in_reads.insert(account.clone());
             let mut program = program.clone();
-            if account.machine.0 == LOCAL
+            if host.is_none()
                 && let Ok(env) = daemon_env(None, None, None, self.programs.0.as_deref())
             {
                 program
@@ -2644,7 +2651,10 @@ impl Runners {
         if self.checks.busy(launch, runtime, chosen, self.due_ms) {
             return Outcome::done();
         }
-        let machine = (launch.machine.0 != LOCAL).then(|| launch.machine.0.clone());
+        let machine = match self.reach.host(&launch.machine) {
+            Ok(machine) => machine,
+            Err(why) => return Outcome::Failed(why),
+        };
         let place = machine.clone().unwrap_or_else(|| "this machine".into());
         let seat = launch.execution.map(|execution| {
             format!(
@@ -3705,9 +3715,9 @@ impl Runners {
         }
     }
 
-    /// Work that calls `run` with the runner at `runner` and `machine`, holding the
-    /// lock of the person's checkout at `checkout` when one is given, and brings
-    /// back what `run` returns, or `lost` with why the work panicked.
+    /// Work that calls `run` with the runner at `runner` and `machine`, holding the lock
+    /// of the person's checkout at `checkout` when given, and brings back what it returns,
+    /// or `lost` with why it panicked or why this daemon runs nothing on `machine`.
     fn git_work<T: std::any::Any + Send>(
         &mut self,
         runner: usize,
@@ -3724,7 +3734,10 @@ impl Runners {
             )
         });
         let held = Arc::clone(&self.adapters[runner].runner);
-        let on = (machine.0 != LOCAL).then(|| machine.0.clone());
+        let on = match self.reach.host(machine) {
+            Ok(on) => on,
+            Err(why) => return Work::blocking(move || lost(RunnerError::Unreached(why))),
+        };
         Work::blocking_or(
             move || {
                 let _one_at_a_time = lock
@@ -4038,7 +4051,7 @@ impl Runners {
             tested.issue,
             tested.round,
             tested.path,
-            place(&tested.machine),
+            self.reach.place(&tested.machine),
             if run.shows_bug() {
                 "it shows the bug"
             } else {
@@ -4103,7 +4116,7 @@ impl Runners {
         let runner = match self.pick(world, &Scope::Project(project.clone()), Role::Author) {
             Ok(i) => i,
             Err(e) => {
-                let read = corpus::read(dir, &place(machine), Err(e), TEXT_BYTES);
+                let read = corpus::read(dir, &self.reach.place(machine), Err(e), TEXT_BYTES);
                 return corpus::done(world, subject.clone(), project, read);
             }
         };
@@ -4153,7 +4166,7 @@ impl Runners {
         let key = (folder.clone(), issue.clone());
         self.branch_holds.remove(&key);
         self.preparing.remove(&folder);
-        let place = place(&machine);
+        let place = self.reach.place(&machine);
         let why = match result {
             Ok(Some(prepare::Said::Done { .. }))
                 if world
@@ -4286,7 +4299,7 @@ impl Runners {
     ) -> Outcome {
         let key = (machine.clone(), path.clone());
         self.switching.remove(&key);
-        let place = place(&machine);
+        let place = self.reach.place(&machine);
         let not = |why: String| {
             format!("{path}{place} was not switched back to its default branch: {why}")
         };
@@ -4461,7 +4474,7 @@ impl Runners {
                 effects: Vec::new(),
             };
         }
-        let place = place(machine);
+        let place = self.reach.place(machine);
         let why = match result.map(|out| prepare::said(&out)) {
             Ok(Some(prepare::Said::Done { .. })) => {
                 self.observations.push(report(false));
@@ -4772,14 +4785,14 @@ fn clone_program(
     let Some(address) = world.clone_addresses.get(project) else {
         return Err(format!(
             "cannot clone {checkout}{}: the code host gives no clone address for {project}",
-            place(machine),
+            world.reached().place(machine),
         ));
     };
     if !world.project_files.contains_key(project) {
         return Err(format!(
             "{who} waits for {project}'s {} to be read before it may clone {checkout}{}",
             temet_work_core::files::File::Project.path(),
-            place(machine)
+            world.reached().place(machine)
         ));
     }
     Ok(prepare::clone(checkout, address, setup))
@@ -4849,15 +4862,6 @@ impl ReadersPrep {
             Err(e) => Err(e.to_string()),
         };
         Ok(Some(cleaned))
-    }
-}
-
-/// ` on MACHINE` after a path on another machine; nothing on this one.
-fn place(machine: &MachineId) -> String {
-    if machine.0 == LOCAL {
-        String::new()
-    } else {
-        format!(" on {}", machine.0)
     }
 }
 
@@ -4948,8 +4952,9 @@ impl Part for Runners {
                 .map(|index| {
                     let runner = Arc::clone(&self.adapters[index].runner);
                     let program = program.clone();
-                    let machine = (source.machine.0 != LOCAL).then(|| source.machine.0.clone());
+                    let host = world.reached().host(&source.machine);
                     Answer::Later(Box::new(move || {
+                        let machine = host?;
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             runner.exec_within(
                                 machine.as_deref(),
@@ -5035,6 +5040,7 @@ impl Part for Runners {
     /// Takes in what each runner's feed has brought, in memory, and starts as work
     /// every runner call that is due.
     fn due(&mut self, world: &World, now_ms: u64) -> Due {
+        self.reach = world.reached();
         self.due_ms = now_ms;
         let mut events = Vec::new();
         let mut work = Vec::new();
@@ -5473,6 +5479,7 @@ impl Part for Runners {
     }
 
     fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
+        self.reach = world.reached();
         let note = match note.downcast::<schedule::Reply>() {
             Ok(answer) => return self.schedule_reply(world, now_ms, *answer),
             Err(note) => note,
@@ -5946,7 +5953,7 @@ impl Part for Runners {
                 dir,
                 result,
             } => {
-                let place = place(&machine);
+                let place = self.reach.place(&machine);
                 let result = result.map_err(|e| e.to_string());
                 let read = corpus::read(
                     &dir,
@@ -5973,7 +5980,7 @@ impl Part for Runners {
                 path,
                 result,
             } => {
-                let place = place(&machine);
+                let place = self.reach.place(&machine);
                 match result.map(|out| prepare::said(&out)) {
                     Ok(Some(prepare::Said::Done { .. })) => {
                         eprintln!("removed: the readers' worktree {path}{place}");
@@ -6020,6 +6027,7 @@ impl Part for Runners {
     }
 
     fn carry_out(&mut self, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
+        self.reach = world.reached();
         self.due_ms = now_ms;
         if world.waits_for_slot(effect) {
             return Outcome::done();
@@ -6063,7 +6071,9 @@ impl Part for Runners {
                 program
                     .argv
                     .extend(["--opened".into(), "--since".into(), since.to_string()]);
-                let machine = (agent.machine.0 != LOCAL).then(|| agent.machine.0.clone());
+                let Ok(machine) = self.reach.host(&agent.machine) else {
+                    return unread();
+                };
                 if machine.is_none()
                     && let Ok(env) = daemon_env(None, None, None, self.programs.0.as_deref())
                 {
@@ -9563,6 +9573,7 @@ mod tests {
     fn every_machine_is_read_once_a_minute_at_once_when_its_limit_changes_and_kept_until_it_leaves()
     {
         reads_only_held_worktrees_on_the_disk_cadence();
+        nothing_runs_on_a_machine_another_daemon_looks_after();
         assert_eq!(READ_DISK_EVERY_MS, 60_000);
         let fake = FakeRunner::default().prints("-c", DF);
         let calls = fake.calls();
@@ -9614,6 +9625,96 @@ mod tests {
             part.disk_free().keys().collect::<Vec<_>>(),
             [&MachineId::new(LOCAL)]
         );
+    }
+
+    /// Ankh's daemon with folders on its own machine, on one its file reaches over SSH
+    /// and on quirm, whose own daemon lists that one.
+    fn nothing_runs_on_a_machine_another_daemon_looks_after() {
+        let [ankh, quirm, mac] = ["ankh", "quirm", "mac"].map(MachineId::new);
+        let fake = FakeRunner::default().prints("-c", DF);
+        let calls = fake.calls();
+        let replies = fake.clone();
+        let mut part = Runners::default();
+        part.add(Box::new(fake));
+        let mut w = world();
+        w.here = Some(ankh.clone());
+        w.worktrees = Some("/srv/state/worktrees".into());
+        w.readers = Some("/srv/state/readers".into());
+        for (id, machine) in [("f1", &ankh), ("f2", &mac), ("f3", &quirm)] {
+            w.apply(&Event::FolderAdded {
+                folder: FolderId::new(id),
+                project: ProjectId::new("ankh"),
+                machine: machine.clone(),
+                path: format!("/srv/{machine}/ankh"),
+                kind: FolderKind::Worktree {
+                    checkout: format!("/srv/{machine}/checkout"),
+                },
+            });
+            if machine != &mac {
+                w.listings.insert(machine.clone(), Default::default());
+            }
+        }
+        w.apply(&Event::FolderKept {
+            folder: FolderId::new("f2"),
+            keeper: ankh.clone(),
+        });
+        let on = |calls: &fake::Calls| -> BTreeSet<String> {
+            calls_of(calls)
+                .iter()
+                .filter_map(|c| c.strip_prefix("exec on ")?.split(':').next())
+                .map(String::from)
+                .collect()
+        };
+        due_here(&mut part, &w, 1_000);
+        assert_eq!(on(&calls), ["here", "mac"].map(String::from).into());
+        for (folder, runs) in [("f1", "here"), ("f2", "mac"), ("f3", "quirm")] {
+            calls.lock().expect("calls").clear();
+            let machine = w.folders[&FolderId::new(folder)].machine.clone();
+            for effect in [
+                Effect::RemoveWorktree {
+                    folder: FolderId::new(folder),
+                    project: ProjectId::new("ankh"),
+                    machine: machine.clone(),
+                    checkout: format!("/srv/{machine}/checkout"),
+                    path: format!("/srv/{machine}/ankh"),
+                },
+                Effect::SwitchBack {
+                    machine: machine.clone(),
+                    path: format!("/srv/{machine}/checkout"),
+                },
+            ] {
+                let outcome = carry_out_here(&mut part, &effect, &w, 2_000);
+                if machine == quirm {
+                    let Outcome::Failed(why) = &outcome else {
+                        panic!("{effect:?} went on: {outcome:?}");
+                    };
+                    assert!(why.contains("not a machine ankh looks after"), "{why}");
+                }
+            }
+            let ran = on(&calls);
+            let want = (machine != quirm).then(|| runs.to_string());
+            assert_eq!(ran, want.into_iter().collect(), "{folder}");
+        }
+        calls.lock().expect("calls").clear();
+        let history = serde_json::to_string(&temet_work_core::project_reads::History::default())
+            .expect("a history");
+        for _ in 0..2 {
+            replies.print_next(&format!("{{\"Ok\":{{\"Sessions\":{history}}}}}"));
+        }
+        let read = part
+            .read(
+                &w,
+                &temet_work_core::Command::Sessions {
+                    project: ProjectId::new("ankh"),
+                },
+            )
+            .expect("read here")
+            .expect("a read");
+        let temet_work_core::Answer::Later(later) = read else {
+            panic!("sessions are read away from the loop");
+        };
+        later().expect("sessions");
+        assert_eq!(on(&calls), ["here", "mac"].map(String::from).into());
     }
 
     /// What `temet-work agent-usage` prints for Sam Vimes's session.

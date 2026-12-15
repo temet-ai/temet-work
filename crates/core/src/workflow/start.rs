@@ -204,12 +204,12 @@ impl World {
         let (machine, folder) = self.reader_place(i, role);
         if folder.is_none()
             || !self.machine_listed(&machine)
+            || !self.reaches(&machine)
             || !self.accepts(&machine, &self.folders_of(i))
         {
             return Err("no readers folder on an eligible machine".into());
         }
-        if machine.0 != crate::world::LOCAL && self.daemon_host.as_deref().is_none_or(str::is_empty)
-        {
+        if !self.is_here(&machine) && self.daemon_host.as_deref().is_none_or(str::is_empty) {
             return Err("remote sessions need daemon_host".into());
         }
         if self.disk_short(&machine).is_some() {
@@ -259,7 +259,11 @@ impl World {
         project: &ProjectId,
         machine: &MachineId,
     ) -> Result<(), String> {
-        if !self.machine_listed(machine) || !self.accepts(machine, project) {
+        let machine = self.on(machine);
+        if !self.machine_listed(machine)
+            || !self.reaches(machine)
+            || !self.accepts(machine, project)
+        {
             return Err(format!("machine {machine} is unavailable for {project}"));
         }
         if self

@@ -1440,7 +1440,7 @@ fn an_investigator_whose_terminal_never_started_gives_way_to_a_fresh_one_in_the_
         group: watch(),
         role: Role::Investigator,
         issue: None,
-        machine: MachineId::new(LOCAL),
+        machine: MachineId::new(crate::world::LOCAL),
         folder: None,
         fresh: None,
         secret_digest: None,

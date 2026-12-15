@@ -1,5 +1,6 @@
 use super::*;
 use temet_work_core::files::{File, KEYS};
+use temet_work_core::ids::FolderId;
 use temet_work_core::settings::{Choice, Takes};
 
 /// A machine file in the new shape: one project in worktrees, one agent, one
@@ -999,7 +1000,7 @@ fn a_machine_table_takes_a_checkouts_machine_and_refuses_a_twin_an_unknown_key_a
         ]
     );
     assert_eq!(
-        parsed.disk_limits(),
+        parsed.disk_limits(&MachineId::new(LOCAL)),
         BTreeMap::from([(MachineId::new("mac"), 50)]),
         "no limit for local"
     );

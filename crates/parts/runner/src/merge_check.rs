@@ -108,7 +108,10 @@ impl Runners {
             ],
             true,
         );
-        let machine = (run.on.0 != temet_work_core::world::LOCAL).then(|| run.on.0.clone());
+        let machine = match self.reach.host(&run.on) {
+            Ok(machine) => machine,
+            Err(why) => return Outcome::Failed(why),
+        };
         let limit = Duration::from_secs(seconds.saturating_add(600));
         let held = std::sync::Arc::clone(&self.adapters[runner].runner);
         self.merge_checks.insert(repo.clone());

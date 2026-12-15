@@ -507,6 +507,17 @@ fn only_the_postgres_service_uses_a_database_driver() {
         "only {DATABASE_SERVICE} may use a database driver:\n{}",
         found.join("\n")
     );
+    let manifest = std::fs::read_to_string(root().join("Cargo.toml")).expect("Cargo.toml");
+    let table: toml::Table = manifest.parse().expect("Cargo.toml is TOML");
+    let features = table["workspace"]["dependencies"]["sqlx"]["features"]
+        .as_array()
+        .expect("sqlx's features");
+    assert!(
+        features
+            .iter()
+            .any(|f| f.as_str() == Some("tls-rustls-ring-webpki")),
+        "every build connects to a database over TLS: {features:?}"
+    );
 }
 
 fn a_part_that_depends_on_a_database_driver_is_found() {

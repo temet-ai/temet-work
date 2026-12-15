@@ -1,13 +1,13 @@
-//! The claims of a daemon that shares its store with other daemons: each turn it
-//! renews what it holds once [`RENEW_AFTER_MS`] have passed, takes over lapsed claims,
-//! the free global stream, its own origin stream and its share of open issues, and sends what it holds to the loop.
+//! The claims of a daemon that shares its store with other daemons: each turn renews what
+//! it holds, gives back what its machine does not work, and takes the free global stream,
+//! its origin, its projects and its share of the open issues its machine can work.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use store::contract::Holders;
-use temet_work_core::ids::{IssueId, ProjectId};
+use temet_work_core::ids::{IssueId, MachineId, ProjectId};
 use temet_work_core::model::Stage;
 use temet_work_core::{Claims, Stream, World};
 
@@ -43,8 +43,14 @@ pub fn boot_ms() -> u64 {
 pub struct Wants {
     /// The projects.
     pub projects: Vec<ProjectId>,
-    /// The issues that are not done.
+    /// The issues that are not done and this daemon's machine can work.
     pub open: Vec<IssueId>,
+    /// The machines that can work each of them, this one among them. One left out is
+    /// any live daemon's.
+    pub workers: BTreeMap<IssueId, BTreeSet<MachineId>>,
+    /// The projects and issues this daemon's machine does not work: it takes over no
+    /// claim on one, and gives back one it holds.
+    pub others: BTreeSet<Stream>,
 }
 
 impl Wants {
@@ -57,10 +63,42 @@ impl Wants {
             .map(|i| (i.order, i.id.clone()))
             .collect();
         open.sort();
-        Self {
+        let mut wants = Self {
             projects: world.projects.keys().cloned().collect(),
             open: open.into_iter().map(|(_, id)| id).collect(),
+            ..Self::default()
+        };
+        if world.shared() {
+            wants.only_own(world);
         }
+        wants
+    }
+
+    /// Leaves what this daemon's machine can work of a world several machines' files
+    /// are in ([`World::workers`], [`World::works_project`]).
+    fn only_own(&mut self, world: &World) {
+        let here = world.here();
+        let (own, not): (Vec<_>, Vec<_>) = std::mem::take(&mut self.projects)
+            .into_iter()
+            .partition(|p| world.works_project(p));
+        for i in world.issues.values() {
+            let mine = if i.stage == Stage::Done {
+                world.works_project(&i.id.project)
+            } else {
+                let workers = world.workers(i);
+                let can = workers.contains(here);
+                if can {
+                    self.workers.insert(i.id.clone(), workers);
+                }
+                can
+            };
+            if !mine && !world.runs_here(&i.id) {
+                self.others.insert(Stream::Issue(i.id.clone()));
+            }
+        }
+        self.open.retain(|i| self.workers.contains_key(i));
+        self.projects = own;
+        self.others.extend(not.into_iter().map(Stream::Project));
     }
 }
 
@@ -128,8 +166,9 @@ impl Claimer {
     /// Takes over what has lapsed long enough, takes what is free, and gives
     /// what the daemon holds now.
     async fn take(&mut self, wants: &Wants) -> Result<Claims, String> {
+        self.give_back(wants).await?;
         let holders = self.store.claims().await.map_err(|e| e.to_string())?;
-        self.take_over(&holders).await?;
+        self.take_over(&holders, wants).await?;
         let listed: BTreeSet<&Stream> = holders
             .held
             .iter()
@@ -144,32 +183,54 @@ impl Claimer {
         for on in free {
             self.claim(on).await?;
         }
-        let mut live: BTreeSet<&str> = holders
+        let mut live: BTreeSet<String> = holders
             .held
             .iter()
             .filter(|h| h.claim.until_ms > holders.now_ms)
-            .map(|h| h.daemon.as_str())
+            .map(|h| h.daemon.clone())
             .collect();
-        live.insert(&self.daemon);
-        let share = wants.open.len().div_ceil(live.len());
-        let mut mine = wants
-            .open
-            .iter()
-            .filter(|i| self.held.contains(&Stream::Issue((*i).clone())))
-            .count();
+        live.insert(self.daemon.clone());
+        let mut alike: BTreeMap<Option<&BTreeSet<MachineId>>, Vec<&IssueId>> = BTreeMap::new();
         for id in &wants.open {
-            if mine >= share {
-                break;
-            }
-            let on = Stream::Issue(id.clone());
-            if listed.contains(&on) || self.held.contains(&on) {
-                continue;
-            }
-            if self.claim(on).await? {
-                mine += 1;
+            alike.entry(wants.workers.get(id)).or_default().push(id);
+        }
+        for (workers, open) in alike {
+            let among = workers.map_or(live.len(), |w| {
+                w.iter().filter(|m| live.contains(&m.0)).count()
+            });
+            let share = open.len().div_ceil(among.max(1));
+            let mut mine = open
+                .iter()
+                .filter(|i| self.held.contains(&Stream::Issue((**i).clone())))
+                .count();
+            for id in open {
+                if mine >= share {
+                    break;
+                }
+                let on = Stream::Issue(id.clone());
+                if listed.contains(&on) || self.held.contains(&on) {
+                    continue;
+                }
+                if self.claim(on).await? {
+                    mine += 1;
+                }
             }
         }
         Ok(self.claims(&holders))
+    }
+
+    /// Ends the lease of each held project and issue this machine does not work, for a
+    /// daemon that can to take it over.
+    async fn give_back(&mut self, wants: &Wants) -> Result<(), String> {
+        let back: Vec<Stream> = self.held.intersection(&wants.others).cloned().collect();
+        if back.is_empty() {
+            return Ok(());
+        }
+        for on in &back {
+            self.held.remove(on);
+            eprintln!("temet-workd: gave back {on}, which this machine does not work");
+        }
+        self.store.release(back).await.map_err(|e| e.to_string())
     }
 
     /// Takes `on` when it is free: whether the daemon holds it now.
@@ -186,7 +247,7 @@ impl Claimer {
 
     /// Takes over each claim of another daemon that has stayed lapsed and
     /// unchanged for [`WATCH_LAPSE_MS`] on this daemon's clock.
-    async fn take_over(&mut self, holders: &Holders) -> Result<(), String> {
+    async fn take_over(&mut self, holders: &Holders, wants: &Wants) -> Result<(), String> {
         let now = (self.clock)();
         let mut watching = BTreeMap::new();
         for h in &holders.held {
@@ -194,7 +255,7 @@ impl Claimer {
                 continue;
             }
             let on = &h.claim.on;
-            if matches!(on, Stream::Origin(_)) {
+            if matches!(on, Stream::Origin(_)) || wants.others.contains(on) {
                 continue;
             }
             let first = match self.watching.get(on) {
@@ -276,6 +337,7 @@ mod tests {
             open: (1..=n)
                 .map(|k| IssueId::new("watch", k.to_string()))
                 .collect(),
+            ..Wants::default()
         }
     }
 
@@ -286,6 +348,7 @@ mod tests {
             a_claim_moves_only_after_it_has_stayed_lapsed_for_thirty_seconds,
             turns_renew_the_claims_only_once_renew_after_has_passed_and_still_take_new_ones,
             a_daemon_started_again_under_its_name_takes_its_claims_back_at_once,
+            a_daemon_claims_what_its_machine_works_and_gives_back_the_rest,
         ];
     }
 
@@ -356,6 +419,96 @@ mod tests {
         assert!(first.global);
         const { assert!(RENEW_AFTER_MS + 10_000 < PAUSE_AFTER_MS) };
         const { assert!(PAUSE_AFTER_MS < store::LEASE_MS) };
+    }
+
+    /// `wants` for `here`, with issues that only each machine of `own` can work, two a
+    /// machine, and two that all of them can.
+    fn split(here: &str, own: &[&str]) -> Wants {
+        let key = |m: &str, n: u32| IssueId::new(m, n.to_string());
+        let all: BTreeSet<MachineId> = own.iter().map(|m| MachineId::new(*m)).collect();
+        let mut wants = Wants {
+            projects: vec![ProjectId::new(here), ProjectId::new("both")],
+            ..Wants::default()
+        };
+        for n in 1..=2 {
+            for m in own {
+                if m == &here {
+                    wants.open.push(key(m, n));
+                    wants
+                        .workers
+                        .insert(key(m, n), BTreeSet::from([MachineId::new(*m)]));
+                } else {
+                    wants.others.insert(Stream::Issue(key(m, n)));
+                    wants.others.insert(Stream::Project(ProjectId::new(*m)));
+                }
+            }
+            wants.open.push(key("both", n));
+            wants.workers.insert(key("both", n), all.clone());
+        }
+        wants
+    }
+
+    fn a_daemon_claims_what_its_machine_works_and_gives_back_the_rest() {
+        let fake = Fake::default();
+        let mut ankh = Claimer::new(Arc::new(fake.daemon("ankh")), clock);
+        let mut quirm = Claimer::new(Arc::new(fake.daemon("quirm")), clock);
+        let of = |c: &Claims, p: &str| c.issues.iter().filter(|i| i.project.0 == p).count();
+        let lone = Wants {
+            projects: ["ankh", "quirm", "both"].map(ProjectId::new).to_vec(),
+            open: ["ankh", "quirm", "both"]
+                .iter()
+                .flat_map(|p| [IssueId::new(*p, "1"), IssueId::new(*p, "2")])
+                .collect(),
+            ..Wants::default()
+        };
+        let alone = block_on(ankh.turn(&lone)).unwrap();
+        assert_eq!((alone.projects.len(), alone.issues.len()), (3, 6));
+        let mine = split("ankh", &["ankh", "quirm"]);
+        let theirs = split("quirm", &["ankh", "quirm"]);
+        let kept = block_on(ankh.turn(&mine)).unwrap();
+        assert_eq!(
+            (of(&kept, "quirm"), kept.projects.len()),
+            (0, 2),
+            "{kept:?}"
+        );
+        assert_eq!((of(&kept, "ankh"), of(&kept, "both")), (2, 2));
+        assert_eq!(fake.claim_calls().1, 1, "one release for all it gave back");
+        let seen = block_on(quirm.turn(&theirs)).unwrap();
+        assert!(
+            seen.issues.is_empty(),
+            "a claim given back is watched first"
+        );
+        CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
+        let taken = block_on(quirm.turn(&theirs)).unwrap();
+        assert_eq!((of(&taken, "quirm"), of(&taken, "ankh")), (2, 0));
+        assert!(taken.projects.contains(&ProjectId::new("quirm")));
+        let before = fake.claim_calls();
+        for _ in 0..10 {
+            CLOCK.fetch_add(10_000, Ordering::SeqCst);
+            fake.advance(10_000);
+            block_on(ankh.turn_when_due(&mine)).unwrap();
+            block_on(quirm.turn_when_due(&theirs)).unwrap();
+        }
+        assert_eq!(
+            fake.claim_calls(),
+            before,
+            "idle turns claim and release nothing"
+        );
+
+        let fake = Fake::default();
+        let mut ankh = Claimer::new(Arc::new(fake.daemon("ankh")), clock);
+        let mut quirm = Claimer::new(Arc::new(fake.daemon("quirm")), clock);
+        block_on(quirm.turn(&Wants::default())).unwrap();
+        let mine = block_on(ankh.turn(&mine)).unwrap();
+        let theirs = block_on(quirm.turn(&theirs)).unwrap();
+        assert_eq!((of(&mine, "ankh"), of(&mine, "both")), (2, 1));
+        assert_eq!((of(&theirs, "quirm"), of(&theirs, "both")), (2, 1));
+        fake.advance(store::LEASE_MS + 1);
+        block_on(quirm.renew()).unwrap();
+        block_on(quirm.turn(&split("quirm", &["ankh", "quirm"]))).unwrap();
+        CLOCK.fetch_add(WATCH_LAPSE_MS, Ordering::SeqCst);
+        let left = block_on(quirm.turn(&split("quirm", &["ankh", "quirm"]))).unwrap();
+        assert_eq!((of(&left, "ankh"), of(&left, "both")), (0, 2));
     }
 
     fn a_daemon_started_again_under_its_name_takes_its_claims_back_at_once() {

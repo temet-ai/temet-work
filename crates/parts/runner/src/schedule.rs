@@ -64,7 +64,12 @@ fn accepts(e: &Execution, u: &Update) -> bool {
     if u.labels.is_empty() {
         return e.terminal.as_ref() == Some(&u.terminal.0);
     }
-    identity(e).iter().all(|(k, v)| u.labels.get(k) == Some(v))
+    let older = |k: &str, held: &str| k == "machine" && held == LOCAL;
+    identity(e).iter().all(|(k, v)| {
+        u.labels
+            .get(k)
+            .is_some_and(|held| held == v || older(k, held))
+    })
 }
 
 impl Schedules {
@@ -75,8 +80,13 @@ impl Schedules {
             .map(String::as_str)
             .or_else(|| w.claims.as_ref().map(|c| c.daemon.as_str()))
             .unwrap_or_default();
+        let machine = if w.is_here(&target.machine) {
+            LOCAL
+        } else {
+            &target.machine.0
+        };
         temet_work_core::corpus::hash_of(
-            format!("{endpoint}\0{}\0{}", target.runner, target.machine).as_bytes(),
+            format!("{endpoint}\0{}\0{machine}", target.runner).as_bytes(),
         )
     }
 
@@ -513,7 +523,8 @@ impl Runners {
         if let Some(until) = self.start_after(i, m, now) {
             return Err(format!("runner backing off until {until} ms"));
         }
-        if m.0 != LOCAL {
+        let host = self.reach.host(m)?;
+        if host.is_some() {
             if !self.schedules.remote.contains(t.runner.as_str()) {
                 return Err("runner cannot reach remote machines".into());
             }
@@ -524,7 +535,7 @@ impl Runners {
         if self.adapters[i].feed.problem().is_some() || self.disk_failed.contains_key(m) {
             return Err("runner unreachable".into());
         }
-        if (m.0 != LOCAL || w.disk_limits.contains_key(m))
+        if (host.is_some() || w.disk_limits.contains_key(m))
             && w.disk_free
                 .get(m)
                 .is_none_or(|r| now.saturating_sub(r.read_ms) > temet_work_core::disk::STALE_MS)
@@ -584,7 +595,7 @@ impl Runners {
     }
 
     fn start_after(&self, i: usize, m: &MachineId, now: u64) -> Option<u64> {
-        let key = (i, (m.0 != LOCAL).then(|| m.0.clone()), None);
+        let key = (i, self.reach.host(m).unwrap_or_default(), None);
         self.start_failed
             .get(&key)
             .map(|f| f.next(START_AGAIN_MS))
@@ -641,11 +652,12 @@ printf '%s/temet-work' "$state""#
                 },
             ));
         }
-        let remote = (m.0 != LOCAL && !e.command())
+        let host = self.reach.host(m)?;
+        let remote = (host.is_some() && !e.command())
             .then_some(w.daemon_host.as_deref())
             .flatten();
         let socket = std::env::var("TEMET_WORK_SOCKET").ok();
-        let env = if m.0 != LOCAL && e.command() {
+        let env = if host.is_some() && e.command() {
             vec![
                 (DAEMON_VAR.into(), String::new()),
                 ("TEMET_WORK_SOCKET".into(), String::new()),
@@ -808,7 +820,7 @@ printf '%s/temet-work' "$state""#
                     return Outcome::done();
                 };
                 let m = &e.target.machine;
-                let place = (i, (m.0 != LOCAL).then(|| m.0.clone()), None);
+                let place = (i, self.reach.host(m).unwrap_or_default(), None);
                 match result {
                     Ok(id) => {
                         self.start_failed.remove(&place);

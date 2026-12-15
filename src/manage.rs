@@ -629,18 +629,19 @@ fn entry_line(kind: &str, key: &str, value: &str) -> String {
 }
 
 /// A machine file written from what the daemon holds, for a daemon that starts with none:
-/// its projects with their checkouts, areas, agents and groups. Settings, accounts and
-/// variants live in no event and are not written.
+/// the projects this machine's file listed with their checkouts, areas, agents and groups.
+/// Settings, accounts and variants stay in the store and are not written.
 pub fn from_world(world: &World) -> String {
     let mut out = String::from(
         "# Written by temet-workd from what it holds; edit it here or change it with\n\
          # temet-work project, group and agent.\n\n",
     );
-    for p in world.projects.values().filter(|p| !p.leaving) {
+    let listed = |p: &&temet_work_core::model::Project| !p.leaving && world.own_project(&p.id);
+    for p in world.projects.values().filter(listed) {
         let here: Vec<_> = world
             .folders
             .values()
-            .filter(|f| f.project == p.id && !f.leaving && f.machine.0 == LOCAL)
+            .filter(|f| f.project == p.id && !f.leaving && world.is_here(&f.machine))
             .collect();
         let (authors, path) = authors_and_path(&here);
         out.push_str(&files::write_machine_project(&files::MachineProject {
@@ -652,7 +653,9 @@ pub fn from_world(world: &World) -> String {
         let mut machines: Vec<&str> = world
             .folders
             .values()
-            .filter(|f| f.project == p.id && !f.leaving && f.machine.0 != LOCAL)
+            .filter(|f| {
+                f.project == p.id && !f.leaving && !world.is_here(&f.machine) && world.keeps(f)
+            })
             .map(|f| f.machine.0.as_str())
             .collect();
         machines.sort_unstable();
@@ -672,7 +675,12 @@ pub fn from_world(world: &World) -> String {
         }
         out.push('\n');
     }
-    for a in world.areas.values() {
+    let own_areas = world
+        .listings
+        .get(world.here())
+        .filter(|_| world.shared())
+        .map(|l| l.areas.clone());
+    for a in own_areas.unwrap_or_else(|| world.areas.values().cloned().collect()) {
         let list = a
             .projects
             .iter()
@@ -712,7 +720,8 @@ pub fn from_world(world: &World) -> String {
             }),
         })
         .collect();
-    for g in world.groups.values().filter(|g| !g.leaving) {
+    let groups = world.own_groups();
+    for g in &groups {
         for spec in g.agents.values() {
             let mut at = Some(spec);
             while let Some(s) = at {
@@ -736,7 +745,7 @@ pub fn from_world(world: &World) -> String {
         }
         out.push('\n');
     }
-    for g in world.groups.values().filter(|g| !g.leaving) {
+    for g in &groups {
         let list = |items: Vec<String>| {
             format!(
                 "[{}]",

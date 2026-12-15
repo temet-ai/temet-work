@@ -119,9 +119,9 @@ impl World {
         self.claims.as_ref().is_none_or(|c| c.decides(stream))
     }
 
-    /// Whether this daemon carries `effect` out: one about an issue only under
-    /// that issue's claim, one about a group under the global claim, and
-    /// worktree upkeep under its project's.
+    /// Whether this daemon carries `effect` out: one about an issue under that issue's
+    /// claim, one about a group under the global claim, and worktree upkeep as
+    /// [`World::minds`] says.
     pub fn acts_on(&self, effect: &Effect) -> bool {
         if self.claims.is_none() {
             return true;
@@ -169,24 +169,37 @@ impl World {
             | Effect::Lesson { .. }
             | Effect::ForgetLesson { .. } => self.decides(&Stream::Global),
             Effect::Tidy { project, dry_run } => self.allow_tidy(project, *dry_run).is_ok(),
-            Effect::RunSchedule { project, .. }
-            | Effect::RunAfterMerge { project }
-            | Effect::RemoveWorktree { project, .. }
-            | Effect::RemoveReaders { project, .. } => {
+            Effect::RunSchedule { project, .. } | Effect::RunAfterMerge { project } => {
                 self.decides(&Stream::Project(project.clone()))
             }
+            Effect::RemoveWorktree {
+                folder,
+                project,
+                machine,
+                ..
+            } => {
+                let kept = self.folders.get(folder).map(|f| self.keeper(f));
+                self.minds(Some(project), machine, kept)
+            }
+            Effect::RemoveReaders {
+                project, machine, ..
+            } => self.minds(Some(project), machine, None),
             Effect::ReadIssue { issue } => self.writes(&Stream::Project(issue.project.clone())),
             Effect::ListCases { project, .. }
             | Effect::FindCase { project, .. }
             | Effect::ReadCaseText { project, .. }
             | Effect::RunCase { project, .. } => self.writes(&Stream::Project(project.clone())),
-            Effect::SwitchBack { machine, path } => self.decides(
-                &self
+            Effect::SwitchBack { machine, path } => {
+                let folder = self
                     .folders
                     .values()
-                    .find(|f| &f.machine == machine && &f.path == path)
-                    .map_or(Stream::Global, |f| Stream::Project(f.project.clone())),
-            ),
+                    .find(|f| &f.machine == machine && &f.path == path);
+                self.minds(
+                    folder.map(|f| &f.project),
+                    machine,
+                    folder.map(|f| self.keeper(f)),
+                )
+            }
             Effect::ReadCorpus { ask } => match &ask.subject {
                 crate::corpus::Subject::Step { issue: i, .. } => issue(i),
                 crate::corpus::Subject::Agent { .. } => true,
@@ -321,6 +334,7 @@ impl World {
             | ObjectKey::Write(_) => Stream::Global,
             ObjectKey::Merge(key) => key.stream(),
             ObjectKey::Tidy(stream) | ObjectKey::Notices(stream) => stream.clone(),
+            ObjectKey::Listing(machine) => Stream::Origin(machine.0.clone()),
             ObjectKey::SlotRequest(slot) => slot.owner.clone(),
             ObjectKey::Launches(key) => key.stream(),
             ObjectKey::Record(p, _, _) | ObjectKey::RecordTop(p) | ObjectKey::Text(p, _) => {

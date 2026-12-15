@@ -583,7 +583,8 @@ whole of it, for a front end that shows every project and opens one at a time; t
 app follows this way. The answer is `{"reply":"changed","version":N,"changes":[...]}`, and
 each later change on the connection is another `changed` reply with only what changed. A
 change is `{"put":ITEM}` (an item's new value, new or not) or `{"gone":KEY}`. An item sits at a
-key: `"daemon"` (whether the daemon is held, since when, the time of its last timed event,
+key: `"daemon"` (whether the daemon is held, since when, its own machine's name as
+`own_machine`, which machines, agents and steps carry, the time of its last timed event,
 how many issues are done, the outcome counts), `"problems"`, `{"project":ID}` (the project, how
 many open issues are at each stage, its milestones, its issues with an agent on them or stopped,
 and the decisions waiting on a person), `{"group":ID}`, `{"agent":ID}`, `{"issue":"project#key"}`
@@ -1387,8 +1388,8 @@ removal, as is an id that does not exist or is taken, a stage that is not one, a
 is not a count of at least 1 or `main`, and anything the machine file would be refused for.
 `[settings]`, machines, accounts, areas and variants have no command; they stay in the file.
 
-The daemon that applies a file shared with other daemons on one database refuses these unless
-it holds the global claim, and names the daemon that does. Over MCP, with `--allow act`, the
+On a database several daemons share, each daemon changes the machine file of its own machine,
+so send these to the daemon on the machine they are for. Over MCP, with `--allow act`, the
 tools `project`, `group` and `agent` take `verb` (`add`, `remove` or `set`), `id` and the same
 keys. The desktop app's Manage view sends the same commands.
 

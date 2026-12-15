@@ -4,6 +4,8 @@ An author can work in a folder on another machine than the one the daemon runs o
 
 The agent there reaches the daemon over SSH, and no port is opened.
 
+Or run a daemon on each machine, all on one database. Each works the projects its own machine file lists, and all of them show everything: see [More than one daemon on one database](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#more-than-one-daemon-on-one-database). A machine that runs its own daemon is not listed as another daemon's checkout.
+
 ## Add the checkout
 
 List the other machine's checkout under the project, and name this machine as the other machine reaches it:

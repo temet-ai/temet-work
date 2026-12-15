@@ -142,6 +142,7 @@ impl World {
                 old.machine
             ));
         }
+        self.reached().host(&old.machine)?;
         if let Some(folder) = &old.folder {
             let f = self
                 .folders

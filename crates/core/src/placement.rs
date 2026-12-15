@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use crate::ids::{AgentId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId};
 use crate::launch::Launch;
 use crate::model::{Agent, AgentState, FolderKind, Group, Issue, Role, Stage};
-use crate::world::{LOCAL, World};
+use crate::world::World;
 
 /// A person's checkout of a project on one machine ([`World::checkout_on`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,8 +130,11 @@ impl World {
     /// `machine`. When none does, an author takes a folder on any machine and
     /// any other agent runs on this one, in its readers' folder.
     pub fn machine_for(&self, issue: &IssueId, role: Role) -> Option<MachineId> {
-        self.setting_text(issue, Some(role), "machine")
-            .map(MachineId::new)
+        let named = MachineId::new(self.setting_text(issue, Some(role), "machine")?);
+        Some(match self.issues.get(issue) {
+            Some(i) if named.0 == crate::world::LOCAL => self.issue_machine(i),
+            _ => self.on(&named).clone(),
+        })
     }
 
     /// The id of the repository `issue` is worked in.
@@ -167,6 +170,7 @@ impl World {
     /// made from, or a main folder is; a folder leaving or being removed, and a
     /// clone listed by path, give none.
     pub fn checkout_on(&self, project: &ProjectId, machine: &MachineId) -> Option<Checkout> {
+        let machine = self.on(machine);
         self.folders
             .values()
             .filter(|f| {
@@ -359,7 +363,7 @@ impl World {
     pub(crate) fn reader_place(&self, issue: &Issue, role: Role) -> (MachineId, Option<PathBuf>) {
         let machine = self
             .machine_for(&issue.id, role)
-            .unwrap_or_else(|| MachineId::new(LOCAL));
+            .unwrap_or_else(|| self.issue_machine(issue));
         let folder = self.readers_folder(&self.folders_of(issue), &machine);
         (machine, folder)
     }
@@ -445,11 +449,15 @@ impl World {
         issue: &Issue,
         pass: &mut crate::workflow::Pass,
     ) -> Option<Vec<FolderId>> {
+        if self.awaits_home(issue) {
+            return None;
+        }
         let repos = self.repos_of(issue);
         let first = repos.first()?;
         let pass = std::cell::RefCell::new(pass);
         let room = |f: &crate::model::Folder| {
-            self.accepts(&f.machine, &f.project)
+            self.at_home(issue, f)
+                && self.accepts(&f.machine, &f.project)
                 && (&f.project != first
                     || self.workflow_slot_for(&f.machine, &mut pass.borrow_mut()))
                 && self.worktree_allowed(f)
