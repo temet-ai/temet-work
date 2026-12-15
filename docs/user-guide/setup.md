@@ -41,7 +41,7 @@ claude --version
 
 - `hc` is herdr-core, the terminal server the agents run in. Install it with `curl -fsSL https://releases.herdr.dev/core/install.sh | sh`, which puts it in `~/.local/bin`.
 - `gh` is [GitHub's command line](https://cli.github.com). The person signs in with `gh auth login`, unless `GITHUB_TOKEN` is already set. Then run `gh auth setup-git`, so that `git` can clone and push over HTTPS with the same sign-in. For a project on GitLab use `glab` and `glab auth login` instead.
-- `claude` stands for the coding agent the person chose, so check `codex`, `gemini` or `opencode` in its place. The person starts it once and signs in.
+- `claude` is Claude Code. If the person chose another coding agent, run `codex --version`, `gemini --version` or `opencode --version` instead. The person starts it once and signs in.
 
 Then write the variables that temet-work needs to a file. Every later step reads it:
 
@@ -107,7 +107,7 @@ CREATE ROLE temet_work LOGIN PASSWORD '...';
 CREATE DATABASE temet_work OWNER temet_work;
 ```
 
-The address is `postgres://temet_work:PASSWORD@HOST:5432/temet_work`. The person puts it in `DATABASE_URL` in a terminal of their own and runs the command below there. If you made the role yourself, generate the password without printing it, and run the command yourself:
+Put its address, `postgres://temet_work:PASSWORD@HOST:5432/temet_work`, in `DATABASE_URL` and run the command below. For a server the person manages, they do this in a terminal of their own. For one you installed, you do it, with a password you generate and never print.
 
 ```sh
 temet-work database use "$DATABASE_URL"
@@ -182,15 +182,13 @@ After a restart of the machine, run `. ~/.config/temet-work/env.sh`, `hc server 
 temet-work status
 ```
 
-It worked when the first line says `Held since` and the project is listed under `Projects`:
+It worked when the first line says `Held since` and the project is listed under `Projects`. With a database that `temet-work database start` did not make, `statement figures: not available` under `Database` is expected: only the cost of each database statement is missing.
 
 ```text
 Held since 2026-12-15 07:29 UTC: no issue is taken and no investigation starts; ...
 Projects
   watch: ankh-morpork/watch in github
 ```
-
-On a PostgreSQL server of your own, `statement figures: not available` under `Database` is expected. Only the figures on each statement's cost are missing.
 
 Tell the person what you installed and chose, and give them:
 

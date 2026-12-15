@@ -2,7 +2,7 @@
 
 Homebrew, mise and a build from source each install two programs: `temet-workd`, the daemon, and `temet-work`, its command line. The releases are for Linux (glibc 2.35 or later) and macOS, on arm64 and x64.
 
-To have your own coding agent install and set it up, paste the line at the top of [Set it up](setup.md) into it. It uses the commands on this page.
+To have your own coding agent install and set it up, paste the line at the top of [Set it up](setup.md) into it.
 
 ## Prerequisites
 
@@ -102,7 +102,7 @@ To see which program answers `temet-work status`, print the running program's pa
 ps -ww -o args= -p "$(pgrep -x temet-workd)"
 ```
 
-When more than one runs, the one that answers printed `temet-workd: listening at` and the socket `temet-work` uses ([The daemon does not answer](troubleshooting.md#the-daemon-does-not-answer)).
+Each daemon prints `temet-workd: listening at` and its socket when it starts. When more than one runs, the one that answers is the one whose socket `temet-work` uses ([The daemon does not answer](troubleshooting.md#the-daemon-does-not-answer)).
 
 ## Install the desktop app
 
