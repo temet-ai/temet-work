@@ -748,7 +748,9 @@ impl Project {
     pub fn choose_project(&mut self, id: &SharedString) -> bool {
         let back = !self.on_project();
         self.screen = Screen::Project;
-        self.dirty |= back;
+        if back {
+            self.back_to_issue();
+        }
         self.following.project = Some(ProjectId::new(id.to_string()));
         if self.chosen.as_ref() == Some(id) && &self.view.project == id {
             return back;

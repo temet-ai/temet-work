@@ -3931,6 +3931,24 @@ mod all_pages {
         click(w.vcx, "agent-close");
         assert!(!drawn(w.vcx, "agent-pane") && drawn(w.vcx, "agent-row-refiner-3"));
         assert!(w.followed().is_empty());
+
+        click(w.vcx, "agent-row-reviewer-7");
+        assert_eq!(screens(&w).len(), 2);
+        let shown = w.shown().1;
+        assert_eq!(
+            shown, "ankh-morpork/guild",
+            "the project mapped behind the page"
+        );
+        click(w.vcx, "project-ankh-morpork/guild");
+        w.reads.borrow_mut().clear();
+        w.vcx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        draw(w.vcx);
+        assert!(
+            screens(&w).is_empty(),
+            "a project chosen ends the screen's reads"
+        );
     }
 
     #[test]
