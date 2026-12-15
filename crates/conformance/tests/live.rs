@@ -1,5 +1,5 @@
 //! Each family's contract against the real services: GitHub, Jira, GitLab and
-//! herdr-core. Run with `TEMET_WORK_SANDBOX= cargo nextest run -p
+//! herdr-core, and one prompt to Claude Code. Run with `TEMET_WORK_SANDBOX= cargo nextest run -p
 //! temet-work-conformance --features live --run-ignored only`.
 
 #![cfg(feature = "live")]
@@ -144,4 +144,27 @@ impl runner::Harness for OnHerdr {
 fn herdr_passes_the_runner_contract() {
     let herdr = herdr::runner::Herdr::default();
     assert_eq!(runner::check(&herdr, &mut OnHerdr), Ok(()));
+}
+
+#[test]
+#[ignore = "calls Claude: run with --features live --run-ignored only and TEMET_WORK_SANDBOX unset"]
+fn claude_answers_one_prompt() {
+    use harness::Harness;
+    for key in [
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CONFIG_DIR",
+    ] {
+        assert_eq!(std::env::var_os(key), None, "{key} stands in for the login");
+    }
+    let claude = claude::harness::Claude;
+    let model = claude.small_model().expect("a small model");
+    let prompt = "Reply with the single word lantern.";
+    let answer = claude.one_shot(model, prompt, &harness::Process);
+    assert!(
+        answer
+            .as_ref()
+            .is_ok_and(|a| a.to_lowercase().contains("lantern")),
+        "{answer:?}"
+    );
 }

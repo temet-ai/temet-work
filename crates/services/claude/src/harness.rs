@@ -84,12 +84,19 @@ impl Harness for Claude {
         use ::harness::CommandLine;
         run.execute(
             CommandLine {
-                keys: &["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
+                keys: &[
+                    "HOME",
+                    "USER",
+                    "ANTHROPIC_API_KEY",
+                    "CLAUDE_CODE_OAUTH_TOKEN",
+                ],
+                fresh: Some(ACCOUNT_VAR),
+                login: Some((CREDENTIAL_VAR, ACCOUNT_VAR)),
                 ..CommandLine::new(
                     "claude",
                     &[
                         "--print",
-                        "--bare",
+                        "--safe-mode",
                         "--tools",
                         "",
                         "--strict-mcp-config",
@@ -782,6 +789,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("test dir");
         dir
+    }
+
+    #[test]
+    fn one_shot_uses_the_machines_login() {
+        use ::harness::{CommandLine, Execute, Failure, oneshot::command};
+        struct Stand<'a>(&'a Path, Vec<(&'a str, &'a str)>);
+        impl Execute for Stand<'_> {
+            fn execute(&self, call: CommandLine<'_>, _: &str) -> Result<String, Failure> {
+                let cmd = command(&call, self.0, |key| {
+                    let found = self.1.iter().find(|(k, _)| *k == key);
+                    found.map(|(_, v)| v.into())
+                })?;
+                let envs = cmd.get_envs().map(|(k, v)| {
+                    let v = v.unwrap_or_default().to_string_lossy();
+                    format!("{}={v}", k.to_string_lossy())
+                });
+                let args = cmd.get_args().map(|a| a.to_string_lossy().into_owned());
+                Ok(envs.chain(args).collect::<Vec<_>>().join("\n"))
+            }
+        }
+        let machine = [
+            ("HOME", "/home/vimes"),
+            ("USER", "vimes"),
+            ("PATH", "/watch/bin"),
+            ("HTTPS_PROXY", "http://proxy.example.com"),
+            ("NO_PROXY", "watch.example.com"),
+            ("NODE_EXTRA_CA_CERTS", "/watch/ca.pem"),
+            ("GITHUB_TOKEN", "t"),
+            ("GH_TOKEN", "t"),
+        ];
+        for (account, login) in [(None, ""), (Some("/watch/claude"), "/watch/claude")] {
+            let dir = temp_home("one-shot");
+            let given = machine.into_iter().chain(account.map(|a| (ACCOUNT_VAR, a)));
+            let built = Claude.one_shot("haiku", "Who?", &Stand(&dir, given.collect()));
+            let at = dir.display();
+            let expected = format!(
+                "CLAUDE_CONFIG_DIR={at}/fresh\nCLAUDE_SECURESTORAGE_CONFIG_DIR={login}\n\
+                 HOME=/home/vimes\nHTTPS_PROXY=http://proxy.example.com\n\
+                 NODE_EXTRA_CA_CERTS=/watch/ca.pem\nNO_PROXY=watch.example.com\n\
+                 PATH=/watch/bin\nTMPDIR={at}\nUSER=vimes\n\
+                 --print\n--safe-mode\n--tools\n\n--strict-mcp-config\n\
+                 --no-session-persistence\n--output-format\ntext\n--model\nhaiku"
+            );
+            assert_eq!(built, Ok(expected), "{account:?}");
+            let fresh = std::fs::read_dir(dir.join("fresh")).unwrap();
+            assert_eq!(fresh.count(), 0, "{account:?}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     fn read(home: &Path) -> serde_json::Value {

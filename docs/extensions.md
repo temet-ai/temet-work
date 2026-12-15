@@ -166,8 +166,9 @@ It runs only with the `live` feature and the sandbox off:
 TEMET_WORK_SANDBOX= cargo nextest run -p temet-work-conformance --features live --run-ignored only
 ```
 
-Add `-E 'test(herdr)'` (or `github`, `jira`, `gitlab`, `tmux`) to run one service. Every
-live run only reads, except the herdr run, which starts terminals and removes them again.
+Add `-E 'test(herdr)'` (or `github`, `jira`, `gitlab`, `tmux`, `claude`) to run one service.
+Every live run only reads, except the herdr run, which starts terminals and removes them
+again, and the Claude Code run, which makes one small model call with the machine's login.
 
 - The GitHub run reads the public repository temet-ai/radar through its REST API, with
   `GITHUB_TOKEN` if it is set.
