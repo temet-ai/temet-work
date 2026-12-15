@@ -440,19 +440,26 @@ fn rank(cost: Option<UndoCost>) -> u8 {
     }
 }
 
-/// The decisions that wait on a person, oldest first: those an agent marked high to undo, not
-/// overturned, on an issue still open and not yet past the point where the loop acts on an
-/// overturn.
-pub fn waiting(view: &View) -> Vec<&Decision> {
-    let mut waiting: Vec<&Decision> = view
+/// The decisions an agent marked high to undo that no one has overturned and whose point has not
+/// passed, oldest first, whether or not their issue is in the view.
+fn high_open(view: &View) -> Vec<&Decision> {
+    let mut open: Vec<&Decision> = view
         .decisions
         .iter()
         .filter(|d| undo_cost(d.cost) == Some(UndoCost::High))
         .filter(|d| d.overturned_to.is_none())
         .filter(|d| d.point.as_ref().is_none_or(|p| !p.passed))
-        .filter(|d| view.issues.iter().any(|i| i.id == d.issue))
         .collect();
-    waiting.sort_by_key(|d| d.id);
+    open.sort_by_key(|d| d.id);
+    open
+}
+
+/// The decisions that wait on a person, oldest first: those an agent marked high to undo, not
+/// overturned, on an issue still open and not yet past the point where the loop acts on an
+/// overturn.
+pub fn waiting(view: &View) -> Vec<&Decision> {
+    let mut waiting = high_open(view);
+    waiting.retain(|d| view.issues.iter().any(|i| i.id == d.issue));
     waiting
 }
 
@@ -562,15 +569,14 @@ pub fn place_cards(
         .collect()
 }
 
-/// Every project as its card shows it, in the order SideNav lists `areas` and `loose`, from what
-/// the summary holds: the issues with an agent on them or that a person stopped, the open
-/// milestones, the decisions that wait and the count of the done.
+/// Every project as its card shows it, in the order SideNav lists `areas` and `loose`, from the
+/// summary alone: issues at work, open milestones, issues with a waiting decision, done count.
 pub fn all_projects(
     view: &View,
     areas: &[SideNavArea],
     loose: &[SideNavProject],
 ) -> Vec<ProjectCardFacts> {
-    let waiting = waiting(view);
+    let waiting = high_open(view);
     let mut live: HashMap<&str, Vec<StateWord>> = HashMap::new();
     for a in running(view) {
         if let Some(issue) = a.issue.as_deref() {
@@ -655,7 +661,9 @@ pub fn all_projects(
                 waiting: waiting
                     .iter()
                     .filter(|d| project_of(&d.issue) == p.id.0)
-                    .count(),
+                    .map(|d| d.issue.as_str())
+                    .collect::<std::collections::HashSet<_>>()
+                    .len(),
                 done: p.done,
                 milestones,
             }

@@ -1442,6 +1442,15 @@ fn all_projects_counts_and_squares_come_from_the_summary() {
         .find(|i| i.id == "ankh-morpork/watch#18")
         .expect("in the world")
         .stopped = Some(temet_work_core::ids::AgentId::new("author-12"));
+    let mut hooks = world
+        .decisions
+        .iter()
+        .find(|d| d.id == 4)
+        .expect("in the world")
+        .clone();
+    hooks.id = 6;
+    hooks.issue = "ankh-morpork/guild#6".into();
+    world.decisions.push(hooks);
     let view = summarised(&world);
     assert!(
         view.issues.iter().all(|i| i.id != "ankh-morpork/guild#6"),
@@ -1467,7 +1476,7 @@ fn all_projects_counts_and_squares_come_from_the_summary() {
     assert_eq!(
         counts,
         [
-            ("ankh-morpork/guild", area, 2, 0, 23),
+            ("ankh-morpork/guild", area, 2, 1, 23),
             ("ankh-morpork/watch", area, 4, 1, 57),
             ("lancre/coven", None, 1, 0, 12),
         ]
@@ -1540,7 +1549,7 @@ fn all_projects_counts_and_squares_come_from_the_summary() {
         ),
         (
             "7 at work".into(),
-            Some("1 waits on you".into()),
+            Some("2 wait on you".into()),
             "8 agents on 2 machines".into()
         )
     );
