@@ -1807,21 +1807,24 @@ resume keep the active target.
 
 ## An agent at its usage limit
 
-The daemon keeps no usage limits and reads no usage. Whether a login has usage left changes
-whenever a person switches login, so the daemon starts every agent under the login that is
-current on its machine, or under the first `[[account]]` its `account` setting lists.
+The daemon reads no usage. It starts every agent under the login that is current on its
+machine, or under the first `[[account]]` its `account` setting lists, and learns that an
+account is at its limit when an agent's turn ends on one.
 
 When an agent's turn ends on a usage limit, the daemon types `continue` into it 15 minutes
 later. When that turn ends on a limit too, it waits 30 minutes, then 60, and then 2 hours
 each time after that. A turn that goes through starts the count again. The reset time in
 the error line is not used, since the login may have changed by then. An error line is a
-usage limit when it says `limit` and does not name the context.
+usage limit when it says `limit` or `quota`, and does not name the context, `disk quota` or
+`disc quota`.
 
 The wait is counted from the time the error was logged and the number of limit errors in a
 row, both kept with the agent, so a daemon started again sends `continue` at the same time.
-While it waits, the agent is not reminded or stopped, and messages for it wait too. Other
-agents, on the same runtime and machine too, start as before. `status` lists the agent
-under Problems with its error line and when `continue` goes.
+While it waits, the agent is not reminded or stopped, and messages for it wait too. Its
+account is paused on every machine: no other agent starts on it, and one of the agents stopped
+on it is sent `continue` first, until a turn goes through. Agents on other accounts and
+runtimes start as before (`docs/architecture.md`, "Who coordinates"). `status` lists the agent under Problems with its
+error line and when `continue` goes.
 
 Logs from older builds may hold `UsageRead` and `LimitReset` events. They are read and
 change nothing.

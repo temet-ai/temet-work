@@ -488,9 +488,9 @@ the agent keeps the accounts of its own runtime and machine, so one plain `accou
 both Claude Code and Codex accounts. A value that names an account the machine file does not
 declare is refused, and so is an `account.<runtime>` that names an account of another runtime.
 
-The agent starts under the first of those accounts. The daemon keeps no usage limit, so no
-start waits on one: an agent that meets a limit is sent `continue` later ("An agent at its
-usage limit" in `docs/commands.md`). With no account left, the agent starts on the daemon's
+The agent starts under the first of those accounts. While that account is at a usage limit the
+start waits, and an agent that met the limit is sent `continue` later ("An agent at its usage
+limit" in `docs/commands.md`). With no account left, the agent starts on the daemon's
 own sign-in. `docs/configuration.md`
 ("Accounts") says how an account is declared and signed in.
 

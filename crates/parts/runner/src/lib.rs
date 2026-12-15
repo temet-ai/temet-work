@@ -6402,14 +6402,29 @@ mod tests {
 
     /// [`run_events`] for an agent of `role`.
     fn run_as(part: &mut Runners, w: &mut World, role: Role, argv: &[&str]) -> Vec<Event> {
-        let launch = w
-            .launch(
-                &GroupId::new("watch"),
-                role,
-                &IssueId::new("ankh", "1"),
-                Some(&FolderId::new("f1")),
-            )
-            .expect("launch");
+        run_with(part, w, role, "fake", argv)
+    }
+
+    /// What starting an agent of `role` on ankh#1 launches.
+    fn launch_of(w: &World, role: Role) -> Launch {
+        w.launch(
+            &GroupId::new("watch"),
+            role,
+            &IssueId::new("ankh", "1"),
+            Some(&FolderId::new("f1")),
+        )
+        .expect("launch")
+    }
+
+    /// [`run_as`] for an agent of `runtime`.
+    fn run_with(
+        part: &mut Runners,
+        w: &mut World,
+        role: Role,
+        runtime: &str,
+        argv: &[&str],
+    ) -> Vec<Event> {
+        let launch = launch_of(w, role);
         let run = Effect::Run {
             launch: Box::new(launch),
             before: None,
@@ -6418,7 +6433,7 @@ mod tests {
                 argv: argv.iter().map(|a| a.to_string()).collect(),
                 env: vec![],
             },
-            runtime: "fake".into(),
+            runtime: runtime.into(),
         };
         let Outcome::Done { events, .. } = carry(part, &run, w) else {
             panic!("not started");
@@ -11154,47 +11169,108 @@ mod tests {
 
     #[test]
     fn a_usage_limit_error_is_continued_15_minutes_later_without_a_new_start() {
+        paused_then_continued("limit on the screen", "fake", LIMIT, |fake, t1| {
+            fake.end_in_error(t1, LIMIT);
+        });
+    }
+
+    #[test]
+    fn an_agy_quota_error_pauses_its_account_and_is_continued_15_minutes_later() {
+        for (name, line) in [
+            (
+                "individual quota",
+                "Individual quota reached. Please upgrade your subscription to increase your \
+                 limits. Resets in 70h8m33s.",
+            ),
+            (
+                "model quota",
+                "You have exhausted your quota on this model.",
+            ),
+        ] {
+            paused_then_continued(&format!("{name} in the status"), "agy", line, |fake, t1| {
+                fake.end_in_reported_error(t1, line);
+            });
+            paused_then_continued(&format!("{name} on the screen"), "agy", line, |fake, t1| {
+                fake.end_in_error(t1, &format!("⚠ {line}\nError ID: 0000-1"));
+            });
+        }
+    }
+
+    /// Ends the turn of an author on `runtime` with `end`, and checks that the
+    /// error `line` pauses the runtime's default account, and that the author is
+    /// sent `continue` once, 15 minutes later. A failure names `case`.
+    fn paused_then_continued(
+        case: &str,
+        runtime: &str,
+        line: &str,
+        end: impl FnOnce(&mut FakeRunner, &TerminalId),
+    ) {
         use temet_work_core::Host;
+        use temet_work_core::quota::Key;
         let mut w = world();
         at_stage(&mut w, temet_work_core::model::Stage::Working);
         let (mut part, handle) = shared();
         let fake = handle.fake;
-        let author = run(&mut part, &mut w, &["claude"]);
+        let author = run_with(&mut part, &mut w, Role::Author, runtime, &["lamp"])
+            .into_iter()
+            .find_map(|e| match e {
+                Event::AgentStarted { agent, .. } => Some(agent),
+                _ => None,
+            })
+            .expect("an agent started");
         let mut host = Host::new(w, vec![Box::new(part)]);
-        fake.lock()
-            .expect("lock")
-            .end_in_error(&TerminalId("t1".into()), LIMIT);
+        end(&mut fake.lock().expect("lock"), &TerminalId("t1".into()));
         host.advance(nov27(16, 50)).expect("advance");
         assert_eq!(
             host.world().agents[&author].state,
             AgentState::Errored {
-                line: LIMIT.into(),
+                line: line.into(),
                 limit: true
-            }
+            },
+            "{case}"
         );
         let limited = screen_of(&fake);
         for minute in 51..=64 {
             host.advance(nov27(16, 0) + minute * 60_000)
                 .expect("advance");
-            assert_eq!(screen_of(&fake), limited, "typed at 16:00 + {minute} min");
+            assert_eq!(
+                screen_of(&fake),
+                limited,
+                "{case}: typed at 16:00 + {minute} min"
+            );
         }
+        let account = Key::new(runtime, None);
+        assert_eq!(
+            host.world().quotas.keys().collect::<Vec<_>>(),
+            [&account],
+            "{case}"
+        );
+        let other = launch_of(host.world(), Role::Reviewer);
+        let wait = |runtime: &str| host.world().launch_wait(&other, runtime, nov27(17, 4));
+        let refused = wait(runtime).expect(case).reason;
+        assert!(
+            refused.starts_with(&format!("{account}: quota exhausted")),
+            "{case}: {refused}"
+        );
+        assert_eq!(wait("another"), None, "{case}");
         host.advance(nov27(17, 5)).expect("advance");
-        assert_eq!(screen_of(&fake), format!("{limited}\ncontinue"));
+        assert_eq!(screen_of(&fake), format!("{limited}\ncontinue"), "{case}");
         assert_eq!(
             host.world().agents[&author].state,
             AgentState::Working {
                 doing: String::new()
-            }
+            },
+            "{case}"
         );
         assert!(
             host.problems().keys().all(|key| key.starts_with("quota ")),
-            "{:?}",
+            "{case}: {:?}",
             host.problems()
         );
         for minute in [6, 7, 9, 14] {
             host.advance(nov27(17, minute)).expect("advance");
         }
-        assert_eq!(continues(&fake), 1, "once");
+        assert_eq!(continues(&fake), 1, "{case}: once");
         let events = logged(&host);
         assert!(
             !events.iter().any(|e| matches!(
@@ -11205,21 +11281,24 @@ mod tests {
                         ..
                     }
             )),
-            "{events:?}"
+            "{case}: {events:?}"
         );
-        assert!(events.contains(&Event::Continued {
-            agent: author.clone(),
-            due_ms: nov27(17, 5)
-        }));
+        assert!(
+            events.contains(&Event::Continued {
+                agent: author.clone(),
+                due_ms: nov27(17, 5)
+            }),
+            "{case}: {events:?}"
+        );
         let authors: Vec<&temet_work_core::model::Agent> = host
             .world()
             .agents
             .values()
             .filter(|a| a.role == Role::Author)
             .collect();
-        assert_eq!(authors.len(), 1);
-        assert_eq!(authors[0].id, author);
-        assert_ne!(authors[0].state, AgentState::Ended);
+        assert_eq!(authors.len(), 1, "{case}");
+        assert_eq!(authors[0].id, author, "{case}");
+        assert_ne!(authors[0].state, AgentState::Ended, "{case}");
     }
 
     /// Marks ankh#1 as moved back to ready by a person now, after every agent

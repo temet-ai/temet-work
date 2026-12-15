@@ -2,9 +2,9 @@
 //! names it, and whether that line names a usage limit. Both are pure: text goes
 //! in, and nothing is read from anywhere else.
 
-/// The line on `screen` that names the error a turn ended on: the last line
-/// above the screen's bottom rule that says "error" or "limit", else the last
-/// such line below it, with leading marks taken off. `None` when there is none.
+/// The line on `screen` that names the error a turn ended on, without leading marks:
+/// the last above the bottom rule, else the last below it, that says "error", "limit"
+/// or "quota" and does not start with "Error ID:". `None` when there is none.
 pub fn error_line(screen: &str) -> Option<String> {
     let lines: Vec<&str> = screen.lines().collect();
     let rule = lines.iter().rposition(|l| is_rule(l));
@@ -19,7 +19,7 @@ pub fn error_line(screen: &str) -> Option<String> {
         })
         .find(|l| {
             let l = l.to_lowercase();
-            l.contains("error") || l.contains("limit")
+            !l.starts_with("error id:") && ["error", "limit", "quota"].iter().any(|w| l.contains(w))
         })
         .map(String::from)
 }
@@ -31,11 +31,14 @@ fn is_rule(line: &str) -> bool {
     line.chars().count() >= 3 && line.chars().all(|c| c == '─' || c == '━')
 }
 
-/// Whether `line` names a usage limit: it says "limit", and not of a context.
-/// Its reset time, if it gives one, is not read.
+/// Whether `line` names a usage limit: it says "limit" or "quota", and not of a
+/// context or a disk. Its reset time, if it gives one, is not read.
 pub fn names_limit(line: &str) -> bool {
     let line = line.to_lowercase();
-    line.contains("limit") && !line.contains("context")
+    ["limit", "quota"].iter().any(|w| line.contains(w))
+        && !["context", "disk quota", "disc quota"]
+            .iter()
+            .any(|w| line.contains(w))
 }
 
 #[cfg(test)]
@@ -49,12 +52,17 @@ mod tests {
             "You've hit your weekly limit · resets Dec 14, 9am",
             "Usage limit reached · limit resets 5:40pm · example.com/wrap-up",
             "You've hit your usage limit. Try again at 5:40 PM.",
+            "Individual quota reached. Please upgrade your subscription to increase your limits. \
+             Resets in 70h8m33s.",
+            "You have exhausted your quota on this model.",
         ] {
             assert!(names_limit(line), "{line}");
         }
         for line in [
             "API Error: 529 overloaded",
             "Context limit reached · /compact or /clear to continue",
+            "Error: Disk quota exceeded (os error 122)",
+            "Disc quota exceeded",
             "",
         ] {
             assert!(!names_limit(line), "{line}");
@@ -72,11 +80,38 @@ mod tests {
   ⚠ Usage limit reached · limit resets 5:40pm · example.com/wrap-up · /upgrade to keep using Claude Code
   ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent";
 
+    /// The terminal of an agy agent whose turn ended on its quota, as
+    /// herdr-core read it, with its folder and error id swapped for made-up ones.
+    const AGY_LIMITED: &str = "\
+      ▄▀▀▄        Antigravity CLI 1.5.21
+     ▀▀▀▀▀▀       Google AI Pro
+    ▀▀▀▀▀▀▀▀      Gemini 4 Carbon (Low)
+   ▄▀▀    ▀▀▄     /home/vimes/src/watch
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Remember the marker word CLACKS-ONE. Run the shell command: sleep 6; then reply with only: noted.
+
+⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 70h8m33s.
+Error ID: 00000000-0000-4000-8000-000000000001-1
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                                                                                                             auto · Gemini 4 Carbon · low";
+
     #[test]
     fn the_error_line_is_the_last_one_above_the_bottom_rule_that_names_it() {
         assert_eq!(
             error_line(LIMITED).as_deref(),
             Some("You've hit your 5-hour limit · resets 5:40pm (Europe/Lisbon)")
+        );
+        assert_eq!(
+            error_line(AGY_LIMITED).as_deref(),
+            Some(
+                "Individual quota reached. Please upgrade your subscription to increase your \
+                 limits. Resets in 70h8m33s."
+            )
         );
     }
 
