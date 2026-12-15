@@ -22,7 +22,7 @@ If the plan starts `Change: none`, check each done-when's evidence on the defaul
 Say REVISE only for one of these, and name which one each point is:
 
 1. A done-when line has no step that does it.
-2. A done-when line has no check, or its check cannot fail: it passes on the code as it is now, or it can never pass. A check the plan names as a person's step, with who runs it, is fine.
+2. A done-when line has no check, or its check cannot fail: it passes on the code as it is now, or it can never pass, or it needs a deploy, a wait for machines or a live figure read after a deploy, which belongs in the plan's "After merge" section. A check the plan names as a person's step, with who runs it, is fine when it can be done before the merge.
 3. Part of the issue's What changes or Done when is left out of the plan.
 4. The plan checks a done-when line with a new test where an assertion in an existing test of the same behaviour would show it, or with several tests that differ only in their inputs where one test over a list of cases would.
 
@@ -40,7 +40,7 @@ This is the text of your result note (`temet note ... --kind result`). The verdi
 Verdict: PASS | REVISE
 
 ## Must change
-1. <reason 1-3> plan: "<quoted step>"; issue: "<quoted line>"
+1. <reason 1-4> plan: "<quoted step>"; issue: "<quoted line>"
    - Do: <what the plan must say instead>
 
 ## Done-when

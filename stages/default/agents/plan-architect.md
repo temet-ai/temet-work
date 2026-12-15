@@ -20,6 +20,7 @@ Say REVISE only for one of these, and name which one each point is:
 2. The plan contradicts the issue: it leaves out or changes a decision the issue states, does something the issue puts under Out of scope, or contradicts itself.
 3. Another open issue's plan changes the same function, and neither plan says which goes first.
 4. A step puts code in a part that cannot depend on what it uses, so the change cannot be built as planned.
+5. The plan breaks a machine that still runs the old build: it changes something both builds read or write, such as a table, a message or a file, and removes or stops writing the old form in the same change.
 
 Anything else you notice goes under Advice: a design you would prefer, a risk you would handle differently, a doc to update, naming or style. Advice never makes the verdict REVISE. The planner and the implementer take it or leave it.
 
@@ -37,7 +38,7 @@ The verdict line comes first. Leave out empty sections, and do not narrate what 
 Verdict: PASS | REVISE
 
 ## Must change
-1. <reason 1-4> plan: "<quoted step>"; issue: "<quoted line>"
+1. <reason 1-5> plan: "<quoted step>"; issue: "<quoted line>"
    - Do: <what the plan must say instead>
 
 ## Advice
