@@ -2,13 +2,13 @@
 
 temet-work works through a project's issues with coding agents, from a plan to merged code. Its daemon, `temet-workd`, runs Claude Code, Codex, Gemini CLI or opencode sessions in terminals of herdr-core, a terminal server, or of tmux, and starts the next issue as soon as a work folder is free.
 
-It is alpha software. It runs on Linux, and a work folder can be on a Mac.
+It is alpha software. It runs on Linux and macOS.
 
 ## Who it is for
 
 It is for a developer whose issues are in GitHub, GitLab or Jira and whose code is on GitHub or GitLab, and who wants agents to take those issues through to merged pull requests. [Install](install.md) lists what the machine needs.
 
-Once the daemon runs, its group takes every open issue of its projects, and on the default flow each issue uses at least five agent sessions on your own account: a refiner, two plan reviewers, an author and a code reviewer; [Set it up](setup.md#6-start-the-daemon) says how to limit that first.
+Once the daemon runs, its group takes every open issue of its projects, and on the default flow each issue uses at least five agent sessions on your own account: a refiner, two plan reviewers, an author and a code reviewer; [Set it up](setup.md) says how to limit that first, and starts the daemon held.
 
 ## How an issue goes through it
 
@@ -22,8 +22,8 @@ Three programs talk to the daemon: the command line `temet-work`, an MCP server 
 
 Start
 
-- [Install](install.md): prerequisites, and installing with Homebrew, with mise or from source.
-- [Set it up](setup.md): the database, the machine file, the first project and the daemon.
+- [Set it up](setup.md): the line to paste into your own coding agent, and the steps it follows, from installing to the first project.
+- [Install](install.md): prerequisites, installing with Homebrew, with mise or from source, and running the daemon.
 - [Your first issue](first-issue.md): which issues the group takes and how to write one the refiner can plan.
 
 Use it

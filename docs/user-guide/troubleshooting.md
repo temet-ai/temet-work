@@ -9,6 +9,26 @@ temet-work check    # whether the machine file and each project's file are true 
 
 `temet-work status` lists the daemon's open problems under Problems.
 
+## `temet-work`, `temet-workd` or `hc` is not found
+
+herdr-core's installer and a build from source put their programs in `~/.local/bin`, and mise puts its own in `~/.local/share/mise/shims`. Add both to your `PATH`, or read the file that [Set it up](setup.md#1-install-what-temet-work-needs) writes:
+
+```sh
+. ~/.config/temet-work/env.sh
+```
+
+`command -v temet-work` shows which copy runs. When `temet-work --version` and `temet-workd --version` print different builds, an older copy comes first on the `PATH`.
+
+If `brew` cannot find the formula, give its full name, `brew install temet-ai/temet-work/temet-work`. If `mise install` finds no version, check that the line in its `config.toml` has `prerelease = true` and `minimum_release_age = "0s"` ([Install](install.md#install-with-mise)).
+
+## When `temet-work check` exits 2
+
+```text
+FILE: No such file or directory (os error 2)
+```
+
+There is no machine file yet. `temet-work add` writes it ([Set it up](setup.md#5-add-the-project)). For another message, correct the machine file or the command line as it says.
+
 ## When `temet-work check` exits 1
 
 Read the lines under `Not true of this machine:`. Fix each problem and rerun
@@ -17,13 +37,13 @@ The command works while the daemon is stopped.
 
 | Line | Next step |
 |---|---|
-| `Runner herdr: herdr-core did not answer` | Run `hc server start` and `hc server status`. If status still fails, [check the socket](#herdr-core-is-not-running). |
+| `Runner herdr: herdr-core did not answer` | Run `hc server start` and `hc ls`. If `hc ls` answers, [tell temet-work where the socket is](#herdr-core-is-not-running). |
 | `Runner tmux: tmux -V failed` | Install tmux. Check that `tmux -V` works on your `PATH`. |
 | `GitHub token: missing` or `GitHub token: refused` | Set or replace `GITHUB_TOKEN` or `GH_TOKEN`. The first nonempty value wins. [Check the daemon's environment](#the-github-token-is-missing) too. |
 | `GitHub token: rate limited` or `GitHub token: could not verify` | Wait for the rate limit to reset, or check network access and `GH_HOST` if verification failed. |
-| `Sign-in claude: signed out` | Start `claude` and run `/login`. |
+| `Sign-in claude: signed out` | The person who owns the account signs in: start `claude` and run `/login`. |
 | `Sign-in codex: signed out` | Run `codex login`. |
-| `Database: check [store] database` | Check the environment variable or file and [its permissions](#no-database-named). |
+| `Database: check [store] database` | Check the environment variable or file and [its permissions](#no-database-is-started-or-selected). |
 | `Database: cannot connect or read migrations` | Start PostgreSQL. Verify the address, credentials and database access in [setup](setup.md). |
 | `Database: missing FILE` | Run the printed `temet-workd migrate --config PATH` command. |
 | `Database: incompatible migration history` | Verify the machine file points to the intended database and use the build that applied its migrations. |
@@ -44,11 +64,22 @@ Under `Readiness`, look for `Runner herdr: ready` or `Runner tmux: ready`,
 no temet-work daemon answers at PATH (...); it may be restarting: run the command again in a minute
 ```
 
-The daemon is not running, or `temet-work` looks at another socket than the daemon's. Start it with `temet-workd`, or `systemctl --user start temet-workd.socket temet-workd.service` ([Set it up](setup.md)). `temet-work` looks at `$XDG_RUNTIME_DIR/temet-work/daemon.sock` unless `TEMET_WORK_SOCKET` names another socket. When `TEMET_WORK_DAEMON` is set in your shell, commands go to the daemon it names, over `ssh://` or `tcp://`; unset it to use the local one.
+The daemon is not running, or `temet-work` looks at another socket than the daemon's. `hc read temet-workd` shows why a daemon started in a herdr-core terminal stopped. Start it again as you did before ([Run the daemon](install.md#run-the-daemon)).
+
+When the daemon runs, compare PATH with the socket in its line `temet-workd: listening at ...`. Both programs use `$XDG_RUNTIME_DIR/temet-work/daemon.sock`, or `~/.local/state/temet-work/daemon.sock` when `XDG_RUNTIME_DIR` is not set, unless `TEMET_WORK_SOCKET` names another. They differ when only one of the two shells has one of these variables. When `TEMET_WORK_DAEMON` is set in your shell, commands go to the daemon it names, over `ssh://` or `tcp://`; unset it to use the local one.
 
 When the daemon keeps stopping, systemd stops restarting it after 5 starts in 10 minutes. `temet-work health` exits 1 then and names why its last start failed.
 
-## No database named
+## No database is started or selected
+
+| Message | Next step |
+|---|---|
+| `Cannot reach a container engine` | Start Docker or Podman, and check that `docker info` or `podman info` works without `sudo`. Without either, use a server with `temet-work database use`. |
+| `Cannot start a new container` | Another program may have the port. Give a free one: `temet-work database start --port 5544`. |
+| `NAME at HOST:PORT did not answer` | Check the address, the password and that the server runs. |
+| `Kept the selection in FILE` | A database was already chosen, and it is still the one in use. Check it with `temet-work database status` before you migrate. `temet-work database use` replaces it. |
+
+The daemon uses `--database` first, then `TEMET_WORK_DATABASE`, then `[store] database` in the machine file, then the saved choice, which only the standard machine file gets. `temet-work database status` reads the saved choice alone, so it can name another database than the daemon uses.
 
 ```text
 FILE has no [store] database, and the daemon keeps its state in PostgreSQL: for the default machine file run temet-work database start or ...
@@ -68,7 +99,7 @@ The daemon applies the migrations the database lacks when it starts, and prints 
 the database's migrations could not be applied: ...
 ```
 
-It also refuses a database in which a migration was changed after it was applied, or sorts before one already applied, and names it. `temet-workd migrate` with the same `--config` runs the same step by hand and prints the error. Run `temet-work check` again after migrating.
+On a server of your own, the role must own the database, because the first migration adds the `pg_trgm` extension. The daemon also refuses a database in which a migration was changed after it was applied, or sorts before one already applied, and names it. `temet-workd migrate` with the same `--config` runs the same step by hand and prints the error. Run `temet-work check` again after migrating.
 
 ## herdr-core is not running
 
@@ -77,7 +108,13 @@ cannot reach herdr-core at PATH: ERROR
 no herdr-core socket: set HC_TERMINAL_SOCKET or XDG_RUNTIME_DIR
 ```
 
-The daemon reaches herdr-core at `HC_TERMINAL_SOCKET`, else at `$XDG_RUNTIME_DIR/herdr-core/default.sock`. Start herdr-core and check that `hc ls` answers. Under systemd the daemon has its own environment, so set the variable in the unit.
+Start herdr-core with `hc server start` and check that `hc ls` answers. temet-work looks for it at `HC_TERMINAL_SOCKET`, else at `$XDG_RUNTIME_DIR/herdr-core/default.sock`. Where `XDG_RUNTIME_DIR` is not set, as on a Mac and in most containers, herdr-core listens under your home folder, so name its socket in the shell that runs `temet-work check` and the daemon:
+
+```sh
+export HC_TERMINAL_SOCKET="$HOME/.local/state/herdr-core/default/default.sock"
+```
+
+Under systemd the daemon has its own environment, so set the variable in the unit.
 
 ## An agent's runtime is not signed in
 
@@ -103,4 +140,6 @@ The daemon reads the token from `GITHUB_TOKEN`, else `GH_TOKEN`, in its own envi
 
 ## A command is refused
 
-A person's command, such as `hold`, `overturn` or `move`, run from an agent's terminal is refused. Run it from a shell outside any agent's terminal. A command run by the wrong agent is refused with the command's owner named, as `plan for watch#12 is the refiner's: refiner-3 is working on it; you are author-2` ([Decisions and rules](decisions.md)).
+A person's command, such as `hold`, `resume`, `overturn` or `move`, run from an agent's terminal is refused. Run it yourself, from a terminal outside any agent's.
+
+`add_project is a person's command and the request carries no person token` means that an agent ran `temet-work add` while the daemon was running. Run the same command yourself in a terminal. On a new machine, the agent adds the project before it starts the daemon ([Set it up](setup.md#5-add-the-project)). A command run by the wrong agent is refused with the command's owner named, as `plan for watch#12 is the refiner's: refiner-3 is working on it; you are author-2` ([Decisions and rules](decisions.md)).

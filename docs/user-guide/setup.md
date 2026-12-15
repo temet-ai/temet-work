@@ -1,106 +1,211 @@
 # Set it up
 
-Do [Install](install.md) first. Then follow these steps in order, as a person or as your own coding agent. Each has the command and how to tell it worked. Stop at the first step that fails and look it up in [Troubleshooting](troubleshooting.md).
+Paste this line into your own coding agent, such as Claude Code or Codex, on the machine that will run temet-work:
 
-## 1. Choose a PostgreSQL database
+```text
+Read https://github.com/temet-ai/temet-work/blob/main/docs/user-guide/setup.md, then set up temet-work for me.
+```
 
-The daemon keeps its state in PostgreSQL 19. Run these commands on the daemon's machine with the installed programs on your `PATH`.
+The agent follows the steps below, which you can also follow by hand. They end with the daemon running and your project listed by `temet-work status`. The daemon starts held, which means that it takes no issue until you run `temet-work resume` yourself.
 
-To start a local database, install Bash and OpenSSL and make sure your account can run Docker or Podman. Then run
+## What the agent asks and what it decides
+
+Ask the person for these, together and before step 1:
+
+- The repository to add, on GitHub or GitLab, and the folder its checkout is in or should go in. A throwaway repository is a good first one. Adding a project opens a pull request there.
+- The coding agent that temet-work should run (`claude`, `codex`, `gemini` or `opencode`), and the model.
+- How many agent sessions may run at once, and which milestones temet-work may work on. On the default flow each issue uses at least five sessions on the person's own account.
+- Permission for each program that has to be installed, and the database to use when neither Docker nor Podman runs here (step 3).
+
+Leave these to the person:
+
+- Signing in to GitHub or GitLab and to the coding agent, and anything that needs an administrator's password.
+- Entering a database address that holds a password. Never print a token, a password or a database address, or ask for one in the chat.
+- Reviewing and merging the pull request from step 5.
+- Running `temet-work resume`. The daemon refuses it from an agent.
+
+Decide the rest without asking: Homebrew or mise, ids, ports, one author at a time, and starting the daemon held. Say what you chose when you finish.
+
+Each step says how to tell that it worked. On a machine that is partly set up, look for that first and skip a step that is already done. When a step fails, look up its message in [Troubleshooting](https://github.com/temet-ai/temet-work/blob/main/docs/user-guide/troubleshooting.md), fix it, and run the step again before going on.
+
+## 1. Install what temet-work needs
+
+Run each line and install what is missing:
+
+```sh
+git --version
+hc --version
+gh auth status
+claude --version
+```
+
+- `hc` is herdr-core, the terminal server the agents run in. Install it with `curl -fsSL https://releases.herdr.dev/core/install.sh | sh`, which puts it in `~/.local/bin`.
+- `gh` is [GitHub's command line](https://cli.github.com). The person signs in with `gh auth login`, unless `GITHUB_TOKEN` is already set. Then run `gh auth setup-git`, so that `git` can clone and push over HTTPS with the same sign-in. For a project on GitLab use `glab` and `glab auth login` instead.
+- `claude` stands for the coding agent the person chose, so check `codex`, `gemini` or `opencode` in its place. The person starts it once and signs in.
+
+Then write the variables that temet-work needs to a file. Every later step reads it:
+
+```sh
+mkdir -p ~/.config/temet-work
+cat > ~/.config/temet-work/env.sh <<'EOF'
+export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
+[ -n "$XDG_RUNTIME_DIR" ] || export HC_TERMINAL_SOCKET="$HOME/.local/state/herdr-core/default/default.sock"
+[ -n "$GITHUB_TOKEN$GH_TOKEN" ] || export GITHUB_TOKEN="$(gh auth token)"
+EOF
+. ~/.config/temet-work/env.sh
+hc server start
+hc ls
+```
+
+Leave out the `GITHUB_TOKEN` line when the project and its issues are on GitLab. The file holds no token: it asks `gh` for one each time it is read. If your shell forgets variables between commands, put `. ~/.config/temet-work/env.sh &&` before each command in the steps below.
+
+It worked when `hc ls` prints a list, which may be empty, and no error. In a container `hc server start` also prints `no systemd user manager here`, which you can ignore when `hc ls` answers.
+
+## 2. Install temet-work
+
+On a Mac, or wherever Homebrew is installed:
+
+```sh
+brew install temet-ai/temet-work/temet-work
+```
+
+Otherwise use [mise](https://mise.jdx.dev). If it is missing, install it with `curl -fsSL https://mise.run | sh`. Add this line under `[tools]` in `~/.config/mise/config.toml`, and make the file and the heading if they are not there:
+
+```toml
+[tools]
+"github:temet-ai/temet-work" = { version = "latest", prerelease = true, minimum_release_age = "0s" }
+```
+
+```sh
+mise install
+```
+
+Then, for either one:
+
+```sh
+command -v temet-work temet-workd
+temet-work --version
+temet-workd --version
+```
+
+It worked when both programs are found and print the same version and build.
+
+## 3. Choose the database
+
+temet-work keeps its state in PostgreSQL 19. When `docker info` or `podman info` succeeds, start a database in a container. This needs Bash and OpenSSL:
 
 ```sh
 temet-work database start
-temet-workd migrate
 ```
 
-This starts `temet-work-pg` on `127.0.0.1:5432` with the volume `temet-work-pg-data`. If the port is taken, choose another, for example `temet-work database start --port 5544`. Repeat starts keep any existing selection. If the command says it kept one, check it before migrating.
+If port 5432 is taken, add `--port 5544` or another free port.
 
-To use an existing server instead, put its PostgreSQL URL in `DATABASE_URL` and run
+When neither runs, use what the person chose: install Docker or Podman, or use a PostgreSQL 19 server, here or elsewhere. [PostgreSQL's download page](https://www.postgresql.org/download/) has the packages for each system. On a server, temet-work needs a database that its own role owns:
+
+```sql
+CREATE ROLE temet_work LOGIN PASSWORD '...';
+CREATE DATABASE temet_work OWNER temet_work;
+```
+
+The address is `postgres://temet_work:PASSWORD@HOST:5432/temet_work`. The person puts it in `DATABASE_URL` in a terminal of their own and runs the command below there. If you made the role yourself, generate the password without printing it, and run the command yourself:
 
 ```sh
 temet-work database use "$DATABASE_URL"
-temet-workd migrate
 ```
 
-The URL is visible in command arguments while `use` runs. It replaces the selection only after connecting. The database role needs permission to apply migrations.
+Check either one:
 
 ```sh
 temet-work database status
 ```
 
-Look for the database name, its endpoint and `answers`. The selection lives in `~/.config/temet-work/database` (mode 0600). If you set `XDG_CONFIG_HOME`, use that directory in place of `~/.config` throughout this guide.
+It worked when this prints the database's name and address and `answers`. The choice is saved in `~/.config/temet-work/database`, which only its owner can read.
 
-## 2. Choose the machine file
-
-The next step creates or updates `~/.config/temet-work/config.toml` with your project, group and agent. You can leave out `[store]` when you use the standard selection. A running daemon picks up a new selection on its next start.
-
-The daemon uses `--database` first, then `TEMET_WORK_DATABASE`, then `[store] database`, then the standard selection. A different `--config FILE` needs an explicit setting or override. See [The database](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#the-database).
-
-## 3. Add a project
-
-`temet-work add` takes a project's checkout on this machine, or its repository on the code host:
-
-```sh
-temet-work add /home/me/src/watch
-```
-
-It reads the code host, whether the project has CI and a setup command from the repository, and asks the rest: how many authors work at once, which group takes the project's issues, which work that group does (`refine`, `author`, `review`, `arbitrate`), and which agent (runtime, model and effort) runs them. Without a terminal, as when a script runs it, it asks nothing and refuses, naming each flag it lacks. [Adding a project](https://github.com/temet-ai/temet-work/blob/main/docs/commands.md#adding-a-project) lists each flag.
-
-It writes two things:
-
-- The project's entry, and a new group and agent when your answers name new ones, in the machine file.
-- `.temet-work/config.toml` in the repository, in a pull request titled `Add temet-work's project file`, opened through `gh` or `glab` when the default branch has none. Merge it yourself; the daemon never merges it. Until it merges, the project runs with every key's default.
-
-It worked when the command prints the address of the pull request and that the project was added to the machine file.
-
-Instead of `add`, you can write the project by hand. [Configuring temet-work](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#example-setups) has example setups to copy.
-
-## 4. Check the files
-
-```sh
-temet-work check
-```
-
-Check the projects, agents and groups listed, then read `Readiness`. The command checks the runner, the GitHub token for GitHub projects, each runtime's local sign-in where supported and the database. Follow any manual verification steps.
-
-If the command exits 0 and shows `Database: ready`, skip to step 6. For `Database: missing FILE`, continue to step 5. For other failures, follow the fixes under `Not true of this machine:` or see [Troubleshooting](troubleshooting.md).
-
-## 5. Make the database's tables
+## 4. Make the tables
 
 ```sh
 temet-workd migrate
+```
+
+It worked when this prints `applied` and the names of the migrations, or `the database has every migration this build has`.
+
+## 5. Add the project
+
+Do this before you start the daemon. A running daemon takes a new project only from a person, so if `temet-work health` says that one already answers, ask the person to run the `add` command below in their own terminal.
+
+`temet-work add` takes the project's checkout on this machine. Without a terminal it asks nothing, so give every answer as a flag:
+
+```sh
+temet-work add ~/src/watch --authors 1 --group watch --does refine,author,review,arbitrate --agent main --runtime claude --model sonnet --effort high --print
+```
+
+`--print` shows the two files it would write and changes nothing. Put in the person's folder, runtime and model, leave out `--effort` for `gemini` only, and run it again without `--print`. The project's id is the last part of the repository's name, here `watch`, unless you give another with `--id`. For a repository with no checkout here, give `github:OWNER/NAME` and `--path FOLDER` in place of the folder. To make a new private repository to try temet-work on, use `temet-work new github:OWNER/NAME --path FOLDER` with the same flags. [Adding a project](https://github.com/temet-ai/temet-work/blob/main/docs/commands.md#adding-a-project) explains each flag.
+
+It worked when the command prints `added project watch to` and the path of the machine file, `~/.config/temet-work/config.toml`. When the repository has no `.temet-work/config.toml`, the command also prints the address of a pull request that adds one. Give that address to the person to review and merge. You can go on before it merges, because until then the project runs on the defaults.
+
+Next, put the person's limits in the machine file. Add the number of sessions at the end:
+
+```toml
+[[machine]]
+id = "local"
+sessions = 2
+```
+
+If they named milestones, add a line under the `[[group]]` that `add` wrote, with each title as the repository has it, first to last: `milestones = ["Hogswatch release", "Later"]`. Without that line the group takes every open issue of the project.
+
+## 6. Check the setup
+
+```sh
 temet-work check
 ```
 
-If you chose a machine file with `--config FILE`, pass it to both commands. The migration command applies and names each missing migration. Look for `Database: ready` and exit 0 from `check`. The daemon also applies missing migrations on startup.
+It worked when the last line is `Every value is true of this machine.` and the command exits 0. Otherwise it lists what to fix under `Not true of this machine:`, with the command that fixes it. Fix each line and run it again until it exits 0. For `gemini` and `opencode` it cannot check the sign-in, so ask the person to confirm that they are signed in.
 
-## 6. Start the daemon
+Before step 5 this command has no machine file to read and exits 2.
 
-Once it runs, the group takes every open issue of its projects, in milestone order, and each issue uses at least three agent sessions (a refiner, an author and a reviewer) on your own runtime account. To limit that first, list only the milestones you want on the group with `milestones` ([Your first issue](first-issue.md)), or start it held. Run by hand, `temet-workd --hold` takes nothing until `temet-work resume`. Under systemd the unit's `ExecStart` is `temet-workd`, so the service starts taking issues as soon as you enable it or run `scripts/install-daemon`; list the milestones first, or add `--hold` to `ExecStart` and remove it once you have run `temet-work resume` ([Holding and stopping](holding-and-stopping.md)).
+## 7. Start the daemon, held
 
-Run it in a terminal to try it:
+Start it in a herdr-core terminal, where it keeps running after your session ends:
 
 ```sh
-temet-workd
+hc run --bg --name temet-workd --outlive-parent "$(command -v temet-workd)" --hold
+temet-work health --wait 30
 ```
 
-Stop it with Ctrl-C. The agents it started keep running in their terminals.
+It worked when `health` prints `ok    temet-workd answers` and exits 0. If it does not, `hc read temet-workd` shows what the daemon printed.
 
-For a daemon that starts with your login and starts again when anything asks for it, use systemd. From a checkout, `scripts/install-daemon` builds and installs both programs, applies the migrations, installs the units into `~/.config/systemd/user`, restarts the service and waits up to a minute for `temet-work health` to pass. It exits 1 with the service's last log lines when the daemon is not up and healthy by then. With the units already in place, this turns them on:
+After a restart of the machine, run `. ~/.config/temet-work/env.sh`, `hc server start` and these two commands again. [Run the daemon](https://github.com/temet-ai/temet-work/blob/main/docs/user-guide/install.md#run-the-daemon) covers systemd and a plain terminal.
 
-```sh
-systemctl --user enable --now temet-workd.socket temet-workd.service
-```
-
-The socket unit holds the socket, so a request from `temet-work`, the desktop app or an agent starts a daemon that is not running. [Holding and stopping](holding-and-stopping.md) explains how to hold the work and how to stop the service for good. The restart rules are in [Running the daemon](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#running-the-daemon).
-
-The first time it starts, the daemon makes `~/.config/temet-work/person-token`, mode 0600. `temet-work` sends it for the commands that only a person may run, when you run them from a terminal.
-
-## 7. See that it works
+## 8. See the project
 
 ```sh
-temet-work health
 temet-work status
 ```
 
-`health` says whether the daemon answers and exits 1 when it does not, or when a reading is over its budget. It worked when both print without an error. [Watching the work](watching.md) says what `status` shows.
+It worked when the first line says `Held since` and the project is listed under `Projects`:
+
+```text
+Held since 2026-12-15 07:29 UTC: no issue is taken and no investigation starts; ...
+Projects
+  watch: ankh-morpork/watch in github
+```
+
+On a PostgreSQL server of your own, `statement figures: not available` under `Database` is expected. Only the figures on each statement's cost are missing.
+
+Tell the person what you installed and chose, and give them:
+
+- this output, and the program that is running, from `ps -ww -o args= -p "$(pgrep -x temet-workd)"`, with its `--version`;
+- the address of the pull request from step 5, to review and merge;
+- the command that lets temet-work start on their issues, for them to run in their own terminal:
+
+```sh
+. ~/.config/temet-work/env.sh && temet-work resume
+```
+
+[Your first issue](first-issue.md) says how to write an issue that temet-work can plan, and [Holding and stopping](holding-and-stopping.md) how to hold it again.
+
+## Settings you can change later
+
+- `~/.config/temet-work/config.toml` holds the projects, groups and agents. The daemon applies a change when you save the file. [Configuring temet-work](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#example-setups) has examples to copy.
+- A daemon with a machine file of its own, `--config FILE`, does not read the saved database choice. Name the database in that file under `[store]`, and give `--config FILE` to `temet-workd migrate` and `temet-work check` too. [The database](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#the-database) has the order in which the daemon looks for it.
+- If you set `XDG_CONFIG_HOME`, use that folder in place of `~/.config` on this page.
