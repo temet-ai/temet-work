@@ -3914,7 +3914,7 @@ mod all_pages {
         let read = Command::Screen {
             agent: AgentId::new("reviewer-7"),
         };
-        assert_eq!(screens(&w), [read.clone()]);
+        assert_eq!(screens(&w), std::slice::from_ref(&read));
         assert!(drawn(w.vcx, "agent-pane") && drawn(w.vcx, "terminal-screen"));
         assert!(!drawn(w.vcx, "agent-back"), "it came from no issue");
         click(w.vcx, "agent-row-reviewer-7");
