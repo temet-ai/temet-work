@@ -113,11 +113,13 @@ request merges.
 When a job before `publish` fails for a reason in the code, fix it in a new version. Rerun a
 failed job only when its cause was outside the code, such as a runner or the network.
 
-## Test the installs
+## Test an install when someone needs it
 
-Test each route on a system made for it, with no temet-work, checkout or Rust, and never in
-the maintainer's own account. Record the outputs on the release's issue, without host names
-or credentials.
+A release does not wait for an install test on a clean machine or a new account, on any
+system. The release workflow builds each target and runs both programs with `--version`, and
+`scripts/test-release` checks the packaging and the formula. Run one of the tests below when
+someone starts to use that system or reports that an install fails there. Use a system with no
+temet-work, checkout or Rust, and leave host names and credentials out of what you record.
 
 On a Mac, make a new user and give it a Homebrew of its own, because a new user still sees
 the programs of a Homebrew another user installed. As that user:

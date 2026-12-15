@@ -1,6 +1,6 @@
 # Work on other machines
 
-An author can work in a folder on another machine, such as a Mac, while the daemon runs on Linux.
+An author can work in a folder on another machine than the one the daemon runs on.
 
 The agent there reaches the daemon over SSH, and no port is opened.
 
