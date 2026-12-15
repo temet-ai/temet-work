@@ -6,7 +6,7 @@ pub use crate::glab::{Cli, Transport};
 use crate::glab::{Failure, classify, encode, host_name};
 use crate::notes;
 use ::tracker::{
-    BlockingTracker, TrackedIssue, TrackedMilestone, TrackerError, depends_on, is_date,
+    BlockingTracker, Draft, TrackedIssue, TrackedMilestone, TrackerError, depends_on, is_date,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -223,6 +223,7 @@ impl BlockingTracker for GitLab {
                         .and_then(Value::as_str)
                         .filter(|d| is_date(d))
                         .map(String::from),
+                    number: m.get("id").and_then(Value::as_u64),
                 })
             })
             .collect())
@@ -333,18 +334,46 @@ impl BlockingTracker for GitLab {
         body: &str,
         milestone: Option<&str>,
     ) -> Result<TrackedIssue, TrackerError> {
-        let milestone_id = match milestone {
+        let id = match milestone {
             None => None,
-            Some(m) => {
-                let id = self
-                    .active_milestones(project)?
+            Some(m) => Some(
+                self.active_milestones(project)?
                     .iter()
                     .find(|x| x.get("title").and_then(Value::as_str) == Some(m))
                     .and_then(|x| x.get("id").and_then(Value::as_u64))
-                    .ok_or_else(|| TrackerError::NotFound(format!("milestone {m} in {project}")))?;
-                Some(format!("milestone_id={id}"))
-            }
+                    .ok_or_else(|| TrackerError::NotFound(format!("milestone {m} in {project}")))?,
+            ),
         };
+        self.post(project, title, body, &[], id)
+    }
+
+    /// One POST with the milestone's id, and the issue as GitLab answered.
+    fn open(&mut self, project: &str, draft: &Draft) -> Result<TrackedIssue, TrackerError> {
+        if let Some(label) = draft.labels.iter().find(|l| l.contains(',')) {
+            return Err(TrackerError::NotOffered(format!(
+                "a GitLab label with a comma, as {label},"
+            )));
+        }
+        let id = match &draft.milestone {
+            None => None,
+            Some(m) => Some(m.number.ok_or_else(|| {
+                TrackerError::NotFound(format!("an id for milestone {} in {project}", m.title))
+            })?),
+        };
+        self.post(project, &draft.title, &draft.body, &draft.labels, id)
+    }
+}
+
+impl GitLab {
+    /// Files an issue in the milestone of that id, and returns it as GitLab answered.
+    fn post(
+        &mut self,
+        project: &str,
+        title: &str,
+        body: &str,
+        labels: &[String],
+        milestone: Option<u64>,
+    ) -> Result<TrackedIssue, TrackerError> {
         let path = format!("projects/{}/issues", encode(project));
         let (title, body) = (format!("title={title}"), format!("description={body}"));
         let mut args = vec![
@@ -356,8 +385,13 @@ impl BlockingTracker for GitLab {
             "--raw-field",
             &body,
         ];
-        if let Some(m) = &milestone_id {
+        let milestone = milestone.map(|id| format!("milestone_id={id}"));
+        if let Some(m) = &milestone {
             args.extend(["--field", m]);
+        }
+        let labels = format!("labels={}", labels.join(","));
+        if labels != "labels=" {
+            args.extend(["--raw-field", &labels]);
         }
         let made = self.api(&args)?;
         parse_issue(&made)
@@ -541,9 +575,19 @@ mod tests {
 
     #[test]
     fn a_milestone_title_the_group_and_the_project_share_is_listed_once() {
-        let twice = json!([{"id": 1, "title": "Hogswatch"}, {"id": 2, "title": "Hogswatch"}]);
+        let twice = json!([
+            {"id": 11, "iid": 3, "project_id": 7, "title": "Hogswatch"},
+            {"id": 12, "iid": 3, "group_id": 2, "title": "Hogswatch"},
+            {"id": 13, "iid": 3, "group_id": 2, "title": "Soul Cake Day"},
+        ]);
         let mut gitlab = GitLab::with(Box::new(Spy(Seen::default(), Ok(twice.to_string()))));
-        assert_eq!(gitlab.milestones(PROJECT).expect("parses").len(), 1);
+        let listed = gitlab.milestones(PROJECT).expect("parses");
+        let numbers: Vec<_> = listed.iter().map(|m| m.number).collect();
+        assert_eq!(
+            numbers,
+            [Some(11), Some(13)],
+            "ids, as a group's iid may repeat"
+        );
     }
 
     #[test]
@@ -726,11 +770,44 @@ mod tests {
         plain
             .create(PROJECT, "Feed Errol", "", None)
             .expect("created");
-        assert_eq!(runs_of(&r), 1, "no milestone read without a milestone");
+        assert_eq!(
+            runs_of(&r).len(),
+            1,
+            "no milestone read without a milestone"
+        );
+        let (mut opening, r) = recorded();
+        let mut draft = Draft {
+            title: "Feed Errol".into(),
+            body: "Coal.".into(),
+            labels: vec!["dragons".into(), "night watch".into()],
+            milestone: Some(::tracker::DraftMilestone {
+                title: "Hogswatch".into(),
+                number: Some(202),
+            }),
+        };
+        let opened = opening.open(PROJECT, &draft).expect("opened");
+        assert_eq!(opened.milestone.as_deref(), Some("Hogswatch"));
+        assert_eq!(opened.meta.expect("labels").labels.len(), 2);
+        assert_eq!(runs_of(&r).len(), 1, "one request");
+        assert_eq!(
+            runs_of(&r)[0][8..],
+            [
+                "--field",
+                "milestone_id=202",
+                "--raw-field",
+                "labels=dragons,night watch"
+            ]
+        );
+        draft.labels = vec!["a,b".into()];
+        assert!(matches!(
+            opening.open(PROJECT, &draft),
+            Err(TrackerError::NotOffered(_))
+        ));
+        assert_eq!(runs_of(&r).len(), 1, "a refused label sends nothing");
     }
 
-    fn runs_of(r: &Issues) -> usize {
-        runs(r).len()
+    fn runs_of(r: &Issues) -> Vec<Vec<String>> {
+        runs(r)
     }
 
     #[test]
@@ -742,7 +819,7 @@ mod tests {
                 "milestone Soul Cake Day in ankh-morpork/watch".into()
             ))
         );
-        assert_eq!(runs_of(&r), 1, "nothing is filed");
+        assert_eq!(runs_of(&r).len(), 1, "nothing is filed");
     }
 
     #[test]

@@ -60,10 +60,20 @@ impl Payload {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
-struct Pattern {
+pub struct Pattern {
     source: String,
     veto: bool,
     regex: Arc<Regex>,
+}
+
+impl Pattern {
+    pub(super) fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub(super) fn accepts(&self, text: &str) -> bool {
+        self.regex.is_match(text)
+    }
 }
 
 impl PartialEq for Pattern {
@@ -213,7 +223,9 @@ impl Trigger {
                 valid(kind, key)
                     && !matches!(key.as_str(), "project" | "name" | "after" | "run")
                     && !(key.as_str() == "milestone"
-                        && (t.contains_key("workflow") || t.contains_key("issue")))
+                        && (t.contains_key("workflow")
+                            || t["milestone"].is_table()
+                            || t.get("issue").is_some_and(toml::Value::is_str)))
             })
             .cloned()
             .collect();
@@ -234,6 +246,20 @@ impl Trigger {
             filters.insert(key, accepted);
         }
         Ok(Self { kind, filters })
+    }
+
+    /// Whether a positive pattern has the named group `name`.
+    pub(super) fn captures(&self, name: &str) -> bool {
+        self.filters
+            .values()
+            .flatten()
+            .filter(|p| !p.veto)
+            .any(|p| p.regex.capture_names().flatten().any(|n| n == name))
+    }
+
+    /// Whether a change it starts on has the field `name`.
+    pub(super) fn carries(&self, name: &str) -> bool {
+        valid(self.kind, name)
     }
 
     /// One filter on a change of `kind`, from text or a list of patterns.

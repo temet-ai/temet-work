@@ -79,6 +79,7 @@ impl BlockingTracker for Local {
                 title,
                 open,
                 due: None,
+                number: None,
             })
             .collect())
     }

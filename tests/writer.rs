@@ -64,7 +64,7 @@ impl Part for Watcher {
     /// on it.
     fn carry_out(&mut self, effect: &Effect, _world: &World, _now_ms: u64) -> Outcome {
         match effect {
-            Effect::RunSchedule { run, .. } => {
+            Effect::RunSchedule { run, .. } if run.work.action.on_machine() => {
                 let tx = self.scheduled.clone();
                 let id = run.id;
                 Outcome::later(Work::blocking(move || {
@@ -1237,6 +1237,74 @@ fn workflow_news_waits_for_the_whole_commit() {
         );
         assert!(daemon.news.try_recv().is_err() && daemon.progress.try_recv().is_err());
     }
+}
+
+#[cfg(feature = "tracker")]
+#[test]
+fn scheduled_issue_creation_survives_pruning_and_handover() {
+    use temet_work_core::ids::ProjectId;
+    use temet_work_core::schedule::Verb;
+    const NOW: u64 = 1_700_000_000_000;
+    let tracker = reports::shared_tracker();
+    let creates = || tracker.look(|t| t.drafts.len());
+    let mut before = Host::new(World::default(), vec![]);
+    for e in reports::rota("") {
+        before.handle(NOW, e).unwrap();
+    }
+    before.flush(NOW).unwrap();
+    let fake = Fake::holding(before.world().objects());
+    let start = |world| {
+        let desk = reports::issue_desk(&tracker);
+        Running::with_parts(&fake, world, None, || NOW + 1, vec![desk])
+    };
+    let run = || Command::Schedule {
+        project: ProjectId::new("watch"),
+        verb: Verb::Run {
+            name: "rota".into(),
+        },
+    };
+    let ended = |n: usize| {
+        let began = std::time::Instant::now();
+        loop {
+            let h = Host::new(store::tests::loaded(&fake).unwrap(), vec![]);
+            let said = reports::ended(&h);
+            if said.len() >= n {
+                return said;
+            }
+            assert!(began.elapsed() < AT_ONCE, "{said:?}");
+            std::thread::yield_now();
+        }
+    };
+    let daemon = start(before.world().clone());
+    done(&daemon.send(Command::Status));
+    let commits = fake.commits().len();
+    fake.hold();
+    let asked = daemon.send(run());
+    called(&fake, commits + 1);
+    std::thread::sleep(A_WHILE);
+    assert_eq!(creates(), 0, "not before its commit");
+    fake.fail_next("the cellar is flooded");
+    fake.release();
+    assert!(refused(&asked).contains("flooded"));
+    done(&daemon.send(Command::Status));
+    assert_eq!(creates(), 0, "nor for the commit that failed");
+    tracker.look(|_| {
+        done(&daemon.send(run()));
+        fake.fail_next("the cellar is flooded");
+    });
+    assert_eq!(ended(1), ["opened watch#1"]);
+    assert_eq!(
+        creates(),
+        1,
+        "its end is kept again, and it is not sent again"
+    );
+    drop(daemon);
+    let daemon = start(store::tests::loaded(&fake).unwrap());
+    done(&daemon.send(run()));
+    let said = ended(2);
+    assert_eq!(said[0], "opened watch#1");
+    assert!(said[1].contains("is still open"), "{said:?}");
+    assert_eq!(creates(), 1);
 }
 
 #[cfg(feature = "tracker")]

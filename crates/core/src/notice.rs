@@ -323,11 +323,12 @@ fn id(owner: &Stream, n: u64) -> String {
 }
 
 /// Whether the problem under `key` is told by a notice of its own kind, or says only that a
-/// start is still under way.
+/// start is still under way or that a schedule waits.
 pub(crate) fn told_otherwise(key: &str) -> bool {
     key.starts_with("launch ")
         || key.contains(&format!("'s {} at ", crate::flow::FILE))
         || key.ends_with(crate::schedule::LAST_RUN)
+        || key.ends_with(crate::schedule::WAITING)
 }
 
 impl World {

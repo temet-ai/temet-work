@@ -188,7 +188,7 @@ pub enum Object {
     Merge(crate::history::Record),
     RepositoryFeed(crate::repository_change::Feed),
     /// [`ObjectKey::Milestones`].
-    Milestones(BTreeMap<MilestoneId, Option<String>>),
+    Milestones(crate::schedule::Catalog),
     /// [`ObjectKey::Channel`].
     Channel(Channel),
     /// [`ObjectKey::MilestoneRun`].
@@ -552,6 +552,7 @@ impl World {
             log: _,
             projects: _,
             tracker_asks: _,
+            reads_wanted: _,
             merge_commands: _,
             areas: _,
             issues: _,

@@ -2,8 +2,6 @@
 //! key (and round, for a review round), and the object's serde form as JSON, by an
 //! exhaustive match over [`ObjectKey`].
 
-use std::collections::BTreeMap;
-
 use ::store::core::activity::Track;
 use ::store::core::cases::{Case, CaseBody, CaseProject};
 use ::store::core::experiment::Experiment;
@@ -12,6 +10,8 @@ use ::store::core::ids::{
     AgentId, DecisionId, ExperimentId, FolderId, GroupId, IssueId, MachineId, MilestoneId,
     OfferingId, ProjectId, RuleId,
 };
+#[cfg(test)]
+use ::store::core::model::OpenMilestone;
 use ::store::core::model::{
     Account, AccountFolder, Agent, Area, Channel, ClientLease, Decision, DecisionKind, Folder,
     FolderKind, Group, Investigation, Issue, IssueStep, IssueWorkflow, Note, Plan, Project, Review,
@@ -368,7 +368,7 @@ pub(crate) fn get(
         ),
         ("facts", "milestones") => (
             ObjectKey::Milestones(ProjectId::new(key)),
-            Object::Milestones(from::<BTreeMap<MilestoneId, Option<String>>>(v)?),
+            Object::Milestones(from(v)?),
         ),
         ("facts", "channel") => (
             ObjectKey::Channel(ProjectId::new(key)),
@@ -785,7 +785,23 @@ mod tests {
             (
                 ObjectKey::Milestones(ankh.clone()),
                 Object::Milestones(
-                    [(MilestoneId::new("Hogswatch"), Some("2026-12-24".into()))].into(),
+                    [
+                        (
+                            MilestoneId::new("Hogswatch"),
+                            OpenMilestone {
+                                due: Some("2026-12-24".into()),
+                                number: None,
+                            },
+                        ),
+                        (
+                            MilestoneId::new("Night Watch 1"),
+                            OpenMilestone {
+                                due: None,
+                                number: Some(7),
+                            },
+                        ),
+                    ]
+                    .into(),
                 ),
             ),
             (

@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 
 #[path = "schedule/control_tests.rs"]
 mod control;
+#[path = "schedule/own_tests.rs"]
+pub(crate) mod own;
 
 fn watch() -> ProjectId {
     ProjectId::new("watch")

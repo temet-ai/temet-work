@@ -69,7 +69,7 @@ pub enum State {
 pub struct Last {
     pub run: u64,
     pub at_ms: u64,
-    /// `running`, `passed`, `failed`, `refused` or `unavailable`.
+    /// `running`, `passed`, `skipped`, `failed`, `refused` or `unavailable`.
     pub result: String,
 }
 
@@ -88,8 +88,8 @@ impl From<&Action> for Kind {
         match action {
             Action::Run(_) => Self::Command,
             Action::Session { .. } => Self::Session,
-            Action::Issue(_) => Self::Issue,
-            Action::Workflow { .. } => Self::Workflow,
+            Action::Issue(_) | Action::Open(_) => Self::Issue,
+            Action::Workflow { .. } | Action::Milestone(_) => Self::Workflow,
         }
     }
 }
@@ -110,6 +110,7 @@ pub(super) fn outcome(e: &Execution) -> &'static str {
     match &e.result {
         None => "running",
         Some(ResultOfRun::Passed) => "passed",
+        Some(ResultOfRun::Skipped(_)) => "skipped",
         Some(ResultOfRun::Failed(_)) => "failed",
         Some(ResultOfRun::Refused(_)) => "refused",
         Some(ResultOfRun::Unavailable) => "unavailable",
@@ -259,17 +260,18 @@ impl World {
         {
             return Some(format!("run {run} has not ended"));
         }
-        let until = e.limited_until(s)?;
         let due = e.waiting.as_ref().map_or(self.clock.now_ms, |w| w.due_ms);
-        let limit = s.limit?;
-        (until > due).then(|| {
+        if let (Some(until), Some(limit)) = (e.limited_until(s), s.limit)
+            && until > due
+        {
             let per = if limit.period_ms == 3_600_000 {
                 "an hour"
             } else {
                 "a day"
             };
-            format!("it starts at most {} time(s) {per}", limit.count)
-        })
+            return Some(format!("it starts at most {} time(s) {per}", limit.count));
+        }
+        e.waits.as_ref().map(|why| why.text().to_owned())
     }
 
     /// The answer to `schedule PROJECT`.
@@ -368,8 +370,11 @@ impl World {
     pub(super) fn schedule_report(&self, e: &Execution) -> String {
         use super::Cause;
         let mut out = format!("run {} of {}: {}", e.run.id, e.run.name, outcome(e));
-        if let Some(ResultOfRun::Failed(why) | ResultOfRun::Refused(why)) = &e.result {
-            out.push_str(&format!(", {}", why.text()));
+        match &e.result {
+            Some(
+                ResultOfRun::Failed(why) | ResultOfRun::Refused(why) | ResultOfRun::Skipped(why),
+            ) => out.push_str(&format!(", {}", why.text())),
+            _ => out.extend(e.note.iter().map(|note| format!(", {note}"))),
         }
         out.push('\n');
         let causes: Vec<String> = e
@@ -386,11 +391,10 @@ impl World {
             })
             .collect();
         out.push_str(&format!("asked for by {}\n", causes.join(", ")));
-        out.push_str(&format!(
-            "admitted {} on {}",
-            self.clock_time(e.admitted_ms),
-            e.target.machine
-        ));
+        out.push_str(&format!("admitted {}", self.clock_time(e.admitted_ms)));
+        if e.run.work.action.on_machine() {
+            out.push_str(&format!(" on {}", e.target.machine));
+        }
         for (word, at) in [("started", e.started_ms), ("ended", e.ended_ms)] {
             if let Some(at) = at {
                 out.push_str(&format!(", {word} {}", self.clock_time(at)));

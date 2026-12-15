@@ -12,6 +12,9 @@ pub struct Queue {
     /// What a person set with `schedule on` and `schedule off`, by schedule name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub switches: BTreeMap<String, Switch>,
+    /// What each schedule opened in each tracker. It outlives the schedule's entry and its runs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub opened: BTreeMap<String, BTreeMap<String, crate::schedule_issue::Opened>>,
 }
 
 /// How far the newest run no longer kept had read.
@@ -54,6 +57,9 @@ pub enum Cause {
     },
     Person,
 }
+
+/// The most passed times a waiting run keeps among its causes, the newest ones.
+const TIMES: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
@@ -115,6 +121,9 @@ pub struct Entry {
     pub starts: VecDeque<Start>,
     pub missed: Option<Missed>,
     pub problem: Option<Problem>,
+    /// What the waiting run waits for, when that is more than its time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Diagnostic>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +175,8 @@ impl Problem {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResultOfRun {
     Passed,
+    /// It had nothing to do, for the reason it gives.
+    Skipped(Diagnostic),
     Failed(Diagnostic),
     Refused(Diagnostic),
     Unavailable,
@@ -226,6 +237,28 @@ pub enum Change {
     Pruned {
         runs: Vec<u64>,
     },
+    /// What the waiting run waits for.
+    Waits {
+        why: Diagnostic,
+    },
+    /// A run is about to create an issue in a tracker.
+    IssueSent {
+        tracker: String,
+        sent: crate::schedule_issue::Sent,
+    },
+    /// The create a run sent made the issue `key`, or none.
+    IssueSettled {
+        tracker: String,
+        run: String,
+        key: Option<String>,
+    },
+    /// A run of these milestones, or a pause of them, in one step.
+    Milestones {
+        action: crate::milestone_run::Action,
+        until: Option<crate::view::StageWord>,
+        until_stage: Option<String>,
+        milestones: Vec<crate::ids::MilestoneId>,
+    },
 }
 
 impl Missed {
@@ -273,7 +306,7 @@ impl Entry {
     pub(crate) fn keep_place(&mut self, e: &crate::schedule_run::Execution) {
         if e.definition == self.key
             && e.run.id > self.activated_after
-            && e.commit.is_some()
+            && e.read_on()
             && self.reached.as_ref().is_none_or(|r| r.run < e.run.id)
         {
             self.reached = Some(Reached {
@@ -304,6 +337,7 @@ impl Entry {
         self.dormant = true;
         self.next = None;
         self.waiting = None;
+        self.waits = None;
         self.retry_inputs.clear();
         self.went_wrong.clear();
     }
@@ -340,6 +374,11 @@ impl Entry {
                 w.attempt = w.attempt.max(attempt);
             }
             w.causes.push(cause);
+            let mut times = w.causes.iter().filter(|c| matches!(c, Cause::Time(_)));
+            if times.clone().count() > TIMES {
+                let oldest = times.next().cloned();
+                w.causes.retain(|c| Some(c) != oldest.as_ref());
+            }
         } else {
             self.waiting = Some(Waiting {
                 due_ms: due,
@@ -411,6 +450,7 @@ impl Entry {
             return None;
         }
         let input = self.waiting.take()?;
+        self.waits = None;
         let mut work = s.work.clone();
         if let Some(target) = self.target.clone() {
             work.options
@@ -486,6 +526,25 @@ impl Queue {
             | Change::Sending { .. }
             | Change::Sent { .. }
             | Change::Pruned { .. } => return None,
+            Change::IssueSent { tracker, sent } => {
+                let opened = self.opened.entry(name.into()).or_default();
+                opened.entry(tracker.clone()).or_default().sent = Some(sent.clone());
+                return None;
+            }
+            Change::IssueSettled { tracker, run, key } => {
+                if let Some(opened) = self
+                    .opened
+                    .get_mut(name)
+                    .and_then(|o| o.get_mut(tracker))
+                    .filter(|o| o.sent.as_ref().is_some_and(|s| s.run == *run))
+                {
+                    opened.sent = None;
+                    if key.is_some() {
+                        opened.last.clone_from(key);
+                    }
+                }
+                return None;
+            }
             _ => {}
         }
         let def = definitions.entries.get(name)?;
@@ -527,7 +586,7 @@ impl Queue {
             }
             Change::Finished { id, result } => {
                 let attempt = e.active.remove(id)?;
-                if *result == ResultOfRun::Passed {
+                if matches!(result, ResultOfRun::Passed | ResultOfRun::Skipped(_)) {
                     e.went_right(*id);
                 } else {
                     e.went_bad(*id, s.work.keep());
@@ -543,7 +602,10 @@ impl Queue {
                         });
                         return None;
                     }
-                    ResultOfRun::Passed => {
+                    ResultOfRun::Passed | ResultOfRun::Skipped(_) => {
+                        if *result != ResultOfRun::Passed {
+                            e.starts.retain(|start| start.id != *id);
+                        }
                         e.problem = None;
                         if e.waiting.as_ref().is_some_and(|w| w.attempt > 0) {
                             e.waiting = None;
@@ -584,6 +646,10 @@ impl Queue {
                 e.target = Some(*target.clone());
                 return None;
             }
+            Change::Waits { why } => {
+                e.waits = e.waiting.is_some().then(|| why.clone());
+                return None;
+            }
             Change::Execution(_)
             | Change::Enabled { .. }
             | Change::Switched { .. }
@@ -591,7 +657,10 @@ impl Queue {
             | Change::Made { .. }
             | Change::Sending { .. }
             | Change::Sent { .. }
-            | Change::Pruned { .. } => unreachable!(),
+            | Change::Pruned { .. }
+            | Change::IssueSent { .. }
+            | Change::IssueSettled { .. }
+            | Change::Milestones { .. } => unreachable!(),
         }
         self.serial = arrival;
         None

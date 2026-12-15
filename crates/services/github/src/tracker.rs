@@ -7,8 +7,8 @@ use std::sync::Arc;
 use crate::rest::{GITHUB, Kind, web_host};
 use crate::{Api, Channels};
 use ::tracker::{
-    Call, Channel, Heard, TextFrom, TrackedIssue, TrackedMilestone, Tracker, TrackerError, Wake,
-    is_date,
+    Call, Channel, Draft, Heard, TextFrom, TrackedIssue, TrackedMilestone, Tracker, TrackerError,
+    Wake, is_date,
 };
 use serde_json::{Value, json};
 
@@ -332,6 +332,7 @@ fn milestone_of(m: &Value) -> TrackedMilestone {
             .and_then(|d| d.get(..10))
             .filter(|d| is_date(d))
             .map(String::from),
+        number: m.get("number").and_then(Value::as_u64),
     }
 }
 
@@ -815,6 +816,34 @@ impl Tracker for GitHub {
             })
         })
     }
+
+    /// One POST with the milestone's number. The answer has the labels and milestone GitHub set,
+    /// which it leaves out for a token that may not set them.
+    fn open<'a>(&'a self, project: &'a str, draft: &'a Draft) -> Call<'a, TrackedIssue> {
+        Box::pin(async move {
+            let mut issue = json!({ "title": draft.title, "body": draft.body });
+            if !draft.labels.is_empty() {
+                issue["labels"] = json!(draft.labels);
+            }
+            if let Some(m) = &draft.milestone {
+                let number = m.number.ok_or_else(|| {
+                    TrackerError::NotFound(format!("a number for milestone {}", m.title))
+                })?;
+                issue["milestone"] = number.into();
+            }
+            let filed = self
+                .api()?
+                .post(&format!("/repos/{project}/issues"), &issue)
+                .await?;
+            let made = issue_of(&filed).ok_or_else(|| {
+                TrackerError::Other("GitHub named no number for the new issue".into())
+            })?;
+            Ok(TrackedIssue {
+                from_outside: false,
+                ..made
+            })
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1233,6 +1262,28 @@ mod tests {
         assert_eq!(
             filed.body,
             json!({ "title": "Mend the clock", "body": "Depends on #44", "milestone": milestone, "labels":["boots"] })
+        );
+        let before = fake.seen().len();
+        let draft = Draft {
+            title: "Oil the gate".into(),
+            body: "It squeaks.".into(),
+            labels: vec!["lamps".into()],
+            milestone: Some(tracker::DraftMilestone {
+                title: "Slack sign-in rework".into(),
+                number: milestone.as_u64(),
+            }),
+        };
+        let opened = wait(gh.open("temet-ai/radar", &draft)).expect("opened");
+        assert_eq!(opened.milestone.as_deref(), Some("Slack sign-in rework"));
+        assert_eq!(opened.meta.expect("labels").labels[0].name, "lamps");
+        let sent = fake.seen().split_off(before);
+        assert_eq!(sent.len(), 1, "one request");
+        assert_eq!(
+            (sent[0].method.as_str(), &sent[0].body),
+            (
+                "POST",
+                &json!({ "title": "Oil the gate", "body": "It squeaks.", "milestone": milestone, "labels":["lamps"] })
+            )
         );
         wait(gh.create("temet-ai/radar", "Mend the clock", "", None))
             .expect("created with no milestone");

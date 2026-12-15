@@ -1777,6 +1777,27 @@ fn schedules_round_trip(db: &Db) {
         },
     )
     .unwrap();
+    let night = store::core::ids::MilestoneId::new("Night Watch 1");
+    h.handle(
+        10,
+        Event::MilestoneSynced {
+            project: project.clone(),
+            milestone: night.clone(),
+            due: None,
+            number: Some(7),
+            open: true,
+        },
+    )
+    .unwrap();
+    let sent = store::core::schedule_issue::Sent {
+        run: run.id.clone(),
+        at_ms: 10,
+    };
+    let reserved = schedule::Change::IssueSent {
+        tracker: "fake ankh-morpork/watch".into(),
+        sent: sent.clone(),
+    };
+    h.handle(10, run.change(reserved)).unwrap();
     let second = h.flush(10).unwrap();
     assert_eq!(second.next_ms, Some(10_010));
     block_on(store.commit(vec![second.batch])).unwrap();
@@ -1792,6 +1813,9 @@ fn schedules_round_trip(db: &Db) {
     assert_eq!(saved.text.as_deref(), Some("Three lamps"));
     assert_eq!(w.personal_schedules, h.world().personal_schedules);
     assert_eq!(w.schedule_queues, h.world().schedule_queues);
+    let opened = &w.schedule_queues[&project].opened[&run.run.name];
+    assert_eq!(opened["fake ankh-morpork/watch"].sent, Some(sent));
+    assert_eq!(w.milestones[&project][&night].number, Some(7));
     assert_eq!(w.schedule_due_ms(), Some(10_010));
     let owner = db.store("carrot");
     block_on(store.claim(Stream::Global)).unwrap().unwrap();

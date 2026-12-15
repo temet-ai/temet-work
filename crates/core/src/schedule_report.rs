@@ -19,7 +19,7 @@ pub use fake::FakeThreads;
 /// How long after its end a run's issues and pull requests are still looked for.
 pub const WINDOW_MS: u64 = 86_400_000;
 /// How far a service's clock may be from the daemon's.
-const SKEW_MS: u64 = 300_000;
+pub(crate) const SKEW_MS: u64 = 300_000;
 /// The most bytes of a comment.
 pub const COMMENT_BYTES: usize = 16 * 1024;
 /// How long after it is asked for a delivery may still begin a write.
@@ -644,13 +644,19 @@ impl Execution {
 
     /// Whether a session wrote the report itself.
     pub(crate) fn noted(&self) -> bool {
-        !self.command() && self.result == Some(ResultOfRun::Passed)
+        self.session() && self.result == Some(ResultOfRun::Passed)
     }
 
     /// The report of a run that wrote none.
     pub(crate) fn summary(&self) -> String {
         let mut out = match &self.result {
-            Some(ResultOfRun::Passed) => "The run passed.".to_string(),
+            Some(ResultOfRun::Passed) => match &self.note {
+                Some(note) => format!("The run passed: `{}`.", note.replace('`', "'")),
+                None => "The run passed.".to_string(),
+            },
+            Some(ResultOfRun::Skipped(why)) => {
+                format!("The run was skipped: `{}`.", why.text().replace('`', "'"))
+            }
             Some(ResultOfRun::Failed(why)) => {
                 format!("The run failed: `{}`.", why.text().replace('`', "'"))
             }
@@ -674,10 +680,10 @@ impl Execution {
     }
 
     fn head(&self) -> String {
-        let word = if self.result == Some(ResultOfRun::Passed) {
-            "passed"
-        } else {
-            "failed"
+        let word = match self.result {
+            Some(ResultOfRun::Passed) => "passed",
+            Some(ResultOfRun::Skipped(_)) => "was skipped",
+            _ => "failed",
         };
         let mut out = format!(
             "Schedule `{}` {word} in run `{}`. temet-work keeps the whole report as `{}` of `{}`.",
@@ -876,8 +882,10 @@ impl World {
         let Some(e) = self.schedule_runs.get(&(p.clone(), run)) else {
             return;
         };
-        let (Some(place), Some(ResultOfRun::Passed | ResultOfRun::Failed(_))) =
-            (&e.report_on, &e.result)
+        let (
+            Some(place),
+            Some(ResultOfRun::Passed | ResultOfRun::Skipped(_) | ResultOfRun::Failed(_)),
+        ) = (&e.report_on, &e.result)
         else {
             return;
         };
@@ -1031,7 +1039,7 @@ impl World {
         let (id, outcome, text) = match change {
             Change::Finished { id, result } => {
                 let text = match result {
-                    ResultOfRun::Passed => return None,
+                    ResultOfRun::Passed | ResultOfRun::Skipped(_) => return None,
                     ResultOfRun::Failed(why) => format!("failed: {}", why.text()),
                     ResultOfRun::Refused(why) => format!("could not start: {}", why.text()),
                     ResultOfRun::Unavailable => "could not start: no part runs it".into(),

@@ -448,7 +448,14 @@ mod issues {
                         .find(|x| x["number"].as_u64() == Some(m))
                         .map(|x| json!({ "title": x["title"], "number": m }))
                 });
+                let labels: Vec<Value> = body["labels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|name| json!({ "name": name, "color": "ffffff" }))
+                    .collect();
                 let issue = json!({
+                    "labels": labels,
                     "number": next,
                     "id": id_of(next),
                     "author_association": "OWNER",

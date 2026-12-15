@@ -158,6 +158,7 @@ fn parts(vars: &BTreeMap<String, String>) -> Vec<Box<dyn Part>> {
             title: "m1".into(),
             open: 1,
             due: None,
+            number: None,
         },
     ));
     trackers.add(Box::new(tracker));

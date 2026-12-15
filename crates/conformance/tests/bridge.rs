@@ -91,6 +91,22 @@ fn the_example_tracker_passes_the_tracker_contract_through_the_bridge() {
         Ok(false)
     );
     assert!(unedited.rpc().recorded().is_empty());
+    let unlabelled = clacks(&["--protocol", "tracker/1.12"]);
+    unlabelled.rpc().record();
+    let mut draft = tracker::Draft {
+        title: "Oil the gate".into(),
+        body: String::new(),
+        labels: vec!["lamps".into()],
+        milestone: None,
+    };
+    assert!(matches!(
+        block_on(unlabelled.open("night-watch", &draft)),
+        Err(tracker::TrackerError::NotOffered(_))
+    ));
+    assert!(unlabelled.rpc().recorded().is_empty());
+    draft.labels.clear();
+    block_on(unlabelled.open("night-watch", &draft)).expect("a plain issue is still filed");
+    assert_eq!(unlabelled.rpc().recorded().len(), 1);
     let tracker = clacks(&[]);
     assert_eq!(
         temet_work_conformance::check_changes(

@@ -21,7 +21,7 @@ Flags, for temet-work's own tests:
                       variables in its environment
   --drop-milestones   lists no milestones
   --protocol VERSION  says it speaks VERSION, such as tracker/1.1, instead of
-                      tracker/1.12, as an older extension does
+                      tracker/1.13, as an older extension does
 """
 
 import json
@@ -42,7 +42,7 @@ LEAK = "--leak" in args
 EXIT_AFTER = int(flag("--exit-after")) if "--exit-after" in args else None
 PRINT_ENV = "--print-env" in args
 DROP_MILESTONES = "--drop-milestones" in args
-PROTOCOL = flag("--protocol") or "tracker/1.12"
+PROTOCOL = flag("--protocol") or "tracker/1.13"
 
 SOURCE = FILE or os.path.join(os.path.dirname(os.path.abspath(__file__)), "watch.json")
 with open(SOURCE, encoding="utf-8") as f:
@@ -112,10 +112,10 @@ def answer(method, params, sent):
     if method == "tracker.milestones":
         if DROP_MILESTONES:
             return []
-        return [{"title": m["title"], "due": m.get("due"),
+        return [{"title": m["title"], "due": m.get("due"), "number": n,
                  "open": sum(1 for i in found["issues"]
                              if i["milestone"] == m["title"] and not i["closed"])}
-                for m in found["milestones"]]
+                for n, m in enumerate(found["milestones"], 1)]
     if method == "tracker.closed":
         return issue(found, params["key"])["closed"]
     if method == "tracker.issue":
@@ -199,8 +199,14 @@ def answer(method, params, sent):
             waits["depends_on"].append(on)
         save()
         return created if method == "tracker.plan_block" else None
-    if method == "tracker.create":
+    if method in ("tracker.create", "tracker.open"):
+        labels = []
+        if method == "tracker.open":
+            params = params["draft"]
+            labels = params.get("labels", [])
+            params["milestone"] = (params.get("milestone") or {}).get("title")
         new = {
+            "meta": {"labels": [{"name": name, "colour": ""} for name in labels]},
             "key": str(max([int(i["key"]) for i in found["issues"]] + [0]) + 1),
             "title": params["title"],
             "body": params["body"],

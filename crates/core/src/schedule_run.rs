@@ -1,7 +1,7 @@
 use crate::capacity::Slot;
 use crate::ids::{MachineId, ProjectId};
 use crate::model::Account;
-use crate::schedule::{Action, Cause, Change, Reached, ResultOfRun, Run};
+use crate::schedule::{Action, Cause, Change, Reached, ResultOfRun, Run, fill, shortened};
 use crate::schedule_report::{Made, Place};
 use crate::settings::Scope;
 use crate::{Event, Stream, World};
@@ -93,11 +93,14 @@ pub struct Execution {
     pub looking: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<Made>,
+    /// What the daemon says the run did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl Execution {
     pub fn holds_slot(&self) -> bool {
-        !matches!(self.phase, Phase::Ended | Phase::Retry(_))
+        self.run.work.action.on_machine() && !matches!(self.phase, Phase::Ended | Phase::Retry(_))
     }
     pub fn setup_slot(&self) -> Slot {
         Slot {
@@ -126,7 +129,9 @@ impl Execution {
         self.result.get_or_insert_with(|| result.clone());
         if first {
             self.report = Some(self.report_key());
-            self.looking = self.started_ms.is_some() && result != ResultOfRun::Unavailable;
+            self.looking = self.run.work.action.on_machine()
+                && self.started_ms.is_some()
+                && result != ResultOfRun::Unavailable;
         }
         self.ended_ms = Some(now);
         self.phase = if self.phase != Phase::Ended
@@ -151,6 +156,15 @@ impl Execution {
     pub fn command(&self) -> bool {
         matches!(self.run.work.action, Action::Run(_))
     }
+    pub(crate) fn session(&self) -> bool {
+        matches!(self.run.work.action, Action::Session { .. })
+    }
+    /// Whether the next run reads the changes after this one's.
+    pub(crate) fn read_on(&self) -> bool {
+        self.commit.is_some()
+            || matches!(self.run.work.action, Action::Open(_))
+                && self.result == Some(ResultOfRun::Passed)
+    }
     pub fn env(&self) -> Vec<(String, String)> {
         let mut env = vec![
             ("TEMET_WORK_SCHEDULE".into(), self.run.name.clone()),
@@ -174,6 +188,12 @@ impl Execution {
         ];
         env.extend(self.run.values());
         env
+    }
+
+    /// What the reference `{key}` stands for, empty for a field this run lacks; none for a name
+    /// that is no reference.
+    pub fn reference(&self, key: &str) -> Option<String> {
+        reference(&self.run, &self.window.date, &self.window.repo, key)
     }
 
     pub fn prompt(&self, changes: &str) -> String {
@@ -219,6 +239,18 @@ pub(crate) fn made_note(marker: &str, found: Option<&Made>) -> String {
     out
 }
 
+/// As [`Execution::reference`], for a run of `date` in `repo`.
+pub(crate) fn reference(run: &Run, date: &str, repo: &str, key: &str) -> Option<String> {
+    match key {
+        "date" => Some(date.to_owned()),
+        "repo" => Some(repo.to_owned()),
+        k if k.starts_with("match.") || k.starts_with("event.") => {
+            Some(run.lookup(k).unwrap_or_default())
+        }
+        _ => None,
+    }
+}
+
 /// The text a session run starts with, its placeholders filled and `made` after them.
 pub(crate) fn prompt(
     run: &Run,
@@ -237,36 +269,12 @@ pub(crate) fn prompt(
         out.push_str(skill.trim_start_matches('/'));
         out.push('\n');
     }
-    let mut rest = brief.as_deref().unwrap_or_default();
-    while let Some((before, tail)) = rest.split_once('{') {
-        out.push_str(before);
-        let Some((key, after)) = tail.split_once('}') else {
-            out.push('{');
-            rest = tail;
-            break;
-        };
-        match key {
-            "changes" => {
-                let last = changes.floor_char_boundary(16384.min(changes.len()));
-                out.push_str(&changes[..last]);
-                if last < changes.len() {
-                    out.push_str("\n[Full list in $TEMET_WORK_CHANGES]");
-                }
-            }
-            "date" => out.push_str(date),
-            "repo" => out.push_str(repo),
-            k if k.starts_with("match.") || k.starts_with("event.") => {
-                out.push_str(&run.lookup(k).unwrap_or_default())
-            }
-            _ => {
-                out.push('{');
-                rest = tail;
-                continue;
-            }
+    out.push_str(&fill(brief.as_deref().unwrap_or_default(), |key| {
+        if key == "changes" {
+            return Some(shortened(changes, "\n[Full list in $TEMET_WORK_CHANGES]"));
         }
-        rest = after;
-    }
-    out.push_str(rest);
+        reference(run, date, repo, key)
+    }));
     out.push_str(made);
     out.push_str(&format!(
         "\nSend your result on standard input to temet-work note --run {id} -"
@@ -385,6 +393,17 @@ impl World {
     pub fn execution(&self, p: &ProjectId, run: &Run, now: u64) -> Result<Execution, String> {
         let entry = &self.schedule_queues[p].entries[&run.name];
         let target = entry.target.clone().ok_or("no schedule target")?;
+        self.execution_on(p, run, target, now)
+    }
+
+    pub(crate) fn execution_on(
+        &self,
+        p: &ProjectId,
+        run: &Run,
+        target: Target,
+        now: u64,
+    ) -> Result<Execution, String> {
+        let entry = &self.schedule_queues[p].entries[&run.name];
         let schedule = &self.schedule_plans[p].entries[&run.name];
         let zone = schedule
             .zone(&self.schedule_zones)
@@ -402,7 +421,7 @@ impl World {
                     && e.definition == entry.key
                     && e.run.id > entry.activated_after
                     && e.result.is_some()
-                    && e.commit.is_some()
+                    && e.read_on()
             })
             .max_by_key(|e| e.run.id)
             .map(|e| Reached {
@@ -476,6 +495,7 @@ impl World {
             log: None,
             verdict: None,
             cleaned: false,
+            note: None,
         })
     }
 
@@ -542,7 +562,7 @@ impl World {
             .values()
             .find(|e| {
                 e.id == id
-                    && !e.command()
+                    && e.session()
                     && e.result.is_none()
                     && matches!(e.phase, Phase::Launching | Phase::Running)
                     && self.decides(&e.slot.owner)

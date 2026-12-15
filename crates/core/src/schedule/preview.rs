@@ -1,7 +1,7 @@
 use super::{Action, Cause, Payload, Run, Timing, Waiting, plan::Definition};
 use crate::ids::ProjectId;
 use crate::repository_change::{Change, Detail, Source};
-use crate::schedule_run::prompt;
+use crate::schedule_run::{prompt, reference};
 use crate::{World, redact};
 
 /// What stands in a preview for the changes a run reads when it starts.
@@ -102,7 +102,7 @@ impl World {
                 .filter(|e| e.key == d.key)
                 .and_then(|e| self.schedule_wait(e, d)),
         );
-        if matches!(run.work.action, Action::Run(_) | Action::Session { .. }) {
+        if run.work.action.on_machine() {
             let machines = self.schedule_machines(&run);
             let tried: Vec<_> = machines
                 .iter()
@@ -138,6 +138,15 @@ impl World {
 
     fn schedule_work(&self, project: &ProjectId, d: &Definition, run: &Run) -> String {
         let mut out = String::new();
+        let date = d
+            .zone(&self.schedule_zones)
+            .zip(i64::try_from(self.clock.now_ms).ok())
+            .and_then(|(zone, now)| {
+                let at = jiff::Timestamp::from_millisecond(now).ok()?;
+                Some(at.to_zoned_datetime(zone).date().to_string())
+            })
+            .unwrap_or_default();
+        let repo = self.projects.get(project).map_or("", |p| p.repo.as_str());
         match &run.work.action {
             Action::Run(command) => {
                 out.push_str(&format!("it would run the command {command}\n"));
@@ -146,15 +155,6 @@ impl World {
                 }
             }
             Action::Session { brief, .. } => {
-                let date = d
-                    .zone(&self.schedule_zones)
-                    .zip(i64::try_from(self.clock.now_ms).ok())
-                    .and_then(|(zone, now)| {
-                        let at = jiff::Timestamp::from_millisecond(now).ok()?;
-                        Some(at.to_zoned_datetime(zone).date().to_string())
-                    })
-                    .unwrap_or_default();
-                let repo = self.projects.get(project).map_or("", |p| p.repo.as_str());
                 let marker = crate::schedule_report::made_marker(project, &run.name, RUN);
                 let made = crate::schedule_run::made_note(&marker, None);
                 let text = prompt(run, &date, repo, CHANGES, &made, RUN);
@@ -169,6 +169,32 @@ impl World {
             }
             Action::Issue(template) => {
                 out.push_str(&format!("it would open an issue from {template}\n"));
+            }
+            Action::Open(template) => {
+                let none = Default::default();
+                let open = self.milestones.get(project).unwrap_or(&none);
+                let value = |key: &str| reference(run, &date, repo, key);
+                match template.draft(value, CHANGES, open) {
+                    Err(why) => out.push_str(&format!("it would fail: {why}\n")),
+                    Ok(draft) => {
+                        out.push_str(
+                            "it would open this issue, unless the last one it opened is open\n",
+                        );
+                        out.push_str(&format!("  title = {}\n", draft.title));
+                        if !draft.labels.is_empty() {
+                            out.push_str(&format!("  labels = {}\n", draft.labels.join(", ")));
+                        }
+                        if let Some(m) = &draft.milestone {
+                            out.push_str(&format!("  milestone = {}\n", m.title));
+                        }
+                        for line in draft.body.lines() {
+                            out.push_str(&format!("  {line}\n"));
+                        }
+                    }
+                }
+            }
+            Action::Milestone(work) => {
+                out.push_str(&format!("it would {}\n", work.words()));
             }
             Action::Workflow { run, milestone } => {
                 let word = if *run { "run" } else { "wait" };

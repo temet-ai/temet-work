@@ -1396,9 +1396,7 @@ fn milestones(world: &World) -> Vec<Milestone> {
             due: world
                 .milestones
                 .get(project)
-                .and_then(|listed| listed.get(id))
-                .cloned()
-                .flatten(),
+                .and_then(|listed| listed.get(id)?.due.clone()),
             project: project.clone(),
             id: id.clone(),
             done,
@@ -2209,6 +2207,7 @@ mod tests {
             project: ProjectId::new(project),
             milestone: MilestoneId::new(milestone),
             due: due.map(String::from),
+            number: None,
             open: true,
         }
     }
@@ -3572,6 +3571,7 @@ checkout = "worktree"
                 project: ProjectId::new("watch"),
                 milestone: MilestoneId::new("The Clacks"),
                 due: None,
+                number: None,
                 open: false,
             });
             let view = View::new(&w, &BTreeMap::new());

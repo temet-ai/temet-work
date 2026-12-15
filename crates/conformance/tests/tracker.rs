@@ -66,6 +66,7 @@ fn fake() -> FakeTracker {
                 TrackedMilestone {
                     title: "Watch".into(),
                     open: 1,
+                    number: Some(1),
                     due: Some("2026-12-12".into()),
                 },
             ),
@@ -74,6 +75,7 @@ fn fake() -> FakeTracker {
                 TrackedMilestone {
                     title: "Snuff".into(),
                     open: 0,
+                    number: None,
                     due: None,
                 },
             ),

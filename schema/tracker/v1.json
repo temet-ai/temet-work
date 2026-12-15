@@ -18,6 +18,60 @@
       ],
       "type": "object"
     },
+    "Draft": {
+      "description": "An issue to create, every field filled.",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "labels": {
+          "description": "The labels to give it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "milestone": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DraftMilestone"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The open milestone to put it in."
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "body"
+      ],
+      "type": "object"
+    },
+    "DraftMilestone": {
+      "description": "An open milestone by its title and the tracker's number for it.",
+      "properties": {
+        "number": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
     "IssueMeta": {
       "properties": {
         "assignees": {
@@ -365,6 +419,23 @@
           "properties": {
             "method": {
               "const": "create",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/TrackedIssue"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The issue filed, with the labels and milestone it got.",
+          "properties": {
+            "method": {
+              "const": "open",
               "type": "string"
             },
             "result": {
@@ -1002,6 +1073,36 @@
           "type": "object"
         },
         {
+          "description": "Files a new open issue with its labels and milestone in one call. Added in 1.13. A tracker\nthat cannot set them answers `NotOffered` and files nothing.",
+          "properties": {
+            "method": {
+              "const": "open",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "draft": {
+                  "$ref": "#/$defs/Draft"
+                },
+                "project": {
+                  "description": "The tracker's name for the project.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "draft"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The web address of the project's issues.",
           "properties": {
             "method": {
@@ -1130,6 +1231,15 @@
             "null"
           ]
         },
+        "number": {
+          "description": "The tracker's number for it, unique among the milestones the project's issues may take.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "open": {
           "description": "How many issues in it are open.",
           "format": "uint64",
@@ -1231,5 +1341,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work tracker contract",
-  "version": "1.12"
+  "version": "1.13"
 }
