@@ -23,13 +23,13 @@ A step is one run of a stage, by one agent session or one command. `temet-work i
 
 ## Plan
 
-A group that refines takes the new issues of its projects in milestone order, then in the tracker's order, each after the open issues it depends on, `refining_at_once` at a time. The refiner reads the issue and the code it touches at the head of the default branch, records its plan as a result note, and sends it with `temet-work plan ISSUE FILE`: one check for each "Done when" line, with what proves it. When the issue is a fix, the plan may also name a bug test, which the daemon runs at the merge base and at the head before each review round and reports to the reviewer. A refiner that finds the issue must wait for another links it first with `temet-work depend`.
+A group that refines takes the new issues of its projects in milestone order, then in the tracker's order, with the open issues each depends on placed ahead of it, `refining_at_once` at a time. The daemon starts the refiner even while an issue this one depends on is still open. The refiner reads the issue and the code it touches at the head of the default branch, records its plan as a result note, and sends it with `temet-work plan ISSUE FILE`: one check for each "Done when" line, with what proves it. When the issue is a fix, the plan may also name a bug test, which the daemon runs at the merge base and at the head before each review round and reports to the reviewer. A refiner that finds the issue must wait for another links it first with `temet-work depend`.
 
 The plan stage's brief tells the refiner to change no file. Once plan review passes, the "Done when" lines are the issue's acceptance criteria, and every later review judges the change against them only.
 
 ## Plan review
 
-The two reviewers start together in the project's readers folder, a shared checkout at the head of the default branch, and each reads the plan's result note. `plan-architect` checks that the plan does what the issue asks and fits the code; `plan-specialist` checks that each "Done when" line has a step and a check that can fail. Each gives its verdict with `temet-work review ISSUE approve` or `temet-work review ISSUE block POINT...`. A block is the verdict REVISE, the word the reviewers' role files use for a request to revise. When both approve, the issue goes on to `implement`.
+Once every issue it depends on is done, the two reviewers start together in the project's readers folder, a shared checkout at the head of the default branch, and each reads the plan's result note. `plan-architect` checks that the plan does what the issue asks and fits the code; `plan-specialist` checks that each "Done when" line has a step and a check that can fail. Each gives its verdict with `temet-work review ISSUE approve` or `temet-work review ISSUE block POINT...`. A block is the verdict REVISE, the word the reviewers' role files use for a request to revise. When both approve, the issue goes on to `implement`.
 
 A stage with reviewers has a number of rounds, set by `rounds`, and an arbiter. The default flow gives both reviews one round, so a REVISE in the first round is already at the limit and goes to the arbiter at once ([The arbiter](#the-arbiter)). With `rounds = 2`, the first REVISE would go straight back to the stage `on_revise` names, `plan` here, and only a REVISE in the second round would go to the arbiter.
 
@@ -37,7 +37,7 @@ A stage with reviewers has a number of rounds, set by `rounds`, and an arbiter. 
 
 The author starts once:
 
-- every issue that blocks it is done. An open dependency does not stop the daemon from starting the refiner to plan the issue, but it holds plan review and the author;
+- every issue it depends on is done;
 - a work folder is free in each repository the issue changes: a git worktree of your checkout that temet-work makes for the issue, or the checkout itself when the project says `authors = "main"`; a project with `authors = 2` has at most two authors working at once;
 - a machine that accepts the project has a free session ([Session and command slots](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#session-and-command-slots)).
 
@@ -81,7 +81,7 @@ temet-work start watch#12 --stage implement
 
 `start ISSUE --stage STAGE` starts one stage of an issue now, whatever its workflow says: a session, the reviewers who still owe a verdict in this round, the arbiter when a ruling is due, a command, or the merge. After a workflow stopped at `plan-review`, the command above prepares the worktree and starts the author, and the stop still holds the review. The start leaves the workflow's `run` or `wait` and its stop as they were.
 
-The stage must be due, and the daemon checks the same things it checks for any start: dependencies, a free session or command slot, disk space, the milestone's run, a hold and a person's stop. `temet-work issue ISSUE --json` gives each stage `can_start` and, when it cannot start, `start_refusal` with the reason. The issue's Stages card in the desktop app shows the same. On a closed issue, starting a session stage such as `plan` opens a discussion: a fresh session in the readers folder that waits for your questions and changes nothing. [Starting a named stage](https://github.com/temet-ai/temet-work/blob/main/docs/commands.md#starting-a-named-stage) has each case.
+The stage must be due, and the daemon checks dependencies, a free session or command slot, disk space, the milestone's run, a hold and a person's stop. Starting `plan` by hand waits for dependencies too, unlike the daemon's own start of the refiner. `temet-work issue ISSUE --json` gives each stage `can_start` and, when it cannot start, `start_refusal` with the reason. The issue's Stages card in the desktop app shows the same. On a closed issue, starting a session stage such as `plan` opens a discussion: a fresh session in the readers folder that waits for your questions and changes nothing. [Starting a named stage](https://github.com/temet-ai/temet-work/blob/main/docs/commands.md#starting-a-named-stage) has each case.
 
 ### Move an issue to another stage
 
