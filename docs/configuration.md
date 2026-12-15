@@ -528,7 +528,9 @@ agents can start under more than one subscription and an agent whose account is 
 limit leaves the next agent free to start under another. Claude Code keeps its sign-in,
 settings and sessions in the folder `CLAUDE_CONFIG_DIR` names, and Codex in the folder
 `CODEX_HOME` names; these are the two runtimes that take an account. An account of `gemini`,
-`opencode` or a runtime this build lacks is refused, naming the runtimes that take one. A
+`opencode`, `agy` or a runtime this build lacks is refused, naming the runtimes that take one.
+Antigravity CLI keeps its one sign-in in `~/.gemini/antigravity-cli`, or in the keychain on a
+Mac, and every `agy` agent on the machine uses it. A
 runtime from an `[[extension]]` takes no account either, so an account of one is refused the
 same way.
 
@@ -682,7 +684,7 @@ commit, and the folder's own files stay as they are.
   `AGENTS.override.md` is refused, and so is a config piece that adds to or replaces `AGENTS.md`
   where the login folder's `AGENTS.override.md` is not empty. A variant that needs both is two
   variants. Each alone builds.
-- A runtime that takes no corpus pieces (Gemini CLI, opencode and extensions) fails the start of
+- A runtime that takes no corpus pieces (Gemini CLI, opencode, Antigravity CLI and extensions) fails the start of
   a session whose variant has a config or work piece, naming the piece.
 - The variant's folder is the daemon's `variants/` path, used as it is on the agent's machine,
   as the readers' folders are. Where that path cannot be made, as a `/home/…` path on a Mac, the
@@ -742,6 +744,7 @@ group names an agent that is not listed, or when `agents` names a role the group
 | `codex` | Codex CLI | `gpt-*`, such as `gpt-5-codex`, or `o1*`, `o3*`, `o4*`, `codex-*` | `minimal`, `low`, `medium`, `high` or `xhigh`, passed as `-c model_reasoning_effort=E` |
 | `gemini` | Gemini CLI | `gemini-*`, such as `gemini-2.5-pro`, or `auto`, `pro`, `flash`, `flash-lite` | none: Gemini CLI has no effort option |
 | `opencode` | opencode | `provider/model`; OpenRouter's models are `openrouter/...` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, as the model's variant `provider/model#E`; which of them a model has depends on its provider |
+| `agy` | Antigravity CLI | `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-carbon`, `claude-opus-5-5` or `claude-sonnet-5-5` | `low`, `medium`, `high` or `xhigh`, passed as `--effort`; a model without `xhigh` runs at `high` |
 
 `docs/settings.md`, "What each runtime takes", has the full lists, the program each runtime
 starts and how each `permission` value reaches it.
@@ -1632,10 +1635,11 @@ The next launch uses the correction. Running agents keep their settings.
 
 ### Waiting for a session to start
 
-Even without a table, Claude, Codex, Gemini and OpenCode check the endpoint
+Even without a table, Claude, Codex, Gemini, OpenCode and Antigravity check the endpoint
 on the selected machine with the launch account, folder and environment.
 The check connects to the configured provider or its proxy, respecting
-`NO_PROXY`. It allows one second for the connection, then up to ten seconds
+`NO_PROXY`. For Antigravity CLI that is the address in `GOOGLE_GEMINI_BASE_URL`, else
+`https://daily-cloudcode-pa.googleapis.com`. It allows one second for the connection, then up to ten seconds
 per named MCP server for initialization and a tool list. The server must
 negotiate MCP `2025-06-18`, identify itself, advertise tools and return a
 list whose entries have names and object input schemas. An empty list is

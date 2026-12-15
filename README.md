@@ -11,16 +11,15 @@
   <a href="docs/privacy.md">Privacy</a>
 </p>
 
-temet-work works through a project's issues with coding agents, from a plan to merged
-code. Its daemon, `temet-workd`, takes each issue through the stages of its project's flow:
-a refiner plans it, two reviewers check the plan, an author writes the code and a reviewer
-checks the pull request. The agents are Claude Code, Codex, Gemini CLI or opencode sessions in
-terminals of [herdr-core](https://herdr.dev), a terminal server, or of tmux, and the daemon
-starts the next issue as soon as a work folder is free. When a reviewer asks for a revision,
-an arbiter agent rules on each point instead of waiting for you. You can overturn the ruling
-afterwards. It
-is for a developer whose issues are in GitHub, GitLab or Jira and whose code is on GitHub or
-GitLab.
+temet-work works through a project's issues with coding agents, from a plan to merged code.
+Its daemon, `temet-workd`, takes each issue through the stages of its project's flow: a
+refiner plans it, two reviewers check the plan, an author writes the code and a reviewer
+checks the pull request. The agents are Claude Code, Codex, Gemini CLI, opencode or
+Antigravity CLI sessions in terminals of [herdr-core](https://herdr.dev), a terminal server,
+or of tmux, and the daemon starts the next issue as soon as a work folder is free. When a
+reviewer asks for a revision, an arbiter agent rules on each point instead of waiting for
+you. You can overturn the ruling afterwards. It is for a developer whose issues are in
+GitHub, GitLab or Jira and whose code is on GitHub or GitLab.
 
 **Status:** alpha. It runs on Linux and macOS.
 

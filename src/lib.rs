@@ -321,6 +321,8 @@ fn harnesses_with(extensions: &ext::Extensions) -> Result<harness::Harnesses, St
         Box::new(opencode::harness::Opencode),
         opencode::harness::readiness(),
     );
+    #[cfg(feature = "harness-agy")]
+    part.add_checked(Box::new(agy::harness::Agy), agy::harness::readiness());
     #[cfg(feature = "harness-bridge")]
     for r in &extensions.runtimes {
         let id = harness::Harness::id(r);

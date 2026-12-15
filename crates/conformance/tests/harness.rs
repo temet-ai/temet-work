@@ -1,10 +1,11 @@
 //! The runtime (harness) contract against every runtime in this repository:
-//! the fake, Claude Code, Codex, Gemini and opencode, and the runtimes it must
-//! reject.
+//! the fake, Claude Code, Codex, Gemini, opencode and agy, and the runtimes it
+//! must reject.
 
 use std::path::Path;
 
 use ::harness::{Brief, FakeHarness, Harness, Program, Resume, Session, Takes};
+use agy::harness::Agy;
 use claude::harness::Claude;
 use codex::harness::Codex;
 use gemini::harness::Gemini;
@@ -133,6 +134,7 @@ fn every_runtime_passes_the_runtime_contract() {
     selection.model = None;
     selection.effort = Some("tower".into());
     assert!(builders["codex"](&selection).unwrap_err().contains("tower"));
+    assert_eq!(check(&Agy), Ok(()));
     let runtimes: [&dyn Harness; 5] = [&FakeHarness, &Claude, &Codex, &Gemini, &Opencode];
     for runtime in runtimes {
         assert_eq!(check(runtime), Ok(()), "{}", runtime.id());
@@ -457,7 +459,7 @@ mod daemon {
     };
     use temet_work_core::host::{carry_out_here, due_here};
     use temet_work_core::ids::{FolderId, GroupId, IssueId, MachineId, ProjectId};
-    use temet_work_core::model::FolderKind;
+    use temet_work_core::model::{AgentState, FolderKind};
     use temet_work_core::settings::{Scope, Value};
     use temet_work_core::{Effect, Event, Outcome, Part, World};
 
@@ -680,11 +682,27 @@ mod daemon {
             }
             (text, events)
         }
+
+        /// Runs one pass of the runner part and applies its events to the world.
+        fn due(&mut self) -> Vec<Event> {
+            let events = due_here(&mut self.part, &self.world, 0).events;
+            for event in &events {
+                self.world.apply(event);
+            }
+            events
+        }
+
+        /// The state of the one agent in the world.
+        fn state(&self) -> AgentState {
+            let agents: Vec<_> = self.world.agents.values().collect();
+            assert_eq!(agents.len(), 1);
+            agents[0].state.clone()
+        }
     }
 
     #[test]
     fn daemon_starts_use_private_prompt_files() {
-        let cases: [(Box<dyn Harness>, &str); 4] = [
+        let cases: [(Box<dyn Harness>, &str); 5] = [
             (Box::new(Claude), "──────\n❯\n──────"),
             (Box::new(Codex), "› Ask Codex to do anything"),
             (
@@ -695,6 +713,7 @@ mod daemon {
                 Box::new(Opencode),
                 "┃ Ask anything, / for commands, @ for context…",
             ),
+            (Box::new(Agy), "──────\n>\n──────\n? for shortcuts"),
         ];
         for (runtime, screen) in cases {
             let id = runtime.id();
@@ -715,9 +734,9 @@ mod daemon {
                     .any(|s| matches!(s.as_str(), "--prompt" | "--prompt-interactive")),
                 "{id}"
             );
+            let settled = f.due();
             assert!(
-                due_here(&mut f.part, &f.world, 0)
-                    .events
+                settled
                     .iter()
                     .any(|e| matches!(e, Event::LaunchSettled { .. })),
                 "{id}"
@@ -731,6 +750,17 @@ mod daemon {
                 "{id}"
             );
             assert_eq!(f.lookups.load(Ordering::SeqCst), 0);
+            let terminal = TerminalId("morpork/t1".into());
+            f.fake.work(&terminal);
+            f.due();
+            let state = f.state();
+            assert!(
+                matches!(state, AgentState::Working { .. }),
+                "{id}: {state:?}"
+            );
+            f.fake.unblock(&terminal);
+            f.due();
+            assert_eq!(f.state(), AgentState::Idle, "{id}");
         }
     }
 

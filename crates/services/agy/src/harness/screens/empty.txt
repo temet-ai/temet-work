@@ -1,0 +1,8 @@
+# Drawn by agy 1.5.21 on 15 December 2026; the folder, prompts and answers are made up.
+ ┃ Auto is now the default agent mode
+ ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.
+ ┃ esc to dismiss
+────────────────────────────────────────────────────────────
+> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+────────────────────────────────────────────────────────────
+? for shortcuts                       auto · Gemini 4 Carbon · low
