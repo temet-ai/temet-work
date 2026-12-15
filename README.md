@@ -12,11 +12,13 @@
 </p>
 
 temet-work works through a project's issues with coding agents, from a plan to merged
-code. Its daemon, `temet-workd`, gives each issue a refiner, an author
-and a reviewer in turn, as Claude Code, Codex, Gemini CLI or opencode sessions in terminals of
-[herdr-core](https://herdr.dev), a terminal server, or of tmux, and starts the next issue as
-soon as a work folder is free. When a reviewer blocks a change on a check of its plan, an
-arbiter agent rules instead of waiting for you. You can overturn the ruling afterwards. It
+code. Its daemon, `temet-workd`, takes each issue through the stages of its project's flow:
+a refiner plans it, two reviewers check the plan, an author writes the code and a reviewer
+checks the pull request. The agents are Claude Code, Codex, Gemini CLI or opencode sessions in
+terminals of [herdr-core](https://herdr.dev), a terminal server, or of tmux, and the daemon
+starts the next issue as soon as a work folder is free. When a reviewer asks for a revision,
+an arbiter agent rules on each point instead of waiting for you. You can overturn the ruling
+afterwards. It
 is for a developer whose issues are in GitHub, GitLab or Jira and whose code is on GitHub or
 GitLab.
 
@@ -45,11 +47,22 @@ and how to write one it can plan.
 
 ## What it does
 
-### The loop
+### The flow
 
-An issue goes through new, refining, ready, working, in review, fixing, arbitration, merging
-and done, worked by a refiner, an author and a reviewer, with an arbiter when a reviewer
-blocks on a check that does not hold. [How an issue runs](docs/user-guide/how-an-issue-runs.md) has each stage.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/user-guide/images/default-flow-dark.svg">
+  <img alt="The default flow: plan by the refiner, then plan-review by plan-architect and plan-specialist, then implement by the author, then review by code-reviewer, then merge, and the issue closes. A REVISE at either review goes to the arbiter: points it upholds go back to plan or to implement, and with none upheld the issue goes on to the next stage." src="docs/user-guide/images/default-flow-light.svg" width="100%">
+</picture>
+
+An issue goes through the stages of its project's flow, `.temet/flow.toml`, or of the
+default flow above when the project has none. The refiner writes the plan, two reviewers check
+it, the author writes the code and opens the pull request, a code reviewer approves it or asks
+for a revision, and the daemon merges it. A REVISE goes to an arbiter, which rules on each
+point. You can set an issue to wait, run it only up to a stage, start or move a stage by hand,
+and run a milestone up to a stage ([Holding and stopping](docs/user-guide/holding-and-stopping.md)).
+[How an issue runs](docs/user-guide/how-an-issue-runs.md) has each stage, and
+[Schedules](docs/user-guide/schedules.md) covers work the daemon starts at a time or when
+something changes in the project.
 
 ### How it runs
 

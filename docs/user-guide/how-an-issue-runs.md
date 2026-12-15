@@ -1,53 +1,88 @@
 # How an issue runs
 
-An issue moves from stage to stage only through the daemon. `temet-work issue` and `temet-work steps` list an issue's steps: a step is one run of a stage, by one agent session or one command, with the machine, runtime, model and effort it used.
+An issue goes through the stages of its workflow, one after another, and only the daemon moves it from one stage to the next. The stages come from the project's `.temet/flow.toml`. A project without that file runs on the default flow, which ships in temet-work as [`stages/default/flow.toml`](https://github.com/temet-ai/temet-work/blob/main/stages/default/flow.toml), together with the role files of its reviewers and arbiter.
 
-## Stages and who works in each
+A step is one run of a stage, by one agent session or one command. `temet-work issue ISSUE` lists an issue's stages and steps, with the machine, runtime, model and effort each step used, and `temet-work brief print ISSUE` prints what each stage tells its session.
 
-`temet-work status` names each issue's stage with one of these words:
+## The default flow
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/default-flow-dark.svg">
+  <img alt="The default flow: plan by the refiner, then plan-review by plan-architect and plan-specialist, then implement by the author, then review by code-reviewer, then merge, and the issue closes. A REVISE at either review goes to the arbiter: points it upholds go back to plan or to implement, and with none upheld the issue goes on to the next stage." src="images/default-flow-light.svg" width="100%">
+</picture>
 
 | Stage | Who works on it | What ends it |
 |---|---|---|
-| new | nobody | A group with a free refining slot takes it, in milestone order |
-| refining | the refiner | The refiner sends its plan with `temet-work plan` |
-| ready | nobody | An author starts, once a work folder is free and the issues blocking it are done |
-| working | the author | The author opens the pull request and runs `temet-work ready` |
-| in review | the reviewer, with the author | The reviewer approves or blocks |
-| fixing | the author | The author runs `temet-work ready` again |
-| arbitration | the arbiter | The arbiter rules |
-| merging | the daemon | The pull requests merge in turn and the issue closes |
-| done | nobody | |
+| `plan` | the refiner | The refiner records the plan as a result note and sends it with `temet-work plan` |
+| `plan-review` | `plan-architect` and `plan-specialist`, at the same time | Both approve, or the arbiter rules on a REVISE |
+| `implement` | the author, in a worktree of its own | The author opens the pull request and runs `temet-work ready` |
+| `review` | `code-reviewer` | It approves, or the arbiter rules on a REVISE |
+| `merge` | the daemon | The pull requests merge with `squash` and the issue closes |
 
-## Refining
+`temet-work status` names an issue's stage and round, such as `watch#12  implement, round 1, waiting to start  A night shift rota`. A new issue that no refiner has taken yet says `new`. A project with its own flow file shows the names in that file.
 
-The group takes new issues in milestone order, then in the tracker's order, each after the open issues it depends on, `refining_at_once` at a time. A refiner reads the issue and the code it touches at the head of the default branch, and sends a plan as YAML: one check for each "Done when" line, with what proves it. When the issue is a fix, the plan may also name a bug test, which the daemon runs at the merge base and at the head before each review round and reports to the reviewer. A refiner that finds the issue must wait for another links it first with `temet-work depend`. The refiner is stopped once its plan is in.
+## Plan
 
-## Starting the author
+A group that refines takes the new issues of its projects in milestone order, then in the tracker's order, each after the open issues it depends on, `refining_at_once` at a time. The refiner reads the issue and the code it touches at the head of the default branch, records its plan as a result note, and sends it with `temet-work plan ISSUE FILE`: one check for each "Done when" line, with what proves it. When the issue is a fix, the plan may also name a bug test, which the daemon runs at the merge base and at the head before each review round and reports to the reviewer. A refiner that finds the issue must wait for another links it first with `temet-work depend`.
 
-A ready issue gets an author when two things hold: a work folder is free in each repository the issue changes, and every issue that blocks it is done. A project with `authors = 2` has at most two authors working at once. The work folder is a git worktree of your checkout that temet-work makes for the issue, or the checkout itself when the project says `authors = "main"`. The author works in it until the change merges, writes the code and opens a pull request in each repository.
+The plan stage's brief tells the refiner to change no file. Once plan review passes, the "Done when" lines are the issue's acceptance criteria, and every later review judges the change against them only.
+
+## Plan review
+
+The two reviewers start together in the project's readers folder, a shared checkout at the head of the default branch, and each reads the plan's result note. `plan-architect` checks that the plan does what the issue asks and fits the code; `plan-specialist` checks that each "Done when" line has a step and a check that can fail. Each gives its verdict with `temet-work review ISSUE approve` or `temet-work review ISSUE block POINT...`. When both approve, the issue goes on to `implement`.
+
+A stage with reviewers has a number of rounds, set by `rounds`, and an arbiter. The default flow gives both reviews one round, so a REVISE in the first round is already at the limit and goes to the arbiter at once ([The arbiter](#the-arbiter)). With `rounds = 2`, the first REVISE would go straight back to the stage `on_revise` names, `plan` here, and only a REVISE in the second round would go to the arbiter.
+
+## Implement
+
+The author starts when three things hold:
+
+- every issue that blocks it is done; dependencies can stay open through planning and plan review, but not past them;
+- a work folder is free in each repository the issue changes: a git worktree of your checkout that temet-work makes for the issue, or the checkout itself when the project says `authors = "main"`; a project with `authors = 2` has at most two authors working at once;
+- a machine that accepts the project has a free session ([Session and command slots](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#session-and-command-slots)).
+
+The author works in that folder until the change merges, writes the code and opens a pull request in each repository with `Closes #N` in its description. It then runs `temet-work ready ISSUE PULL`. When the stage has a `check` command, the daemon runs it at the submitted commit first, and a failure goes back to the author.
 
 ## Review
 
-When the author runs `temet-work ready ISSUE PULL`, the issue goes into review. CI runs on the change first. Red CI sends the issue back to its author in the same round and no reviewer sees that change. Once CI has passed, a reviewer starts and checks each of the plan's checks against the change.
+Before code review the daemon rebases the issue's branch on the default branch when it is behind, runs the review stage's `check` when it has one, and waits for CI on the new head. Red CI sends the issue back to its author in the same round, and no reviewer sees that change. Once CI has passed, `code-reviewer` starts and checks each of the plan's checks against the change.
 
 The author and reviewer talk through the review ([How an issue's agents work together](working-together.md)): the author pushes fixes while the issue is in review, and the reviewer judges the new head in the same round once its checks pass. The reviewer then does one of two things:
 
-- Approves with `temet-work review ISSUE approve`. Every check is marked passed and the issue goes to merging.
-- Blocks with `temet-work review ISSUE block POINT...`. A block that names at least one check that does not hold, with `--failed N`, goes to the arbiter at once. A block that names none is advice: it is recorded with its points and counts as an approve.
+- Approves with `temet-work review ISSUE approve`. Every check is marked passed and the issue goes to `merge`.
+- Blocks with `temet-work review ISSUE block POINT...`, naming each check that does not hold with `--failed N`. A block that names none is advice: it is recorded with its points and counts as an approve.
 
-After a block, the author's first `ready` must reply to each point, with `--reply TEXT` once for each, saying what it did or why not.
+After a block, the author's next `ready` must reply to each point, with `--reply TEXT` once for each, saying what it did or why not.
 
-## Arbitration
+## The arbiter
 
-The arbiter reads the reviewer's block and rules on each point, as `N upheld: why` or `N rejected: why`, with `temet-work rule`. With no point upheld the issue merges. An upheld point goes back to the author, and the merge follows once CI passes on the fix, with no second review. You can overturn a ruling afterwards ([Decisions and rules](decisions.md)).
+The arbiter reads the review and rules on each point with `temet-work rule ISSUE`, as `N upheld: why` or `N rejected: why`:
 
-An author, reviewer or refiner that cannot go on without a decision it may not make puts a question to the arbiter with `temet-work arbitrate`. The arbiter's answer is final and reaches the asker as a message.
+- With no point upheld, the issue goes on to the next stage.
+- An upheld point goes back to the stage `on_revise` names: `plan` after plan review, `implement` after review. Only the upheld points go back. Once the fix is in, the ruling stands: that review does not run again, and the issue goes on to the next stage. After a code fix, the merge still waits for CI on the new head.
 
-## Merging
+A REVISE at the round limit starts the arbiter, and so does a dispute in any round. An author, reviewer or refiner that cannot go on without a decision it may not make puts a question to the arbiter with `temet-work arbitrate`; the answer is final and reaches the asker as a message. You can overturn a ruling afterwards ([Decisions and rules](decisions.md)).
 
-The daemon waits for CI, then merges each repository's pull request in turn, in the order the plan gives, with the project's `[merge] how`: `squash` unless the project file says `merge` or `rebase`. It closes the issue and the group takes the next one.
+## Merge
 
-Two project settings change this. With `[checks] ci = false` the project has no CI, and the reviewer runs the plan's checks. With `[merge] by = "person"` the daemon does not merge: an approved issue waits in merging, and `status` shows the pull request for you to merge on the code host. Both go in `.temet-work/config.toml` and only a person changes that file.
+The daemon waits for CI, runs the merge stage's `check` when it has one, then merges each repository's pull request in turn, in the order the plan gives, with the stage's `merge` method: `squash` on the default flow. It closes the issue and the group takes the next one.
+
+Two project settings change this. With `[checks] ci = false` the project has no CI, and the reviewer runs the plan's checks. With `[merge] by = "person"` the daemon does not merge: an approved issue waits at `merge`, and `status` shows the pull request for you to merge on the code host. Both go in `.temet-work/config.toml` and only a person changes that file.
+
+## A flow of your own
+
+To change the stages, copy `stages/default/flow.toml` into the project as `.temet/flow.toml` and the role files in `stages/default/agents/` into `.claude/agents/`, and edit them there. Each `[[stage]]` is one of these kinds:
+
+| A stage with | What runs |
+|---|---|
+| no `reviewers`, `run` or `merge` | a session: the first one with `checkout = "worktree"` is the author's, and the first one before it is the refiner's |
+| `reviewers` | each named reviewer, with the stage's `arbiter`, `rounds` and `on_revise` |
+| `run` | a command, before or after the merge |
+| `merge` | the merge, with `squash`, `merge` or `rebase` |
+
+A stage without `after` follows the stage before it in the file. Set `after = []` to start another stage with no predecessor, or name one or several stages to wait for. Two stages after the same one run at the same time, and a stage after both waits for both, as a merge after a security review and a code review does. `on_revise` can name any stage before the review; without it, a REVISE goes back to the nearest session before it. A review that sends work back also invalidates the results of every stage after the one it returns to. [Stage dependencies](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#stage-dependencies) and [Review stages](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#review-stages) have the details, and `temet-work brief check PROJECT` lists conflicts between the stages' texts.
+
+One issue can have stages of its own. The refiner can propose them with its plan (`temet-work plan ISSUE --stages -`), and a person can edit them on the issue's Stages card in the desktop app. A file that does not read is listed under Problems, and the project runs on the default flow until it is fixed.
 
 ## Messages between agents
 

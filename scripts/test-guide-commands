@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""Check that every temet-work command the README and the guide name is in `temet-work help`.
+
+    scripts/test-guide-commands [--bin PROGRAM] [FILE...]
+    scripts/test-guide-commands --self-test
+
+Runs PROGRAM help once (default: $TEMET_WORK_BIN, else temet-work on PATH) and reads its
+usage lines. Each `temet-work ...` in a shell block, or in an inline code span, must match one
+usage form: its words and arguments in order, and each of its flags named in that form. An
+inline span may stop early, as `temet-work milestone` does when the text names a family of
+commands; a shell line must be whole. Nothing a page names is run. FILE defaults to README.md
+and docs/user-guide/*.md. Each miss is printed as FILE:LINE and the script exits 1.
+"""
+
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SHELL_BLOCKS = {"", "sh", "bash", "shell", "console", "zsh"}
+SPLIT = re.compile(r"\s{2,}")
+DESCRIPTION = 44
+DESCRIBED = re.compile(r"[a-z][a-z']* [a-z]")
+
+
+class Form:
+    """One usage form of `temet-work help`: its positional elements and its flags."""
+
+    def __init__(self, synopsis, text):
+        self.synopsis = synopsis
+        self.flags = {}
+        self.elements = []
+        words = re.findall(r"\[|\]|\(|\)|[^\s\[\]()]+", synopsis)[1:]
+        depth = 0
+        i = 0
+        while i < len(words):
+            w = words[i]
+            if w in "[(":
+                depth += 1
+            elif w in "])":
+                depth = max(depth - 1, 0)
+            elif w.startswith("-") and w != "-":
+                nxt = words[i + 1] if i + 1 < len(words) else "["
+                takes = nxt not in "[]()|" and not nxt.startswith("-") or nxt == "-"
+                for flag in w.split("|"):
+                    self.flags[flag] = takes
+                if takes:
+                    i += 1
+                    for flag in words[i].split("|")[1:]:
+                        self.flags[flag] = False
+            elif w not in ("|", "..."):
+                self.elements.append((w.rstrip("."), depth > 0, w.endswith("...")))
+            i += 1
+        for m in re.finditer(r"(--[a-z][a-z-]*)(\s+[A-Z][A-Z_]*\b)?", text):
+            self.flags.setdefault(m.group(1), bool(m.group(2)))
+
+
+def is_placeholder(word):
+    return any(c.isupper() for c in word)
+
+
+def element_accepts(element, token):
+    word = element[0]
+    if token == word:
+        return True
+    if "=" in word and not is_placeholder(word.split("=", 1)[0]):
+        return token.split("=", 1)[0] == word.split("=", 1)[0] and "=" in token
+    if is_placeholder(word):
+        return True
+    return token in word.split("|")
+
+
+def match_positionals(elements, tokens, partial):
+    """Whether TOKENS fill ELEMENTS in order; with PARTIAL, TOKENS may stop early."""
+
+    def go(i, j):
+        if j == len(tokens):
+            return partial or all(opt or var for _, opt, var in elements[i:])
+        if i == len(elements):
+            return False
+        _, optional, variadic = elements[i]
+        if element_accepts(elements[i], tokens[j]):
+            if variadic and go(i, j + 1):
+                return True
+            if go(i + 1, j + 1):
+                return True
+        return (optional or variadic) and go(i + 1, j)
+
+    return go(0, 0)
+
+
+def form_matches(form, args, partial):
+    positionals = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith("--"):
+            flag = a.split("=", 1)[0]
+            if flag not in form.flags:
+                return False
+            if form.flags[flag] and "=" not in a:
+                i += 1
+        else:
+            positionals.append(a)
+        i += 1
+    return match_positionals(form.elements, positionals, partial)
+
+
+def read_forms(help_text):
+    """Each usage form in the help, with the text that describes it."""
+    forms = []
+    entries = []
+    for line in help_text.splitlines():
+        if line.startswith("temet-work"):
+            entries.append([line])
+        elif entries:
+            entries[-1].append(line)
+    for lines in entries:
+        synopsis = SPLIT.split(lines[0], 1)[0]
+        if DESCRIBED.match(lines[0][DESCRIPTION:]) and lines[0][DESCRIPTION - 1] == " ":
+            synopsis = lines[0][:DESCRIPTION].rstrip()
+        for more in lines[1:]:
+            head = more.lstrip()
+            if len(more) - len(head) < 40 and head[:1] in "[(-":
+                synopsis += " " + SPLIT.split(head, 1)[0]
+        forms.append(Form(synopsis, "\n".join(lines)))
+    forms.append(Form("temet-work help", ""))
+    return forms
+
+
+def strip_comment(line):
+    """LINE up to an unquoted # that starts a word, as a shell reads it."""
+    quote = None
+    escaped = False
+    for i, c in enumerate(line):
+        if escaped:
+            escaped = False
+        elif c == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or line[i - 1].isspace()):
+            return line[:i]
+    return line
+
+
+def words_of(text, shell):
+    """TEXT's words; in a SHELL line the operators |, ||, &&, ; and redirections are words."""
+    lexer = shlex.shlex(strip_comment(text), posix=True, punctuation_chars=shell)
+    lexer.commenters = ""
+    lexer.whitespace_split = True
+    try:
+        return list(lexer)
+    except ValueError:
+        return strip_comment(text).split()
+
+
+def shell_commands(text, shell):
+    """The temet-work commands in TEXT, as argument lists, without their redirections."""
+    words = words_of(text, shell)
+    if words[:1] == ["$"]:
+        words = words[1:]
+    found = []
+    command = []
+    skip = False
+    for w in words:
+        if skip:
+            skip = False
+        elif shell and w in ("|", "||", "&&", ";", "&"):
+            if command[:1] == ["temet-work"]:
+                found.append(command[1:])
+            command = []
+        elif shell and w in ("<", ">", ">>", "<<", "<<-", "<<<"):
+            skip = True
+        else:
+            command.append(w)
+    if command[:1] == ["temet-work"]:
+        found.append(command[1:])
+    return found
+
+
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+
+def mentions(path):
+    """(line, text, args, partial) for each temet-work command the file names."""
+    out = []
+    fence = None
+    held = ""
+    held_at = 0
+    heredoc = None
+    for n, line in enumerate(path.read_text().splitlines(), 1):
+        stripped = line.strip()
+        if heredoc:
+            heredoc = None if stripped == heredoc else heredoc
+            continue
+        if stripped.startswith("```"):
+            fence = None if fence is not None else stripped[3:].strip().lower()
+            held = ""
+            continue
+        if fence is not None:
+            if fence not in SHELL_BLOCKS:
+                continue
+            if not held:
+                held_at = n
+            if stripped.endswith("\\"):
+                held += stripped[:-1] + " "
+                continue
+            whole = held + stripped
+            held = ""
+            body = HEREDOC.search(strip_comment(whole))
+            heredoc = body.group(2) if body else None
+            for args in shell_commands(whole, True):
+                out.append((held_at, whole, args, False))
+            continue
+        for span in re.findall(r"`([^`]+)`", line):
+            for args in shell_commands(span, False):
+                out.append((n, span, args, True))
+    return out
+
+
+def check(files, forms):
+    misses = []
+    for path in files:
+        for n, text, args, partial in mentions(path):
+            if not any(form_matches(f, args, partial) for f in forms):
+                misses.append(f"{path}:{n}: no form in temet-work help matches: {text}")
+    return misses
+
+
+def run_help(program):
+    result = subprocess.run([program, "help"], capture_output=True, text=True, check=False)
+    text = result.stdout or result.stderr
+    if result.returncode != 0 or "temet-work" not in text:
+        raise SystemExit(f"{program} help failed with exit {result.returncode}:\n{text}")
+    return text
+
+
+def self_test():
+    with tempfile.TemporaryDirectory() as work:
+        work = Path(work)
+        calls = work / "calls"
+        fake = work / "temet-work"
+        fake.write_text(
+            "#!/bin/sh\n"
+            f"echo \"$*\" >> '{calls}'\n"
+            "cat <<'USAGE'\n"
+            "temet-work status [--json]                  the state\n"
+            "temet-work schedule PROJECT run NAME        asks for a run\n"
+            "temet-work schedule PROJECT report NAME RUN one run's outcome\n"
+            "temet-work schedule PROJECT add NAME [-]    adds one\n"
+            "temet-work milestone run|pause PROJECT MILESTONE [--until STAGE] [--at TIME]\n"
+            "                                            changes take --expect VERSION or --force\n"
+            "temet-work review ISSUE block POINT...      blocks; --failed N for each\n"
+            "temet-work brief ISSUE --stage S [--json]   a prompt\n"
+            "temet-work tell ISSUE ROLE -                a message\n"
+            "temet-work workflow ISSUE run|wait [--until STAGE|end]\n"
+            "temet-work choose ISSUE --question TEXT --option TEXT\n"
+            "           --took TEXT --why TEXT          records a choice\n"
+            "USAGE\n"
+        )
+        fake.chmod(0o755)
+        page = work / "page.md"
+        page.write_text(
+            "Run `temet-work status --json` or the `temet-work milestone` commands.\n"
+            "\n"
+            "```sh\n"
+            "temet-work milestone run watch \"Hogswatch release\" \\\n"
+            "  --until plan-review --force\n"
+            "temet-work schedule watch add bells - < bells.toml\n"
+            "temet-work schedule watch report bells 4\n"
+            "printf 'x' | temet-work review watch#12 block 'one' 'two' --failed 1\n"
+            "temet-work choose watch#12 --question q --option a --took a --why w\n"
+            "temet-work schedule watch ring bells\n"
+            "temet-work status --all\n"
+            "temet-work brief '#12' --stage 'a | b' # a comment | temet-work frobnicate\n"
+            "temet-work tell watch#12 author - <<'TELL'\n"
+            "temet-work frobnicate inside the heredoc\n"
+            "TELL\n"
+            "```\n"
+            "\n"
+            "```toml\n"
+            "temet-work = \"not a command\"\n"
+            "```\n"
+            "And `temet-work frobnicate watch` too, and `temet-work workflow ISSUE run|wait`.\n"
+        )
+        forms = read_forms(run_help(str(fake)))
+        misses = check([page], forms)
+        expected = [
+            f"{page}:10: no form in temet-work help matches: temet-work schedule watch ring bells",
+            f"{page}:11: no form in temet-work help matches: temet-work status --all",
+            f"{page}:21: no form in temet-work help matches: temet-work frobnicate watch",
+        ]
+        assert misses == expected, "\n".join(misses)
+        assert calls.read_text().splitlines() == ["help"], calls.read_text()
+        try:
+            run_help(str(work / "missing"))
+        except (SystemExit, OSError):
+            pass
+        else:
+            raise AssertionError("a missing program passed")
+    print("self-test passed")
+
+
+def main(argv):
+    if argv == ["--self-test"]:
+        self_test()
+        return 0
+    program = os.environ.get("TEMET_WORK_BIN", "temet-work")
+    if argv[:1] == ["--bin"]:
+        program, argv = argv[1], argv[2:]
+    files = [Path(a) for a in argv] or [ROOT / "README.md", *sorted((ROOT / "docs/user-guide").glob("*.md"))]
+    forms = read_forms(run_help(program))
+    misses = check(files, forms)
+    for miss in misses:
+        print(miss, file=sys.stderr)
+    named = sum(len(mentions(f)) for f in files)
+    print(f"{named} commands in {len(files)} pages, {len(misses)} not in {program} help")
+    return 1 if misses else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
