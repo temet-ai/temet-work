@@ -20,7 +20,7 @@ pub enum Classified {
 pub const BOTTOM: usize = 24;
 
 /// Markers of a prompt, with its kind.
-const PROMPTS: [(&str, &str); 14] = [
+const PROMPTS: [(&str, &str); 16] = [
     ("enter to select", "question"),
     ("enter to confirm", "permission"),
     ("permission required", "permission"),
@@ -35,11 +35,20 @@ const PROMPTS: [(&str, &str); 14] = [
     ("press enter to confirm or esc to cancel", "permission"),
     ("enter continue · esc skip", "question"),
     ("allow once", "permission"),
+    ("requesting permission for:", "permission"),
+    ("do you trust the contents of this project", "trust"),
 ];
 
 /// Markers of a turn: Claude Code and Codex show "esc to interrupt" while
 /// they work, Gemini CLI "(esc to cancel, 4s)", opencode "esc interrupt".
 const TURNS: [&str; 3] = ["esc to interrupt", "(esc to cancel,", "esc interrupt"];
+
+/// Whether `line` is the footer agy shows in a turn: "esc to cancel" at the start
+/// of the line, then its end or at least two spaces.
+fn turn_footer(line: &str) -> bool {
+    line.strip_prefix("esc to cancel")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with("  "))
+}
 
 /// Whether `line` is an idle input line: Claude Code's `❯`, Codex's `›` with
 /// its "? for shortcuts", Gemini CLI's "type your message".
@@ -73,7 +82,10 @@ pub fn classify(screen: &str) -> Classified {
             return Classified::Prompt(kind.to_string());
         }
     }
-    if bottom.iter().any(|l| TURNS.iter().any(|m| l.contains(m))) {
+    if bottom
+        .iter()
+        .any(|l| turn_footer(l) || TURNS.iter().any(|m| l.contains(m)))
+    {
         return Classified::Turn;
     }
     if bottom.iter().any(|l| idle_line(l)) {
@@ -120,6 +132,17 @@ mod tests {
     }
 
     #[test]
+    fn agy_working_idle_and_at_its_prompts() {
+        assert_eq!(classify(&recorded("agy-working.txt")), Classified::Turn);
+        assert_eq!(classify(&recorded("agy-idle.txt")), Classified::Idle);
+        assert_eq!(
+            classify(&recorded("agy-permission.txt")),
+            prompt("permission")
+        );
+        assert_eq!(classify(&recorded("agy-trust.txt")), prompt("trust"));
+    }
+
+    #[test]
     fn claude_codes_folder_trust_question_is_a_trust_prompt() {
         let screen = " Do you trust the files in this folder?\n\n ❯ 1. Yes, I trust this folder\n   2. No, exit\n";
         assert_eq!(classify(screen), prompt("trust"));
@@ -141,6 +164,7 @@ mod tests {
         }
         for overlay in [
             "Do you trust the files in this folder?",
+            "Do you trust the contents of this project?",
             "Permission required",
             "Allow once",
             "Enter to select",
@@ -159,6 +183,9 @@ mod tests {
             "vimes@watch:~/src/watch$ ",
             "contract-line-1\ncontract-line-1\n",
             " ▐▛███▛█   Claude Code v2.1.334\n▝▜██████▀  Haiku 5.5\n",
+            "  Esc to cancel",
+            "Esc to cancel · lamp",
+            "lamp · Esc to cancel",
         ] {
             assert_eq!(classify(screen), Classified::Unknown, "{screen:?}");
         }

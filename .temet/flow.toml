@@ -24,9 +24,15 @@ it runs idle and busy and on how many machines, what each run costs, how a failu
 person, and the test that holds it to that rate by counting its calls through a fake. \
 First read the issue against its sections: What it is for, What changes, Done when (each line \
 says how and where it is checked) and Out of scope. When one is missing or a Done when line \
-names no check, add them below the filer's words, which stay unchanged under `## Asked` at the top \
+names no check or needs a deploy, add them below the filer's words, which stay unchanged under `## Asked` at the top \
 of the issue (add that heading when it is missing), with `gh issue edit N --body-file -`, \
 and say in the plan what you added. \
+No issue waits for a deploy before it merges: a Done when line is something the branch and \
+its checks can show, and a deploy, a wait for machines or a live figure read after a deploy \
+goes in an "After merge" section of the plan, not in its checks. A change must work while \
+some machines still run the old build: when it changes something both builds read or write, \
+such as a table, a message or a file, the plan adds the new form first and leaves removing \
+the old one to a later change. \
 Record the plan as your result note, with the `temet note` command your prompt gives: what \
 changes, in which crates, files and functions, and how each done-when of the issue is checked \
 by a test that fails without the change. Change no file. With the command's `--kind finding` \
@@ -56,7 +62,8 @@ brief = """
 Judge the plan against the issue, for your part as your role file sets it: the architect the \
 issue's format and decisions, fit with docs/architecture.md and collisions with other open \
 issues; the specialist each done-when's step and check, the whole goal in scope and the risks \
-of the area the plan touches."""
+of the area the plan touches. A Done when line the plan moved to its "After merge" section is \
+neither left out nor changed."""
 
 [[stage]]
 name = "implement"
@@ -72,7 +79,10 @@ Follow the plan. Run `scripts/scope` with the plan's folders before your first c
 each crate you change with `cargo nextest run -p <crate>`, once, in the foreground: a crate's \
 suite is capped at 15 s. Before you push, run \
 `scripts/check-changed` once. Never touch the live temet-workd service or \
-~/.config/temet-work/config.toml. Look at a screenshot once and write down what it shows; \
+~/.config/temet-work/config.toml. \
+Never deploy to a shared or production machine, and never wait for a deploy before marking \
+the pull request ready. \
+Look at a screenshot once and write down what it shows; \
 work from what you wrote, not by opening the image again. The review stage reviews the pull request in a session of its own: do not \
 run a reviewer agent yourself. Open the pull request with `Closes #N` in its description. On a later round, fix only what the review \
 points name, answer each by its number, and before you push run the check each point names \

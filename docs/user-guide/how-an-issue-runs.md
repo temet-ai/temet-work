@@ -27,9 +27,11 @@ A group that refines takes the new issues of its projects in milestone order, th
 
 The plan stage's brief tells the refiner to change no file. Once plan review passes, the "Done when" lines are the issue's acceptance criteria, and every later review judges the change against them only.
 
+No issue waits for a deploy before it merges. Each check is something the branch and CI can show. A deploy, a wait for machines or a live figure read after a deploy goes in an "After merge" section of the plan's result note, outside the checks. A person, or the stages your flow has after the merge, carries that section out; the daemon does not read it. A change also has to work while some machines still run the old build: when it changes something both builds read or write, such as a table, a message or a file, the plan adds the new form first and leaves removing the old one to a later change.
+
 ## Plan review
 
-Once every issue the issue depends on is done, the two reviewers start together in the project's readers folder, a shared checkout at the head of the default branch, and each reads the plan's result note. `plan-architect` checks that the plan does what the issue asks and fits the code; `plan-specialist` checks that each "Done when" line has a step and a check that can fail. Each gives its verdict with `temet-work review ISSUE approve` or `temet-work review ISSUE block POINT...`. A block is the verdict REVISE, the word the reviewers' role files use for a request to revise. When both approve, the issue goes on to `implement`.
+Once every issue the issue depends on is done, the two reviewers start together in the project's readers folder, a shared checkout at the head of the default branch, and each reads the plan's result note. `plan-architect` checks that the plan does what the issue asks, fits the code and leaves a machine on the old build working; `plan-specialist` checks that each "Done when" line has a step and a check that can fail and that needs no deploy. Each gives its verdict with `temet-work review ISSUE approve` or `temet-work review ISSUE block POINT...`. A block is the verdict REVISE, the word the reviewers' role files use for a request to revise. When both approve, the issue goes on to `implement`.
 
 A stage with reviewers has a number of rounds, set by `rounds`, and an arbiter. The default flow gives both reviews one round, so a REVISE in the first round is already at the limit and goes to the arbiter at once ([The arbiter](#the-arbiter)). With `rounds = 2`, the first REVISE would go straight back to the stage `on_revise` names, `plan` here, and only a REVISE in the second round would go to the arbiter.
 
@@ -41,7 +43,7 @@ The author starts once:
 - a work folder is free in each repository the issue changes: a git worktree of your checkout that temet-work makes for the issue, or the checkout itself when the project says `authors = "main"`; a project with `authors = 2` has at most two authors working at once;
 - a machine that accepts the project has a free session ([Session and command slots](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#session-and-command-slots)).
 
-The author works in that folder until the change merges, writes the code and opens a pull request in each repository with `Closes #N` in its description. It then runs `temet-work ready ISSUE PULL`. When the stage has a `check` command, the daemon runs it at the submitted commit first, and a failure goes back to the author.
+The author works in that folder until the change merges, writes the code and opens a pull request in each repository with `Closes #N` in its description. Its brief tells it never to deploy to a shared or production machine. It then runs `temet-work ready ISSUE PULL`, without waiting for a deploy. When the stage has a `check` command, the daemon runs it at the submitted commit first, and a failure goes back to the author.
 
 ## Review
 

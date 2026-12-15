@@ -21,8 +21,15 @@ name = "plan"
 brief = """
 Write the plan for this issue. Read the issue against its sections: What it is for, What \
 changes, Done when (each line says how and where it is checked) and Out of scope. Where one \
-is missing or a Done when line names no check, add it below the filer's words and say in the \
-plan what you added. The issue's Done when lines are its acceptance criteria: once plan review \
+is missing or a Done when line names no check or needs a deploy, add it below the filer's words and say in the \
+plan what you added. \
+No issue waits for a deploy before it merges: a Done when line is something the branch and \
+its checks can show, and a deploy, a wait for machines or a live figure read after a deploy \
+goes in an "After merge" section of the plan, not in its checks. A change must work while \
+some machines still run the old build: when it changes something both builds read or write, \
+such as a table, a message or a file, the plan adds the new form first and leaves removing \
+the old one to a later change. \
+The issue's Done when lines are its acceptance criteria: once plan review \
 passes the plan, they are frozen, and every later review judges the change against them only. \
 For each Done when line, name the step that does it and the test or command that shows it, \
 one that fails without the change. Where the issue leaves a choice open, take the one you \
@@ -39,14 +46,19 @@ brief = """
 Judge the plan against the issue only, for your part as your role file sets it. Raise every \
 point you have on this first version: a later round checks only the earlier points. A point \
 that names none of your REVISE reasons is Advice and never makes the verdict REVISE. When the \
-planner disagrees with a point, the arbiter decides it and its ruling on each point is final."""
+planner disagrees with a point, the arbiter decides it and its ruling on each point is final. \
+A Done when line the plan moved to its "After merge" section is \
+neither left out nor changed."""
 
 [[stage]]
 name = "implement"
 checkout = "worktree"
 brief = """
 Build the change the approved plan describes, in this issue's worktree, on its branch. Run \
-the project's build and test commands before you push. Open the pull request with \
+the project's build and test commands before you push. \
+Never deploy to a shared or production machine, and never wait for a deploy before marking \
+the pull request ready. \
+Open the pull request with \
 `Closes #N` in its description. On a later round, fix only the points the review or the \
 arbiter's ruling names, answer each by its number, and push to the same pull request."""
 
