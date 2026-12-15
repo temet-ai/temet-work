@@ -410,7 +410,13 @@ fn a_named_run_waits_for_commit() {
     );
     assert_eq!(stored.milestone_runs[&key].revision, 2);
     assert_eq!(*daemon.ran.lock().unwrap(), 0);
-    assert!(fake.events().is_empty());
+    let refused_kind = std::mem::discriminant(&accepted[0]);
+    assert!(
+        fake.events()
+            .iter()
+            .all(|(_, e)| std::mem::discriminant(e) != refused_kind),
+        "the refused run is not kept; the reloaded daemon may keep what it finds itself"
+    );
 }
 
 fn a_failed_commit_answers_why_and_reloads() {
