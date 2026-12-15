@@ -251,6 +251,7 @@ pub fn serve(listener: TcpListener, serving: Serving, views: Views) -> std::io::
                     std::thread::Builder::new()
                         .name("web-client".into())
                         .spawn(move || {
+                            let _ = stream.set_nodelay(true);
                             let held = stream.try_clone();
                             answer(stream, &serving, views);
                             done.fetch_sub(1, Ordering::SeqCst);

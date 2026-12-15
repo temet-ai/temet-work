@@ -336,6 +336,7 @@ fn accept_tcp(
             );
             let files = files.clone();
             std::thread::spawn(move || {
+                let _ = stream.set_nodelay(true);
                 let tls = match files.as_deref().map(tls::Server::open).transpose() {
                     Ok(tls) => tls,
                     Err(e) => {
@@ -1202,6 +1203,7 @@ impl Transport for Tcp {
         for address in addresses {
             match TcpStream::connect_timeout(&address, TCP_CONNECT_TIMEOUT) {
                 Ok(s) => {
+                    let _ = s.set_nodelay(true);
                     stream = Some(s);
                     break;
                 }
