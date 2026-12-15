@@ -12,16 +12,22 @@ temet-work status
 
 ```text
 Issues
-  watch#12  in review, round 1  Ring the clock at midnight
-  watch#15  ready  Set the clock from the Palace time
-  watch#30  refining  List each watchman's rounds on the board
+  watch#12  review, round 1  Ring the clock at midnight
+  watch#15  implement, round 1, waiting to start  Set the clock from the Palace time
+  watch#21  plan-review, round 1, with the arbiter  Light the lamps at dusk
+  watch#30  plan, round 1  List each watchman's rounds on the board
 ```
+
+Each issue's line names its stage in the project's flow and the round, and says when the stage waits to start or the arbiter is ruling. An issue whose milestone runs only to an earlier stage says so, as `Hogswatch release runs only to plan-review`. A new issue that no refiner has taken yet says `new`. Under Waiting, `status` says why an issue that could go on does not, such as no free session on a machine, a branch checked out in another folder, or an open dependency.
 
 To look closer:
 
 | Command | What it shows |
 |---|---|
 | `temet-work issue watch#12` | The issue in full: its text from the last sync, its plan, pull requests, review rounds with each point and the author's reply, its agents with their runtime, model and effort, and its steps, each one run of a stage |
+| `temet-work brief print watch#12` | What each stage of the issue's workflow tells its session, each part with the file it comes from |
+| `temet-work schedule watch` | The project's schedules and yours, with their next time and last run ([Schedules](schedules.md)) |
+| `temet-work notices` | What waits on a person now: a start that failed, a stage held, a stage file that does not read, a schedule run that failed |
 | `temet-work screen AGENT` | What the agent's terminal shows now; `AGENT` is the name `status` gives, such as `author-3` |
 | `temet-work thread watch#12` | The issue's recorded activity |
 | `temet-work notes watch#12` | The notes the agents recorded on the issue |

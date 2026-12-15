@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1052 324" width="1052" height="324" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<title id="t">The default flow of an issue</title>
+<desc id="d">The default flow. plan by the refiner, then plan-review by plan-architect and plan-specialist, then implement by the author, then review by code-reviewer after CI, then merge (squash, after CI), and the issue closes. Each review has one round. A REVISE at either review goes to the arbiter. Points it upholds go back to plan or to implement, and once they are fixed the issue goes past that review without running it again. With none upheld, the issue goes on to the next stage.</desc>
+<defs>
+<marker id="fwd" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#14101a"/></marker>
+<marker id="back" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d41b6f"/></marker>
+</defs>
+<rect x="16" y="52" width="120" height="56" rx="8" fill="#ffffff" stroke="#2d72d2" stroke-width="2"/>
+<text x="76.0" y="77" font-size="16" font-weight="600" fill="#14101a" text-anchor="middle">plan</text>
+<text x="76.0" y="97" font-size="14" font-weight="400" fill="#5c5566" text-anchor="middle">refiner</text>
+<path d="M172,80 L254,34 L336,80 L254,126 z" fill="#ffffff" stroke="#2d72d2" stroke-width="2"/>
+<text x="254" y="85" font-size="16" font-weight="600" fill="#14101a" text-anchor="middle">plan-review</text>
+<text x="254" y="22" font-size="14" font-weight="400" fill="#5c5566" text-anchor="middle">plan-architect, plan-specialist</text>
+<rect x="392" y="52" width="120" height="56" rx="8" fill="#ffffff" stroke="#2d72d2" stroke-width="2"/>
+<text x="452.0" y="77" font-size="16" font-weight="600" fill="#14101a" text-anchor="middle">implement</text>
+<text x="452.0" y="97" font-size="14" font-weight="400" fill="#5c5566" text-anchor="middle">author</text>
+<path d="M568,80 L650,34 L732,80 L650,126 z" fill="#ffffff" stroke="#2d72d2" stroke-width="2"/>
+<text x="650" y="85" font-size="16" font-weight="600" fill="#14101a" text-anchor="middle">review</text>
+<text x="650" y="22" font-size="14" font-weight="400" fill="#5c5566" text-anchor="middle">code-reviewer, after CI</text>
+<rect x="788" y="52" width="136" height="56" rx="8" fill="#ffffff" stroke="#2d72d2" stroke-width="2"/>
+<text x="856.0" y="77" font-size="16" font-weight="600" fill="#14101a" text-anchor="middle">merge</text>
+<text x="856.0" y="97" font-size="14" font-weight="400" fill="#5c5566" text-anchor="middle">squash, after CI</text>
+<rect x="956" y="62" width="80" height="36" rx="18" fill="none" stroke="#14101a" stroke-width="2"/>
+<text x="996" y="85" font-size="15" font-weight="400" fill="#14101a" text-anchor="middle">closed</text>
+<path d="M136,80 L170,80" fill="none" stroke="#14101a" stroke-width="2" marker-end="url(#fwd)"/>
+<path d="M336,80 L390,80" fill="none" stroke="#14101a" stroke-width="2" marker-end="url(#fwd)"/>
+<text x="363" y="71" font-size="13" font-weight="600" fill="#14101a" text-anchor="middle">PASS</text>
+<path d="M512,80 L566,80" fill="none" stroke="#14101a" stroke-width="2" marker-end="url(#fwd)"/>
+<path d="M732,80 L786,80" fill="none" stroke="#14101a" stroke-width="2" marker-end="url(#fwd)"/>
+<text x="759" y="71" font-size="13" font-weight="600" fill="#14101a" text-anchor="middle">PASS</text>
+<path d="M924,80 L954,80" fill="none" stroke="#14101a" stroke-width="2" marker-end="url(#fwd)"/>
+<path d="M254,126 L254,194" fill="none" stroke="#d41b6f" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#back)"/>
+<text x="262" y="166" font-size="13" font-weight="600" fill="#d41b6f" text-anchor="start">REVISE</text>
+<rect x="182" y="196" width="144" height="52" rx="8" fill="#ffffff" stroke="#d41b6f" stroke-width="2"/>
+<text x="254" y="217" font-size="15" font-weight="600" fill="#14101a" text-anchor="middle">arbiter</text>
+<text x="254" y="237" font-size="14" font-weight="400" fill="#5c5566" text-anchor="middle">rules on each point</text>
+<path d="M182,222 L76,222 L76,110" fill="none" stroke="#d41b6f" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#back)"/>
+<text x="129.0" y="214" font-size="13" font-weight="400" fill="#d41b6f" text-anchor="middle">points upheld</text>
+<path d="M326,222 L430,222 L430,110" fill="none" stroke="#14101a" stroke-width="2" marker-end="url(#fwd)"/>
+<text x="378.0" y="214" font-size="13" font-weight="400" fill="#14101a" text-anchor="middle">none upheld</text>
+<path d="M650,126 L650,194" fill="none" stroke="#d41b6f" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#back)"/>
+<text x="658" y="166" font-size="13" font-weight="600" fill="#d41b6f" text-anchor="start">REVISE</text>
+<rect x="578" y="196" width="144" height="52" rx="8" fill="#ffffff" stroke="#d41b6f" stroke-width="2"/>
+<text x="650" y="217" font-size="15" font-weight="600" fill="#14101a" text-anchor="middle">arbiter</text>
+<text x="650" y="237" font-size="14" font-weight="400" fill="#5c5566" text-anchor="middle">rules on each point</text>
+<path d="M578,222 L474,222 L474,110" fill="none" stroke="#d41b6f" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#back)"/>
+<text x="526.0" y="214" font-size="13" font-weight="400" fill="#d41b6f" text-anchor="middle">points upheld</text>
+<path d="M722,222 L856,222 L856,110" fill="none" stroke="#14101a" stroke-width="2" marker-end="url(#fwd)"/>
+<text x="789.0" y="214" font-size="13" font-weight="400" fill="#14101a" text-anchor="middle">none upheld</text>
+<text x="16" y="284" font-size="15" font-weight="400" fill="#4a4452" text-anchor="start">Each review has one round. Points the arbiter upholds go back to plan or to implement,</text>
+<text x="16" y="306" font-size="15" font-weight="400" fill="#4a4452" text-anchor="start">and once they are fixed the issue goes past that review without running it again.</text>
+</svg>
