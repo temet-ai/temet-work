@@ -490,6 +490,8 @@ fn notes_messages_and_reviews_are_heard_only_while_their_issue_is_followed() {
         .unwrap();
     row.summary = Some(summary.line.clone());
     row.summary_detail = Some(summary.clone());
+    let hogswatch = Some(crate::ids::MilestoneId::new("Hogswatch"));
+    row.milestone = hogswatch.clone();
     let all = Snapshot::of(&original, 1);
     let mut following = Following::default();
     let mut sent = all.heard_by(&following);
@@ -509,6 +511,14 @@ fn notes_messages_and_reviews_are_heard_only_while_their_issue_is_followed() {
     );
     assert_eq!(project.at_work[0].column.as_deref(), Some("plan"));
     assert_eq!(project.at_work[0].status, StatusWord::Busy);
+    assert_eq!(project.at_work[0].milestone, hogswatch);
+    let unfollowed = sent.view();
+    let thin = unfollowed.issues.iter().find(|i| i.id == "watch#12");
+    assert_eq!(
+        thin.map(|i| &i.milestone),
+        Some(&hogswatch),
+        "a project not followed lists its issue at work in its milestone"
+    );
     assert!(!sent.items.contains_key(&detail));
 
     following.follow(&Followed::Issue(watch_12()));

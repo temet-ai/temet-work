@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{AgentId, GroupId, IssueId, ProjectId};
+use crate::ids::{AgentId, GroupId, IssueId, MilestoneId, ProjectId};
 use crate::model::Cost;
 use crate::view::{
     Agent, Check, Decision, Group, Issue, MessageLine, Milestone, NoteLine, OutcomeCount,
@@ -106,6 +106,9 @@ pub struct AtWork {
     /// The loop state within the stage.
     #[serde(default)]
     pub loop_word: StageWord,
+    /// The milestone it is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<MilestoneId>,
     /// The agents on it that have not ended.
     pub agents: Vec<AgentId>,
     /// The agent a person stopped on it, while nothing starts on it until a person starts it again.
@@ -715,7 +718,7 @@ fn thin(at: &AtWork) -> Issue {
         editor: None,
         loop_word: at.loop_word,
         stage_text: String::new(),
-        milestone: None,
+        milestone: at.milestone.clone(),
         group: None,
         depends_on: Vec::new(),
         round: 0,
@@ -779,6 +782,7 @@ fn summary(view: &View, project: &Project) -> ProjectSummary {
                 column: i.column.clone(),
                 status: i.status,
                 loop_word: i.loop_word(),
+                milestone: i.milestone.clone(),
                 agents,
                 stopped: i.stopped.clone(),
             })
