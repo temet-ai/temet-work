@@ -80,6 +80,7 @@ pub struct Server {
     shell: Arc<dyn Shell>,
     socket: String,
     scripts: PathBuf,
+    settle: Duration,
 }
 
 /// `text` in single quotes, for `sh`.
@@ -117,7 +118,15 @@ impl Server {
             shell,
             socket: socket.into(),
             scripts,
+            settle: PASTE_SETTLE,
         }
+    }
+
+    /// Waits `settle` between a paste and its Enter instead of [`PASTE_SETTLE`].
+    #[must_use]
+    pub fn settle(mut self, settle: Duration) -> Self {
+        self.settle = settle;
+        self
     }
 
     /// The socket's name.
@@ -293,7 +302,7 @@ impl Server {
             ],
             Some(text),
         )?;
-        std::thread::sleep(PASTE_SETTLE);
+        std::thread::sleep(self.settle);
         self.send_keys(name, &["Enter"])
     }
 

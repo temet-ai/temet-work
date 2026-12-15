@@ -44,6 +44,7 @@ fn two(config: &str) -> Two {
         .shell(Arc::new(emulated.clone()))
         .scripts(&scripts)
         .seed(1)
+        .settle(std::time::Duration::ZERO)
         .by_hand();
     let mut runners = runner::Runners::default();
     runners.add(Box::new(herdr.clone()));
