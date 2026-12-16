@@ -28,15 +28,21 @@ impl Harness for Reader {
 
 #[test]
 fn review_facts_are_logged_over_the_socket_and_unread_files_leave_the_verdict_unchanged() {
-    for mode in [
-        "read",
-        "legacy",
-        "no reader",
-        "failed",
-        "bad output",
-        "no part",
-        "moved",
-    ] {
+    std::thread::scope(|lanes| {
+        for modes in [
+            &["read", "legacy"][..],
+            &["no reader", "failed"],
+            &["bad output", "no part"],
+            &["moved"],
+        ] {
+            lanes.spawn(move || facts_are_logged(modes));
+        }
+    });
+}
+
+/// Reviews ankh#1 in each of `modes` and checks what its verdict logs.
+fn facts_are_logged(modes: &[&str]) {
+    for &mode in modes {
         eprintln!("case: {mode}");
         let sockets = socket_folder();
         let path = sockets.path().join("review.sock");

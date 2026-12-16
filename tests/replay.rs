@@ -16,19 +16,29 @@ mod short_dir;
 
 mod each;
 
+/// The cases run in two lists side by side. Only the first case starts programs, and those
+/// that take one replay lock more than once run after it.
 #[test]
 fn a_replay_on_an_in_process_host_scores_its_arms_under_their_config_within_its_limits_and_writes_nothing()
  {
-    each::cases!(
-        an_implement_replay_scores_a_passing_and_a_failing_run,
-        runs_alternate_under_each_cases_recorded_config_files,
-        a_plan_replays_scorer_runs_under_todays_config,
-        nothing_reaches_the_fake_code_hosts_write_side,
-        a_run_over_its_limit_fails,
-        a_replay_stops_at_its_budget,
-        a_replay_at_replay_budget_0_starts_no_agent_and_says_why,
-        a_second_replay_on_the_machine_is_refused,
-    );
+    std::thread::scope(|lanes| {
+        lanes.spawn(|| {
+            each::cases!(
+                an_implement_replay_scores_a_passing_and_a_failing_run,
+                a_replay_at_replay_budget_0_starts_no_agent_and_says_why,
+                a_second_replay_on_the_machine_is_refused,
+            );
+        });
+        lanes.spawn(|| {
+            each::cases!(
+                runs_alternate_under_each_cases_recorded_config_files,
+                a_plan_replays_scorer_runs_under_todays_config,
+                nothing_reaches_the_fake_code_hosts_write_side,
+                a_replay_stops_at_its_budget,
+                a_run_over_its_limit_fails,
+            );
+        });
+    });
 }
 
 use std::collections::BTreeMap;
@@ -1354,6 +1364,16 @@ mod spawned {
         server: postgres::store::PgConnectOptions,
     }
 
+    /// Does `work` for each of `names`, side by side.
+    fn each_at_once<const N: usize>(names: [&String; N], work: impl Fn(&str) + Sync) {
+        let work = &work;
+        std::thread::scope(|scope| {
+            for name in names {
+                scope.spawn(move || work(name));
+            }
+        });
+    }
+
     fn left_behind(state: &Path, here: &str) -> LeftBehind {
         let mut dead = Process::new("true").spawn().expect("true runs");
         dead.wait().expect("it ends");
@@ -1366,10 +1386,11 @@ mod spawned {
         let theirs = postgres::replay::name(&format!("{here}-o"), gone, now);
         let stale = postgres::replay::name(&format!("{here}-s"), gone, old);
         let held = postgres::replay::name(&format!("{here}-h"), 1, old);
-        for name in [&mine, &theirs, &stale, &held] {
-            rt.block_on(postgres::replay::create(&server, name, None))
+        each_at_once([&mine, &theirs, &stale, &held], |name| {
+            self::rt()
+                .block_on(postgres::replay::create(&server, name, None))
                 .expect("made");
-        }
+        });
         let hold = rt
             .block_on(postgres::replay::hold(&server, &held))
             .expect("held");
@@ -1393,7 +1414,12 @@ mod spawned {
         let short = super::short_dir::ShortDir::new();
         let state = short.path().join("s");
         let here = host("stopped");
-        let mut behind = left_behind(&state, &host("dead"));
+        let dir = folder();
+        let (mut behind, tree) = std::thread::scope(|scope| {
+            let tree = scope.spawn(|| checkout(&dir));
+            let behind = left_behind(&state, &host("dead"));
+            (behind, tree.join().expect("the checkout"))
+        });
         let stopped = Arc::new(Mutex::new(Vec::<String>::new()));
         let stops = stopped.clone();
         let mut d = bare(
@@ -1407,8 +1433,7 @@ mod spawned {
         d.template = Some(postgres::store::testdb::template());
         d.wait = Duration::from_secs(5);
         let scratch = d.scratch.clone();
-        let dir = folder();
-        let (repo, base, head, diff) = checkout(&dir);
+        let (repo, base, head, diff) = tree;
         let pidfile = dir.join("sleep.pid");
         let mut source = Fixture::new(&["1"], &base, &head, &diff);
         source.cases[0].case.command = Some(format!("echo $$ > {}; sleep 30", pidfile.display()));
@@ -1562,12 +1587,11 @@ mod spawned {
                 &behind.held,
             ))
             .expect("session closed");
-        for name in [&behind.theirs, &behind.held] {
-            behind
-                .rt
-                .block_on(postgres::replay::drop(&behind.server, name))
+        let server = &behind.server;
+        each_at_once([&behind.theirs, &behind.held], |name| {
+            rt().block_on(postgres::replay::drop(server, name))
                 .expect("dropped");
-        }
+        });
     }
 
     fn ctrl_c_and_sigterm_set_the_stop_flag() {

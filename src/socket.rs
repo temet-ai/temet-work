@@ -5375,27 +5375,34 @@ mod tests {
             part.add(Box::new(fake));
             part
         };
-        let part = code_host("ready");
-        let mut host = Host::new(working(), vec![Box::new(part)]).defer();
-        assert_eq!(
-            as_the_daemon(&mut host, &ready_of("57")),
-            Reply::Refused {
-                conflict: None,
-                why:
-                    "pull request 57 in watch (ankh-morpork/watch) edits .temet-work/config.toml; \
-                      only a person changes the project's configuration under .temet-work/, so \
-                      take that change out of the pull request and run ready again"
+        std::thread::scope(|lanes| {
+            lanes.spawn(|| {
+                workflow_jobs_recheck_the_issue_and_project_before_writing(
+                    &origin,
+                    code_host("roles"),
+                );
+            });
+            let part = code_host("ready");
+            let mut host = Host::new(working(), vec![Box::new(part)]).defer();
+            assert_eq!(
+                as_the_daemon(&mut host, &ready_of("57")),
+                Reply::Refused {
+                    conflict: None,
+                    why: "pull request 57 in watch (ankh-morpork/watch) edits \
+                          .temet-work/config.toml; only a person changes the project's \
+                          configuration under .temet-work/, so take that change out of the pull \
+                          request and run ready again"
                         .into()
-            }
-        );
-        assert_eq!(host.world().issues[&watch_12()].stage, Stage::Working);
-        assert_eq!(
-            as_the_daemon(&mut host, &ready_of("59")),
-            Reply::Done {
-                text: "watch#12 is in review, round 1".into()
-            }
-        );
-        workflow_jobs_recheck_the_issue_and_project_before_writing(&origin, code_host("roles"));
+                }
+            );
+            assert_eq!(host.world().issues[&watch_12()].stage, Stage::Working);
+            assert_eq!(
+                as_the_daemon(&mut host, &ready_of("59")),
+                Reply::Done {
+                    text: "watch#12 is in review, round 1".into()
+                }
+            );
+        });
         #[cfg(feature = "harness")]
         offers_cli_and_mcp_share_the_daemon_read(&origin, code_host("offers"));
         std::fs::remove_dir_all(dir).unwrap();

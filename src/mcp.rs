@@ -1627,14 +1627,18 @@ mod tests {
 
     #[test]
     fn every_tool_becomes_the_request_the_command_line_sends_at_its_level() {
-        cases![
-            each_level_offers_only_its_tools_and_the_server_answers_its_protocol,
-            each_read_tool_sends_the_command_the_command_line_sends,
-            each_act_tool_becomes_the_request_the_command_line_sends,
-            project_reads_match_cli_and_mcp,
-            step_session_commands,
-            peer_question_commands,
-        ];
+        std::thread::scope(|lanes| {
+            lanes.spawn(|| cases![each_act_tool_becomes_the_request_the_command_line_sends]);
+            lanes.spawn(|| {
+                cases![
+                    each_level_offers_only_its_tools_and_the_server_answers_its_protocol,
+                    each_read_tool_sends_the_command_the_command_line_sends,
+                    project_reads_match_cli_and_mcp,
+                    step_session_commands,
+                    peer_question_commands,
+                ];
+            });
+        });
     }
 
     fn each_level_offers_only_its_tools_and_the_server_answers_its_protocol() {
