@@ -64,6 +64,14 @@ impl Step {
     }
 }
 
+/// Whether the world's count of events holds a followed event already, as it holds each
+/// one from before the load.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Counted {
+    No,
+    Yes,
+}
+
 enum Step {
     Event(Event),
     /// A condition told as a kept notice: the event it makes depends on the records when
@@ -71,7 +79,7 @@ enum Step {
     Tell(crate::notice::Observed),
     /// An event another daemon committed, at its time: applied without being
     /// logged here, and what it leads to carried out where this daemon acts.
-    Followed(u64, Event),
+    Followed(u64, Event, Counted),
     Carry(Effect, Option<RequestedWork>),
     /// A stop for an agent of a claim this daemon lost ([`World::let_go`]):
     /// offered past the claims, and nothing to report when no part holds the
@@ -158,7 +166,7 @@ pub struct Host {
     /// The same, for events another daemon committed ([`Host::follow`]),
     /// with when each was committed: applied, not carried out, once the rows
     /// are back.
-    followed_parked: Vec<(u64, Event)>,
+    followed_parked: Vec<(u64, Event, Counted)>,
     recover_discussions: bool,
     discussion_slots: BTreeMap<crate::capacity::Slot, Effect>,
     /// Whether to check the loaded parents for pieces completed by another daemon.
@@ -716,7 +724,7 @@ impl Host {
     }
 
     /// Whether nothing waits for the next batch: no event logged, no work queued,
-    /// no record written and nothing set aside.
+    /// no record written, no corrected count to write and nothing set aside.
     pub fn settled(&self) -> bool {
         self.logged.is_empty()
             && self.queued.is_empty()
@@ -725,6 +733,14 @@ impl Host {
             && self.parked.is_empty()
             && self.followed_parked.is_empty()
             && self.gained.is_empty()
+            && !self.recounts()
+    }
+
+    /// Whether the next batch writes the count and time a load corrected, which only the
+    /// holder of the global claim does.
+    fn recounts(&self) -> bool {
+        let claims = self.world.claims.as_ref();
+        self.world.recounted && claims.is_some_and(|c| c.writes(&crate::Stream::Global))
     }
 
     /// Sets this machine's name as other machines reach it over SSH
@@ -873,14 +889,24 @@ impl Host {
     /// logging it, and carries out what of it this daemon acts on
     /// ([`World::acts_on`]). The error means an event could not be logged.
     pub fn follow(&mut self, at_ms: u64, event: &Event) -> Result<(), String> {
+        self.follow_as(at_ms, event, Counted::No)
+    }
+
+    /// Follows an event committed before the world was loaded, which its count of events
+    /// holds and its rows may not.
+    pub fn catch_up(&mut self, at_ms: u64, event: &Event) -> Result<(), String> {
+        self.follow_as(at_ms, event, Counted::Yes)
+    }
+
+    fn follow_as(&mut self, at_ms: u64, event: &Event, counted: Counted) -> Result<(), String> {
         let mut event = event.clone();
         crate::redact::in_place(&mut event);
         if self.parks(&event) {
             self.check_tidy(&event);
-            self.followed_parked.push((at_ms, event));
+            self.followed_parked.push((at_ms, event, counted));
             return Ok(());
         }
-        self.run(at_ms, vec![Step::Followed(at_ms, event)])
+        self.run(at_ms, vec![Step::Followed(at_ms, event, counted)])
     }
 
     /// Gives each part the kept answers a store gave back ([`Part::kept`]).
@@ -1180,7 +1206,7 @@ impl Host {
     pub fn wanted_rows(&self) -> BTreeSet<crate::ids::IssueId> {
         self.parked
             .iter()
-            .chain(self.followed_parked.iter().map(|(_, e)| e))
+            .chain(self.followed_parked.iter().map(|(_, e, _)| e))
             .filter_map(|e| self.issue_of(e))
             .chain(self.rows_asked.iter().cloned())
             .collect()
@@ -1205,11 +1231,11 @@ impl Host {
         let followed = std::mem::take(&mut self.followed_parked);
         let (mine, rest): (Vec<_>, Vec<_>) = followed
             .into_iter()
-            .partition(|(_, e)| self.issue_of(e).as_ref() == Some(issue));
+            .partition(|(_, e, _)| self.issue_of(e).as_ref() == Some(issue));
         self.followed_parked = rest;
         let followed: Vec<Step> = mine
             .into_iter()
-            .map(|(at_ms, e)| Step::Followed(at_ms, e))
+            .map(|(at_ms, e, counted)| Step::Followed(at_ms, e, counted))
             .collect();
         let parked = std::mem::take(&mut self.parked);
         let (mine, rest): (Vec<Event>, Vec<Event>) = parked
@@ -1243,7 +1269,7 @@ impl Host {
         if self
             .parked
             .iter()
-            .chain(self.followed_parked.iter().map(|(_, e)| e))
+            .chain(self.followed_parked.iter().map(|(_, e, _)| e))
             .any(|p| self.issue_of(p).as_ref() == Some(&id))
         {
             return true;
@@ -2006,7 +2032,7 @@ impl Host {
                     "stopped after {MAX_STEPS} steps: the parts keep asking for more"
                 ));
             }
-            if let Step::Event(e) | Step::Followed(_, e) = &step {
+            if let Step::Event(e) | Step::Followed(_, e, _) = &step {
                 self.check_tidy(e);
             }
             if let Step::Carry(_, Some(key)) = &step
@@ -2032,10 +2058,13 @@ impl Host {
                         "the runtime account is unavailable",
                     );
                 }
-                Step::Followed(at_ms, e) => {
+                Step::Followed(at_ms, e, counted) => {
                     self.note_applied(&e);
                     let wrong = self.wrong_before(&e);
-                    let effects = self.world.apply_redacted_at(at_ms, &e);
+                    let effects = match counted {
+                        Counted::No => self.world.apply_redacted_at(at_ms, &e),
+                        Counted::Yes => self.world.apply_counted_at(at_ms, &e),
+                    };
                     self.tell_runs_set_right(&wrong, &mut stack);
                     self.dispatch_granted_discussion(&e, &mut stack);
                     self.invalidate_held_schedules(&e, &mut stack);
@@ -3181,12 +3210,20 @@ impl Host {
         changes.put.extend(records.put);
         changes.removed.extend(records.removed);
         let mut owners = std::mem::take(&mut self.workflow_owners);
+        let recounts = self.recounts();
         if self.world.claims.is_some() {
             let w = &self.world;
             changes
                 .put
                 .retain(|k, o| claim_free(k) || w.writes(&w.owner(k, Some(o))));
             changes.removed.retain(|k| w.writes(&w.owner(k, None)));
+            if recounts {
+                let as_of = w.activity.as_of_ms();
+                changes.put.extend([
+                    (crate::ObjectKey::Applied, crate::Object::Applied(w.applied)),
+                    (crate::ObjectKey::AsOf, crate::Object::AsOf(as_of)),
+                ]);
+            }
             let gained = std::mem::take(&mut self.gained);
             if !gained.is_empty() {
                 for (k, o) in w.objects().objects {
@@ -3203,6 +3240,7 @@ impl Host {
                     .map(|(k, o)| w.owner(k, Some(o))),
             );
             owners.extend(changes.removed.iter().map(|k| w.owner(k, None)));
+            self.world.recounted &= !recounts;
         }
         let facts = if self.world.claims.is_some() {
             self.parts.iter_mut().flat_map(|p| p.kept()).collect()

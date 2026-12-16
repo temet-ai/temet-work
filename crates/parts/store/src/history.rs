@@ -8,9 +8,9 @@ use temet_work_core::ids::{AgentId, IssueId};
 use temet_work_core::model::{Agent, AgentState, Stage, StepResult};
 use temet_work_core::quota::{Key, Quota};
 use temet_work_core::settings::Choice;
-use temet_work_core::{Batch, Event, Object, ObjectKey, World};
+use temet_work_core::{Batch, Event, Object, ObjectKey, Stream, World};
 
-use crate::contract::{Cursor, whole};
+use crate::contract::{Cursor, Followed, whole};
 use crate::{Store, StoreError};
 
 /// Whether `stored` is a review round as a build that keeps no commits of a verdict
@@ -113,12 +113,52 @@ pub struct Verified {
     /// Each object that differs because retention deleted the events behind
     /// it, including a done issue's agents and their step ends.
     pub retained: Vec<String>,
+    /// The count of events and the time of the last one, when they stand together where the
+    /// global claimant left them and every commit since is another daemon's.
+    pub behind: Vec<String>,
+    /// Each stream that lacks events its last number counts, or holds more, and that
+    /// no pruned agent of a done issue explains.
+    pub missing: Vec<String>,
+    /// Each done issue's stream that lacks events, with how many and how many of its agents
+    /// show that retention deleted some. The kinds of those events are not known.
+    pub pruned: Vec<String>,
 }
 
 impl Verified {
     /// Whether the store holds what its events replay to.
     pub fn agrees(&self) -> bool {
-        self.differs.is_empty()
+        self.differs.is_empty() && self.missing.is_empty()
+    }
+}
+
+/// Finds whether the count of events and the time of the last one stand as the global
+/// claimant last wrote them, with only other daemons' commits after.
+#[derive(Default)]
+struct Tail {
+    /// The daemon that committed the last global event, while every event since names one.
+    claimant: Option<String>,
+    /// The transaction of the last event replayed.
+    xid: u64,
+    /// The count and the time after that event.
+    at: (u64, Option<u64>),
+    /// Whether a transaction ended at the stored pair, and later ones are all others'.
+    left: bool,
+}
+
+impl Tail {
+    /// Notes `f`, just replayed onto `world`, against the `stored` count and time.
+    fn note(&mut self, f: &Followed, world: &World, stored: (u64, Option<u64>)) {
+        if f.cursor.xid != self.xid {
+            self.left |= self.at == stored;
+            self.xid = f.cursor.xid;
+        }
+        if f.daemon.is_empty() {
+            self.claimant = None;
+        } else if f.stream == Stream::Global {
+            self.claimant = Some(f.daemon.clone());
+        }
+        self.left &= self.claimant.as_ref().is_some_and(|d| *d != f.daemon);
+        self.at = (world.applied, world.activity.as_of_ms());
     }
 }
 
@@ -161,7 +201,8 @@ fn start_launch_safety(world: &mut World) {
 }
 
 /// Replays every event `store` keeps onto a world that holds `catalog`, and
-/// compares the objects they replay to with every object the store holds.
+/// compares the objects they replay to with every object the store holds, and each
+/// stream's events with its last number. An event this build cannot read is an error.
 pub async fn verify(
     store: &dyn Store,
     catalog: BTreeMap<String, Choice>,
@@ -187,8 +228,25 @@ pub async fn verify(
     let mut after = Cursor::default();
     let mut events = 0;
     let mut changed: BTreeSet<AgentId> = BTreeSet::new();
+    let count = match held.objects.get(&ObjectKey::Applied) {
+        Some(Object::Applied(n)) => *n,
+        _ => 0,
+    };
+    let time = match held.objects.get(&ObjectKey::AsOf) {
+        Some(Object::AsOf(at)) => *at,
+        _ => None,
+    };
+    let mut tail = Tail::default();
+    let mut read: BTreeMap<Stream, (u64, u64)> = BTreeMap::new();
     loop {
         let page = store.events_after(after, Vec::new(), IMPORT_BATCH).await?;
+        if let Some(u) = page.unread {
+            return Err(StoreError(format!(
+                "this build cannot read the event of kind {} on {} at position {} ({}), so it \
+                 cannot check the store",
+                u.kind, u.stream, u.cursor.position, u.why
+            )));
+        }
         if page.events.is_empty() {
             break;
         }
@@ -211,7 +269,11 @@ pub async fn verify(
             if let Event::AgentChanged { agent, .. } = &f.event {
                 changed.insert(agent.clone());
             }
+            let (kept, last) = read.entry(f.stream.clone()).or_default();
+            *kept += 1;
+            *last = f.seq.max(*last);
             world.replay_event_at(f.at_ms, &f.event);
+            tail.note(f, &world, (count, time));
         }
         events += page.events.len();
         after = page.next;
@@ -223,7 +285,17 @@ pub async fn verify(
         start_launch_safety(&mut world);
     }
     let stored = held.objects.len();
-    let kept = World::from_loaded(held, catalog).objects().objects;
+    let seqs = held.after.seqs.clone();
+    let is_numbered = !seqs.is_empty() || !store.daemon().is_empty();
+    let last_of = |i: &IssueId| {
+        let on = Stream::Issue(i.clone());
+        let numbered = seqs.get(&on).copied().unwrap_or_default();
+        (numbered, read.get(&on).copied().unwrap_or_default())
+    };
+    let loaded = World::from_loaded(held, catalog);
+    let mut kept = loaded.objects().objects;
+    kept.insert(ObjectKey::Applied, Object::Applied(count));
+    kept.insert(ObjectKey::AsOf, Object::AsOf(time));
     let replayed = world.objects().objects;
     let done_issue = |a: &AgentId| {
         let issue = match kept.get(&ObjectKey::Agent(a.clone())) {
@@ -231,10 +303,12 @@ pub async fn verify(
             _ => None,
         };
         issue.is_some_and(|i| {
-            matches!(
-                kept.get(&ObjectKey::Issue(i)),
-                Some(Object::Issue { issue, .. }) if issue.stage == Stage::Done
-            )
+            let (numbered, (events, _)) = last_of(&i);
+            (!is_numbered || events < numbered)
+                && matches!(
+                    kept.get(&ObjectKey::Issue(i)),
+                    Some(Object::Issue { issue, .. }) if issue.stage == Stage::Done
+                )
         })
     };
     let pruned = |a: &AgentId| !changed.contains(a) && done_issue(a);
@@ -250,6 +324,16 @@ pub async fn verify(
             matches!(kept.get(&ObjectKey::Agent(a.clone())),
                 Some(Object::Agent(agent)) if agent.issue.as_ref() == Some(i))
         })
+    };
+    let pruned_on = |i: &IssueId| {
+        let shows = |a: &&AgentId| {
+            let key = ObjectKey::Agent((*a).clone());
+            replayed.contains_key(&key)
+                && kept.get(&key) != replayed.get(&key)
+                && matches!(kept.get(&key),
+                    Some(Object::Agent(agent)) if agent.issue.as_ref() == Some(i))
+        };
+        pruned_agents.iter().filter(shows).count() as u64
     };
     let pruned_end = |key: &ObjectKey| {
         let (Some(Object::Step(stored)), Some(Object::Step(open))) =
@@ -294,33 +378,78 @@ pub async fn verify(
         objects: stored,
         ..Verified::default()
     };
+    let streams: BTreeSet<&Stream> = if is_numbered {
+        seqs.keys().chain(read.keys()).collect()
+    } else {
+        BTreeSet::new()
+    };
+    for stream in streams {
+        let numbered = seqs.get(stream).copied().unwrap_or_default();
+        let (events, last) = read.get(stream).copied().unwrap_or_default();
+        if events == numbered && last == numbered {
+            continue;
+        }
+        let agents = match stream {
+            Stream::Issue(i) => pruned_on(i),
+            _ => 0,
+        };
+        if agents > 0 && last <= numbered && events + agents <= numbered {
+            out.pruned.push(format!(
+                "{stream} ({} of {numbered} events, {agents} agents)",
+                numbered - events
+            ));
+        } else {
+            out.missing.push(format!(
+                "{stream} ({events} events up to number {last}, of {numbered})"
+            ));
+        }
+    }
+    let numbered: u64 = seqs.values().sum();
+    let whole = out.missing.is_empty() && out.pruned.is_empty();
+    let behind = !seqs.is_empty() && whole && tail.left;
+    let counted = Object::Applied(if whole { world.applied } else { numbered });
+    let last_deleted = time > world.activity.as_of_ms()
+        && pruned_agents.iter().any(|a| {
+            loaded.activity.since_ms(a) == time
+                && matches!(kept.get(&ObjectKey::Agent(a.clone())),
+                Some(Object::Agent(agent)) if agent.issue.as_ref().is_some_and(|i| {
+                    let (numbered, (_, last)) = last_of(i);
+                    last < numbered
+                }))
+        });
     let keys: BTreeSet<&ObjectKey> = kept.keys().chain(replayed.keys()).collect();
     for key in keys {
-        if kept.get(key) == replayed.get(key) || lacks_only_heads(kept.get(key), replayed.get(key))
-        {
+        let replayed = match key {
+            ObjectKey::Applied => Some(&counted),
+            _ => replayed.get(key),
+        };
+        if kept.get(key) == replayed || lacks_only_heads(kept.get(key), replayed) {
             continue;
         }
         let line = format!("{key:?}");
+        if behind && matches!(key, ObjectKey::Applied | ObjectKey::AsOf) {
+            out.behind.push(match key {
+                ObjectKey::Applied => format!("{line} ({count} of {})", world.applied),
+                _ => line,
+            });
+            continue;
+        }
         let by_retention = match key {
             ObjectKey::Agent(a) | ObjectKey::Activity(a) => pruned_agents.contains(a),
             ObjectKey::Issue(i) => pruned_issue(i),
             ObjectKey::Step(..) => pruned_end(key),
             ObjectKey::Write(_) => pruned_write(key),
+            ObjectKey::AsOf => last_deleted,
             _ => false,
         };
         if by_retention {
-            out.retained.push(line);
+            out.retained.push(match key {
+                ObjectKey::AsOf => format!("{line} (the time of a deleted state change)"),
+                _ => line,
+            });
         } else {
             out.differs.push(line);
         }
-    }
-    if !out.retained.is_empty() {
-        let (counts, rest): (Vec<String>, Vec<String>) = out
-            .differs
-            .drain(..)
-            .partition(|l| l == "Applied" || l == "AsOf");
-        out.differs = rest;
-        out.retained.extend(counts);
     }
     Ok(out)
 }

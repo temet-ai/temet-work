@@ -238,9 +238,33 @@ pub async fn verify(
             found.retained.join(", ")
         ));
     }
+    if !found.pruned.is_empty() {
+        out.push_str(&format!(
+            "{} done issues lack events: {}\nTheir agents show that retention deleted some. \
+             Whether it deleted all of them is not known.\n",
+            found.pruned.len(),
+            found.pruned.join(", ")
+        ));
+    }
+    if !found.behind.is_empty() {
+        out.push_str(&format!(
+            "{} objects are behind: {}\nThe daemon with the global claim last wrote them, and \
+             only other daemons have committed since. It corrects them at its next commit or \
+             start.\n",
+            found.behind.len(),
+            found.behind.join(", ")
+        ));
+    }
+    if !found.missing.is_empty() {
+        out.push_str(&format!(
+            "{} streams do not hold the events they number: {}\n",
+            found.missing.len(),
+            found.missing.join(", ")
+        ));
+    }
     if found.agrees() {
         out.push_str("the database holds what its events replay to\n");
-    } else {
+    } else if !found.differs.is_empty() {
         out.push_str(&format!(
             "{} objects differ from what the events replay to: {}\n",
             found.differs.len(),

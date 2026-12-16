@@ -1490,6 +1490,7 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
         .collect();
     ensure(
         checked.agrees()
+            && checked.pruned.len() == 1
             && retained_steps == [1, 4].map(|n| format!("{:?}", ObjectKey::Step(twelve(), n))),
         &format!("verify after a prune found {checked:?}"),
     )?;
@@ -1507,12 +1508,18 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
             .put
             .insert(ObjectKey::Step(twelve(), step.step), Object::Step(step));
     }
+    let ahead = Object::Applied(events.len() as u64 + 1);
+    changed.changes.put.insert(ObjectKey::Applied, ahead);
     block_on(store.commit(vec![changed])).map_err(|e| format!("a step write failed: {e}"))?;
     let checked = block_on(crate::history::verify(store.as_ref(), Default::default()))
         .map_err(|e| format!("a verify failed: {e}"))?;
     ensure(
-        checked.differs == retained_steps,
-        &format!("verify missed a wrong stage or an impossible agent end: {checked:?}"),
+        checked.differs.first().is_some_and(|d| d == "Applied")
+            && checked.differs[1..] == retained_steps,
+        &format!(
+            "verify missed a count past every event, a wrong stage or an impossible agent end: \
+             {checked:?}"
+        ),
     )?;
 
     let key = ObjectKey::Round(twelve(), 0);
@@ -1527,22 +1534,35 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
     edited.points[0].push_str(", and when");
     let mut moved = round.clone();
     moved.heads.get_mut(&ankh()).expect("a head").head = "beef".into();
-    for (case, stored, agrees) in [
-        ("without its commits", older, true),
-        ("without its commits, with another point", edited, false),
-        ("with another commit", moved, false),
+    let all = events.len() as u64;
+    for (case, stored, agrees, count) in [
+        ("without its commits", older, true, all - 1),
+        (
+            "without its commits, with another point",
+            edited,
+            false,
+            all - gone.agent_changes,
+        ),
+        ("with another commit", moved, false, all + 1),
     ] {
         let mut changed = Batch::default();
-        changed
-            .changes
-            .put
-            .insert(key.clone(), Object::Round(stored));
+        changed.changes.put.extend([
+            (key.clone(), Object::Round(stored)),
+            (ObjectKey::Applied, Object::Applied(count)),
+            (ObjectKey::AsOf, Object::AsOf(Some(last_ms + 1))),
+        ]);
         block_on(store.commit(vec![changed])).map_err(|e| format!("a round {case}: {e}"))?;
         let checked = block_on(crate::history::verify(store.as_ref(), Default::default()))
             .map_err(|e| format!("a verify failed: {e}"))?;
         ensure(
-            checked.differs.contains(&format!("{key:?}")) != agrees,
-            &format!("verify of a round stored {case} found {checked:?}"),
+            checked.differs.contains(&format!("{key:?}")) != agrees
+                && ["Applied", "AsOf"]
+                    .iter()
+                    .all(|k| checked.differs.iter().any(|d| d == k)),
+            &format!(
+                "verify of a round stored {case}, with the count {count} of {all} and a time no \
+                 event has, found {checked:?}"
+            ),
         )?;
     }
     Ok(())

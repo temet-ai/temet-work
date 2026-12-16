@@ -132,6 +132,7 @@ impl World {
             lease_terms: _,
             gone: _,
             applied: _,
+            recounted: _,
             activity: _,
             catalog: _,
             input_checks: _,
@@ -461,10 +462,12 @@ impl World {
         }
     }
 
-    /// A world started from what a store kept, holding `catalog`, the build's
-    /// offer for the settings that name a service. What no event carries is
-    /// left empty.
+    /// A world started from what a store kept, holding `catalog`, the offer for settings
+    /// that name a service. What no event carries is left empty. A stored count below the
+    /// events a shared store's streams number is corrected ([`World::recounted`]).
     pub fn from_loaded(loaded: Loaded, catalog: BTreeMap<String, crate::settings::Choice>) -> Self {
+        let numbered: u64 = loaded.after.seqs.values().sum();
+        let last_ms = loaded.after.last_ms;
         let mut w = World {
             catalog,
             held_out: loaded.held_out,
@@ -706,6 +709,11 @@ impl World {
             }
         }
         w.updated = Updated::restore(times, revisions, &w.issues);
+        if last_ms.is_some() && w.applied < numbered {
+            w.applied = numbered;
+            as_of = last_ms;
+            w.recounted = true;
+        }
         w.activity = Activity::restore(as_of, tracks);
         w.index_leases();
         w.index_client_leases();

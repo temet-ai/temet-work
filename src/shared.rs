@@ -123,14 +123,13 @@ impl Shared {
         }
     }
 
-    /// Applies the syncs [`Shared::missed`] kept, in the order they were
-    /// committed, as the loop applies another daemon's events; their rows go
-    /// in the next commit.
+    /// Applies the syncs [`Shared::missed`] kept, in the order they were committed, without
+    /// counting them again ([`Host::catch_up`]). Their rows go in the next commit.
     pub fn catch_up(&mut self, host: &mut Host) {
         let mut missed = std::mem::take(&mut self.missed);
         missed.sort_by_key(|f| f.cursor);
         for f in missed {
-            if let Err(why) = host.follow(f.at_ms, &f.event) {
+            if let Err(why) = host.catch_up(f.at_ms, &f.event) {
                 host.set_problem("follow", Some(why));
             }
         }

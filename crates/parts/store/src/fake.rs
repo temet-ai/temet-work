@@ -231,6 +231,15 @@ impl Fake {
             .collect()
     }
 
+    /// Deletes the last event of `kind` and leaves its stream's number, as a damaged
+    /// store would.
+    pub fn lose(&self, kind: &str) {
+        let mut inner = self.inner();
+        if let Some(at) = inner.events.iter().rposition(|f| f.event.kind() == kind) {
+            inner.events.remove(at);
+        }
+    }
+
     /// Moves the fake's clock on by `ms`.
     pub fn advance(&self, ms: u64) {
         self.inner().now_ms += ms;
@@ -337,6 +346,7 @@ impl Store for Fake {
         objects.after = temet_work_core::AfterLoad {
             seqs: inner.seqs.clone(),
             xid: inner.xid + 1,
+            last_ms: inner.events.last().map(|f| f.at_ms),
             facts: inner.facts.values().cloned().collect(),
         };
         drop(inner);

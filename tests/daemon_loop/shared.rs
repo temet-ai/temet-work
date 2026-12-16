@@ -1750,6 +1750,7 @@ fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts
     );
 
     let mut carrot = Daemon::start(fake.daemon("carrot"), Wants::of);
+    assert_counts_once(&carrot, &fake);
     assert!(carrot.shared.claims().issues.contains(&issue("2")));
     assert_eq!(carrot.host.world().issues[&issue("2")].title, original);
     assert_eq!(version(&carrot), continuous);
@@ -1782,6 +1783,176 @@ fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts
         temet_work_core::version::version(&after, None, &target).unwrap(),
         continuous
     );
+}
+
+/// Commits Carrot's list of its machine, on its own origin, once at each of `times`.
+fn carrot_lists(fake: &Fake, times: &[u64]) {
+    let mut carrot = Daemon::start(fake.daemon("carrot"), |_| Wants::default());
+    assert!(!carrot.shared.claims().global);
+    assert_counts_once(&carrot, fake);
+    for at in times {
+        let listed = Event::MachineListed {
+            machine: MachineId::new("carrot"),
+            listing: Default::default(),
+        };
+        carrot.host.handle(*at, listed).expect("listed");
+    }
+    carrot.commit().expect("kept on its own origin");
+    assert!(carrot.host.settled(), "the count is not Carrot's to write");
+}
+
+/// A store with the count Vimes left when it stopped, holding the global claim, and two
+/// events Carrot committed at once since.
+fn written_past() -> (Fake, u64) {
+    let fake = store();
+    let mut vimes = Daemon::start(fake.daemon("vimes"), |_| Wants::default());
+    vimes.host.handle(NOW + 1, Event::Held).expect("held");
+    vimes.commit().expect("kept");
+    let count = fake.events().len() as u64;
+    carrot_lists(&fake, &[NOW + 2, NOW + 3]);
+    assert_eq!(fake.events().len() as u64, count + 2);
+    (fake, count)
+}
+
+/// What others commit while the global claimant is stopped is told by the replay,
+/// excuses no other difference, and is counted by the claimant's first commit.
+fn events_committed_past_the_stopped_global_claimant_are_counted_when_it_returns() {
+    use temet_work_core::model::{Check, Plan};
+    use temet_work_core::{Batch, Object, ObjectKey};
+
+    let replay = |fake: &Fake| block_on(store::history::verify(fake, Default::default()));
+    let rows = |fake: &Fake| {
+        let held = block_on(fake.load()).expect("a load").objects;
+        match (held.get(&ObjectKey::Applied), held.get(&ObjectKey::AsOf)) {
+            (Some(Object::Applied(n)), Some(Object::AsOf(Some(at)))) => (*n, *at),
+            other => panic!("{other:?}"),
+        }
+    };
+    let set = |fake: &Fake, count, at| {
+        let mut batch = Batch::default();
+        batch.changes.put.extend([
+            (ObjectKey::Applied, Object::Applied(count)),
+            (ObjectKey::AsOf, Object::AsOf(Some(at))),
+        ]);
+        block_on(fake.commit(vec![batch])).expect("the rows are set");
+    };
+    let start = |fake: &Fake| Daemon::start(fake.daemon("vimes"), |_| Wants::default());
+
+    let (fake, count) = written_past();
+    let both = vec!["Applied", "AsOf"];
+    for (case, stored, at, differs) in [
+        ("as left", count, NOW + 1, vec![]),
+        ("too low", count - 1, NOW + 1, both.clone()),
+        ("too high", count + 3, NOW + 1, both.clone()),
+        ("the time of a later event", count, NOW + 2, both.clone()),
+        ("inside a commit", count + 1, NOW + 2, both),
+        ("a low count alone", count, NOW + 3, vec!["Applied"]),
+        ("an old time alone", count + 2, NOW + 1, vec!["AsOf"]),
+        ("as left again", count, NOW + 1, vec![]),
+    ] {
+        set(&fake, stored, at);
+        let found = replay(&fake).expect("a replay");
+        assert_eq!(found.differs, differs, "{case}");
+        assert_eq!(found.agrees(), differs.is_empty(), "{case}");
+        assert_eq!(found.behind.len(), if differs.is_empty() { 2 } else { 0 });
+    }
+
+    carrot_lists(&fake, &[]);
+    assert_eq!(rows(&fake), (count, NOW + 1), "not Carrot's to write");
+    let mut vimes = start(&fake);
+    assert!(!vimes.host.settled(), "the count waits for a batch");
+    vimes.commit().expect("a commit with no event");
+    assert!(vimes.host.settled());
+    assert_eq!(fake.events().len() as u64, count + 2);
+    assert_eq!(rows(&fake), (count + 2, NOW + 3));
+    let found = replay(&fake).expect("a replay");
+    assert!(found.agrees() && found.behind.is_empty(), "{found:?}");
+
+    carrot_lists(&fake, &[NOW + 4]);
+    let found = replay(&fake).expect("a replay");
+    assert!(found.agrees(), "{found:?}");
+    assert_eq!(
+        found.behind,
+        [
+            format!("Applied ({} of {})", count + 2, count + 3),
+            "AsOf".into()
+        ]
+    );
+
+    vimes.follow(Cursor::default());
+    vimes.host.handle(NOW + 5, Event::Resumed).expect("resumed");
+    vimes.commit().expect("kept");
+    let total = fake.events().len() as u64;
+    assert_eq!(rows(&fake), (total, NOW + 5));
+    drop(vimes);
+    set(&fake, total - 2, NOW + 5);
+    let found = replay(&fake).expect("a replay");
+    assert_eq!(
+        found.differs,
+        ["Applied"],
+        "a low count after its own event"
+    );
+    start(&fake).commit().expect("a commit with no event");
+    assert_eq!(fake.events().len() as u64, total);
+    assert_eq!(rows(&fake), (total, NOW + 5));
+    assert!(replay(&fake).expect("a replay").agrees());
+
+    let (fake, _) = written_past();
+    fake.lose("MachineListed");
+    let found = replay(&fake).expect("a replay");
+    assert!(found.behind.is_empty() && !found.agrees(), "{found:?}");
+    assert!(found.missing[0].contains("origin carrot"), "{found:?}");
+
+    let closed_after = |done: Event| {
+        let fake = store();
+        let mut lone = Host::new(store::tests::loaded(&fake).unwrap(), Vec::new());
+        for e in [synced_three(false), done, synced_three(true)] {
+            lone.handle(NOW, e).expect("an event");
+        }
+        block_on(fake.commit(vec![lone.take_batch()])).expect("a commit");
+        fake
+    };
+    let fake = closed_after(Event::PlanWritten {
+        issue: issue("3"),
+        plan: Plan {
+            checks: vec![Check::new("the lamp burns", "a look at midnight")],
+            ..Plan::default()
+        },
+    });
+    fake.lose("PlanWritten");
+    let found = replay(&fake).expect("a replay");
+    assert!(
+        found.pruned.is_empty() && found.missing[0].contains("issue watch#3"),
+        "a done issue with no pruned agent: {found:?}"
+    );
+
+    let fake = closed_after(refiner("refiner-3", "3"));
+    let key = ObjectKey::Agent(AgentId::new("refiner-3"));
+    let held = block_on(store::contract::whole(&fake)).expect("a load");
+    let mut row = held.objects[&key].clone();
+    if let Object::Agent(agent) = &mut row {
+        agent.heard += 7;
+    }
+    let mut edited = Batch::default();
+    edited.changes.put.insert(key.clone(), row);
+    block_on(fake.commit(vec![edited])).expect("the row is set");
+    let found = replay(&fake).expect("a replay");
+    assert_eq!(
+        found.differs,
+        [format!("{key:?}")],
+        "no event of the issue is gone"
+    );
+
+    let (fake, _) = written_past();
+    fake.write_unread(&Stream::Origin("carrot".into()), "Boiled");
+    let why = replay(&fake).expect_err("unread");
+    assert!(why.0.contains("Boiled"), "{why}");
+}
+
+/// Fails unless `daemon` counts each event the store or its next batch holds once.
+fn assert_counts_once(daemon: &Daemon, fake: &Fake) {
+    let events = fake.events().len() + daemon.host.logged().len();
+    assert_eq!(daemon.host.world().applied, events as u64);
 }
 
 /// A warm session that is ready, as the events of its start and end leave it.
@@ -2058,6 +2229,7 @@ fn a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload() {
     .expect("a read");
     carrot.shared.missed(carrot.host.world(), page);
     carrot.shared.catch_up(&mut carrot.host);
+    assert_counts_once(&carrot, &fake);
     assert_eq!(
         carrot.host.world().issues[&issue("2")].title,
         "Gaspode's lamp 2, mended"
@@ -2335,6 +2507,7 @@ fn two_daemons_on_one_store_follow_each_others_events() {
         a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue,
         a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts_again,
         a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload,
+        events_committed_past_the_stopped_global_claimant_are_counted_when_it_returns,
         a_fork_that_failed_while_the_projects_holder_is_stopped_retires_its_warm_session,
     );
 }

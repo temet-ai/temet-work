@@ -1105,6 +1105,38 @@ Each daemon's own world counts the events in the order it applied them (`World::
 agent's `started`), so those counts differ between daemons; each such row is written by one
 daemon only.
 
+A load adds up the streams' last numbers. They have no gaps, and they still count the events
+retention deleted. When the stored count is lower, the load takes that sum and the time of the
+last event kept (`AfterLoad::last_ms`). So a daemon counts what others committed while it was
+stopped. The holder of the global claim writes the corrected count and time in its first batch,
+under its claim, even when that batch has no event (`World::recounted`). A daemon without the
+claim corrects only its own world. The syncs a daemon then catches up on change neither the
+count nor the time (`Host::catch_up`).
+
+The rows with the count and the time belong to the holder of the global claim. They stay as it
+last wrote them while other daemons commit on their own streams. `store::history::verify`
+compares the rows as they are stored, before any correction. It accepts a count and time that
+lag when all of these hold.
+
+- The streams are numbered and no event is gone.
+- The replay gave exactly that count and time at the end of one transaction.
+- That transaction is the last one of the daemon that committed the last global event, or a
+  later one.
+- Every transaction after it is another named daemon's, and there is at least one.
+
+It lists such a count and time under `Verified::behind`.
+
+The check also compares each stream's events with the stream's last number. A stream that lacks
+events is a failure (`Verified::missing`), except where retention explains it. Retention deletes
+only the state changes of a done issue's agents. So the issue must be done, the rows of its
+agents must show state changes that no kept event made, and the stream must lack at least one
+event for each such agent. Which events are gone is not recorded, so the check lists those
+streams (`Verified::pruned`). The stored count must then be the sum of the streams' numbers. The
+stored time may be later than the last event kept only when it is the time of such an agent's
+last state change and its stream lacks its last event. An agent, step or issue row may differ
+only when the issue's stream lacks events. An event the build cannot read ends the check with an
+error.
+
 With nothing queued the loop sleeps until the earliest time a part
 asked for (`Due::next_ms`) or the next investigation may start, and with nothing due until
 something comes in. Nothing runs on a fixed clock.

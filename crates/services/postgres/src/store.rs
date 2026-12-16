@@ -636,6 +636,7 @@ fn objects_of(rows: Vec<PgRow>, what: &str) -> Result<Loaded, StoreError> {
         }
         if table == "after" {
             loaded.after.xid = key.parse().unwrap_or(0);
+            loaded.after.last_ms = n.and_then(|n| u64::try_from(n).ok());
             continue;
         }
         if table == "facts" && DROPPED_FACTS.contains(&kind.as_str()) {
