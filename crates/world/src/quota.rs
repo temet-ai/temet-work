@@ -189,7 +189,8 @@ impl World {
         Key::of(agent).is_some_and(|key| self.quotas.contains_key(&key))
     }
 
-    /// The global stream chooses an existing limited session, or one eligible new start.
+    /// The global stream chooses an existing limited session, or one eligible new start,
+    /// which it keeps while that start is under way.
     pub fn quota_events(&self, now_ms: u64) -> Vec<Event> {
         if self.held || !self.decides(&crate::Stream::Global) {
             return Vec::new();
@@ -214,7 +215,8 @@ impl World {
                     .map(|a| Probe::Agent {
                         agent: a.id.clone(),
                     });
-                let probe = existing.or_else(|| {
+                let starting = q.probe.clone().filter(|p| self.probe_starting(p));
+                let probe = starting.or(existing).or_else(|| {
                     candidates
                         .iter()
                         .find(|e| {

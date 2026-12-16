@@ -13,6 +13,7 @@ fn launches_respect_quota_claims_and_existing_sessions() {
     the_final_launch_gate_rechecks_demand_claims_and_existing_sessions();
     shared_daemons_use_the_single_globally_admitted_issue();
     starts_that_wait_take_no_slot_until_the_wait_ends();
+    a_selected_start_stays_selected_while_its_work_runs();
 }
 
 fn quota_pauses_every_machine_preserves_one_probe_and_reopens_only_after_its_success() {
@@ -673,5 +674,76 @@ fn starts_that_wait_take_no_slot_until_the_wait_ends() {
             host.flush(due + 1).unwrap();
         }
         assert_eq!(host.world().agents.len(), 4, "{case}: both started");
+    }
+}
+
+/// Starts refiners after work of its own, refusing one whose launch waits by then.
+struct Slow;
+impl Part for Slow {
+    fn id(&self) -> &'static str {
+        "slow"
+    }
+    fn carry_out(&mut self, effect: &Effect, w: &World, _: u64) -> Outcome {
+        let Effect::StartAgent { group, issue, .. } = effect else {
+            return Outcome::NotMine;
+        };
+        let launch = w.launch(group, Role::Refiner, issue, None).unwrap();
+        Outcome::later(crate::Work::blocking(move || launch))
+    }
+    fn settled(&mut self, note: crate::Note, w: &World, now: u64) -> Outcome {
+        let launch = note.downcast::<crate::launch::Launch>().unwrap();
+        match w.launch_wait(&launch, "hex", now) {
+            Some(wait) => Outcome::Failed(wait.reason),
+            None => Outcome::Done {
+                events: vec![started(
+                    &launch.agent.0,
+                    &launch.brief.issue.as_ref().unwrap().key,
+                )],
+                effects: vec![],
+            },
+        }
+    }
+}
+
+fn a_selected_start_stays_selected_while_its_work_runs() {
+    let limit = changed(
+        "refiner-1",
+        AgentState::Errored {
+            line: "Usage limit reached".into(),
+            limit: true,
+        },
+    );
+    let mut limited = events();
+    limited.push(limit);
+    for (case, events, due) in [
+        ("quota", limited, AT + 15 * MINUTE),
+        ("outage", outage_events(), AT + 10 * MINUTE),
+    ] {
+        let mut w = world(&events);
+        end(&mut w, "refiner-1");
+        end(&mut w, "refiner-2");
+        let mut host = Host::new(w, vec![Box::new(Slow)]).defer();
+        let mut jobs = host.flush(due).unwrap().jobs;
+        assert_eq!(jobs.len(), 1, "{case}");
+        for at in [due + 1, due + 2] {
+            let flushed = host.flush(at).unwrap();
+            assert_eq!(flushed.batch.events, vec![], "{case}");
+            assert_eq!(flushed.jobs.len(), 0, "{case}: a second recovery start");
+        }
+        host.settle(due + 3, jobs.remove(0).run()).unwrap();
+        let agents = &host.world().agents;
+        let live: Vec<_> = agents
+            .values()
+            .filter(|a| a.state != AgentState::Ended)
+            .map(|a| &a.id)
+            .collect();
+        let recovering = host
+            .world()
+            .quotas
+            .values()
+            .map(|q| &q.agent)
+            .chain(host.world().health.values().map(|h| &h.agent));
+        assert_eq!(live.len(), 1, "{case}: the one recovery start");
+        assert_eq!(recovering.flatten().collect::<Vec<_>>(), live, "{case}");
     }
 }
