@@ -228,26 +228,9 @@ debug = false
 [profile.dev]
 debug = "line-tables-only"
 
-# The daemon and core process the same workflows across many integration cases. Without
-# this the core's tests go over their 15 s on CI's slower machines. Debug assertions and
-# overflow checks stay on.
-[profile.test.package.temet-work-core]
-opt-level = 1
-
-[profile.test.package.temet-work-scores]
-opt-level = 1
-
-[profile.test.package.temet-work-view]
-opt-level = 1
-
-[profile.test.package.temet-work-command]
-opt-level = 1
-
-[profile.test.package.temet-work-world]
-opt-level = 1
-
-[profile.test.package.temet-work-model]
-opt-level = 1
-
+# The root package's tests run the daemon over many cases and are the closest to the 15 s a
+# crate's suite may take. The core's crates stay at level 0, which more than halves the
+# build of the tests (docs/findings/test-build-time.md). Debug assertions and overflow
+# checks stay on.
 [profile.test.package.temet-work]
 opt-level = 1
