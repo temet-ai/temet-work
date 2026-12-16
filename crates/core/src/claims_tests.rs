@@ -128,13 +128,16 @@ fn a_followed_event_brings_both_worlds_to_the_same_objects() {
     let (active, e) = crate::schedule::tests::matched_execution();
     let mut follower = Host::new(active, Vec::new());
     follower.set_claims(Some(Claims::default()));
-    assert!(follower.world().live_result(&e.id).is_err());
+    assert!(crate::schedule_run::live_result(follower.world(), &e.id).is_err());
     assert!(follower.flush(5).unwrap().jobs.is_empty());
     follower.set_claims(Some(Claims {
         projects: [e.window.project.clone()].into(),
         ..Default::default()
     }));
-    assert_eq!(follower.world().live_result(&e.id), Ok(&e));
+    assert_eq!(
+        crate::schedule_run::live_result(follower.world(), &e.id),
+        Ok(&e)
+    );
     assert_eq!(
         follower.world().stream(&e.event()),
         Stream::Project(e.window.project.clone())
@@ -207,9 +210,12 @@ fn two_daemons_never_give_out_one_id() {
         World::default().agent_id(Role::Author, 3),
         agent("author-3")
     );
-    let (a, b) = (ankh.next_decision(), lancre.next_decision());
+    let (a, b) = (
+        crate::world::next_decision(&ankh),
+        crate::world::next_decision(&lancre),
+    );
     assert_ne!(a, b, "each daemon numbers its decisions in its own slot");
-    assert_eq!(World::default().next_decision(), 1);
+    assert_eq!(crate::world::next_decision(&World::default()), 1);
 }
 
 /// A daemon stops the agents it started on an issue another daemon now

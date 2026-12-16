@@ -1,4 +1,5 @@
 use super::*;
+use crate::command::Commands as _;
 use crate::event::Event;
 use crate::ids::{FolderId, MachineId};
 use crate::model::{self, AgentState, Role};
@@ -745,7 +746,7 @@ fn issue_role_settings_guard_writes_reach_launches_and_only_change_the_followed_
         }
     }
     assert_eq!(
-        w.workflows_of(Some(&watch_12()), None),
+        crate::workflow::workflows_of(&w, Some(&watch_12()), None),
         std::slice::from_ref(&workflow)
     );
     let too_long = "ü".repeat(BRIEF_TEXT_BYTES / 2 + 1);
@@ -859,7 +860,7 @@ fn both_followers_hear_pending_and_the_actual_result_of_each_setting_edit() {
                 key: "sync_every".into(),
             }
         };
-        let seen = world.version(None, &target).unwrap();
+        let seen = crate::version::version(&world, None, &target).unwrap();
         let mut followers: [Vec<CommandProgress>; 2] = [vec![], vec![]];
         let mut publish = |progress: CommandProgress| {
             let line = serde_json::to_string(&crate::Reply::Progress { progress }).unwrap();
@@ -901,17 +902,17 @@ fn both_followers_hear_pending_and_the_actual_result_of_each_setting_edit() {
                     }
                     crate::Reply::Applied {
                         text: value.into(),
-                        version: world.version(None, &target).unwrap(),
+                        version: crate::version::version(&world, None, &target).unwrap(),
                     }
                 }
                 Err(refusal) => crate::Reply::version_refused(refusal),
             };
-            publish(CommandProgress::finished(id.into(), &result).expect("terminal status"));
+            publish(result.finished(id.into()).expect("terminal status"));
         }
         if start {
             assert_eq!(world.issues[&issue].selection.requests, 1);
         }
-        let current = world.version(None, &target).unwrap();
+        let current = crate::version::version(&world, None, &target).unwrap();
         for follower in followers {
             assert_eq!(
                 follower.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
@@ -1015,9 +1016,16 @@ fn list_followers_reconstruct_the_project_list() {
             .iter()
             .filter_map(|((repo, object), v)| (repo == REPO).then_some((*object, *v)))
             .collect();
-        let expected = Inputs::capture(world, &project, |repo| repo == REPO, 30, 1_000)
-            .followed(&project, rows.clone(), &mut history, REPO, &revisions)
-            .unwrap();
+        let inputs = Inputs::capture(world, &project, |repo| repo == REPO, 30, 1_000);
+        let expected = crate::list::followed(
+            inputs,
+            &project,
+            rows.clone(),
+            &mut history,
+            REPO,
+            &revisions,
+        )
+        .unwrap();
         if frames.is_empty() {
             for follower in &followers {
                 assert_eq!(follower.items, expected.items);
@@ -1493,7 +1501,7 @@ fn followed_merge_decisions() {
             withdrawn: false,
         };
         assert!(changed.apply(&read).is_empty());
-        let refusal = changed.check_version(None, &stale).unwrap_err();
+        let refusal = crate::version::check_version(&changed, None, &stale).unwrap_err();
         assert_eq!(
             refusal.current,
             Some(crate::version::Version::Revision(

@@ -250,7 +250,7 @@ fn notice_lifecycle() {
             version: 2
         }]
     );
-    let dismissed = h.world().notice_dismissed(&first.id).expect("shown");
+    let dismissed = crate::notice::notice_dismissed(h.world(), &first.id).expect("shown");
     h.handle(7, dismissed).expect("dismissed");
     assert_eq!(changes(&mut h, 7).len(), 1);
     assert_eq!(h.world().shown_notices().count(), 0);
@@ -629,7 +629,7 @@ fn notice_occurrences_survive_replay_and_load() {
     fail(&mut h, "the lamp went out");
     let id = began(&step(&mut h, at)).pop().expect("it began").id;
     fail(&mut h, "the lamp and the bell went out");
-    let dismissed = h.world().notice_dismissed(&id).expect("shown");
+    let dismissed = crate::notice::notice_dismissed(h.world(), &id).expect("shown");
     h.handle(at, dismissed).expect("dismissed");
     assert_eq!(step(&mut h, at).len(), 2, "an edit and a dismissal");
 

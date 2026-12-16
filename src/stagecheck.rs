@@ -70,7 +70,7 @@ impl Part for StageChecks {
             }],
             effects: Vec::new(),
         };
-        let plan = match world.stage_plan(project, None) {
+        let plan = match temet_work_core::stagetext::stage_plan(world, project, None) {
             Ok(p) => p,
             Err(why) => return unread(format!("every stage: {why}")),
         };

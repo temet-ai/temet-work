@@ -169,6 +169,8 @@ impl Runners {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use temet_work_core::Commands as _;
+
     use super::*;
     use crate::fake::{Call, FakeRunner};
     use temet_work_core::ids::{AgentId, FolderId, GroupId, MachineId};

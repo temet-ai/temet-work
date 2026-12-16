@@ -1997,8 +1997,7 @@ impl Config {
         let mut out: Vec<String> = wanted
             .iter()
             .filter_map(|((scope, _, key), value)| {
-                world
-                    .check_choice(key, value)
+                temet_work_core::settings::check_choice(&world, key, value)
                     .err()
                     .map(|e| format!("the settings of {scope}: {e}"))
             })

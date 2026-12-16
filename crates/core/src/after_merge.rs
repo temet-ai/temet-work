@@ -506,6 +506,8 @@ impl World {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::command::Commands as _;
+
     use super::*;
     use crate::Event;
 

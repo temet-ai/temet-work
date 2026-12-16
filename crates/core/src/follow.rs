@@ -152,27 +152,6 @@ impl CommandProgress {
         }
     }
 
-    /// Closes a command after its result is committed.
-    pub fn finished(id: String, reply: &crate::Reply) -> Option<Self> {
-        let state = match reply {
-            crate::Reply::Refused { conflict, .. } => CommandState::Refused {
-                why: if conflict.is_some() {
-                    "the record changed since it was read"
-                } else {
-                    "the command was refused"
-                }
-                .into(),
-                conflict: conflict.clone(),
-            },
-            crate::Reply::Write {
-                progress: crate::write::Progress::Pending,
-                ..
-            } => return None,
-            _ => CommandState::Done,
-        };
-        Some(Self { id, state })
-    }
-
     /// Closes a command whose batch could not be committed.
     pub fn discarded(id: String) -> Self {
         Self::refused(id, "the store did not keep the command")

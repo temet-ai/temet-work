@@ -177,7 +177,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         by_commit: bool,
         /// Paths whose diff the answer leaves out, set by the core for the admitted
-        /// sender ([`crate::World::narrowed`]) whatever a client sent.
+        /// sender ([`offering::narrowed`]) whatever a client sent.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         hide: Vec<String>,
     },
@@ -237,7 +237,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<At>,
         /// Paths whose lines the answer leaves out, set by the core for the
-        /// admitted sender ([`crate::World::narrowed`]) whatever a client sent:
+        /// admitted sender ([`offering::narrowed`]) whatever a client sent:
         /// the scorers' and hidden tests' for an analyst, none for anyone else.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         hide: Vec<String>,

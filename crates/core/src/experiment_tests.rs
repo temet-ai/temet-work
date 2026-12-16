@@ -2,6 +2,8 @@
 //! kept or reverted by their scores, its outcome a decision a person can
 //! overturn; a rule trial is one kind.
 
+use crate::command::Commands as _;
+
 use super::*;
 use crate::command::Command;
 use crate::effect::Effect;
@@ -146,7 +148,7 @@ impl Run {
 
     /// What the host logs for experiments after a batch, applied.
     fn pass(&mut self) -> Vec<Event> {
-        let events = self.w.experiment_events();
+        let events = crate::experiment::experiment_events(&self.w);
         for e in &events {
             self.apply(e.clone());
         }
@@ -309,7 +311,7 @@ impl Run {
 
     /// The end the daemon logs for `id` from the scores, applied.
     fn end(&mut self, id: ExperimentId) -> Vec<Event> {
-        let events = self.w.experiment_end(id, &self.scores());
+        let events = crate::experiment::experiment_end(&self.w, id, &self.scores());
         for e in &events {
             self.apply(e.clone());
         }
@@ -441,7 +443,7 @@ fn assignment_is_the_same_on_a_replay_and_an_experiment_decision_is_in_the_globa
     run.start(Role::Refiner, &late);
     let mut restarted = World::from_loaded(run.w.objects(), Default::default());
     assert_eq!(
-        restarted.experiment_events(),
+        crate::experiment::experiment_events(&restarted),
         vec![Event::ExperimentAssigned {
             experiment: id,
             issue: late.clone(),
@@ -467,8 +469,7 @@ fn assignment_is_the_same_on_a_replay_and_an_experiment_decision_is_in_the_globa
             at_ms,
         });
     }
-    let assigned: Vec<IssueId> = restarted
-        .experiment_events()
+    let assigned: Vec<IssueId> = crate::experiment::experiment_events(&restarted)
         .into_iter()
         .filter_map(|e| match e {
             Event::ExperimentAssigned { issue, .. } => Some(issue),
@@ -647,8 +648,8 @@ fn an_experiment_ends_past_its_issue_count_or_budget_keeping_a_variant_above_zer
     assert_eq!(restarted.experiments[&id].spent_cents, 300);
     assert_eq!(restarted.experiments_due(), vec![id]);
     assert_eq!(
-        restarted.experiment_end(id, &run.scores()),
-        run.w.experiment_end(id, &run.scores())
+        crate::experiment::experiment_end(&restarted, id, &run.scores()),
+        crate::experiment::experiment_end(&run.w, id, &run.scores())
     );
     let end = run.end(id);
     assert!(
@@ -684,7 +685,7 @@ fn a_persons_overturn_of_the_outcome_restores_the_other_setup() {
     assert_eq!(run.w.experiments[&id].state, State::Reverted);
     let fresh = watch("900");
     run.sync(&fresh);
-    assert!(run.w.workflows_of(Some(&fresh), None).is_empty());
+    assert!(crate::workflow::workflows_of(&run.w, Some(&fresh), None).is_empty());
     let decision = run.w.experiments[&id].decision.expect("recorded");
     let control_member = keys(id, Arm::Control, 1, 100).remove(0);
     let overturned = run
@@ -701,7 +702,7 @@ fn a_persons_overturn_of_the_outcome_restores_the_other_setup() {
     assert!(run.w.rules.is_empty());
     assert_eq!(run.w.experiments[&id].state, State::Kept);
     assert_eq!(
-        run.w.workflows_of(Some(&fresh), None)[0]
+        crate::workflow::workflows_of(&run.w, Some(&fresh), None)[0]
             .stages
             .as_ref()
             .map(crate::model::WorkflowStages::to_values),
@@ -789,7 +790,7 @@ fn an_existing_rule_trial_runs_as_an_experiment() {
     run.through(&watch("4"), 0, None);
     let before = run.w.trial_events();
     assert_eq!(before.len(), 1, "{before:?}");
-    let now = run.w.experiment_events();
+    let now = crate::experiment::experiment_events(&run.w);
     assert_eq!(now[0], before[0], "the unchanged RuleTrialEnded");
     let Event::DecisionMade { decision } = &now[1] else {
         panic!("{now:?}")
@@ -854,7 +855,7 @@ fn an_existing_rule_trial_runs_as_an_experiment() {
         "a member gets the rule"
     );
     run.through(&watch("4"), 0, None);
-    let ended = run.w.experiment_events();
+    let ended = crate::experiment::experiment_events(&run.w);
     assert_eq!(ended[0], before[0], "the same end after a restart");
 }
 
@@ -885,14 +886,17 @@ fn each_arm_starts_with_its_setup_and_a_corpus_variant_reaches_its_arm_after_a_r
         run.sync(i);
     }
     let check_source = |world: &World, issue: &IssueId, key: &str, experiment: ExperimentId| {
-        let source = world
-            .settings_read(&Target::Issue(issue.clone()), Some(Role::Author))
-            .unwrap()
-            .into_iter()
-            .find(|row| row.key == key)
-            .unwrap()
-            .source
-            .unwrap();
+        let source = crate::settings::settings_read(
+            world,
+            &Target::Issue(issue.clone()),
+            Some(Role::Author),
+        )
+        .unwrap()
+        .into_iter()
+        .find(|row| row.key == key)
+        .unwrap()
+        .source
+        .unwrap();
         assert_eq!(source.level, "experiment", "{key}");
         assert_eq!(source.experiment, Some(experiment.0.to_string()), "{key}");
         assert_eq!(source.scope, Some(issue.to_string()), "{key}");
@@ -955,7 +959,7 @@ fn each_arm_starts_with_its_setup_and_a_corpus_variant_reaches_its_arm_after_a_r
         run.sync(i);
     }
     let read = |w: &World, i: &IssueId| {
-        w.workflows_of(Some(i), None)
+        crate::workflow::workflows_of(w, Some(i), None)
             .first()
             .and_then(|w| w.stages.as_ref())
             .map(crate::model::WorkflowStages::to_values)
@@ -977,8 +981,7 @@ fn each_arm_starts_with_its_setup_and_a_corpus_variant_reaches_its_arm_after_a_r
     assert_eq!(read(&run.w, &v[0]), Some(stages()), "after its first step");
     assert_eq!(read(&run.w, &c), None);
     assert_eq!(
-        run.w
-            .workflows_of(None, Some(&ProjectId::new("watch")))
+        crate::workflow::workflows_of(&run.w, None, Some(&ProjectId::new("watch")))
             .iter()
             .filter(|w| w.stages.is_some())
             .count(),

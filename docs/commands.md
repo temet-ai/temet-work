@@ -3985,7 +3985,7 @@ leaks.
 Order with open issues: #389 goes first. #395 rebases onto `start_step`'s `agent` and `base`,
 and a replay's steps send no `variants`. #394 adds its code-host writes to the `local` service
 as refused and counted writes, with a conformance case, so nothing reaches a write during a
-replay. #389 does not change `sender::World::admit`.
+replay. #389 does not change `sender::admit`.
 
 ## Overturning a decision
 

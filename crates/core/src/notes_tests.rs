@@ -1,3 +1,4 @@
+use crate::command::Commands as _;
 use std::collections::BTreeMap;
 
 use crate::brief::{self, Workplace};
@@ -550,9 +551,12 @@ fn a_world_loaded_without_a_done_issues_rows_waits_for_them_before_its_notes_and
         flushed.batch.changes
     );
 
-    assert_eq!(host.world().note(None, &first), Ok(None));
+    assert_eq!(crate::notes::note(host.world(), None, &first), Ok(None));
     let second = note("2", 2, "finding", "The oil came from the Ankh");
-    assert!(matches!(host.world().note(None, &second), Ok(Some(_))));
+    assert!(matches!(
+        crate::notes::note(host.world(), None, &second),
+        Ok(Some(_))
+    ));
 
     let mut world = in_review();
     world.apply(&Event::DecisionMade {
@@ -583,7 +587,7 @@ fn a_world_loaded_without_a_done_issues_rows_waits_for_them_before_its_notes_and
     assert!(!loaded.agents.contains_key(&AgentId::new("author-2")));
     assert!(loaded.decisions.is_empty());
     assert_eq!(loaded.counters.agents.get(&Role::Author), Some(&2));
-    assert_eq!(loaded.next_decision(), 8);
+    assert_eq!(crate::world::next_decision(&loaded), 8);
     let status = crate::text::text(&loaded, &BTreeMap::new());
     assert!(!status.contains("author-2"), "{status}");
 }

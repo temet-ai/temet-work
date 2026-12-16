@@ -307,6 +307,8 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    use crate::command::Commands as _;
+
     use super::*;
     use crate::Event;
     use crate::model::{NoteKind, StepKind};
@@ -978,12 +980,12 @@ mod tests {
         ready(&mut w, &id, "cafe");
         w.apply(&checks(&id));
         let mut later = w.clone();
-        let change = later.stage_move(&later.issues[&id], "deploy").unwrap();
+        let change = crate::moves::stage_move(&later, &later.issues[&id], "deploy").unwrap();
         later.apply(&Event::StageMoved {
             issue: id.clone(),
             change: Box::new(change),
         });
-        let refused = later.may_move(&later.issues[&id], "deploy");
+        let refused = crate::moves::may_move(&later, &later.issues[&id], "deploy");
         assert!(refused.unwrap_err().contains("already at deploy"));
         for target in ["merge", "integration"] {
             let mut jumped = w.clone();
@@ -1001,7 +1003,7 @@ mod tests {
             let mut effects = jumped.apply(&event);
             if target == "integration" {
                 let step = started(&effects);
-                assert!(jumped.may_move(&jumped.issues[&id], target).is_err());
+                assert!(crate::moves::may_move(&jumped, &jumped.issues[&id], target).is_err());
                 effects.extend(jumped.apply(&done(&id, step, "cafe", 0)));
             }
             let loaded = World::from_loaded(jumped.objects(), jumped.catalog.clone());

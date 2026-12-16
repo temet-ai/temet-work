@@ -293,9 +293,9 @@ impl Shared {
 
     /// Why `command` from `sender` is refused here: it changes an issue another daemon
     /// holds, or what only the holder of the global stream changes. None for a sender
-    /// the command is not for, which [`World::admit`] refuses.
+    /// the command is not for, which [`temet_work_core::sender::admit`] refuses.
     pub fn refusal(&self, world: &World, sender: &Sender, command: &Command) -> Option<String> {
-        if world.admit(sender, command).is_err() {
+        if temet_work_core::sender::admit(world, sender, command).is_err() {
             return None;
         }
         let reads = matches!(
@@ -336,12 +336,12 @@ impl Shared {
         if let Command::Schedule { project, verb } = command
             && let Verb::Run { .. } | Verb::Switch { .. } = verb
         {
-            return world.schedule_holder_refusal(project);
+            return temet_work_core::schedule::schedule_holder_refusal(world, project);
         }
         if let Command::ApplyWorkflow { members, .. } = command {
             return members
                 .iter()
-                .find_map(|m| world.workflow_claim_refusal(&m.issue));
+                .find_map(|m| temet_work_core::workflow::workflow_claim_refusal(world, &m.issue));
         }
         let stopped = match command {
             Command::ResumeAgent { agent, .. } | Command::Stop { agent } => {
@@ -382,7 +382,7 @@ impl Shared {
             }
         }
         if let Command::DismissNotice { id, .. } = command {
-            let (on, _) = world.shown_notice(id)?;
+            let (on, _) = temet_work_core::notice::shown_notice(world, id)?;
             if !world.writes(on) {
                 let holder = match on {
                     Stream::Origin(daemon) => daemon.as_str(),
@@ -442,17 +442,17 @@ fn ignored(world: &World, event: &Event) -> bool {
             let top = steps.iter().map(|s| s.version).max().unwrap_or(0);
             world.steps_on(issue).any(|kept| kept.version > top)
         }
-        Event::RecordSet { record } => world
-            .record(&record.project, &record.kind, &record.key)
-            .is_some_and(|kept| kept.version > record.version),
+        Event::RecordSet { record } => {
+            temet_work_core::records::record(world, &record.project, &record.kind, &record.key)
+                .is_some_and(|kept| kept.version > record.version)
+        }
         Event::RecordRemoved {
             project,
             kind,
             key,
             version,
             ..
-        } => world
-            .record(project, kind, key)
+        } => temet_work_core::records::record(world, project, kind, key)
             .is_some_and(|kept| kept.version > *version),
         Event::TextKept {
             project,

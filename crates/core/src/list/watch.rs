@@ -236,7 +236,7 @@ impl Watch {
                     .map(|v| (obj, *v))
             })
             .collect();
-        inputs.followed(project, rows, &mut self.history, repo, &revisions)
+        super::followed(inputs, project, rows, &mut self.history, repo, &revisions)
     }
 
     fn patch(

@@ -345,17 +345,17 @@ fn a_piece_naming_stop_or_a_command_one_that_cannot_run_an_undeclared_variant_an
     );
 
     let w = planned(&[variant("lamp", Vec::new())]);
-    assert_eq!(w.check_variants(VARIANT, "lamp"), Ok(()));
-    let why = w.check_variants(VARIANT, "rincewind").unwrap_err();
+    assert_eq!(crate::variants::check_variants(&w, VARIANT, "lamp"), Ok(()));
+    let why = crate::variants::check_variants(&w, VARIANT, "rincewind").unwrap_err();
     assert!(
         why.contains("does not declare") && why.contains("lamp"),
         "{why}"
     );
-    assert_eq!(w.check_variants("model", "rincewind"), Ok(()));
-    assert!(
-        w.check_choice(VARIANT, &Value::Text("rincewind".into()))
-            .is_err()
+    assert_eq!(
+        crate::variants::check_variants(&w, "model", "rincewind"),
+        Ok(())
     );
+    assert!(crate::settings::check_choice(&w, VARIANT, &Value::Text("rincewind".into())).is_err());
 
     for place in [Place::Config, Place::Work, Place::Brief] {
         let path = if place == Place::Brief {

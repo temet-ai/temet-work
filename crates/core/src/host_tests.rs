@@ -1,3 +1,4 @@
+use crate::command::Commands as _;
 use std::sync::{Arc, Mutex};
 
 use super::*;
@@ -845,14 +846,14 @@ fn the_host_fires_each_milestone_action_once_when_its_time_passes() {
         until: None,
         until_stage: None,
     };
-    let now = owner
-        .world
-        .check_milestone_run(None, &run("plan", None))
-        .unwrap();
-    let later = owner
-        .world
-        .check_milestone_run(None, &run("plan-review", Some(5000)))
-        .unwrap();
+    let now =
+        crate::milestone_run::check_milestone_run(&owner.world, None, &run("plan", None)).unwrap();
+    let later = crate::milestone_run::check_milestone_run(
+        &owner.world,
+        None,
+        &run("plan-review", Some(5000)),
+    )
+    .unwrap();
     feed(
         &mut owner,
         [
@@ -3221,16 +3222,15 @@ fn a_filed_issue_whose_variant_was_withdrawn_while_nobody_held_it_is_closed_by_i
     let close = |e: &Effect| matches!(e, Effect::Close { issue: i } if *i == issue);
 
     let (mut ankh, ankh_seen) = recorded(world.clone(), Some(claims_of("ankh", true, &[])));
-    let withdrawn = ankh
-        .world()
-        .overturn_offering(
-            None,
-            crate::ids::OfferingId(1),
-            crate::offering::Gate::Offer,
-            "Vimes wants no rota checks",
-            ANALYST_NOW,
-        )
-        .expect("a person's withdrawal");
+    let withdrawn = crate::offering::overturn_offering(
+        ankh.world(),
+        None,
+        crate::ids::OfferingId(1),
+        crate::offering::Gate::Offer,
+        "Vimes wants no rota checks",
+        ANALYST_NOW,
+    )
+    .expect("a person's withdrawal");
     ankh.handle(ANALYST_NOW, withdrawn.clone()).expect("handle");
     ankh.recover(ANALYST_NOW).expect("recover");
     assert!(Recorder::offered(&ankh_seen, close).is_empty());
@@ -3614,7 +3614,7 @@ fn a_requested_merge_is_checked_and_merged_once() {
         let clicks = [(); 2].map(|()| named(&owner.world, &id, "land"));
         let mut accepted = Vec::new();
         for click in &clicks {
-            if owner.world.check_version(None, click).is_ok() {
+            if crate::version::check_version(&owner.world, None, click).is_ok() {
                 accepted.extend(owner.world.events(None, click).unwrap());
                 owner.handle(10, accepted[0].clone()).unwrap();
             }
@@ -6023,7 +6023,7 @@ fn host_tests_moves_stop_once_release_once_and_wait_for_placement() {
     i.pulls.insert(id.project.clone(), "57".into());
     i.heads.insert(id.project.clone(), "cafe".into());
     let mut h = Host::new(merging.clone(), vec![Box::new(Write(calls.clone()))]).defer();
-    assert!(h.world().may_move(&h.world().issues[&id], "plan").is_ok());
+    assert!(crate::moves::may_move(h.world(), &h.world().issues[&id], "plan").is_ok());
     h.run_effects(2, vec![Effect::Merge { issue: id.clone() }])
         .unwrap();
     let batch = h.take_batch();
@@ -6033,9 +6033,9 @@ fn host_tests_moves_stop_once_release_once_and_wait_for_placement() {
     ));
     assert!(h.world().moves_of(&h.world().issues[&id]).is_empty());
     let loaded = World::from_loaded(h.world().objects(), h.world().catalog.clone());
-    assert!(loaded.may_move(&loaded.issues[&id], "plan").is_err());
+    assert!(crate::moves::may_move(&loaded, &loaded.issues[&id], "plan").is_err());
     assert_eq!(h.reload(merging).len(), 1);
-    assert!(h.world().may_move(&h.world().issues[&id], "plan").is_ok());
+    assert!(crate::moves::may_move(h.world(), &h.world().issues[&id], "plan").is_ok());
     assert_eq!(*calls.lock().unwrap(), 0);
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::command::Commands as _;
 use crate::{Claims, Effect, Event, Host, Outcome, Part, World};
 use jiff::tz::TimeZone;
 use std::sync::{Arc, Mutex};
@@ -1333,7 +1334,7 @@ fn event_schedules_start_at_activation() {
     }
     h.handle(1007, wrong).unwrap();
     let detail = crate::repository_change::Detail::parse("closed", &["number=45".into()]).unwrap();
-    let person = h.world().emit(&watch(), &detail).unwrap();
+    let person = crate::repository_change::emit(h.world(), &watch(), &detail).unwrap();
     h.handle(1008, person).unwrap();
     h.flush(1008).unwrap();
     let batch = runs.take();
@@ -1491,7 +1492,7 @@ fn matched_session_ends_with_its_run_note() {
         run: e.id.clone(),
         text: "Burns blue".into(),
     };
-    w.admit(&sender, &cmd).unwrap();
+    crate::sender::admit(&w, &sender, &cmd).unwrap();
     let mut h = Host::new(World::from_loaded(w.objects(), BTreeMap::new()), vec![]);
     let events = h.world().events(None, &cmd).unwrap();
     assert_eq!(events.len(), 2);
@@ -1499,7 +1500,7 @@ fn matched_session_ends_with_its_run_note() {
     for event in events {
         h.handle(2, event).unwrap();
     }
-    assert!(h.world().admit(&sender, &cmd).is_err());
+    assert!(crate::sender::admit(h.world(), &sender, &cmd).is_err());
     assert!(h.world().events(None, &cmd).is_err());
     assert!(h.world().notes.is_empty());
     assert_eq!(

@@ -2,6 +2,8 @@
 //! again to stop an agent whose step is over for good, and no author is placed
 //! in a folder while an agent that held it runs.
 
+use crate::command::Commands as _;
+
 use super::*;
 use crate::command::Command;
 use crate::event::{Event, Verdict};

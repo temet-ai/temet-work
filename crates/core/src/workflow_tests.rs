@@ -1,3 +1,4 @@
+use crate::command::Commands as _;
 use serde_json::json;
 
 use crate::command::{Command, Request};
@@ -78,7 +79,7 @@ fn run(w: &mut World, command: &Command) -> Result<Option<Event>, String> {
 }
 
 fn read(w: &World, on: &IssueId) -> Vec<IssueWorkflow> {
-    w.workflows_of(Some(on), None)
+    crate::workflow::workflows_of(w, Some(on), None)
 }
 
 #[test]
@@ -194,14 +195,13 @@ fn a_set_is_kept_with_its_until_and_stages_read_back_per_project_and_a_second_re
     for (project, key) in [("ankh", "6"), ("ankh", "7"), ("quirm", "1")] {
         run(&mut w, &set(&issue(project, key), None, true, 1)).expect("taken");
     }
-    let ankh = w.workflows_of(None, Some(&ProjectId::new("ankh")));
+    let ankh = crate::workflow::workflows_of(&w, None, Some(&ProjectId::new("ankh")));
     assert_eq!(
         ankh.iter().map(|s| s.issue.clone()).collect::<Vec<_>>(),
         vec![issue("ankh", "6"), issue("ankh", "7")]
     );
     assert!(
-        w.workflows_of(None, Some(&ProjectId::new("pseudopolis")))
-            .is_empty()
+        crate::workflow::workflows_of(&w, None, Some(&ProjectId::new("pseudopolis"))).is_empty()
     );
     let both = Command::Workflow {
         issue: Some(issue("ankh", "6")),
@@ -373,12 +373,12 @@ fn a_set_on_an_issue_not_held_from_an_agent_without_the_token_or_too_large_is_re
         peer: Peer::NONE,
     };
     let six = issue("ankh", "6");
-    assert!(w.admit(&unproven, &set(&six, None, true, 1)).is_err());
+    assert!(crate::sender::admit(&w, &unproven, &set(&six, None, true, 1)).is_err());
     let read = Command::Workflow {
         issue: Some(six),
         project: None,
     };
-    assert_eq!(w.admit(&unproven, &read), Ok(()));
+    assert_eq!(crate::sender::admit(&w, &unproven, &read), Ok(()));
     assert!(!read.changes());
 }
 
@@ -1185,7 +1185,12 @@ fn workflow_roles_follow_the_selected_program_and_survive_reload() {
         json!({"name":"draft","reviewers":[{"agent":"vimes","program":"hex"}],"arbiter":"arbiter"}),
     ] {
         let command = edit(stage.clone());
-        assert!(w.workflow_read(&command).unwrap().is_none(), "{stage}");
+        assert!(
+            crate::workflow::workflow_read(&w, &command)
+                .unwrap()
+                .is_none(),
+            "{stage}"
+        );
         assert_eq!(w.events(None, &command).unwrap().len(), 1, "{stage}");
     }
     let mut grouped = w.clone();
@@ -1213,48 +1218,56 @@ fn workflow_roles_follow_the_selected_program_and_survive_reload() {
         .into(),
     });
     assert!(
-        grouped
-            .workflow_read(&edit(json!({"name":"inspect","reviewers":["vimes"]})))
-            .unwrap()
-            .is_none()
+        crate::workflow::workflow_read(
+            &grouped,
+            &edit(json!({"name":"inspect","reviewers":["vimes"]}))
+        )
+        .unwrap()
+        .is_none()
     );
     assert!(
-        grouped
-            .workflow_read(&edit(
-                json!({"name":"inspect","reviewers":[{"agent":"vimes","program":"octavo"}]})
-            ))
-            .unwrap()
-            .is_some()
+        crate::workflow::workflow_read(
+            &grouped,
+            &edit(json!({"name":"inspect","reviewers":[{"agent":"vimes","program":"octavo"}]}))
+        )
+        .unwrap()
+        .is_some()
     );
     let roles = |count| {
         edit(
             json!({"name":"inspect","reviewers":(0..count).map(|n|format!("watch-{n}")).collect::<Vec<_>>()}),
         )
     };
-    assert!(w.workflow_read(&roles(33)).unwrap_err().contains("32"));
-    let many = w.workflow_read(&roles(5)).unwrap().unwrap();
+    assert!(
+        crate::workflow::workflow_read(&w, &roles(33))
+            .unwrap_err()
+            .contains("32")
+    );
+    let many = crate::workflow::workflow_read(&w, &roles(5))
+        .unwrap()
+        .unwrap();
     let large = many
         .files
         .keys()
         .map(|n| (n.clone(), "x".repeat(crate::workflow::ROLE_BYTES)))
         .collect();
     assert!(
-        w.finish_role_read(&many, large)
+        crate::workflow::finish_role_read(&w, &many, large)
             .unwrap_err()
             .contains("262144")
     );
     let command = edit(json!({"name":"draft","agent":"vimes","brief":"Plan the shift"}));
-    let read = w.workflow_read(&command).unwrap().unwrap();
+    let read = crate::workflow::workflow_read(&w, &command)
+        .unwrap()
+        .unwrap();
     assert_eq!(read.files["vimes"].path, "roles/vimes.md");
     for text in [String::new(), "x".repeat(crate::workflow::ROLE_BYTES + 1)] {
         assert!(
-            w.finish_role_read(&read, [("vimes".into(), text)].into())
-                .is_err()
+            crate::workflow::finish_role_read(&w, &read, [("vimes".into(), text)].into()).is_err()
         );
     }
     let raw = "---\nname: Watch\n---\nRead the ledger";
-    let event = w
-        .finish_role_read(&read, [("vimes".into(), raw.into())].into())
+    let event = crate::workflow::finish_role_read(&w, &read, [("vimes".into(), raw.into())].into())
         .unwrap();
     let [event] = &event[..] else {
         panic!("one workflow set")
@@ -1264,7 +1277,11 @@ fn workflow_roles_follow_the_selected_program_and_survive_reload() {
     let mut loaded = World::from_loaded(replayed.objects(), Default::default());
     assert_eq!(loaded.workflows, replayed.workflows);
     assert_eq!(loaded.workflows[&six].agents["vimes"], raw);
-    assert!(loaded.workflow_read(&command).unwrap().is_none());
+    assert!(
+        crate::workflow::workflow_read(&loaded, &command)
+            .unwrap()
+            .is_none()
+    );
     let notes = loaded.brief_notes_on(&six, std::slice::from_ref(&six.project), Role::Refiner);
     assert!(
         notes[0].1.contains("Read the ledger\n\nPlan the shift")
@@ -1366,9 +1383,9 @@ fn chain() -> (World, Edit) {
 }
 
 fn preview(w: &World, edit: &Edit) -> Vec<IssueWorkflow> {
-    let plan = w
-        .workflow_plan(None, &Command::PreviewWorkflow { edit: edit.clone() })
-        .unwrap();
+    let plan =
+        crate::workflow::workflow_plan(w, None, &Command::PreviewWorkflow { edit: edit.clone() })
+            .unwrap();
     assert!(plan.events.is_empty());
     plan.workflows
 }
@@ -1446,7 +1463,7 @@ fn workflow_preview_and_apply_walk_each_open_branch_once() {
         if let Command::ApplyWorkflow { members, .. } = &mut command {
             members.reverse();
         }
-        let plan = w.workflow_plan(None, &command).unwrap();
+        let plan = crate::workflow::workflow_plan(&w, None, &command).unwrap();
         assert_eq!(
             crate::selection::RESOLUTIONS.get() - before,
             2 * rows.len(),
@@ -1466,7 +1483,7 @@ fn workflow_preview_and_apply_walk_each_open_branch_once() {
         assert_eq!(plan.workflows, rows, "{case}");
         assert_eq!(w.workflows.len(), rows.len());
         assert!(
-            w.workflow_plan(None, &apply(&edit, &rows, false))
+            crate::workflow::workflow_plan(&w, None, &apply(&edit, &rows, false))
                 .unwrap()
                 .events
                 .is_empty()
@@ -1562,7 +1579,7 @@ fn workflow_batch_refusals_leave_every_record_untouched() {
                         peer: Peer::Person,
                     };
                     for c in [&cmd, &Command::PreviewWorkflow { edit: edit.clone() }] {
-                        assert!(w.admit(&sender, c).is_err());
+                        assert!(crate::sender::admit(&w, &sender, c).is_err());
                     }
                 }
                 "overflow" => {}
@@ -1588,8 +1605,9 @@ fn workflow_mode_changes_keep_inherited_stages_and_saved_overrides() {
     use crate::experiment::{Better, ExperimentResult, Judge, Origin, Start, Variant};
     let (mut w, mut edit) = chain();
     let trial = vec![json!({"name":"patrol"})];
-    let start = w
-        .experiment_start(&Start {
+    let start = crate::experiment::experiment_start(
+        &w,
+        &Start {
             project: edit.issue.project.clone(),
             variant: Variant::Stages {
                 stages: trial.clone(),
@@ -1603,8 +1621,9 @@ fn workflow_mode_changes_keep_inherited_stages_and_saved_overrides() {
             budget: Default::default(),
             origin: Origin::Person("Sam Vimes".into()),
             replay: vec![],
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     w.apply(&start);
     let experiment = *w.experiments.keys().next().unwrap();
     let second = watch("7");
@@ -1632,7 +1651,7 @@ fn workflow_mode_changes_keep_inherited_stages_and_saved_overrides() {
         assert_eq!(row.stages.as_ref().unwrap().to_values(), trial);
     }
     assert_eq!((rows[0].at_ms, rows[1].at_ms), (0, 5));
-    let planned = w.workflow_plan(None, &apply(&edit, &rows, false)).unwrap();
+    let planned = crate::workflow::workflow_plan(&w, None, &apply(&edit, &rows, false)).unwrap();
     for e in &planned.events {
         w.apply(e);
     }
@@ -1663,7 +1682,7 @@ fn workflow_mode_changes_keep_inherited_stages_and_saved_overrides() {
     }
     edit.runs = true;
     run(&mut w, &until(set(&second, None, false, 9), "retired")).unwrap();
-    let forced = w.workflow_plan(None, &apply(&edit, &after, true)).unwrap();
+    let forced = crate::workflow::workflow_plan(&w, None, &apply(&edit, &after, true)).unwrap();
     assert_eq!(forced.workflows[1].at_ms, 10);
     assert_eq!(forced.workflows[1].until.as_deref(), Some("retired"));
     assert_eq!(forced.workflows[2].until.as_deref(), Some("build"));
@@ -1671,9 +1690,8 @@ fn workflow_mode_changes_keep_inherited_stages_and_saved_overrides() {
         w.apply(e);
     }
     edit.stop = Stop::Clear;
-    let clear = w
-        .workflow_plan(None, &apply(&edit, &forced.workflows, false))
-        .unwrap();
+    let clear =
+        crate::workflow::workflow_plan(&w, None, &apply(&edit, &forced.workflows, false)).unwrap();
     assert_eq!(clear.events.len(), 2);
     assert!(clear.workflows.iter().all(|r| r.until.is_none() && r.runs));
     for e in &clear.events {

@@ -1,6 +1,8 @@
 //! Daemons on machines with their own files: each applies its file through
 //! `config::prepare`, as the daemon does, and the store's world is what all of them list.
 
+use temet_work_core::Commands as _;
+
 use std::path::Path;
 
 use temet_work_core::model::Stage;

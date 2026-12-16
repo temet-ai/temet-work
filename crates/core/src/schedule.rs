@@ -23,6 +23,11 @@ pub use temet_work_model::schedule::gallery;
 mod plan;
 mod preview;
 mod summary;
+pub use allow::name_repository;
+pub(crate) use allow::scheduled_may;
+pub use control::schedule_addition;
+pub(crate) use control::{schedule_event, schedule_version};
+pub use summary::{schedule_holder_refusal, schedule_run_of};
 
 #[cfg(test)]
 #[path = "schedule_tests.rs"]

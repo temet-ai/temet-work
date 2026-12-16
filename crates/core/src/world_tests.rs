@@ -1,5 +1,6 @@
 use super::*;
 use crate::command::Command;
+use crate::command::Commands as _;
 use crate::event::{Event, Verdict};
 use crate::ids::{
     AgentId, DecisionId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId,
@@ -4829,12 +4830,12 @@ fn a_workflow_stop_leaves_the_worktree_and_slot_free_through_plan_review() {
         "past"
     );
     let mut client = w.clone();
-    let step = client
-        .start_step(
-            None,
-            &crate::steps::tests::start(&id, "implement", "quirm", false),
-        )
-        .unwrap();
+    let step = crate::steps::start_step(
+        &client,
+        None,
+        &crate::steps::tests::start(&id, "implement", "quirm", false),
+    )
+    .unwrap();
     client.apply(&Event::StepStarted { step });
     assert_eq!(state(&client).workflow_stop_state, StopState::Past);
     assert!(!client.issue_flow(&id).control.allows("merge"));

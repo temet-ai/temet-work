@@ -1,6 +1,8 @@
 //! A group does only the stages its `does` names, and an author starts in a
 //! worktree or a person's own checkout only once it is prepared for its issue.
 
+use crate::command::Commands as _;
+
 use std::collections::VecDeque;
 
 use super::*;

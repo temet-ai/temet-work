@@ -5,117 +5,117 @@ use crate::schedule_run::{prompt, reference};
 use crate::{World, redact};
 use temet_work_model::schedule::preview::{CHANGES, RUN, missing};
 
-impl World {
-    /// The answer to `schedule PROJECT test NAME`: what a run would do, and what keeps it waiting.
-    pub(super) fn schedule_preview(
-        &self,
-        project: &ProjectId,
-        name: &str,
-        event: Option<&Detail>,
-    ) -> Result<String, String> {
-        let (d, enabled) = self.schedule_named(project, name)?;
-        let timing = &d.schedule.timing;
-        let mut out = format!("{name} starts {}\n", timing.words());
-        let mut payload = None;
-        match (timing, event) {
-            (Timing::On(trigger), Some(detail)) => {
-                let change = Change {
-                    project: project.clone(),
-                    id: "test".into(),
-                    at_ms: self.clock.now_ms,
-                    source: Source::Person,
-                    detail: detail.clone(),
-                };
-                let kind = detail.kind().name();
-                match trigger.check(&change) {
-                    Err(why) => {
-                        out.push_str(&format!(
-                            "this {kind} change does not start it: {why}\nnothing was started\n"
-                        ));
-                        return Ok(out);
+/// The answer to `schedule PROJECT test NAME`: what a run would do, and what keeps it waiting.
+pub(super) fn schedule_preview(
+    world: &World,
+    project: &ProjectId,
+    name: &str,
+    event: Option<&Detail>,
+) -> Result<String, String> {
+    let (d, enabled) = crate::schedule::control::schedule_named(world, project, name)?;
+    let timing = &d.schedule.timing;
+    let mut out = format!("{name} starts {}\n", timing.words());
+    let mut payload = None;
+    match (timing, event) {
+        (Timing::On(trigger), Some(detail)) => {
+            let change = Change {
+                project: project.clone(),
+                id: "test".into(),
+                at_ms: world.clock.now_ms,
+                source: Source::Person,
+                detail: detail.clone(),
+            };
+            let kind = detail.kind().name();
+            match trigger.check(&change) {
+                Err(why) => {
+                    out.push_str(&format!(
+                        "this {kind} change does not start it: {why}\nnothing was started\n"
+                    ));
+                    return Ok(out);
+                }
+                Ok(found) => {
+                    out.push_str(&format!("this {kind} change starts it\n"));
+                    for (key, text) in &found.captures {
+                        out.push_str(&format!("  {{match.{key}}} is {text}\n"));
                     }
-                    Ok(found) => {
-                        out.push_str(&format!("this {kind} change starts it\n"));
-                        for (key, text) in &found.captures {
-                            out.push_str(&format!("  {{match.{key}}} is {text}\n"));
-                        }
-                        payload = Some(Box::new(found));
-                    }
+                    payload = Some(Box::new(found));
                 }
             }
-            (Timing::On(trigger), None) => {
-                out.push_str(&format!("it waits for {}", trigger.kind.name()));
-                for (key, patterns) in trigger.filters() {
-                    out.push_str(&format!(", {key} matching {}", patterns.join(" or ")));
-                }
-                out.push_str("\ngive --event KIND KEY=VALUE... to try a change\n");
+        }
+        (Timing::On(trigger), None) => {
+            out.push_str(&format!("it waits for {}", trigger.kind.name()));
+            for (key, patterns) in trigger.filters() {
+                out.push_str(&format!(", {key} matching {}", patterns.join(" or ")));
             }
-            (_, Some(detail)) => {
-                out.push_str(&format!(
-                    "it does not start on {} changes\nnothing was started\n",
-                    detail.kind().name()
-                ));
-                return Ok(out);
-            }
-            (Timing::After(previous), None) => {
-                out.push_str(&format!("it runs when {previous} ends\n"));
-            }
-            (_, None) => match self.schedule_next(project, name, d) {
-                Some(at) => out.push_str(&format!("its next time is {}\n", self.clock_time(at))),
-                None => out.push_str(&format!(
-                    "its next time is unknown until the zone {} is read\n",
-                    d.schedule.zone
-                )),
-            },
+            out.push_str("\ngive --event KIND KEY=VALUE... to try a change\n");
         }
-        let queue = self.schedule_queues.get(project);
-        let arrival = queue.map_or(0, |q| q.serial).saturating_add(1);
-        let run = Run {
-            name: name.to_owned(),
-            id: arrival,
-            input: Waiting {
-                due_ms: self.clock.now_ms,
-                arrival,
-                attempt: 0,
-                causes: vec![Cause::Person],
-                payload,
-            },
-            work: d.schedule.work.clone(),
-        };
-        out.push_str(&redact::text(&self.schedule_work(project, d, &run)));
-        let mut waits = Vec::new();
-        if !enabled {
-            waits.push("its file disables it".to_owned());
+        (_, Some(detail)) => {
+            out.push_str(&format!(
+                "it does not start on {} changes\nnothing was started\n",
+                detail.kind().name()
+            ));
+            return Ok(out);
         }
-        if queue.is_some_and(|q| q.off(name)) {
-            waits.push("a person turned it off".into());
+        (Timing::After(previous), None) => {
+            out.push_str(&format!("it runs when {previous} ends\n"));
         }
-        waits.extend(self.schedule_blocked(project, d));
-        waits.extend(
-            queue
-                .and_then(|q| q.entries.get(name))
-                .filter(|e| e.key == d.key)
-                .and_then(|e| self.schedule_wait(e, d)),
-        );
-        if run.work.action.on_machine() {
-            let machines = self.schedule_machines(&run);
-            let tried: Vec<_> = machines
-                .iter()
-                .map(|m| self.schedule_place(project, &run, m))
-                .collect();
-            if !tried.iter().any(Result::is_ok) {
-                waits.extend(tried.into_iter().filter_map(Result::err));
-            }
-        }
-        if waits.is_empty() {
-            out.push_str("nothing keeps it waiting now\n");
-        } else {
-            out.push_str(&format!("it would wait: {}\n", waits.join("; ")));
-        }
-        out.push_str("nothing was started\n");
-        Ok(out)
+        (_, None) => match world.schedule_next(project, name, d) {
+            Some(at) => out.push_str(&format!("its next time is {}\n", world.clock_time(at))),
+            None => out.push_str(&format!(
+                "its next time is unknown until the zone {} is read\n",
+                d.schedule.zone
+            )),
+        },
     }
+    let queue = world.schedule_queues.get(project);
+    let arrival = queue.map_or(0, |q| q.serial).saturating_add(1);
+    let run = Run {
+        name: name.to_owned(),
+        id: arrival,
+        input: Waiting {
+            due_ms: world.clock.now_ms,
+            arrival,
+            attempt: 0,
+            causes: vec![Cause::Person],
+            payload,
+        },
+        work: d.schedule.work.clone(),
+    };
+    out.push_str(&redact::text(&world.schedule_work(project, d, &run)));
+    let mut waits = Vec::new();
+    if !enabled {
+        waits.push("its file disables it".to_owned());
+    }
+    if queue.is_some_and(|q| q.off(name)) {
+        waits.push("a person turned it off".into());
+    }
+    waits.extend(world.schedule_blocked(project, d));
+    waits.extend(
+        queue
+            .and_then(|q| q.entries.get(name))
+            .filter(|e| e.key == d.key)
+            .and_then(|e| world.schedule_wait(e, d)),
+    );
+    if run.work.action.on_machine() {
+        let machines = world.schedule_machines(&run);
+        let tried: Vec<_> = machines
+            .iter()
+            .map(|m| world.schedule_place(project, &run, m))
+            .collect();
+        if !tried.iter().any(Result::is_ok) {
+            waits.extend(tried.into_iter().filter_map(Result::err));
+        }
+    }
+    if waits.is_empty() {
+        out.push_str("nothing keeps it waiting now\n");
+    } else {
+        out.push_str(&format!("it would wait: {}\n", waits.join("; ")));
+    }
+    out.push_str("nothing was started\n");
+    Ok(out)
+}
 
+impl World {
     /// A schedule's next timed start, from its queue or else from its rule.
     fn schedule_next(&self, project: &ProjectId, name: &str, d: &Definition) -> Option<u64> {
         let kept = self

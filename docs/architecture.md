@@ -750,10 +750,10 @@ readers' folders, which never becomes a checkout (`World::analyst_place`). Once 
 day the daemon folds the stored log into step scores off its loop, as `scores` does, and hands
 the core the trend read (`trend::read`, logged as `TrendsRead`); the core finds the score
 groups that fell and starts an analysis on the worst of them, or on the worst score group once
-`analyse_every` days have passed (`World::analysis_events`, `World::analysis_due_ms`). It holds
+`analyse_every` days have passed (`offering::analysis_events`, `World::analysis_due_ms`). It holds
 each analysis to `analyst_budget` from its agents' readings, so it starts one only on a
 runtime whose part reports a running cost. The analyst's `offer` becomes an `Offering`, and
-`World::offering_events` moves every offering through its gates from state, whatever its
+`offering::offering_events` moves every offering through its gates from state, whatever its
 change: replays of the working set and the holdout (`Effect::Replay`), then an experiment, an
 agent variant or the corpus variant `offering-N` that `World::variant_named` reads from the
 offering. The core's `stagetext` puts together what each stage of a workflow tells a session and
@@ -766,8 +766,8 @@ stage's first replay measure. A code change is filed as an issue
 (`Effect::File`) and a lesson sent to mike (`Effect::Lesson`). At start the harness part gives
 the core each runtime's instruction rules and which runtimes report a cost
 (`Part::instruction_rules`, `Part::cost_runtimes`); the core keeps them in memory and stores
-neither. `World::hidden_from` refuses an analyst's reads of the holdout, the hidden tests and
-the scorers where a command is admitted, and `World::narrowed` takes the hidden paths out of
+neither. `offering::hidden_from` refuses an analyst's reads of the holdout, the hidden tests and
+the scorers where a command is admitted, and `offering::narrowed` takes the hidden paths out of
 its `search` and `change` (`docs/commands.md`, "The analyst and its offerings").
 
 ## Where a stage's instructions come from
@@ -1317,7 +1317,7 @@ a person's terminal reads the file itself; the runner sets `TEMET_WORK_PERSON_TO
 empty in every agent's environment, which tells the command line that the shell is an
 agent's and that it reads no file. `src/socket.rs` (`peer_of`) compares the token's SHA-256
 digest with the file's and hands the core a `Peer`: `Person`, or `Unproven` with the reason.
-The core's `World::admit` compares those digests with the ones on record and refuses a
+The core's `sender::admit` compares those digests with the ones on record and refuses a
 request it cannot take at its word, before the step checks run (`docs/commands.md`).
 Reading the system's random source and reading a file are I/O, so the core does neither.
 
@@ -1347,7 +1347,7 @@ longer reads processes to catch it. The boundary holds fully for an agent on a m
 without the file: another machine where no person works, or AgentCore.
 
 The analyst is kept from the holdout, the hidden tests and the scorers the same way, at the
-command boundary: `World::hidden_from` refuses its reads of them, and its `search`, `code`, `change`,
+command boundary: `offering::hidden_from` refuses its reads of them, and its `search`, `code`, `change`,
 `scores`, notes search, project steps and case reads leave them out. It runs as the person's user like every agent,
 so it could still read those files, a checkout or the database on purpose. The refusals keep
 them out of what temet-work hands it, so reading them takes a deliberate act; only running the

@@ -1,3 +1,4 @@
+use crate::command::Commands as _;
 use std::sync::{Arc, Mutex};
 
 use crate::host::Host;
@@ -437,12 +438,12 @@ fn a_failed_warm_session_is_made_again_only_by_a_later_fresh_start_or_a_person()
     let version = line(&h, "plan").version;
     let target = ask("plan", guard(0)).version_target().expect("a target");
     assert_eq!(
-        h.world().version(None, &target),
+        crate::version::version(h.world(), None, &target),
         Ok(Version::Revision(version))
     );
     let check = |h: &Host, c: &Command| {
         let w = h.world();
-        w.check_version(None, c)
+        crate::version::check_version(w, None, c)
             .map_err(|r| r.why)
             .and_then(|()| w.events(None, c))
     };

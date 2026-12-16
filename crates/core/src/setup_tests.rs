@@ -267,17 +267,20 @@ fn world_with_folder() -> (World, IssueId, FolderId) {
 #[test]
 fn the_base_is_the_pull_head_then_the_folders_prepared_commit_then_the_default_head() {
     let (mut w, issue, folder) = world_with_folder();
-    assert_eq!(w.base_of(&issue, None), None);
-    assert_eq!(w.base_of(&issue, Some(&folder)), None);
+    assert_eq!(crate::setup::base_of(&w, &issue, None), None);
+    assert_eq!(crate::setup::base_of(&w, &issue, Some(&folder)), None);
     w.apply(&Event::ProjectFileRead {
         project: ProjectId::new("ankh"),
         commit: DEFAULT_HEAD.into(),
         text: None,
         briefs: Default::default(),
     });
-    assert_eq!(w.base_of(&issue, None).as_deref(), Some(DEFAULT_HEAD));
     assert_eq!(
-        w.base_of(&issue, Some(&folder)).as_deref(),
+        crate::setup::base_of(&w, &issue, None).as_deref(),
+        Some(DEFAULT_HEAD)
+    );
+    assert_eq!(
+        crate::setup::base_of(&w, &issue, Some(&folder)).as_deref(),
         Some(DEFAULT_HEAD)
     );
     w.folders.get_mut(&folder).expect("folder").holder = Some(issue.clone());
@@ -287,10 +290,13 @@ fn the_base_is_the_pull_head_then_the_folders_prepared_commit_then_the_default_h
         commit: Some(FOLDER_HEAD.into()),
     });
     assert_eq!(
-        w.base_of(&issue, Some(&folder)).as_deref(),
+        crate::setup::base_of(&w, &issue, Some(&folder)).as_deref(),
         Some(FOLDER_HEAD)
     );
-    assert_eq!(w.base_of(&issue, None).as_deref(), Some(DEFAULT_HEAD));
+    assert_eq!(
+        crate::setup::base_of(&w, &issue, None).as_deref(),
+        Some(DEFAULT_HEAD)
+    );
     w.issues
         .get_mut(&issue)
         .expect("issue")
@@ -302,8 +308,14 @@ fn the_base_is_the_pull_head_then_the_folders_prepared_commit_then_the_default_h
         number: "9".into(),
         head: PULL_HEAD.into(),
     });
-    assert_eq!(w.base_of(&issue, Some(&folder)).as_deref(), Some(PULL_HEAD));
-    assert_eq!(w.base_of(&issue, None).as_deref(), Some(PULL_HEAD));
+    assert_eq!(
+        crate::setup::base_of(&w, &issue, Some(&folder)).as_deref(),
+        Some(PULL_HEAD)
+    );
+    assert_eq!(
+        crate::setup::base_of(&w, &issue, None).as_deref(),
+        Some(PULL_HEAD)
+    );
     let mut freed = Vec::new();
     w.release(vec![folder.clone()], &mut freed);
     assert_eq!(w.folders[&folder].prepared_commit, None);

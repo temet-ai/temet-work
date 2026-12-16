@@ -2,6 +2,8 @@
 //! unless a person stopped it, it was stopped after its last reminder or its
 //! context was renewed.
 
+use crate::command::Commands as _;
+
 use super::*;
 use crate::command::Command;
 use crate::event::Verdict;

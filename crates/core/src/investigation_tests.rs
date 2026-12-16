@@ -1,5 +1,6 @@
 use super::*;
 use crate::command::Command;
+use crate::command::Commands as _;
 use crate::event::{Event, Verdict};
 use crate::ids::{DecisionId, FolderId, MachineId, RuleId};
 use crate::model::{AgentState, Plan, Rule, RuleState};
@@ -1634,7 +1635,7 @@ fn project_issue_format_applies_to_file_and_issue_write() {
     ] {
         let mut w = base.clone();
         w.apply(&format_file("ankh", settings));
-        let filed = w.filing(Some(&me), &file_with(body));
+        let filed = crate::command::filing(&w, Some(&me), &file_with(body));
         let asked = w.events(None, &write(body));
         let case = format!("{settings} {body:?}");
         if let Some(missing) = missing {
@@ -1661,7 +1662,7 @@ fn project_issue_format_applies_to_file_and_issue_write() {
     let check_missing = |text: &str, missing: &str| {
         let expected = format!("the issue lacks {missing}");
         assert_eq!(
-            base.filing(Some(&me), &file_with(text)).unwrap_err(),
+            crate::command::filing(&base, Some(&me), &file_with(text)).unwrap_err(),
             expected,
             "File {text:?}"
         );
@@ -1690,7 +1691,7 @@ fn project_issue_format_applies_to_file_and_issue_write() {
             *body = text.into()
         }
         assert!(
-            matches!(base.filing(Some(&me),&cmd),Ok(Effect::File{body,..}) if body=="Filed by session watch-12.\n\nWind it"),
+            matches!(crate::command::filing(&base, Some(&me),&cmd),Ok(Effect::File{body,..}) if body=="Filed by session watch-12.\n\nWind it"),
             "{text}"
         );
     }
@@ -1723,7 +1724,7 @@ fn file_takes_the_groups_last_milestone_by_default() {
     let w = investigating();
     let me = AgentId::new("investigator-1");
     assert_eq!(
-        w.filing(Some(&me), &file("ankh", "Wind the clock", None)),
+        crate::command::filing(&w, Some(&me), &file("ankh", "Wind the clock", None)),
         Ok(Effect::File {
             labels: Vec::new(),
             part_of: None,
@@ -1736,9 +1737,12 @@ fn file_takes_the_groups_last_milestone_by_default() {
             depends_on: vec![IssueId::new("ankh", "1")],
         })
     );
-    let named = w
-        .filing(Some(&me), &file("ankh", "Wind the clock", Some("First")))
-        .expect("a milestone the group takes");
+    let named = crate::command::filing(
+        &w,
+        Some(&me),
+        &file("ankh", "Wind the clock", Some("First")),
+    )
+    .expect("a milestone the group takes");
     assert!(matches!(named, Effect::File { milestone: Some(m), .. } if m.0 == "First"));
     assert_eq!(
         w.events(Some(&me), &file("ankh", "Wind the clock", None)),
@@ -1747,7 +1751,7 @@ fn file_takes_the_groups_last_milestone_by_default() {
     let mut every = World::replay(&[project("ankh", "city/ankh"), group(&[], None, None)]).0;
     tick(&mut every, 0);
     assert!(matches!(
-        every.filing(Some(&me), &file("ankh", "Wind the clock", None)),
+        crate::command::filing(&every, Some(&me), &file("ankh", "Wind the clock", None)),
         Ok(Effect::File {
             milestone: None,
             ..
@@ -1788,28 +1792,28 @@ fn the_investigator_may_link_an_issue_its_running_investigation_filed_and_no_oth
         on: vec![IssueId::new("ankh", "1")],
     };
     assert_eq!(
-        w.depending(Some(&me), &depend(&filed)),
+        crate::command::depending(&w, Some(&me), &depend(&filed)),
         Ok(vec![Effect::BlockedBy {
             issue: filed.clone(),
             on: IssueId::new("ankh", "1"),
         }])
     );
     let other = IssueId::new("ankh", "1");
-    let refused = w
-        .depending(
-            Some(&me),
-            &Command::Depend {
-                issue: other,
-                on: vec![filed.clone()],
-            },
-        )
-        .expect_err("not filed by it");
+    let refused = crate::command::depending(
+        &w,
+        Some(&me),
+        &Command::Depend {
+            issue: other,
+            on: vec![filed.clone()],
+        },
+    )
+    .expect_err("not filed by it");
     assert!(
         refused.contains("investigator-1 is the investigator of watch"),
         "{refused}"
     );
     end(&mut w, 1);
-    assert!(w.depending(Some(&me), &depend(&filed)).is_err());
+    assert!(crate::command::depending(&w, Some(&me), &depend(&filed)).is_err());
     w.apply(&Event::DependencyLinked {
         issue: filed.clone(),
         on: IssueId::new("ankh", "1"),
@@ -1835,7 +1839,7 @@ fn file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name()
         depends_on: vec![IssueId::new("ankh", "1"), IssueId::new("ankh", "1")],
     };
     assert!(matches!(
-        w.filing(Some(&me), &twice),
+        crate::command::filing(&w, Some(&me), &twice),
         Ok(Effect::File { depends_on, .. }) if depends_on == [IssueId::new("ankh", "1")]
     ));
     let elsewhere = Command::File {
@@ -1848,7 +1852,7 @@ fn file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name()
         depends_on: vec![IssueId::new("pseudopolis", "4")],
     };
     assert_eq!(
-        w.filing(Some(&me), &elsewhere),
+        crate::command::filing(&w, Some(&me), &elsewhere),
         Err("pseudopolis#4 is in pseudopolis, which is no configured project or area".into())
     );
 }
@@ -1878,36 +1882,34 @@ fn a_person_can_file_but_another_agent_cannot() {
         labels.push("boots".into());
     }
     assert!(
-        matches!(configured.filing(None, &labelled), Ok(Effect::File { group, labels, milestone: Some(m), .. }) if group.0.is_empty() && labels == ["boots"] && m.0 == "First")
+        matches!(crate::command::filing(&configured, None, &labelled), Ok(Effect::File { group, labels, milestone: Some(m), .. }) if group.0.is_empty() && labels == ["boots"] && m.0 == "First")
     );
     assert!(matches!(
-        w.filing(None, &command),
+        crate::command::filing(&w, None, &command),
         Ok(Effect::File {
             milestone: None,
             ..
         })
     ));
-    assert!(w.filing(None, &file("klatch", "Wind it", None)).is_ok());
+    assert!(crate::command::filing(&w, None, &file("klatch", "Wind it", None)).is_ok());
     for bad in [
         file("ankh", " ", None),
         file("ankh", "Wind it", Some("Unknown")),
         file("pseudopolis", "Wind it", None),
     ] {
-        assert!(w.filing(None, &bad).is_err(), "{bad:?}");
+        assert!(crate::command::filing(&w, None, &bad).is_err(), "{bad:?}");
     }
     if let Command::File { depends_on, .. } = &mut labelled {
         depends_on.push(IssueId::new("pseudopolis", "2"));
     }
-    assert!(configured.filing(None, &labelled).is_err());
-    let refiner = w
-        .filing(Some(&AgentId::new("refiner-9")), &command)
+    assert!(crate::command::filing(&configured, None, &labelled).is_err());
+    let refiner = crate::command::filing(&w, Some(&AgentId::new("refiner-9")), &command)
         .expect_err("a refiner");
     assert!(
         refiner.contains("a refiner files pieces with --part-of"),
         "{refiner}"
     );
-    let stranger = w
-        .filing(Some(&AgentId::new("investigator-7")), &command)
+    let stranger = crate::command::filing(&w, Some(&AgentId::new("investigator-7")), &command)
         .expect_err("not started");
     assert!(
         stranger.contains("not an agent this daemon started"),
@@ -1915,31 +1917,30 @@ fn a_person_can_file_but_another_agent_cannot() {
     );
     let mut over = w.clone();
     end(&mut over, 1);
-    let ended = over
-        .filing(Some(&AgentId::new("investigator-1")), &command)
+    let ended = crate::command::filing(&over, Some(&AgentId::new("investigator-1")), &command)
         .expect_err("over");
     assert!(ended.contains("is over"), "{ended}");
 }
 
 fn file_is_refused_for_a_project_the_group_does_not_take() {
     let w = investigating();
-    let why = w
-        .filing(
-            Some(&AgentId::new("investigator-1")),
-            &file("klatch", "Wind the clock", None),
-        )
-        .expect_err("klatch");
+    let why = crate::command::filing(
+        &w,
+        Some(&AgentId::new("investigator-1")),
+        &file("klatch", "Wind the clock", None),
+    )
+    .expect_err("klatch");
     assert_eq!(why, "watch takes no issues from klatch; it files in: ankh");
 }
 
 fn file_is_refused_for_a_milestone_the_group_does_not_take() {
     let mut w = investigating();
-    let why = w
-        .filing(
-            Some(&AgentId::new("investigator-1")),
-            &file("ankh", "Wind the clock", Some("Later")),
-        )
-        .expect_err("Later");
+    let why = crate::command::filing(
+        &w,
+        Some(&AgentId::new("investigator-1")),
+        &file("ankh", "Wind the clock", Some("Later")),
+    )
+    .expect_err("Later");
     assert_eq!(
         why,
         "watch does not take milestone Later; it takes: First, Second"
@@ -1967,9 +1968,9 @@ fn file_is_refused_for_a_milestone_the_group_does_not_take() {
         (None, "requires a milestone"),
     ] {
         w.apply(&sync("1", inherited));
-        let why = w.filing(Some(&refiner), &piece(None)).unwrap_err();
+        let why = crate::command::filing(&w, Some(&refiner), &piece(None)).unwrap_err();
         assert!(why.contains(reason), "{inherited:?}: {why}");
-        let named = w.filing(Some(&refiner), &piece(Some("First".into())));
+        let named = crate::command::filing(&w, Some(&refiner), &piece(Some("First".into())));
         assert!(
             matches!(&named, Ok(Effect::File { milestone: Some(m), .. }) if m.0 == "First"),
             "{inherited:?}: {named:?}"
@@ -1980,20 +1981,18 @@ fn file_is_refused_for_a_milestone_the_group_does_not_take() {
 fn file_is_refused_for_an_open_issue_with_the_same_title() {
     let w = investigating();
     let me = AgentId::new("investigator-1");
-    let why = w
-        .filing(Some(&me), &file("ankh", "  Issue 1 ", None))
+    let why = crate::command::filing(&w, Some(&me), &file("ankh", "  Issue 1 ", None))
         .expect_err("a duplicate");
     assert!(
         why.starts_with("ankh#1 is open with the title \"issue 1\""),
         "{why}"
     );
-    let empty = w
-        .filing(Some(&me), &file("ankh", " ", None))
-        .expect_err("no title");
+    let empty =
+        crate::command::filing(&w, Some(&me), &file("ankh", " ", None)).expect_err("no title");
     assert_eq!(empty, "an issue needs a title");
     let mut w = w;
     close_by_loop(&mut w, "ankh", "1");
-    assert!(w.filing(Some(&me), &file("ankh", "issue 1", None)).is_ok());
+    assert!(crate::command::filing(&w, Some(&me), &file("ankh", "issue 1", None)).is_ok());
 }
 
 /// Syncs `project#key` as the tracker lists it, `closed` or open.
@@ -2142,8 +2141,7 @@ fn file_is_refused_for_an_issue_a_person_closed() {
     let mut w = investigating();
     let me = AgentId::new("investigator-1");
     close_by_person(&mut w, "ankh", "3", "Wind the clock", 3);
-    let why = w
-        .filing(Some(&me), &file("ankh", "  wind the CLOCK ", None))
+    let why = crate::command::filing(&w, Some(&me), &file("ankh", "  wind the CLOCK ", None))
         .expect_err("a person said no");
     assert_eq!(
         why,
@@ -2152,15 +2150,9 @@ fn file_is_refused_for_an_issue_a_person_closed() {
     );
     titled(&mut w, "ankh", "4", "Sweep the yard", 4, false);
     close_by_loop(&mut w, "ankh", "4");
-    assert!(
-        w.filing(Some(&me), &file("ankh", "Sweep the yard", None))
-            .is_ok()
-    );
+    assert!(crate::command::filing(&w, Some(&me), &file("ankh", "Sweep the yard", None)).is_ok());
     close_by_person(&mut w, "klatch", "6", "Roast the beans", 6);
-    assert!(
-        w.filing(Some(&me), &file("ankh", "Roast the beans", None))
-            .is_ok()
-    );
+    assert!(crate::command::filing(&w, Some(&me), &file("ankh", "Roast the beans", None)).is_ok());
 }
 
 fn an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close() {
@@ -2225,10 +2217,7 @@ fn an_issue_closed_after_its_pull_request_merged_is_not_a_persons_close() {
     let brief = brief_of(&w);
     assert_eq!(closed_list(&brief), None, "{brief}");
     assert!(!brief.contains("Mend the bridge"), "{brief}");
-    assert!(
-        w.filing(Some(&me), &file("ankh", "Mend the bridge", None))
-            .is_ok()
-    );
+    assert!(crate::command::filing(&w, Some(&me), &file("ankh", "Mend the bridge", None)).is_ok());
 
     sync(&mut w, false);
     sync(&mut w, true);
@@ -2251,9 +2240,12 @@ fn a_person_closed_issue_stays_refused_in_later_investigations() {
         closed_list(&second.brief.task),
         Some(vec!["- ankh#3 Wind the clock"])
     );
-    let why = w
-        .filing(Some(&second.agent), &file("ankh", "Wind the clock", None))
-        .expect_err("still refused");
+    let why = crate::command::filing(
+        &w,
+        Some(&second.agent),
+        &file("ankh", "Wind the clock", None),
+    )
+    .expect_err("still refused");
     assert!(
         why.starts_with("ankh#3 was closed by a person with the title"),
         "{why}"

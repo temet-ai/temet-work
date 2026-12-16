@@ -2,6 +2,8 @@
 //! it text, reads its screen, stops it, and reports how each terminal's status
 //! changes through its [`Feed`]. The part calls runners only from [`Work`].
 
+use temet_work_core::Commands as _;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};

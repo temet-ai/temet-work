@@ -42,182 +42,187 @@ pub struct Sender {
     pub peer: Peer,
 }
 
-impl World {
-    /// The agent this daemon started with the secret whose digest is `digest`.
-    fn holder(&self, digest: &Digest) -> Option<&Agent> {
-        self.agents
+/// The agent this daemon started with the secret whose digest is `digest`.
+fn holder<'w>(world: &'w World, digest: &Digest) -> Option<&'w Agent> {
+    world
+        .agents
+        .values()
+        .find(|a| a.secret_digest.as_ref() == Some(digest))
+}
+
+/// Whether `sender` is a discussion session, by the agent it names or by the one whose
+/// secret it carries, whatever it names.
+pub fn discusses(world: &World, sender: &Sender) -> bool {
+    let named = sender.by.as_ref().and_then(|id| world.agents.get(id));
+    let carried = sender.proof.as_ref().and_then(|p| holder(world, p));
+    [named, carried]
+        .into_iter()
+        .flatten()
+        .any(|a| a.discussion.is_some())
+}
+
+/// Why the daemon does not take `sender` at its word for `command`. A request
+/// naming a live agent needs its secret; one naming no agent that changes something
+/// needs the person token ([`Peer::Person`]) and is refused if it carries an agent's secret.
+pub fn admit(world: &World, sender: &Sender, command: &Command) -> Result<(), String> {
+    if let Command::RunNote { run, .. } = command {
+        let e = crate::schedule_run::live_result(world, run)?;
+        return if sender.by.is_none() && sender.proof.is_some() && sender.proof == e.secret {
+            Ok(())
+        } else {
+            Err("this result needs the credential of the live scheduled session".into())
+        };
+    }
+    if let Some(proof) = &sender.proof
+        && let Some(e) = world
+            .schedule_runs
             .values()
-            .find(|a| a.secret_digest.as_ref() == Some(digest))
+            .find(|e| e.secret.as_ref() == Some(proof))
+    {
+        if sender.by.is_some() {
+            return Err("a scheduled session's credential names no agent".into());
+        }
+        return crate::schedule::scheduled_may(
+            world,
+            crate::schedule_run::live_result(world, &e.id)?,
+            command,
+        );
     }
-
-    /// Whether `sender` is a discussion session, by the agent it names or by the one whose
-    /// secret it carries, whatever it names.
-    pub fn discusses(&self, sender: &Sender) -> bool {
-        let named = sender.by.as_ref().and_then(|id| self.agents.get(id));
-        let carried = sender.proof.as_ref().and_then(|p| self.holder(p));
-        [named, carried]
-            .into_iter()
-            .flatten()
-            .any(|a| a.discussion.is_some())
+    let carried = sender.proof.as_ref().and_then(|p| holder(world, p));
+    if command.changes() && discusses(world, sender) {
+        return Err("a discussion session is read-only".into());
     }
-
-    /// Why the daemon does not take `sender` at its word for `command`. A request
-    /// naming a live agent needs its secret; one naming no agent that changes something
-    /// needs the person token ([`Peer::Person`]) and is refused if it carries an agent's secret.
-    pub fn admit(&self, sender: &Sender, command: &Command) -> Result<(), String> {
-        if let Command::RunNote { run, .. } = command {
-            let e = self.live_result(run)?;
-            return if sender.by.is_none() && sender.proof.is_some() && sender.proof == e.secret {
-                Ok(())
-            } else {
-                Err("this result needs the credential of the live scheduled session".into())
-            };
-        }
-        if let Some(proof) = &sender.proof
-            && let Some(e) = self
-                .schedule_runs
-                .values()
-                .find(|e| e.secret.as_ref() == Some(proof))
-        {
-            if sender.by.is_some() {
-                return Err("a scheduled session's credential names no agent".into());
+    let analyst_cases = matches!(command, Command::Cases { .. })
+        && sender
+            .by
+            .as_ref()
+            .and_then(|b| world.agents.get(b))
+            .is_some_and(|a| a.role == crate::model::Role::Analyst);
+    if command.person_only() && !analyst_cases {
+        let name = command.name();
+        if let Some(by) = sender.by.as_ref().or(carried.map(|a| &a.id)) {
+            if matches!(
+                command,
+                Command::Docs { .. }
+                    | Command::Sessions { .. }
+                    | Command::Show { on: Some(_), .. }
+                    | Command::Called { .. }
+                    | Command::Points { .. }
+                    | Command::ResumeAgent { .. }
+            ) {
+                return Err(format!("{name} is a person's command: {by} is an agent"));
             }
-            return self.scheduled_may(self.live_result(&e.id)?, command);
-        }
-        let carried = sender.proof.as_ref().and_then(|p| self.holder(p));
-        if command.changes() && self.discusses(sender) {
-            return Err("a discussion session is read-only".into());
-        }
-        let analyst_cases = matches!(command, Command::Cases { .. })
-            && sender
-                .by
-                .as_ref()
-                .and_then(|b| self.agents.get(b))
-                .is_some_and(|a| a.role == crate::model::Role::Analyst);
-        if command.person_only() && !analyst_cases {
-            let name = command.name();
-            if let Some(by) = sender.by.as_ref().or(carried.map(|a| &a.id)) {
-                if matches!(
-                    command,
-                    Command::Docs { .. }
-                        | Command::Sessions { .. }
-                        | Command::Show { on: Some(_), .. }
-                        | Command::Called { .. }
-                        | Command::Points { .. }
-                        | Command::ResumeAgent { .. }
-                ) {
-                    return Err(format!("{name} is a person's command: {by} is an agent"));
-                }
-                if matches!(command, Command::StartStage { .. }) {
-                    return Err(format!("only a person can start a stage: {by} is an agent"));
-                }
-                if matches!(command, Command::Preview { .. }) {
-                    return Err(format!(
-                        "only a person can preview a stage prompt: {by} is an agent"
-                    ));
-                }
-                if matches!(
-                    command,
-                    Command::PreviewWorkflow { .. } | Command::ApplyWorkflow { .. }
-                ) {
-                    return Err(format!(
-                        "only a person can change workflow controls: {by} is an agent"
-                    ));
-                }
-                if matches!(command, Command::Schedule { .. }) {
-                    return Err(format!(
-                        "changing a schedule is a person's: {by} is an agent"
-                    ));
-                }
-                if matches!(command, Command::Emit { .. }) {
-                    return Err(format!("only a person can emit a change: {by} is an agent"));
-                }
-                if matches!(
-                    command,
-                    Command::Order { .. }
-                        | Command::Version {
-                            target: crate::version::Target::Order { .. }
-                        }
-                ) {
-                    return Err(format!("order is a person's alone: {by} is an agent"));
-                }
+            if matches!(command, Command::StartStage { .. }) {
+                return Err(format!("only a person can start a stage: {by} is an agent"));
+            }
+            if matches!(command, Command::Preview { .. }) {
                 return Err(format!(
-                    "{name} is a person's alone: {by} is an agent, and no agent may read or \
-                     build eval cases"
+                    "only a person can preview a stage prompt: {by} is an agent"
                 ));
             }
-            if sender.proof.is_some() {
+            if matches!(
+                command,
+                Command::PreviewWorkflow { .. } | Command::ApplyWorkflow { .. }
+            ) {
                 return Err(format!(
-                    "{name} is a person's alone and the request carries an agent's secret"
+                    "only a person can change workflow controls: {by} is an agent"
                 ));
             }
-            return match &sender.peer {
-                Peer::Person => Ok(()),
-                Peer::Unproven { why: None } => Err(format!(
-                    "{name} is a person's command and the request carries no person token: an \
-                     agent may not run it; a person runs it from a terminal, or with \
-                     {PERSON_VAR} set"
-                )),
-                Peer::Unproven { why: Some(why) } => Err(format!(
-                    "{name} is a person's alone and the person token it carries could not be \
-                     checked: {why}"
-                )),
-            };
-        }
-        let Some(by) = &sender.by else {
-            if !command.changes() && !matches!(command, Command::Hear) {
-                return Ok(());
-            }
-            let name = command.name();
-            if let Some(agent) = carried {
+            if matches!(command, Command::Schedule { .. }) {
                 return Err(format!(
-                    "{name} names no agent but carries {}'s secret: an agent may not run a \
-                     person's command",
-                    agent.id
+                    "changing a schedule is a person's: {by} is an agent"
                 ));
             }
-            return match &sender.peer {
-                Peer::Person => Ok(()),
-                Peer::Unproven { why: None } => Err(format!(
-                    "{name} is a person's command and the request carries no person token: an \
-                     agent may not run it; a person runs it from a terminal, or with \
-                     {PERSON_VAR} set"
-                )),
-                Peer::Unproven { why: Some(why) } => Err(format!(
-                    "{name} is a person's command and the person token it carries could not be \
-                     checked: {why}"
-                )),
-            };
-        };
-        let Some(agent) = self.agents.get(by) else {
-            return Err(format!("{by} is not an agent this daemon started"));
-        };
-        if agent.state == AgentState::Ended {
+            if matches!(command, Command::Emit { .. }) {
+                return Err(format!("only a person can emit a change: {by} is an agent"));
+            }
+            if matches!(
+                command,
+                Command::Order { .. }
+                    | Command::Version {
+                        target: crate::version::Target::Order { .. }
+                    }
+            ) {
+                return Err(format!("order is a person's alone: {by} is an agent"));
+            }
             return Err(format!(
-                "{by} has ended, so no request may name it; an agent the issue still needs \
-                 is started again with a new id"
+                "{name} is a person's alone: {by} is an agent, and no agent may read or \
+                     build eval cases"
             ));
         }
-        match (&agent.secret_digest, &sender.proof, carried) {
-            (_, _, Some(other)) if other.id != *by => Err(format!(
-                "the request names {by} but carries {}'s secret, not {by}'s",
-                other.id
-            )),
-            (Some(_), None, _) => Err(format!(
-                "the request names {by} but carries no secret: {by}'s commands need the \
-                 TEMET_WORK_AGENT_TOKEN it was started with"
-            )),
-            (Some(digest), Some(proof), _) if digest != proof => Err(format!(
-                "the request names {by} but its secret is wrong: {by}'s commands need the \
-                 TEMET_WORK_AGENT_TOKEN it was started with"
-            )),
-            _ => self.hidden_from(Some(by), command),
+        if sender.proof.is_some() {
+            return Err(format!(
+                "{name} is a person's alone and the request carries an agent's secret"
+            ));
         }
+        return match &sender.peer {
+            Peer::Person => Ok(()),
+            Peer::Unproven { why: None } => Err(format!(
+                "{name} is a person's command and the request carries no person token: an \
+                     agent may not run it; a person runs it from a terminal, or with \
+                     {PERSON_VAR} set"
+            )),
+            Peer::Unproven { why: Some(why) } => Err(format!(
+                "{name} is a person's alone and the person token it carries could not be \
+                     checked: {why}"
+            )),
+        };
+    }
+    let Some(by) = &sender.by else {
+        if !command.changes() && !matches!(command, Command::Hear) {
+            return Ok(());
+        }
+        let name = command.name();
+        if let Some(agent) = carried {
+            return Err(format!(
+                "{name} names no agent but carries {}'s secret: an agent may not run a \
+                     person's command",
+                agent.id
+            ));
+        }
+        return match &sender.peer {
+            Peer::Person => Ok(()),
+            Peer::Unproven { why: None } => Err(format!(
+                "{name} is a person's command and the request carries no person token: an \
+                     agent may not run it; a person runs it from a terminal, or with \
+                     {PERSON_VAR} set"
+            )),
+            Peer::Unproven { why: Some(why) } => Err(format!(
+                "{name} is a person's command and the person token it carries could not be \
+                     checked: {why}"
+            )),
+        };
+    };
+    let Some(agent) = world.agents.get(by) else {
+        return Err(format!("{by} is not an agent this daemon started"));
+    };
+    if agent.state == AgentState::Ended {
+        return Err(format!(
+            "{by} has ended, so no request may name it; an agent the issue still needs \
+                 is started again with a new id"
+        ));
+    }
+    match (&agent.secret_digest, &sender.proof, carried) {
+        (_, _, Some(other)) if other.id != *by => Err(format!(
+            "the request names {by} but carries {}'s secret, not {by}'s",
+            other.id
+        )),
+        (Some(_), None, _) => Err(format!(
+            "the request names {by} but carries no secret: {by}'s commands need the \
+                 TEMET_WORK_AGENT_TOKEN it was started with"
+        )),
+        (Some(digest), Some(proof), _) if digest != proof => Err(format!(
+            "the request names {by} but its secret is wrong: {by}'s commands need the \
+                 TEMET_WORK_AGENT_TOKEN it was started with"
+        )),
+        _ => crate::offering::hidden_from(world, Some(by), command),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::command::Commands as _;
+
     use super::*;
     use crate::event::{Event, Verdict};
     use crate::ids::{GroupId, IssueId, MachineId, RuleId};
@@ -390,8 +395,7 @@ mod tests {
         for command in persons() {
             assert!(command.changes(), "{command:?}");
             let name = command.name();
-            let why = w
-                .admit(&sender(None, None, Peer::NONE), &command)
+            let why = crate::sender::admit(&w, &sender(None, None, Peer::NONE), &command)
                 .expect_err("no person token");
             assert_eq!(
                 why,
@@ -402,14 +406,14 @@ mod tests {
                 )
             );
             assert_eq!(
-                w.admit(&sender(None, None, Peer::Person), &command),
+                crate::sender::admit(&w, &sender(None, None, Peer::Person), &command),
                 Ok(()),
                 "{command:?}"
             );
         }
         for read in reads() {
             assert_eq!(
-                w.admit(&sender(None, None, Peer::NONE), &read),
+                crate::sender::admit(&w, &sender(None, None, Peer::NONE), &read),
                 Ok(()),
                 "{read:?}"
             );
@@ -423,8 +427,7 @@ mod tests {
                     .into(),
             ),
         };
-        let why = w
-            .admit(&sender(None, None, peer), &Command::Hold)
+        let why = crate::sender::admit(&w, &sender(None, None, peer), &Command::Hold)
             .expect_err("refused");
         assert!(
             why.starts_with("hold is a person's command and the person token it carries could not")
@@ -436,8 +439,7 @@ mod tests {
         let w = world();
         for command in persons() {
             let name = command.name();
-            let why = w
-                .admit(&sender(None, Some("a"), Peer::Person), &command)
+            let why = crate::sender::admit(&w, &sender(None, Some("a"), Peer::Person), &command)
                 .expect_err("an agent's secret");
             assert_eq!(
                 why,
@@ -448,7 +450,7 @@ mod tests {
             );
         }
         assert_eq!(
-            w.admit(&sender(None, Some("f"), Peer::Person), &Command::Hold),
+            crate::sender::admit(&w, &sender(None, Some("f"), Peer::Person), &Command::Hold),
             Ok(())
         );
     }
@@ -514,7 +516,11 @@ mod tests {
                 false,
             ),
         ] {
-            assert_eq!(w.admit(&session, &command).is_ok(), taken, "{case}");
+            assert_eq!(
+                crate::sender::admit(w, &session, &command).is_ok(),
+                taken,
+                "{case}"
+            );
         }
         for (who, command, taken) in [
             (
@@ -532,7 +538,7 @@ mod tests {
         ] {
             let command = schedule(command);
             assert_eq!(
-                world().admit(&who, &command).is_ok(),
+                crate::sender::admit(&world(), &who, &command).is_ok(),
                 taken,
                 "{who:?} {command:?}"
             );
@@ -553,15 +559,14 @@ mod tests {
             sender(Some("author-1"), Some("a"), Peer::NONE),
             sender(None, Some("d"), Peer::NONE),
         ] {
-            let why = scheduled
-                .admit(&author, &result(run.id.clone()))
-                .unwrap_err();
+            let why =
+                crate::sender::admit(&scheduled, &author, &result(run.id.clone())).unwrap_err();
             assert!(!why.contains(&d("a").0) && !why.contains(&d("d").0));
         }
         let session = sender(None, Some("a"), Peer::NONE);
-        assert!(scheduled.admit(&session, &result("wrong".into())).is_err());
-        assert!(scheduled.admit(&session, &Command::Hold).is_err());
-        assert!(scheduled.admit(&session, &result(run.id.clone())).is_ok());
+        assert!(crate::sender::admit(&scheduled, &session, &result("wrong".into())).is_err());
+        assert!(crate::sender::admit(&scheduled, &session, &Command::Hold).is_err());
+        assert!(crate::sender::admit(&scheduled, &session, &result(run.id.clone())).is_ok());
         a_scheduled_session_reads_and_tidies_its_project_when_its_schedule_allows_it(
             &scheduled, &run,
         );
@@ -573,12 +578,11 @@ mod tests {
             .discussion = Some(1);
         let who = sender(Some("reviewer-1"), Some("b"), Peer::NONE);
         assert!(
-            discussion
-                .admit(&who, &approve())
+            crate::sender::admit(&discussion, &who, &approve())
                 .unwrap_err()
                 .contains("read-only")
         );
-        let review = |s: Sender| w.admit(&s, &approve());
+        let review = |s: Sender| crate::sender::admit(&w, &s, &approve());
         assert_eq!(
             review(sender(Some("reviewer-1"), Some("b"), Peer::NONE)),
             Ok(())
@@ -601,13 +605,13 @@ mod tests {
         let unknown = review(sender(Some("reviewer-9"), Some("b"), Peer::NONE)).expect_err("no");
         assert_eq!(unknown, "reviewer-9 is not an agent this daemon started");
         let unnamed = sender(Some("reviewer-1"), None, Peer::NONE);
-        assert!(w.admit(&unnamed, &Command::Status).is_err());
+        assert!(crate::sender::admit(&w, &unnamed, &Command::Status).is_err());
         assert_eq!(
-            w.admit(&unnamed, &Command::View),
-            w.admit(&unnamed, &Command::Status)
+            crate::sender::admit(&w, &unnamed, &Command::View),
+            crate::sender::admit(&w, &unnamed, &Command::Status)
         );
         let named = sender(Some("reviewer-1"), Some("b"), Peer::NONE);
-        assert_eq!(w.admit(&named, &Command::View), Ok(()));
+        assert_eq!(crate::sender::admit(&w, &named, &Command::View), Ok(()));
         let person = sender(Some("reviewer-1"), None, Peer::Person);
         assert_eq!(review(person), Err(missing));
 
@@ -619,14 +623,14 @@ mod tests {
             question: None,
         };
         assert_eq!(
-            w.admit(&sender(Some("arbiter-1"), None, Peer::NONE), &rule),
+            crate::sender::admit(&w, &sender(Some("arbiter-1"), None, Peer::NONE), &rule),
             Ok(())
         );
 
         let w = world();
         for peer in [Peer::NONE, Peer::Person] {
             assert_eq!(
-                w.admit(&sender(Some("reviewer-0"), None, peer), &approve()),
+                crate::sender::admit(&w, &sender(Some("reviewer-0"), None, peer), &approve()),
                 Err(
                     "reviewer-0 has ended, so no request may name it; an agent the issue \
                      still needs is started again with a new id"
@@ -634,14 +638,15 @@ mod tests {
                 )
             );
         }
-        let why = w
-            .admit(
-                &sender(Some("reviewer-2"), Some("e"), Peer::NONE),
-                &Command::Status,
-            )
-            .expect_err("refused");
+        let why = crate::sender::admit(
+            &w,
+            &sender(Some("reviewer-2"), Some("e"), Peer::NONE),
+            &Command::Status,
+        )
+        .expect_err("refused");
         assert!(why.starts_with("reviewer-2 has ended"), "{why}");
-        let view = w.admit(
+        let view = crate::sender::admit(
+            &w,
             &sender(Some("reviewer-2"), Some("e"), Peer::NONE),
             &Command::View,
         );
@@ -655,7 +660,11 @@ mod tests {
             send: true,
         };
         assert_eq!(
-            w.admit(&sender(Some("author-1"), Some("a"), Peer::NONE), &refine),
+            crate::sender::admit(
+                &w,
+                &sender(Some("author-1"), Some("a"), Peer::NONE),
+                &refine
+            ),
             Ok(())
         );
         let why = w

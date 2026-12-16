@@ -1,5 +1,5 @@
 //! The analyst and the changes it offers: when an analysis starts, what an offering may
-//! name, the gates every offering goes through by one function ([`World::offering_events`]),
+//! name, the gates every offering goes through by one function ([`offering::offering_events`]),
 //! and what an analyst may not read (`docs/commands.md`, `docs/objects.md`).
 
 use std::collections::BTreeMap;
@@ -601,7 +601,7 @@ pub enum ReplayChange {
 
 impl ReplayChange {
     /// Whether it changes passages of the brief, so its replay's control is an
-    /// agent's recorded launch text ([`World::agent_control`]).
+    /// agent's recorded launch text ([`offering::agent_control`]).
     pub fn changes_brief(&self) -> bool {
         match self {
             Self::Corpus(v) => v.pieces.iter().any(|p| p.place == Place::Brief),

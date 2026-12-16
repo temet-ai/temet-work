@@ -2,6 +2,8 @@
 //! input from one inbox. Each batch ends with [`Host::flush`] and goes to the writer
 //! task ([`crate::writer`]), which commits it before sending its replies and work.
 
+use temet_work_core::Commands as _;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -600,7 +602,7 @@ impl Daemon {
         });
     }
 
-    /// Ends each due experiment from `scores` ([`World::experiment_end`]):
+    /// Ends each due experiment from `scores` ([`temet_work_core::experiment::experiment_end`]):
     /// its end and its outcome decision are logged in the global stream.
     fn experiments_scored(
         &mut self,
@@ -628,7 +630,8 @@ impl Daemon {
             return Ok(());
         }
         for id in self.host.world().experiments_due() {
-            for event in self.host.world().experiment_end(id, &scores) {
+            for event in temet_work_core::experiment::experiment_end(self.host.world(), id, &scores)
+            {
                 self.host.handle(now_ms, event)?;
             }
         }
@@ -858,7 +861,11 @@ impl Daemon {
             Ok(text) => match request.command.version_target() {
                 Some(target) => Reply::Applied {
                     text,
-                    version: self.host.world().version(request.by.as_ref(), &target)?,
+                    version: temet_work_core::version::version(
+                        self.host.world(),
+                        request.by.as_ref(),
+                        &target,
+                    )?,
                 },
                 None => Reply::Done { text },
             },
@@ -1351,9 +1358,10 @@ impl Daemon {
                     self.answered(pending, Answered::now(refused), replies);
                     return Ok(());
                 }
-                self.host
-                    .world()
-                    .name_repository(&mut pending.request.command);
+                temet_work_core::schedule::name_repository(
+                    self.host.world(),
+                    &mut pending.request.command,
+                );
                 let changes = pending.request.command.changes();
                 let admitted = changes
                     && socket::admitted(&self.host, &pending.request, &pending.peer).is_ok();
@@ -1530,7 +1538,11 @@ impl Daemon {
                 } else if let temet_work_core::Command::Schedule { project, verb } =
                     &pending.request.command
                     && admitted
-                    && let Ok(change) = self.host.world().schedule_addition(project, verb)
+                    && let Ok(change) = temet_work_core::schedule::schedule_addition(
+                        self.host.world(),
+                        project,
+                        verb,
+                    )
                 {
                     Answered::now(self.machine_reply(now_ms, &pending, &change)?)
                 } else {
@@ -1714,7 +1726,7 @@ impl Daemon {
             return None;
         }
         let sender = socket::sender_of(&pending.request, &pending.peer);
-        if let Err(why) = self.host.world().admit(&sender, command) {
+        if let Err(why) = temet_work_core::sender::admit(self.host.world(), &sender, command) {
             return Some(Reply::Refused {
                 conflict: None,
                 why,
@@ -1748,10 +1760,11 @@ impl Daemon {
         };
         let sender = socket::sender_of(&pending.request, &pending.peer);
         let world = self.host.world();
-        if let Err(why) = world.admit(&sender, command) {
+        if let Err(why) = temet_work_core::sender::admit(world, &sender, command) {
             return refused(why);
         }
-        let command = world.narrowed(sender.by.as_ref(), command.clone());
+        let command =
+            temet_work_core::offering::narrowed(world, sender.by.as_ref(), command.clone());
         if let Err(why) = temet_work_core::records::read_refusal(&command) {
             return refused(why);
         }
@@ -1764,7 +1777,8 @@ impl Daemon {
             };
             let mut reads = vec![];
             for (key, result) in saved.first_reads() {
-                if let Err(why) = world.hidden_from(
+                if let Err(why) = temet_work_core::offering::hidden_from(
+                    world,
                     sender.by.as_ref(),
                     &Command::Text {
                         project: issue.project.clone(),
@@ -1917,7 +1931,9 @@ impl Daemon {
         text: String,
     ) -> Answered {
         use temet_work_core::schedule::with_log;
-        let Ok(execution) = self.host.world().schedule_run_of(project, name, run) else {
+        let Ok(execution) =
+            temet_work_core::schedule::schedule_run_of(self.host.world(), project, name, run)
+        else {
             return Answered::now(Reply::Done { text });
         };
         let Some(key) = execution.shown_text().cloned() else {
@@ -2885,7 +2901,7 @@ agent = "clerk"
                 calls += 1;
                 if let Command::Version { target } = &r.command {
                     return Ok(Reply::Version {
-                        version: d.host.world().version(None, target)?,
+                        version: temet_work_core::version::version(d.host.world(), None, target)?,
                     });
                 }
                 let Command::Machine { change } = &r.command else {

@@ -821,9 +821,7 @@ pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
     batches.push(host.take_batch());
     block_on(store.commit(batches)).map_err(|e| format!("a commit failed: {e}"))?;
     let mut bare = host.take_batch();
-    let record = host
-        .world()
-        .record(&ankh, "order", "issues/0")
+    let record = temet_work_core::records::record(host.world(), &ankh, "order", "issues/0")
         .cloned()
         .ok_or("issues/0 is not in the world")?;
     let text = host
@@ -910,7 +908,7 @@ pub fn records(harness: &mut dyn Harness) -> Result<(), String> {
         )?;
         ensure(
             world.record_top(&ankh) == RECORDS_PAGE as u64 + 5
-                && world.record(&ankh, "order", "issues/1").is_none()
+                && temet_work_core::records::record(&world, &ankh, "order", "issues/1").is_none()
                 && world
                     .text_mark(&ankh, "step/6/1/gathered")
                     .map(|t| t.version)

@@ -2,6 +2,8 @@
 //! agent of its role carries on that session when its id is known, it was lost
 //! while its issue waited on it, and the new agent runs where it ran.
 
+use crate::command::Commands as _;
+
 use super::*;
 use crate::ids::{FolderId, GroupId, MachineId, MilestoneId, ProjectId};
 use crate::model::{Plan, Stage};

@@ -4,80 +4,78 @@ use crate::schedule_run::Execution;
 use crate::write::{Write, tracks};
 use crate::{Command, World};
 
-impl World {
-    /// Why the live scheduled session `e` may not send `command`: it reads, and changes
-    /// only what its schedule's `allow` names, in its own project.
-    pub(crate) fn scheduled_may(&self, e: &Execution, command: &Command) -> Result<(), String> {
-        let project = &e.window.project;
-        let own = |repo: &str| self.projects.get(project).is_some_and(|p| tracks(p, repo));
-        let allow = |word: &str, fits: bool, only: &str| {
-            if !e.run.work.allows(word) {
-                Err(format!(
-                    "schedule {} does not allow {word}: its entry needs allow = [\"{word}\"]",
-                    e.run.name
-                ))
-            } else if fits {
-                Ok(())
-            } else {
-                Err(format!("a scheduled session allowed {word} {only}"))
+/// Why the live scheduled session `e` may not send `command`: it reads, and changes
+/// only what its schedule's `allow` names, in its own project.
+pub(crate) fn scheduled_may(world: &World, e: &Execution, command: &Command) -> Result<(), String> {
+    let project = &e.window.project;
+    let own = |repo: &str| world.projects.get(project).is_some_and(|p| tracks(p, repo));
+    let allow = |word: &str, fits: bool, only: &str| {
+        if !e.run.work.allows(word) {
+            Err(format!(
+                "schedule {} does not allow {word}: its entry needs allow = [\"{word}\"]",
+                e.run.name
+            ))
+        } else if fits {
+            Ok(())
+        } else {
+            Err(format!("a scheduled session allowed {word} {only}"))
+        }
+    };
+    match command {
+        Command::Repo { repo } | Command::Pull { repo, .. } if !own(repo) => Err(format!(
+            "a scheduled session reads {project}'s repository alone"
+        )),
+        c if !c.changes() && !c.person_only() => Ok(()),
+        Command::Write {
+            repo, write, guard, ..
+        } => {
+            let only = "changes the issue that started it, with the version it read";
+            let fits = |issue: u64| own(repo) && !guard.force && e.opened(issue);
+            match write {
+                Write::Labels { issue, .. } => allow("labels", fits(*issue), only),
+                Write::Move {
+                    issue,
+                    milestone: Some(_),
+                } => allow("milestone", fits(*issue), only),
+                _ => Err("a scheduled session writes labels and a milestone alone".into()),
             }
-        };
-        match command {
-            Command::Repo { repo } | Command::Pull { repo, .. } if !own(repo) => Err(format!(
-                "a scheduled session reads {project}'s repository alone"
-            )),
-            c if !c.changes() && !c.person_only() => Ok(()),
-            Command::Write {
-                repo, write, guard, ..
-            } => {
-                let only = "changes the issue that started it, with the version it read";
-                let fits = |issue: u64| own(repo) && !guard.force && e.opened(issue);
-                match write {
-                    Write::Labels { issue, .. } => allow("labels", fits(*issue), only),
-                    Write::Move {
-                        issue,
-                        milestone: Some(_),
-                    } => allow("milestone", fits(*issue), only),
-                    _ => Err("a scheduled session writes labels and a milestone alone".into()),
-                }
-            }
-            Command::File {
-                project: at,
-                depends_on,
-                part_of,
-                ..
-            } => allow(
-                "file",
-                at == project && depends_on.is_empty() && part_of.is_none(),
-                "files an unlinked issue in its own project",
-            ),
-            Command::Tidy { project: at, .. } => allow(
-                "tidy",
-                at.as_ref() == Some(project),
-                "names its own project",
-            ),
-            _ => Err(format!(
-                "{} is refused: a scheduled session sends its own result and what its \
+        }
+        Command::File {
+            project: at,
+            depends_on,
+            part_of,
+            ..
+        } => allow(
+            "file",
+            at == project && depends_on.is_empty() && part_of.is_none(),
+            "files an unlinked issue in its own project",
+        ),
+        Command::Tidy { project: at, .. } => allow(
+            "tidy",
+            at.as_ref() == Some(project),
+            "names its own project",
+        ),
+        _ => Err(format!(
+            "{} is refused: a scheduled session sends its own result and what its \
                  schedule's allow names",
-                command.name()
-            )),
-        }
+            command.name()
+        )),
     }
+}
 
-    /// `command` with a project's id in place of a repository's name filled in with the
-    /// repository the project's issues are kept in.
-    pub fn name_repository(&self, command: &mut Command) {
-        let (Command::Repo { repo } | Command::Write { repo, .. }) = command else {
-            return;
-        };
-        if let Some(p) = self
-            .projects
-            .get(&crate::ids::ProjectId::new(repo.as_str()))
-            && !repo.contains('/')
-            && !p.tracker.is_empty()
-        {
-            *repo = format!("{}:{}", p.tracker, p.name);
-        }
+/// `command` with a project's id in place of a repository's name filled in with the
+/// repository the project's issues are kept in.
+pub fn name_repository(world: &World, command: &mut Command) {
+    let (Command::Repo { repo } | Command::Write { repo, .. }) = command else {
+        return;
+    };
+    if let Some(p) = world
+        .projects
+        .get(&crate::ids::ProjectId::new(repo.as_str()))
+        && !repo.contains('/')
+        && !p.tracker.is_empty()
+    {
+        *repo = format!("{}:{}", p.tracker, p.name);
     }
 }
 
@@ -267,7 +265,7 @@ mod tests {
                 proof: Some(crate::sender::Digest(proof.repeat(64))),
                 peer: Peer::Person,
             };
-            let said = w.admit(&run("a"), &command);
+            let said = crate::sender::admit(w, &run("a"), &command);
             match refused {
                 None => assert_eq!(said, Ok(()), "{case}"),
                 Some(part) => {
@@ -280,7 +278,10 @@ mod tests {
                     peer: Peer::NONE,
                     ..run("b")
                 };
-                assert!(w.admit(&nobody, &command).is_err(), "{case} forged");
+                assert!(
+                    crate::sender::admit(w, &nobody, &command).is_err(),
+                    "{case} forged"
+                );
                 let mut done = Host::new(w.clone(), vec![]);
                 for event in e.clone().finish(crate::schedule::ResultOfRun::Passed, 2) {
                     done.handle(2, event).unwrap();
@@ -289,7 +290,10 @@ mod tests {
                     peer: Peer::NONE,
                     ..run("a")
                 };
-                assert!(done.world().admit(&late, &command).is_err(), "{case} late");
+                assert!(
+                    crate::sender::admit(done.world(), &late, &command).is_err(),
+                    "{case} late"
+                );
             }
         }
 
@@ -300,7 +304,7 @@ mod tests {
             ("guild", "guild"),
         ] {
             let mut command = repo(given);
-            w.name_repository(&mut command);
+            crate::schedule::allow::name_repository(&w, &mut command);
             assert_eq!(command, repo(named));
         }
         for bad in ["allow='labels'", "allow=[]", "allow=['hold']"] {

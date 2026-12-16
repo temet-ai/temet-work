@@ -1,5 +1,7 @@
 //! A setting changes behaviour for exactly the scope it names.
 
+use crate::command::Commands as _;
+
 use super::*;
 use crate::command::Command;
 use crate::event::{Event, Verdict};
@@ -1535,7 +1537,7 @@ fn unset_command(target: &str, key: &str) -> Command {
 /// A change as an older daemon logged it.
 fn logged(target: &str, key: &str, value: Value, by: &str) -> Event {
     Event::SettingSet {
-        scope: refining().scope_of(&Target::parse(target)).expect("known"),
+        scope: crate::settings::scope_of(&refining(), &Target::parse(target)).expect("known"),
         role: None,
         key: key.into(),
         value,

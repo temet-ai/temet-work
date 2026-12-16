@@ -195,17 +195,19 @@ impl World {
             .filter(|l| !l.dismissed)
             .map(|l| &l.notice)
     }
+}
 
-    /// The lasting record `id` with its owner, unless a person dismissed it.
-    pub fn shown_notice(&self, id: &str) -> Option<(&Stream, &Record)> {
-        self.notices.iter().find_map(|(owner, o)| {
-            o.live
-                .iter()
-                .find(|l| l.notice.id == id && !l.dismissed)
-                .map(|l| (owner, &l.notice))
-        })
-    }
+/// The lasting record `id` with its owner, unless a person dismissed it.
+pub fn shown_notice<'w>(world: &'w World, id: &str) -> Option<(&'w Stream, &'w Record)> {
+    world.notices.iter().find_map(|(owner, o)| {
+        o.live
+            .iter()
+            .find(|l| l.notice.id == id && !l.dismissed)
+            .map(|l| (owner, &l.notice))
+    })
+}
 
+impl World {
     /// The record `id` while its condition lasts, dismissed or not.
     pub fn lasting_notice(&self, id: &str) -> Option<&Live> {
         self.notices
@@ -280,19 +282,21 @@ impl World {
             }),
         })
     }
+}
 
-    /// The event that hides the record `id`, or why there is none to hide.
-    pub(crate) fn notice_dismissed(&self, id: &str) -> Result<Event, String> {
-        let (owner, record) = self.shown_notice(id).ok_or_else(|| no_notice(id))?;
-        Ok(Event::NoticeChanged {
-            owner: owner.clone(),
-            change: Box::new(Change::Dismissed {
-                id: id.to_string(),
-                version: record.version + 1,
-            }),
-        })
-    }
+/// The event that hides the record `id`, or why there is none to hide.
+pub(crate) fn notice_dismissed(world: &World, id: &str) -> Result<Event, String> {
+    let (owner, record) = shown_notice(world, id).ok_or_else(|| no_notice(id))?;
+    Ok(Event::NoticeChanged {
+        owner: owner.clone(),
+        change: Box::new(Change::Dismissed {
+            id: id.to_string(),
+            version: record.version + 1,
+        }),
+    })
+}
 
+impl World {
     /// Takes in one step of a record's life as its owner wrote it.
     pub(crate) fn change_notice(&mut self, owner: &Stream, change: &Change) {
         let o = self.notices.entry(owner.clone()).or_default();

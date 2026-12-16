@@ -1,3 +1,4 @@
+use crate::command::Commands as _;
 use crate::ids::{AgentId, IssueId, MilestoneId, ProjectId};
 use crate::milestone_run::Action;
 use crate::model::Stage;
@@ -34,9 +35,7 @@ fn read(world: &World, command: &Command) -> Version {
             world.mirror_marks.get(&key),
         ));
     }
-    world
-        .version(None, &command.version_target().unwrap())
-        .unwrap()
+    crate::version::version(world, None, &command.version_target().unwrap()).unwrap()
 }
 
 fn guard(mut command: Command, guard: Guard) -> Command {
@@ -282,16 +281,16 @@ fn each_guarded_command_checks_the_version_before_it_makes_any_event() {
             "{name}: force"
         );
         assert!(
-            world
-                .admit(
-                    &Sender {
-                        by: None,
-                        proof: None,
-                        peer: Peer::NONE
-                    },
-                    &forced
-                )
-                .is_err(),
+            crate::sender::admit(
+                &world,
+                &Sender {
+                    by: None,
+                    proof: None,
+                    peer: Peer::NONE
+                },
+                &forced
+            )
+            .is_err(),
             "{name}"
         );
         assert!(

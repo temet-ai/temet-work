@@ -59,7 +59,7 @@ pub struct Keep {
 }
 
 /// What a read leaves out for its sender: for an analyst, the
-/// holdout cases' issues ([`temet_work_core::World::scores_hidden`]) and every
+/// holdout cases' issues ([`temet_work_core::offering::scores_hidden`]) and every
 /// holdout case and hidden test; for anyone else, nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hidden {
@@ -74,8 +74,8 @@ impl Hidden {
     /// What `world` keeps from `by`.
     pub fn of(world: &temet_work_core::World, by: Option<&temet_work_core::ids::AgentId>) -> Self {
         Self {
-            issues: world.scores_hidden(by),
-            analyst: world.is_analyst(by),
+            issues: temet_work_core::offering::scores_hidden(world, by),
+            analyst: temet_work_core::offering::is_analyst(world, by),
         }
     }
 

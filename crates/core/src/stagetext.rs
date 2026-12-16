@@ -112,106 +112,104 @@ pub struct Plan {
     engine: Vec<(Role, String)>,
 }
 
-impl World {
-    /// The plan of `issue`'s stages, or of `project`'s newest issue.
-    pub fn stage_plan(
-        &self,
-        project: &crate::ids::ProjectId,
-        issue: Option<&IssueId>,
-    ) -> Result<Plan, String> {
-        let explicit = issue.is_some();
-        let issue = match issue {
-            Some(i) => i.clone(),
-            None => self
-                .issues
-                .keys()
-                .filter(|i| &i.project == project)
-                .max_by_key(|i| i.key.parse::<u64>().unwrap_or(0))
-                .cloned()
-                .ok_or_else(|| format!("{project} has no issue to read the stages of"))?,
-        };
-        let i = self
+/// The plan of `issue`'s stages, or of `project`'s newest issue.
+pub fn stage_plan(
+    world: &World,
+    project: &crate::ids::ProjectId,
+    issue: Option<&IssueId>,
+) -> Result<Plan, String> {
+    let explicit = issue.is_some();
+    let issue = match issue {
+        Some(i) => i.clone(),
+        None => world
             .issues
-            .get(&issue)
-            .ok_or_else(|| format!("no issue {issue}"))?;
-        let repos = self.repos_of(i);
-        let home = repos
-            .first()
+            .keys()
+            .filter(|i| &i.project == project)
+            .max_by_key(|i| i.key.parse::<u64>().unwrap_or(0))
             .cloned()
-            .unwrap_or_else(|| issue.project.clone());
-        let (mut flow, agents, _) = if explicit {
-            self.issue_instructions(&issue, &home)
-        } else {
-            self.flow_of(&home)
-        };
-        let selected_agents = if explicit {
-            if self.issue_flows_enabled() {
-                flow.stages = self.issue_flow(&issue).stages;
-            }
-            i.selection
-                .stages
-                .iter()
-                .filter_map(|s| Some((s.stage.name.clone(), s.inputs.get(&home)?.agents.clone())))
-                .collect()
-        } else {
-            Default::default()
-        };
-        let group = self
-            .stage_group(i, Step::Author)
-            .or_else(|| self.stage_group(i, Step::Review));
-        let roles = [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter];
-        Ok(Plan {
-            repo: self
-                .projects
-                .get(project)
-                .map(|p| p.repo.clone())
-                .unwrap_or_default(),
-            folder: self.checkout_path(project),
-            explicit,
-            selected_agents,
-            flow,
-            agents,
-            rules: group.map_or_else(Vec::new, |g| self.rules_for(&issue, &g)),
-            notes: roles
-                .iter()
-                .filter_map(|r| Some((*r, self.brief_notes(&repos, *r).into_iter().next()?.1)))
-                .collect(),
-            engine: roles
-                .iter()
-                .map(|r| {
-                    let task = crate::brief::write(
-                        *r,
-                        i,
-                        self.source_name(&issue),
-                        &self.area_repos(&issue),
-                        crate::brief::Workplace::default(),
-                        &self.pulled(i),
-                        &[],
-                    )
-                    .task;
-                    (*r, task)
-                })
-                .collect(),
-            issue,
-        })
-    }
+            .ok_or_else(|| format!("{project} has no issue to read the stages of"))?,
+    };
+    let i = world
+        .issues
+        .get(&issue)
+        .ok_or_else(|| format!("no issue {issue}"))?;
+    let repos = world.repos_of(i);
+    let home = repos
+        .first()
+        .cloned()
+        .unwrap_or_else(|| issue.project.clone());
+    let (mut flow, agents, _) = if explicit {
+        world.issue_instructions(&issue, &home)
+    } else {
+        world.flow_of(&home)
+    };
+    let selected_agents = if explicit {
+        if world.issue_flows_enabled() {
+            flow.stages = world.issue_flow(&issue).stages;
+        }
+        i.selection
+            .stages
+            .iter()
+            .filter_map(|s| Some((s.stage.name.clone(), s.inputs.get(&home)?.agents.clone())))
+            .collect()
+    } else {
+        Default::default()
+    };
+    let group = world
+        .stage_group(i, Step::Author)
+        .or_else(|| world.stage_group(i, Step::Review));
+    let roles = [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter];
+    Ok(Plan {
+        repo: world
+            .projects
+            .get(project)
+            .map(|p| p.repo.clone())
+            .unwrap_or_default(),
+        folder: world.checkout_path(project),
+        explicit,
+        selected_agents,
+        flow,
+        agents,
+        rules: group.map_or_else(Vec::new, |g| world.rules_for(&issue, &g)),
+        notes: roles
+            .iter()
+            .filter_map(|r| Some((*r, world.brief_notes(&repos, *r).into_iter().next()?.1)))
+            .collect(),
+        engine: roles
+            .iter()
+            .map(|r| {
+                let task = crate::brief::write(
+                    *r,
+                    i,
+                    world.source_name(&issue),
+                    &world.area_repos(&issue),
+                    crate::brief::Workplace::default(),
+                    &world.pulled(i),
+                    &[],
+                )
+                .task;
+                (*r, task)
+            })
+            .collect(),
+        issue,
+    })
+}
 
-    /// [`Plan::build`] of `issue`'s or `project`'s newest issue's stages, as JSON.
-    pub fn brief_parts(
-        &self,
-        project: &crate::ids::ProjectId,
-        issue: Option<&IssueId>,
-        files: &Files,
-    ) -> Result<String, String> {
-        let plan = self.stage_plan(project, issue)?;
-        let parts = Parts {
-            stages: plan.build(files),
-            repo: plan.repo,
-            folder: plan.folder,
-            issue: plan.issue,
-        };
-        serde_json::to_string(&parts).map_err(|e| e.to_string())
-    }
+/// [`Plan::build`] of `issue`'s or `project`'s newest issue's stages, as JSON.
+pub fn brief_parts(
+    world: &World,
+    project: &crate::ids::ProjectId,
+    issue: Option<&IssueId>,
+    files: &Files,
+) -> Result<String, String> {
+    let plan = stage_plan(world, project, issue)?;
+    let parts = Parts {
+        stages: plan.build(files),
+        repo: plan.repo,
+        folder: plan.folder,
+        issue: plan.issue,
+    };
+    serde_json::to_string(&parts).map_err(|e| e.to_string())
 }
 
 impl Plan {

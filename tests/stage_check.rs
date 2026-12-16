@@ -160,7 +160,7 @@ fn rounds(change: Change, source: Arc<Fake>, rounds: u64) -> Offering {
     let mut w = world(change);
     let mut part = StageChecks::new(source);
     for round in 0..rounds {
-        let mut pending: Vec<Event> = w.offering_events(round, 7);
+        let mut pending: Vec<Event> = temet_work_core::offering::offering_events(&w, round, 7);
         while let Some(event) = pending.pop() {
             for effect in w.apply(&event) {
                 if let Effect::CheckStages { .. } = effect {

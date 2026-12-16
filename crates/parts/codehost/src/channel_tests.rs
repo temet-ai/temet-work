@@ -2,6 +2,8 @@
 //! read when a delivery names it or the whole repository, and once after each
 //! connect, and not on its timer.
 
+use temet_work_core::Commands as _;
+
 use super::*;
 use temet_work_core::host::due_here;
 use temet_work_core::settings::Value;

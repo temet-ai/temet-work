@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use temet_work_core::Commands as _;
 
 use serde_json::{Value, json};
 use temet_work_core::ids::{IssueId, ProjectId};

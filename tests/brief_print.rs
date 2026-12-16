@@ -43,7 +43,7 @@ impl Daemon for World_ {
         else {
             return Err("not a brief command".into());
         };
-        self.0.brief_parts(&project, issue.as_ref(), &files)
+        temet_work_core::stagetext::brief_parts(&self.0, &project, issue.as_ref(), &files)
     }
 }
 

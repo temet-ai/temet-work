@@ -62,7 +62,7 @@ impl Feed {
     }
 
     pub(crate) fn finish(&self, id: Option<String>, reply: &Reply) {
-        if let Some(progress) = id.and_then(|id| CommandProgress::finished(id, reply)) {
+        if let Some(progress) = id.and_then(|id| reply.finished(id)) {
             self.publish(progress);
         }
     }

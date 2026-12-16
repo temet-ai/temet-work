@@ -950,7 +950,7 @@ fn a_settings_revision_survives_unset_and_recreate_in_one_millisecond() {
     let mut rows = world.objects();
     let mut snapshot = Snapshot::of(&world);
     let mut past = vec![];
-    let mut versions = vec![world.version(None, &target).unwrap()];
+    let mut versions = vec![crate::version::version(&world, None, &target).unwrap()];
     for (event, advance) in [
         (set("sync_every", 30), true),
         (set("ci_every", 90), false),
@@ -960,13 +960,19 @@ fn a_settings_revision_survives_unset_and_recreate_in_one_millisecond() {
         world.apply_at(42, &event);
         rows.apply(&snapshot.diff(&world));
         past.push(event);
-        let token = world.version(None, &target).unwrap();
+        let token = crate::version::version(&world, None, &target).unwrap();
         let loaded = World::from_loaded(rows.clone(), Default::default());
         let replayed = World::default()
             .replay_at(past.iter().map(|event| (42, event)))
             .0;
-        assert_eq!(loaded.version(None, &target).unwrap(), token);
-        assert_eq!(replayed.version(None, &target).unwrap(), token);
+        assert_eq!(
+            crate::version::version(&loaded, None, &target).unwrap(),
+            token
+        );
+        assert_eq!(
+            crate::version::version(&replayed, None, &target).unwrap(),
+            token
+        );
         if advance {
             assert!(!versions.contains(&token), "{versions:?}");
             versions.push(token);

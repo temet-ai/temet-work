@@ -11,6 +11,8 @@
 ))]
 
 mod each;
+use temet_work_core::Commands as _;
+
 use std::collections::BTreeMap;
 
 use temet_work::config::Config;

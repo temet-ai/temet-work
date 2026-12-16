@@ -2,6 +2,8 @@
 //! each, what is counted on the issue, and which `[[agent]]` it is counted
 //! under.
 
+use crate::command::Commands as _;
+
 use std::collections::BTreeMap;
 
 use super::*;

@@ -85,12 +85,12 @@ impl World {
             self.counters.old_rounds.push((scope.clone(), *n));
         }
     }
+}
 
-    /// The number the next decision takes.
-    pub fn next_decision(&self) -> u64 {
-        let held = self.decisions.keys().next_back().map_or(0, |d| d.0);
-        self.decision_number(held.max(self.counters.last_decision) + 1)
-    }
+/// The number the next decision takes.
+pub fn next_decision(world: &World) -> u64 {
+    let held = world.decisions.keys().next_back().map_or(0, |d| d.0);
+    crate::claims::decision_number(world, held.max(world.counters.last_decision) + 1)
 }
 
 /// Everything the loop knows.

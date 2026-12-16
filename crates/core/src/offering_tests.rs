@@ -169,8 +169,8 @@ fn read(w: &mut World, week: &[u32]) {
 
 /// The events and effects of the clock at `now_ms`, applied.
 fn tick(w: &mut World, now_ms: u64, run_ms: u64) -> (Vec<Event>, Vec<Effect>) {
-    let mut events = w.analysis_events(now_ms, true);
-    events.extend(w.offering_events(now_ms, run_ms));
+    let mut events = crate::offering::analysis_events(w, now_ms, true);
+    events.extend(crate::offering::offering_events(w, now_ms, run_ms));
     let mut effects = Vec::new();
     for e in &events {
         effects.extend(w.apply(e));
@@ -326,8 +326,7 @@ fn spans_zero() -> ReplayReport {
 /// Offers `change` from the running analyst and applies it.
 fn offered(w: &mut World, agent: &AgentId, change: Change) -> OfferingId {
     let k = keys();
-    let e = w
-        .offer_offering(Some(agent), &offer(change, &k.working[..1]), NOW)
+    let e = crate::offering::offer_offering(w, Some(agent), &offer(change, &k.working[..1]), NOW)
         .expect("offered");
     w.apply(&e);
     w.offerings
@@ -367,12 +366,13 @@ fn a_variant_that_names_no_expected_cases_is_refused() {
         model: Some("opus".into()),
         effort: None,
     };
-    let none = w.offer_offering(Some(&agent), &offer(change.clone(), &[]), NOW);
+    let none = crate::offering::offer_offering(&w, Some(&agent), &offer(change.clone(), &[]), NOW);
     let why = none.expect_err("refused");
     assert!(why.contains("expects to fix or to break"), "{why}");
     assert!(w.offerings.is_empty());
     let k = keys();
-    let holdout = w.offer_offering(
+    let holdout = crate::offering::offer_offering(
+        &w,
         Some(&agent),
         &offer(change.clone(), std::slice::from_ref(&k.holdout)),
         NOW,
@@ -395,7 +395,8 @@ fn a_variant_that_names_no_expected_cases_is_refused() {
     ));
     let (again, _) = tick(&mut w, NOW + 2, NOW);
     assert_eq!(starts(&again, Side::Working), 0, "{again:?}");
-    let other = w.offer_offering(
+    let other = crate::offering::offer_offering(
+        &w,
         Some(&agent),
         &offer(
             Change::Agent {
@@ -544,7 +545,7 @@ fn a_holdout_winner_goes_live_as_an_experiment_on_its_role() {
         "{events:?}"
     );
     assert_eq!(w.offerings[&id].state, OfferingState::Live);
-    assert!(w.role_in_flight(Role::Author));
+    assert!(crate::offering::role_in_flight(&w, Role::Author));
 }
 
 fn a_pieces_winner_goes_live_as_a_corpus_variant_of_its_own_pieces() {
@@ -872,7 +873,7 @@ fn a_fallen_group_is_still_fallen_after_a_reload() {
     assert_eq!(loaded.trends, w.trends);
     let mut loaded = loaded;
     loaded.cost_runtimes = w.cost_runtimes.clone();
-    let events = loaded.analysis_events(NOW, true);
+    let events = crate::offering::analysis_events(&loaded, NOW, true);
     assert!(
         events.iter().any(|e| matches!(
             e,
@@ -987,9 +988,13 @@ fn a_variant_that_names_a_scorers_source_file_is_refused() {
         let mut w = world(500);
         loaded(&mut w, &["rules/testing.md", "WATCH.md"]);
         let agent = analysing(&mut w);
-        let why = w
-            .offer_offering(Some(&agent), &offer(change.clone(), &k.working[..1]), NOW)
-            .expect_err(&format!("{change:?} refused"));
+        let why = crate::offering::offer_offering(
+            &w,
+            Some(&agent),
+            &offer(change.clone(), &k.working[..1]),
+            NOW,
+        )
+        .expect_err(&format!("{change:?} refused"));
         assert!(why.contains(named), "{named}: {why}");
         assert!(w.offerings.is_empty());
     }
@@ -1002,7 +1007,8 @@ fn a_variant_that_names_a_scorers_source_file_is_refused() {
         text: Some("{}".into()),
     };
     assert!(
-        w.offer_offering(
+        crate::offering::offer_offering(
+            &w,
             Some(&agent),
             &offer(pieces(vec![work]), &k.working[..1]),
             NOW
@@ -1021,14 +1027,20 @@ fn a_variant_that_names_a_scorers_source_file_is_refused() {
         let mut w = world(500);
         loaded(&mut w, &["rules/testing.md"]);
         let agent = analysing(&mut w);
-        w.offer_offering(Some(&agent), &offer(change.clone(), &k.working[..1]), NOW)
-            .unwrap_or_else(|why| panic!("{change:?}: {why}"));
+        crate::offering::offer_offering(
+            &w,
+            Some(&agent),
+            &offer(change.clone(), &k.working[..1]),
+            NOW,
+        )
+        .unwrap_or_else(|why| panic!("{change:?}: {why}"));
     }
     let mut w = world(500);
     w.instruction_rules.clear();
     let agent = analysing(&mut w);
     assert!(
-        w.offer_offering(
+        crate::offering::offer_offering(
+            &w,
             Some(&agent),
             &offer(pieces(vec![add("rules/watch.md", "x\n")]), &k.working[..1]),
             NOW
@@ -1169,9 +1181,12 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
             at: None,
         },
     ] {
-        assert!(w.hidden_from(by, &command).is_err(), "{command:?}");
         assert!(
-            w.hidden_from(None, &command).is_ok(),
+            crate::offering::hidden_from(&w, by, &command).is_err(),
+            "{command:?}"
+        );
+        assert!(
+            crate::offering::hidden_from(&w, None, &command).is_ok(),
             "{command:?} for a person"
         );
     }
@@ -1192,7 +1207,10 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
             json: false,
         },
     ] {
-        assert!(w.hidden_from(by, &command).is_ok(), "{command:?}");
+        assert!(
+            crate::offering::hidden_from(&w, by, &command).is_ok(),
+            "{command:?}"
+        );
     }
     let open = crate::Command::SearchIssues {
         project: ankh(),
@@ -1200,10 +1218,10 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
         hide: ["nothing".into()].into(),
     };
     assert!(
-        matches!(w.narrowed(by,open.clone()),crate::Command::SearchIssues{hide,..} if hide.contains(&k.holdout)&& !hide.contains("nothing"))
+        matches!(crate::offering::narrowed(&w, by,open.clone()),crate::Command::SearchIssues{hide,..} if hide.contains(&k.holdout)&& !hide.contains("nothing"))
     );
     assert!(
-        matches!(w.narrowed(None,open),crate::Command::SearchIssues{hide,..} if hide.is_empty())
+        matches!(crate::offering::narrowed(&w, None,open),crate::Command::SearchIssues{hide,..} if hide.is_empty())
     );
     let search = crate::Command::Search {
         project: ankh(),
@@ -1211,14 +1229,14 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
         at: None,
         hide: vec!["nothing".into()],
     };
-    match w.narrowed(by, search.clone()) {
+    match crate::offering::narrowed(&w, by, search.clone()) {
         crate::Command::Search { hide, .. } => {
             assert!(hide.contains(&"crates/core/src/scores.rs".to_string()));
             assert!(hide.contains(&format!("tests/case_{}.rs", k.holdout)));
         }
         other => panic!("{other:?}"),
     }
-    match w.narrowed(None, search) {
+    match crate::offering::narrowed(&w, None, search) {
         crate::Command::Search { hide, .. } => assert!(hide.is_empty()),
         other => panic!("{other:?}"),
     }
@@ -1229,7 +1247,7 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
         by_commit: false,
         hide: vec!["nothing".into()],
     };
-    match w.narrowed(by, change.clone()) {
+    match crate::offering::narrowed(&w, by, change.clone()) {
         crate::Command::Change { hide, .. } => {
             assert!(hide.contains(&"crates/core/src/scores.rs".to_string()));
             assert!(hide.contains(&format!("tests/case_{}.rs", k.holdout)));
@@ -1237,12 +1255,12 @@ fn an_analyst_is_refused_the_holdout_and_the_hidden_paths() {
         }
         other => panic!("{other:?}"),
     }
-    match w.narrowed(None, change) {
+    match crate::offering::narrowed(&w, None, change) {
         crate::Command::Change { hide, .. } => assert!(hide.is_empty()),
         other => panic!("{other:?}"),
     }
-    assert_eq!(w.scores_hidden(by).len(), 1);
-    assert!(w.scores_hidden(None).is_empty());
+    assert_eq!(crate::offering::scores_hidden(&w, by).len(), 1);
+    assert!(crate::offering::scores_hidden(&w, None).is_empty());
 }
 
 #[test]
@@ -1269,23 +1287,23 @@ fn a_code_variant_files_one_issue_and_is_kept_when_it_merges() {
         &k.working[..1],
     );
     assert!(
-        w.offer_offering(Some(&agent), &wrong, NOW)
+        crate::offering::offer_offering(&w, Some(&agent), &wrong, NOW)
             .unwrap_err()
             .contains("## Why, ## Check")
     );
-    let e = w
-        .offer_offering(
-            Some(&agent),
-            &offer(
-                Change::Code {
-                    title: "Rota checks".into(),
-                    text: text.into(),
-                },
-                &k.working[..1],
-            ),
-            NOW,
-        )
-        .expect("offered");
+    let e = crate::offering::offer_offering(
+        &w,
+        Some(&agent),
+        &offer(
+            Change::Code {
+                title: "Rota checks".into(),
+                text: text.into(),
+            },
+            &k.working[..1],
+        ),
+        NOW,
+    )
+    .expect("offered");
     let effects = w.apply(&e);
     let files: Vec<&Effect> = effects
         .iter()
@@ -1293,7 +1311,8 @@ fn a_code_variant_files_one_issue_and_is_kept_when_it_merges() {
         .collect();
     assert_eq!(files.len(), 1, "{effects:?}");
     assert!(files[0].committer_only());
-    let refused = w.offer_offering(
+    let refused = crate::offering::offer_offering(
+        &w,
         Some(&agent),
         &offer(
             Change::Code {
@@ -1329,19 +1348,19 @@ fn missing_closes_gives_nothing_for_an_offering_not_withdrawn_or_whose_issue_is_
     let k = keys();
     let text = "## What it is for\n\nx\n\n## What changes\n\nx\n\n## Done when\n\nx\n\n## Out of \
                 scope\n\nx\n";
-    let e = w
-        .offer_offering(
-            Some(&agent),
-            &offer(
-                Change::Code {
-                    title: "Rota checks".into(),
-                    text: text.into(),
-                },
-                &k.working[..1],
-            ),
-            NOW,
-        )
-        .expect("offered");
+    let e = crate::offering::offer_offering(
+        &w,
+        Some(&agent),
+        &offer(
+            Change::Code {
+                title: "Rota checks".into(),
+                text: text.into(),
+            },
+            &k.working[..1],
+        ),
+        NOW,
+    )
+    .expect("offered");
     w.apply(&e);
     let id = *w.offerings.keys().next().expect("offering");
     assert!(w.missing_closes().is_empty(), "no filed issue yet");
@@ -1367,8 +1386,7 @@ fn missing_closes_gives_nothing_for_an_offering_not_withdrawn_or_whose_issue_is_
         unlinked: Vec::new(),
     });
     assert!(w.missing_closes().is_empty(), "not withdrawn");
-    let overturn = w
-        .overturn_offering(None, id, Gate::Offer, "not wanted", NOW)
+    let overturn = crate::offering::overturn_offering(&w, None, id, Gate::Offer, "not wanted", NOW)
         .expect("a person's overturn");
     let effects = w.apply(&overturn);
     assert!(effects.contains(&Effect::Close {
@@ -1411,19 +1429,23 @@ fn only_a_person_overturns_and_an_overturned_working_win_never_reaches_the_holdo
         report: win(),
         cases: Vec::new(),
     });
-    let judged = w
-        .offering_events(NOW + 2, NOW)
+    let judged = crate::offering::offering_events(&w, NOW + 2, NOW)
         .into_iter()
         .find(|e| matches!(e, Event::OfferingJudged { .. }))
         .expect("judged");
     w.apply(&judged);
     assert!(
-        w.overturn_offering(Some(&agent), id, Gate::Working, "no", NOW)
-            .is_err()
+        crate::offering::overturn_offering(&w, Some(&agent), id, Gate::Working, "no", NOW).is_err()
     );
-    let e = w
-        .overturn_offering(None, id, Gate::Working, "the cases were too easy", NOW)
-        .expect("overturn");
+    let e = crate::offering::overturn_offering(
+        &w,
+        None,
+        id,
+        Gate::Working,
+        "the cases were too easy",
+        NOW,
+    )
+    .expect("overturn");
     w.apply(&e);
     assert_eq!(
         w.offerings[&id].state,
@@ -1510,10 +1532,20 @@ fn a_lesson_variant_is_refused_without_a_part_to_send_it_or_a_checkout_path() {
         lesson_kind: "convention".into(),
         text: "Read the rota first.".into(),
     };
-    let none = w.offer_offering(Some(&agent), &offer(lesson.clone(), &k.working[..1]), NOW);
+    let none = crate::offering::offer_offering(
+        &w,
+        Some(&agent),
+        &offer(lesson.clone(), &k.working[..1]),
+        NOW,
+    );
     assert!(none.expect_err("refused").contains("no part sends lessons"));
     w.takes_lessons = true;
-    let no_path = w.offer_offering(Some(&agent), &offer(lesson.clone(), &k.working[..1]), NOW);
+    let no_path = crate::offering::offer_offering(
+        &w,
+        Some(&agent),
+        &offer(lesson.clone(), &k.working[..1]),
+        NOW,
+    );
     assert!(no_path.expect_err("refused").contains("no checkout"));
     w.apply(&Event::FolderAdded {
         folder: crate::ids::FolderId::new("f1"),
@@ -1522,8 +1554,7 @@ fn a_lesson_variant_is_refused_without_a_part_to_send_it_or_a_checkout_path() {
         path: "/srv/ankh".into(),
         kind: Default::default(),
     });
-    let e = w
-        .offer_offering(Some(&agent), &offer(lesson, &k.working[..1]), NOW)
+    let e = crate::offering::offer_offering(&w, Some(&agent), &offer(lesson, &k.working[..1]), NOW)
         .expect("offered");
     let effects = w.apply(&e);
     assert!(
@@ -1553,9 +1584,9 @@ fn an_analyst_over_its_budget_or_with_no_cost_is_stopped() {
         requests: None,
     };
     w.readings.insert(agent.clone(), reading(Some(450)));
-    assert!(w.analysis_events(NOW + 1, false).is_empty());
+    assert!(crate::offering::analysis_events(&w, NOW + 1, false).is_empty());
     w.readings.insert(agent.clone(), reading(Some(500)));
-    let events = w.analysis_events(NOW + 1, false);
+    let events = crate::offering::analysis_events(&w, NOW + 1, false);
     assert!(
         matches!(
             events.as_slice(),
@@ -1576,8 +1607,8 @@ fn an_analyst_over_its_budget_or_with_no_cost_is_stopped() {
     let mut quiet = world(500);
     let agent = analysing(&mut quiet);
     quiet.readings.insert(agent, reading(None));
-    assert!(quiet.analysis_events(NOW + 9 * 60_000, false).is_empty());
-    let events = quiet.analysis_events(NOW + 11 * 60_000, false);
+    assert!(crate::offering::analysis_events(&quiet, NOW + 9 * 60_000, false).is_empty());
+    let events = crate::offering::analysis_events(&quiet, NOW + 11 * 60_000, false);
     assert!(
         matches!(
             events.as_slice(),
@@ -1611,7 +1642,7 @@ fn a_ten_minute_allowance_needs_a_started_agent() {
     let mut w = world(500);
     read(&mut w, &[4, 5, 4]);
     tick(&mut w, NOW, NOW);
-    assert!(w.analysis_events(NOW + 60 * 60_000, false).is_empty());
+    assert!(crate::offering::analysis_events(&w, NOW + 60 * 60_000, false).is_empty());
     assert_eq!(w.missing_analysts().len(), 1);
 }
 
@@ -1754,9 +1785,8 @@ fn a_brief_change_is_replayed_on_the_newest_agents_recorded_brief_at_its_spans()
     author_started(&mut w, "author-1", "sha256:old", true);
     author_started(&mut w, "author-2", "sha256:new", true);
     author_started(&mut w, "author-3", "sha256:plain", false);
-    let control = w
-        .agent_control(&ankh(), Role::Author)
-        .expect("an author with spans");
+    let control =
+        crate::offering::agent_control(&w, &ankh(), Role::Author).expect("an author with spans");
     assert_eq!(
         (control.agent.as_str(), control.brief.as_str()),
         ("author-2", "sha256:new")
@@ -1806,8 +1836,7 @@ fn a_brief_change_with_no_agent_whose_spans_are_kept_loses_at_the_working_set_wi
         })
         .expect("a working-set replay");
     assert!(change.changes_brief());
-    let why = w
-        .agent_control(&ankh(), Role::Author)
+    let why = crate::offering::agent_control(&w, &ankh(), Role::Author)
         .expect_err("no author's spans are kept");
     assert!(why.contains("no author agent of ankh"), "{why}");
     let mut at = NOW + 2;

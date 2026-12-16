@@ -2,6 +2,8 @@
 //! merge, and worktrees removed, by the runner part's own programs on real git
 //! repositories in a temporary folder, and through the fake runner.
 
+use temet_work_core::Commands as _;
+
 use std::path::{Path, PathBuf};
 
 use runner::fake::{Call, FakeRunner};

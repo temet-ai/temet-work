@@ -1,5 +1,7 @@
 //! Session admission, worktree placement and handoff between roles.
 
+use crate::command::Commands as _;
+
 use std::collections::BTreeMap;
 
 use super::*;
