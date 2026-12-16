@@ -2,7 +2,7 @@
 //! writes its keys, and whether its text still says the same. A key in no known form is the
 //! machine's, whatever ids its words look like.
 
-use temet_work_core::{disk, health};
+use temet_work_view::{disk, health};
 
 /// What a problem's key names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -11,14 +11,14 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Pixels,
     Point, Render, SharedString, Styled, Task, WeakEntity, Window,
 };
-use temet_work_core::Command;
-use temet_work_core::follow::Followed;
-use temet_work_core::ids::{AgentId, IssueId, ProjectId};
-use temet_work_core::machine::{MachineChange, MachineView};
-use temet_work_core::milestone_run::MilestoneRun;
-use temet_work_core::milestone_run::RunState;
-use temet_work_core::model::Check;
-use temet_work_core::view::StageWord;
+use temet_work_view::Command;
+use temet_work_view::follow::Followed;
+use temet_work_view::ids::{AgentId, IssueId, ProjectId};
+use temet_work_view::machine::{MachineChange, MachineView};
+use temet_work_view::milestone_run::MilestoneRun;
+use temet_work_view::milestone_run::RunState;
+use temet_work_view::model::Check;
+use temet_work_view::view::StageWord;
 
 use crate::components::Intent;
 use crate::components::controls::run_button::{RunButton, RunLook, RunSize};
@@ -112,7 +112,7 @@ pub struct ProjectView {
     pub tracker_id: Option<String>,
     pub tracker_name: Option<String>,
     pub open_milestones: Vec<String>,
-    pub writes: Vec<temet_work_core::view::WriteLine>,
+    pub writes: Vec<temet_work_view::view::WriteLine>,
     /// The areas and their projects.
     pub areas: Vec<SideNavArea>,
     /// The projects in no area, at the top level.
@@ -230,16 +230,16 @@ pub struct IssueFact {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct IssueDetail {
     pub version: u64,
-    pub editor: Option<temet_work_core::workflow::EditableWorkflow>,
+    pub editor: Option<temet_work_view::workflow::EditableWorkflow>,
     pub updated_ms: Option<u64>,
-    pub notes: Vec<temet_work_core::view::NoteLine>,
-    pub messages: Vec<temet_work_core::view::MessageLine>,
-    pub used: Vec<temet_work_core::used::RoleUse>,
+    pub notes: Vec<temet_work_view::view::NoteLine>,
+    pub messages: Vec<temet_work_view::view::MessageLine>,
+    pub used: Vec<temet_work_view::used::RoleUse>,
     pub labels_repo: Option<String>,
     pub tracker_url: Option<String>,
-    pub agents: Vec<temet_work_core::view::Agent>,
-    pub choices: Vec<temet_work_core::role_choice::RoleChoice>,
-    pub offers: Vec<temet_work_core::role_choice::Offer>,
+    pub agents: Vec<temet_work_view::view::Agent>,
+    pub choices: Vec<temet_work_view::role_choice::RoleChoice>,
+    pub offers: Vec<temet_work_view::role_choice::Offer>,
     /// The issue as the daemon's commands name it; none when there is no daemon to send to.
     pub id: Option<IssueId>,
     /// The stages a person may move it to, as the daemon lists them; Move to offers these.
@@ -747,7 +747,7 @@ impl Project {
             let agent = agents.and_then(|all| all.iter().find(|a| a.id == pane.agent.id));
             if let Some(agent) = agent {
                 pane.agent = agent.clone();
-                if agent.state == temet_work_core::view::StateWord::Ended {
+                if agent.state == temet_work_view::view::StateWord::Ended {
                     self.screen_timer = None;
                 }
             } else {
@@ -1335,8 +1335,8 @@ impl Project {
         let detail = self.view.details.get(key)?;
         let issue = detail.id.clone()?;
         Some(Command::Move {
-            guard: temet_work_core::version::Guard {
-                expect: Some(temet_work_core::version::Version::Revision(detail.version)),
+            guard: temet_work_view::version::Guard {
+                expect: Some(temet_work_view::version::Version::Revision(detail.version)),
                 force: false,
             },
             issue,
@@ -1799,7 +1799,7 @@ impl Project {
         };
         match sending {
             AddSending::Read => {
-                match serde_json::from_str::<temet_work_core::files::RepoSays>(&text) {
+                match serde_json::from_str::<temet_work_view::files::RepoSays>(&text) {
                     Ok(says) => d.read = Some((d.source.trim().to_string().into(), says)),
                     Err(e) => d.not_done = Some(format!("can't read the reply: {e}").into()),
                 }
@@ -2074,8 +2074,8 @@ struct PageFacts {
     screen: Screen,
     projects: Vec<SharedString>,
     panels: Vec<SharedString>,
-    creations: Vec<temet_work_core::view::WriteLine>,
-    options: Option<(Vec<String>, Vec<temet_work_core::pane::Label>)>,
+    creations: Vec<temet_work_view::view::WriteLine>,
+    options: Option<(Vec<String>, Vec<temet_work_view::pane::Label>)>,
     manage: Option<(MachineView, Option<SharedString>)>,
 }
 
@@ -4142,7 +4142,7 @@ impl Project {
                 let before = earlier
                     .then(|| {
                         self.pane_reads
-                            .data::<temet_work_core::pane::TimelineRead>(kind)
+                            .data::<temet_work_view::pane::TimelineRead>(kind)
                             .and_then(|p| p.before)
                     })
                     .flatten();
@@ -4235,7 +4235,7 @@ impl Project {
                         let task = sender(Command::Repo { repo }, cx);
                         cx.spawn(async move |page, cx| {
                             let answer = task.await.and_then(|s| {
-                                serde_json::from_str::<temet_work_core::Reply>(&s)
+                                serde_json::from_str::<temet_work_view::Reply>(&s)
                                     .map_err(|e| e.to_string())
                             });
                             page.update(cx, |p, cx| {
@@ -4244,7 +4244,7 @@ impl Project {
                                 }
                                 p.pane_reads.picker_pending = false;
                                 match answer {
-                                    Ok(temet_work_core::Reply::Repo { state }) => {
+                                    Ok(temet_work_view::Reply::Repo { state }) => {
                                         let number =
                                             id.as_ref().and_then(|id| id.key.parse::<u64>().ok());
                                         let issue = ["issues", "closed"]
@@ -4277,7 +4277,7 @@ impl Project {
                                             .into_iter()
                                             .flatten()
                                             .filter_map(|l| {
-                                                Some(temet_work_core::pane::Label {
+                                                Some(temet_work_view::pane::Label {
                                                     name: l["name"].as_str()?.into(),
                                                     colour: l["color"]
                                                         .as_str()
@@ -4290,7 +4290,7 @@ impl Project {
                                             use crate::pane_reads::ReadKind;
                                             if let Some(mut read) = p
                                                 .pane_reads
-                                                .data::<temet_work_core::pane::IssueRead>(
+                                                .data::<temet_work_view::pane::IssueRead>(
                                                 ReadKind::Issue,
                                             ) {
                                                 read.meta.labels = p
@@ -4304,7 +4304,7 @@ impl Project {
                                                             .find(|label| &label.name == name)
                                                             .cloned()
                                                             .unwrap_or_else(|| {
-                                                                temet_work_core::pane::Label {
+                                                                temet_work_view::pane::Label {
                                                                     name: name.clone(),
                                                                     colour: String::new(),
                                                                 }
@@ -4335,7 +4335,7 @@ impl Project {
                 }
             }
             Action::Label(name) => {
-                use temet_work_core::{version::Guard, write::Write};
+                use temet_work_view::{version::Guard, write::Write};
                 if self.pane_reads.write_pending
                     || self.pane_reads.picker_pending
                     || self.sender.is_none()
@@ -4400,7 +4400,7 @@ impl Project {
 
     /// Checks the outstanding label write using its original command.
     pub fn reconcile_label_write(&mut self, cx: &mut Context<Self>) {
-        use temet_work_core::{Reply, write::Progress};
+        use temet_work_view::{Reply, write::Progress};
         let (Some(command @ Command::Write { id, .. }), Some(sender)) =
             (self.pane_reads.label_write.as_ref(), &self.sender)
         else {
@@ -4432,10 +4432,10 @@ impl Project {
     /// Applies the terminal status of a command the pane sent.
     pub fn command_progress(
         &mut self,
-        progress: &temet_work_core::follow::CommandProgress,
+        progress: &temet_work_view::follow::CommandProgress,
         cx: &mut Context<Self>,
     ) {
-        use temet_work_core::follow::CommandState;
+        use temet_work_view::follow::CommandState;
         let result = match &progress.state {
             CommandState::Pending => return,
             CommandState::Done => Ok(()),

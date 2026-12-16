@@ -314,7 +314,7 @@ impl RenderOnce for IssuePane {
                         &key,
                         &self.detail,
                         self.reads
-                            .data::<temet_work_core::pane::IssueRead>(
+                            .data::<temet_work_view::pane::IssueRead>(
                                 crate::pane_reads::ReadKind::Issue,
                             )
                             .as_ref(),

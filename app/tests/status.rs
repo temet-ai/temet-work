@@ -11,8 +11,8 @@ use temet_work_app::components::motion::lights::{Colour, Eyes, Light, eyes, fres
 use temet_work_app::daemon::Watch;
 use temet_work_app::pages::project::ViewMode;
 use temet_work_app::sample;
-use temet_work_core::Command;
-use temet_work_core::ids::ProjectId;
+use temet_work_view::Command;
+use temet_work_view::ids::ProjectId;
 
 #[test]
 fn the_watch_drives_the_lights_and_only_busy_lights_wake_on_the_beat() {

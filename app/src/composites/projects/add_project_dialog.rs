@@ -9,8 +9,8 @@ use gpui::{
     App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, div,
 };
-use temet_work_core::files::{AddAnswers, Authors, QUESTIONS, Question, RepoSays};
-use temet_work_core::model::Step;
+use temet_work_view::files::{AddAnswers, Authors, QUESTIONS, Question, RepoSays};
+use temet_work_view::model::Step;
 
 use crate::components::Intent;
 use crate::components::controls::button::Button;

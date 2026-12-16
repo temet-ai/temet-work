@@ -3,9 +3,9 @@
 use crate::stages::Read;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use temet_work_core::model::Role;
-use temet_work_core::role_choice::Offer;
-use temet_work_core::workflow::EditableWorkflow;
+use temet_work_view::model::Role;
+use temet_work_view::role_choice::Offer;
+use temet_work_view::workflow::EditableWorkflow;
 
 /// The fields of an opened stage and the choices offered for them.
 #[derive(Clone, Debug, PartialEq)]

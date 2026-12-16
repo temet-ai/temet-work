@@ -10,8 +10,8 @@ use gpui::{
     ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window, anchored, deferred,
     div, px,
 };
-use temet_work_core::milestone_run::RunState;
-use temet_work_core::view::StageWord;
+use temet_work_view::milestone_run::RunState;
+use temet_work_view::view::StageWord;
 
 use crate::components::controls::stage_button::StageButton;
 use crate::components::labels::icon::IconName;

@@ -11,7 +11,7 @@ use gpui::{
     div, px,
 };
 use std::rc::Rc;
-use temet_work_core::view::{Agent, StateWord};
+use temet_work_view::view::{Agent, StateWord};
 
 type Action = Rc<dyn Fn(&str, bool, &mut Window, &mut App)>;
 type Stop = Rc<dyn Fn(&str, &mut Window, &mut App)>;

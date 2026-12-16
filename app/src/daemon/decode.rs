@@ -5,10 +5,10 @@ use std::collections::BTreeSet;
 
 use serde::de::{Deserialize, Deserializer, Visitor};
 use serde_json::{Map, Value};
-use temet_work_core::Reply;
-use temet_work_core::follow::{Change, Item};
-use temet_work_core::ids::IssueId;
-use temet_work_core::model::IssueWorkflow;
+use temet_work_view::Reply;
+use temet_work_view::follow::{Change, Item};
+use temet_work_view::ids::IssueId;
+use temet_work_view::model::IssueWorkflow;
 
 /// What one reply line holds.
 #[derive(Debug)]

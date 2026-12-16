@@ -72,8 +72,9 @@ Each theme sets its own accent and attention colour.
 | Pages | a screen | composites and components | `app/src/pages/` |
 
 The front-end crate is `app/`, a Cargo workspace of its own, so that building the main workspace
-does not compile its UI library. It may depend on `temet-work-core` and on no other crate here,
-and it is the only crate that may use a UI library (`tests/parts.rs`). Every file outside the
+does not compile its UI library. It may depend on the core's crates and on no other crate here,
+and it is the only crate that may use a UI library (`tests/parts.rs`). It builds with
+`temet-work-view`, so a change to the scores or the host does not build it. Every file outside the
 layer folders is plumbing and draws nothing: `app/src/daemon.rs` reads the daemon's summary as it
 changes (`watch_summary`, one connection) into an entity the window observes, asks the daemon
 to follow a project when the window shows it and an issue while its pane is open (`follow`, and
@@ -380,7 +381,7 @@ request, beside the main workspace's job. Run the app's tests locally with
 | Check | Where | State |
 |---|---|---|
 | Every one of gpui-component's colour slots takes a token | `app/src/theme.rs` tests | built |
-| The app is a workspace of its own and depends on `temet-work-core` only | `tests/parts.rs` | built |
+| The app is a workspace of its own and depends on the core's crates only | `tests/parts.rs` | built |
 | Every `look::get` the app makes names a look both themes have | `app/src/theme.rs` tests | built |
 | The window: each theme at 1440, 1280 and 1700 px wide, the populated issue pane, the issues grouped by stage and by group, the Agents view from the view fixture a minute after its `as_of_ms` (`live-dark-1440-agents`), the All projects and Agents pages of a made-up world of three projects on two machines, one of them not reached (`live-dark-1440-all-projects`, `live-dark-1440-all-agents`, and both as `live-light-1440-`; `app/assets/sample-world.json`), and nothing waiting on the person, drawn offscreen with GPUI's headless renderer, with no window or compositor; the board also at 1214 and 1755 px (`page-pages-temet-work-radar--board-dark-1214`); each screen of Add project over the page, with Discworld answers and both files written by the core's own writers (`page-pages-temet-work-radar--add-project`); Manage, Manage opened for one project, a project heading's menu open, Manage with an answer Toast and with a refusal Toast, and a row showing its Remove (`page-pages-temet-work-radar--manage`, `--manage-project`, `--manage-menu`, `--manage-answer`, `--manage-refused`, `--manage-remove`) | `cargo run --example shots --features shots -- DIR` in `app/` | built; compared by eye |
 | The pages across every project follow, read and send nothing through daemon changes and a minute's tick, a click on a card follows that project alone, a change redraws one card, and an agent's row reads its `screen` once | `app/tests/clicks.rs`, module `all_pages` (feature `shots`) | built |

@@ -5,12 +5,12 @@
 use std::time::{Duration, Instant};
 
 use gpui::SharedString;
-use temet_work_core::Command;
-use temet_work_core::ids::IssueId;
-use temet_work_core::model::{IssueStep, IssueWorkflow, Role, StepResult};
-use temet_work_core::runs::{Run, RunEnd, RunVerdict, StageRuns};
-use temet_work_core::scores::{ruling_of, verdict_of};
-use temet_work_core::view::{
+use temet_work_view::Command;
+use temet_work_view::ids::IssueId;
+use temet_work_view::model::{IssueStep, IssueWorkflow, Role, StepResult};
+use temet_work_view::runs::{Run, RunEnd, RunVerdict, StageRuns};
+use temet_work_view::scores::{ruling_of, verdict_of};
+use temet_work_view::view::{
     Issue, NoteLine, Review, StageLook, StageRow, StageRowState, StageWord, StateWord, View,
 };
 

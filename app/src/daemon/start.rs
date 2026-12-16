@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use gpui::{App, Task};
-use temet_work_core::starts::Mark;
+use temet_work_view::starts::Mark;
 
 use crate::install;
 use crate::setup::{self, UNITS};

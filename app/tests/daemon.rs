@@ -16,13 +16,13 @@ use std::time::{Duration, Instant};
 
 use gpui::{AppContext, Entity, TestAppContext};
 use temet_work_app::daemon::{Action, Daemon, DaemonEvent, Limits, Problem, Recovery};
-use temet_work_core::command::{
+use temet_work_view::command::{
     COMMAND_DEADLINE, FIRST_VIEW_DEADLINE, RECONNECT_FROM, RECONNECT_UP_TO,
 };
-use temet_work_core::event::Event;
-use temet_work_core::follow::{Followed, Following, Snapshot};
-use temet_work_core::ids::{IssueId, ProjectId};
-use temet_work_core::{Command, Reply, Request, View, World};
+use temet_work_view::event::Event;
+use temet_work_view::follow::{Followed, Following, Snapshot};
+use temet_work_view::ids::{IssueId, ProjectId};
+use temet_work_view::{Command, Reply, Request, View, World};
 
 /// A tick of the fake clock.
 const TICK: Duration = Duration::from_millis(1);
@@ -565,8 +565,8 @@ fn takes_each_view_on_one_connection_and_asks_nothing_while_nothing_changes(
             .map(|p| p.state.clone())
             .collect::<Vec<_>>(),
         [
-            temet_work_core::follow::CommandState::Pending,
-            temet_work_core::follow::CommandState::Done
+            temet_work_view::follow::CommandState::Pending,
+            temet_work_view::follow::CommandState::Done
         ]
     );
     assert_eq!(
@@ -1169,7 +1169,7 @@ fn sent_as(
 fn a_move_goes_as_a_persons_request_and_a_refusal_comes_back_as_its_reason(
     cx: &mut TestAppContext,
 ) {
-    use temet_work_core::ids::IssueId;
+    use temet_work_view::ids::IssueId;
 
     let why = "watch#12 is merging: the loop cannot undo a merge, so it moves no issue once its \
                merge has begun";
@@ -1183,7 +1183,7 @@ fn a_move_goes_as_a_persons_request_and_a_refusal_comes_back_as_its_reason(
         }),
     ]);
     let back = Command::Move {
-        guard: temet_work_core::version::Guard::FORCE,
+        guard: temet_work_view::version::Guard::FORCE,
         issue: IssueId::new("watch", "12"),
         stage: "ready".into(),
     };
@@ -1210,7 +1210,7 @@ fn a_move_goes_as_a_persons_request_and_a_refusal_comes_back_as_its_reason(
 fn a_command_carries_the_person_token_read_from_the_daemons_file(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
     use temet_work_app::daemon::person_token;
-    use temet_work_core::ids::IssueId;
+    use temet_work_view::ids::IssueId;
 
     let folder = Folder::new();
     let file = folder.join("temet-work/person-token");
@@ -1223,7 +1223,7 @@ fn a_command_carries_the_person_token_read_from_the_daemons_file(cx: &mut TestAp
         text: "watch#12 is new".into(),
     })]);
     let back = Command::Move {
-        guard: temet_work_core::version::Guard::FORCE,
+        guard: temet_work_view::version::Guard::FORCE,
         issue: IssueId::new("watch", "12"),
         stage: "new".into(),
     };
@@ -1239,12 +1239,12 @@ fn a_command_carries_the_person_token_read_from_the_daemons_file(cx: &mut TestAp
 
 #[gpui::test]
 fn a_move_to_a_socket_that_does_not_answer_says_so(cx: &mut TestAppContext) {
-    use temet_work_core::ids::IssueId;
+    use temet_work_view::ids::IssueId;
 
     let folder = Folder::new();
     let path = folder.join("nobody.sock");
     let back = Command::Move {
-        guard: temet_work_core::version::Guard::FORCE,
+        guard: temet_work_view::version::Guard::FORCE,
         issue: IssueId::new("watch", "12"),
         stage: "new".into(),
     };
@@ -1255,7 +1255,7 @@ fn a_move_to_a_socket_that_does_not_answer_says_so(cx: &mut TestAppContext) {
 
 fn refine_command() -> Command {
     Command::Refine {
-        issue: temet_work_core::ids::IssueId::new("watch", "WATCH-12"),
+        issue: temet_work_view::ids::IssueId::new("watch", "WATCH-12"),
         title: Some("Sam Vimes keeps the night watch's keys".into()),
         checks: None,
         send: true,
@@ -1331,8 +1331,8 @@ fn repo_and_write_answers_reach_the_window_as_json(cx: &mut TestAppContext) {
         },
         Reply::Write {
             id: "labels-12".into(),
-            progress: temet_work_core::write::Progress::Done {
-                done: temet_work_core::write::Written::Labels {
+            progress: temet_work_view::write::Progress::Done {
+                done: temet_work_view::write::Written::Labels {
                     issue: 12,
                     labels: vec!["Watch".into()],
                 },
@@ -1348,7 +1348,7 @@ fn repo_and_write_answers_reach_the_window_as_json(cx: &mut TestAppContext) {
             guard: Default::default(),
             repo: "ankh-morpork/watch".into(),
             id: "labels-12".into(),
-            write: temet_work_core::write::Write::Labels {
+            write: temet_work_view::write::Write::Labels {
                 issue: 12,
                 labels: vec!["Watch".into()],
             },

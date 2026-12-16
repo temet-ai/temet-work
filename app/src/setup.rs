@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use temet_work_core::starts::Mark;
+use temet_work_view::starts::Mark;
 
 use crate::install;
 

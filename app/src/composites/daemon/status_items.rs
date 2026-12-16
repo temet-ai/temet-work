@@ -5,10 +5,10 @@ use gpui::{
     AnyElement, AnyView, App, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, StatefulInteractiveElement, StyleRefinement, Styled, Task, Window, div, px,
 };
-use temet_work_core::disk::{GB, gigabytes};
-use temet_work_core::ids::ProjectId;
-use temet_work_core::model::Channel;
-use temet_work_core::view::{AccountLine, MachineLine, TrackerState};
+use temet_work_view::disk::{GB, gigabytes};
+use temet_work_view::ids::ProjectId;
+use temet_work_view::model::Channel;
+use temet_work_view::view::{AccountLine, MachineLine, TrackerState};
 
 use crate::components::feedback::meter::Meter;
 use crate::components::labels::status_icon as icon;

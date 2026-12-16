@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use gpui::{Context, EntityId, SharedString};
 use serde_json::Value;
-use temet_work_core::ids::ProjectId;
-use temet_work_core::records::Record;
-use temet_work_core::write::{Progress, Write};
-use temet_work_core::{Command, Reply};
+use temet_work_view::ids::ProjectId;
+use temet_work_view::records::Record;
+use temet_work_view::write::{Progress, Write};
+use temet_work_view::{Command, Reply};
 
 use super::{Milestone, PreviewFacts, Project, RunFacts};
 use crate::components::lists::issue_line::Moving;
@@ -35,7 +35,7 @@ pub const ASK_TIMES: u32 = 12;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct MoveState {
     id: String,
-    version: temet_work_core::version::Version,
+    version: temet_work_view::version::Version,
     pub target: SharedString,
     pub state: Moving,
     repeats: u32,
@@ -543,7 +543,7 @@ impl Project {
             return;
         };
         let command = Command::Write {
-            guard: temet_work_core::version::Guard {
+            guard: temet_work_view::version::Guard {
                 expect: Some(moving.version.clone()),
                 force: false,
             },

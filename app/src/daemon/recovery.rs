@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use gpui::{App, Context, FutureExt, Task};
-use temet_work_core::command::{COMMAND_DEADLINE, FIRST_VIEW_DEADLINE};
-use temet_work_core::launch::{AGENT_VAR, SECRET_VAR};
+use temet_work_view::command::{COMMAND_DEADLINE, FIRST_VIEW_DEADLINE};
+use temet_work_view::launch::{AGENT_VAR, SECRET_VAR};
 
 use super::start::{self, NotStarted};
 use super::{Backoff, Daemon, DaemonEvent, Problem, build_of};
@@ -35,7 +35,7 @@ impl Place {
     /// The place of the socket at `path`, from the environment `var` reads.
     pub fn of(path: &Path, var: impl Fn(&str) -> Option<OsString>) -> Self {
         let set = |name| var(name).is_some_and(|v| !v.is_empty());
-        let default = temet_work_core::socket::path(None, var("XDG_RUNTIME_DIR"), var("HOME"));
+        let default = temet_work_view::socket::path(None, var("XDG_RUNTIME_DIR"), var("HOME"));
         if set("TEMET_WORK_SANDBOX") {
             Self::Sandbox
         } else if set(AGENT_VAR) || set(SECRET_VAR) {

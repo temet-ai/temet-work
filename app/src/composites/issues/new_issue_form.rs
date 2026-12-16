@@ -13,7 +13,7 @@ use gpui::{
     Styled, Window, div, px,
 };
 use std::rc::Rc;
-use temet_work_core::pane::Label;
+use temet_work_view::pane::Label;
 
 #[derive(Clone, Default)]
 pub struct Draft {

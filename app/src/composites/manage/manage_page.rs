@@ -7,7 +7,7 @@ use gpui::{
     App, ElementId, Entity, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
     div, px,
 };
-use temet_work_core::machine::{MachineChange, MachineView};
+use temet_work_view::machine::{MachineChange, MachineView};
 
 use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::controls::input_group::{InputGroup, Size as FieldSize};

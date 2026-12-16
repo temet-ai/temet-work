@@ -10,7 +10,7 @@ use temet_work_app::components::motion::clock::Clock;
 use temet_work_app::pages::part::Counts;
 use temet_work_app::pages::project::{Project, ViewMode};
 use temet_work_app::{assets, theme, view_map};
-use temet_work_core::View;
+use temet_work_view::View;
 
 const FIXTURE: &str = include_str!("../../../crates/view/tests/fixtures/view.json");
 /// A minute after the fixture's view was taken.

@@ -2,8 +2,8 @@
 //! and its agent, changed in place.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Window, div};
-use temet_work_core::machine::{MachineChange, MachineGroup};
-use temet_work_core::model::Step;
+use temet_work_view::machine::{MachineChange, MachineGroup};
+use temet_work_view::model::Step;
 
 use crate::components::controls::toggle_group::ToggleGroup;
 use crate::components::labels::text::{Text, TextRole};

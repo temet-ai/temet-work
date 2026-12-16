@@ -2,7 +2,7 @@
 //! take it, changed in place.
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Window};
-use temet_work_core::machine::{MachineChange, MachineProject};
+use temet_work_view::machine::{MachineChange, MachineProject};
 
 use crate::components::controls::toggle_group::ToggleGroup;
 use crate::components::labels::text::{Text, TextRole};

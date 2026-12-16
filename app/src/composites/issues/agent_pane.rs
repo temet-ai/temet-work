@@ -14,7 +14,7 @@ use gpui::{
     App, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
     Styled, Window, div,
 };
-use temet_work_core::view::Agent;
+use temet_work_view::view::Agent;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentPane {

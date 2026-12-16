@@ -9,10 +9,10 @@ use std::time::Instant;
 use gpui::{
     App, Context, FocusHandle, IntoElement, Pixels, Point, SharedString, WeakEntity, Window,
 };
-use temet_work_core::Command;
-use temet_work_core::ids::{MilestoneId, ProjectId};
-use temet_work_core::milestone_run::{Action, RunState};
-use temet_work_core::view::StageWord;
+use temet_work_view::Command;
+use temet_work_view::ids::{MilestoneId, ProjectId};
+use temet_work_view::milestone_run::{Action, RunState};
+use temet_work_view::view::StageWord;
 
 use super::{Milestone, Project, SAMPLE_DATA, Toasted, open_url, opener};
 use crate::components::Intent;
@@ -255,7 +255,7 @@ impl Project {
         else {
             return;
         };
-        use temet_work_core::version::{Guard, Version};
+        use temet_work_view::version::{Guard, Version};
         let action = match &command {
             Command::RunMilestone { at_ms: Some(_), .. } => Some(Action::Run),
             Command::PauseMilestone { at_ms: Some(_), .. } => Some(Action::Pause),

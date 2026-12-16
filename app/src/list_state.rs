@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use serde_json::{Value, json};
-use temet_work_core::Command;
-use temet_work_core::ids::ProjectId;
-use temet_work_core::records::Record;
+use temet_work_view::Command;
+use temet_work_view::ids::ProjectId;
+use temet_work_view::records::Record;
 
 /// The kind of the records that keep an order: key `milestones`, and `issues/ID` per milestone.
 pub const ORDER: &str = "order";

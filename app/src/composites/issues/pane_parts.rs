@@ -7,8 +7,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::text::TextView;
-use temet_work_core::pane::{FilesRead, IssueRead, Label, PullChecks, TimelineRead};
-use temet_work_core::view::NoteLine;
+use temet_work_view::pane::{FilesRead, IssueRead, Label, PullChecks, TimelineRead};
+use temet_work_view::view::NoteLine;
 
 use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::labels::heading::Heading;
@@ -593,7 +593,7 @@ pub fn cost_line(detail: &IssueDetail, cx: &App) -> Option<AnyElement> {
     let live: Vec<_> = detail
         .agents
         .iter()
-        .filter(|a| a.state != temet_work_core::view::StateWord::Ended)
+        .filter(|a| a.state != temet_work_view::view::StateWord::Ended)
         .collect();
     if detail.used.is_empty() && live.is_empty() {
         return None;

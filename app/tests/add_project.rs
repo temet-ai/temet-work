@@ -6,8 +6,8 @@ use gpui::SharedString;
 use temet_work_app::composites::projects::add_project_dialog::{
     AddDraft, Answers, answers, asked, fields, named, problem, said,
 };
-use temet_work_core::files::{self, AddAnswers, File, KEYS, QUESTIONS, Question, RepoSays};
-use temet_work_core::model::Step;
+use temet_work_view::files::{self, AddAnswers, File, KEYS, QUESTIONS, Question, RepoSays};
+use temet_work_view::model::Step;
 
 /// What `github:ankh-morpork/rota` says, with its checkout at `path` when it was given as a
 /// folder, and the groups and agents the machine file lists.
