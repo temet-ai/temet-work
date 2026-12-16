@@ -335,7 +335,7 @@ pub async fn answer(adapter: &dyn Tracker, request: Request) -> Result<Reply, Tr
 
 /// The contract as one JSON Schema document.
 pub fn schema() -> serde_json::Value {
-    temet_work_core::wire::document::<Request, Reply, TrackerError>(
+    temet_work_world::wire::document::<Request, Reply, TrackerError>(
         FAMILY, MAJOR, MINOR, IN_PROCESS,
     )
 }

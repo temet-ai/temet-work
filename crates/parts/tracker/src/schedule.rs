@@ -1,10 +1,10 @@
-//! Opening the issues of schedules: the calls [`temet_work_core::schedule_issue`] asks for.
+//! Opening the issues of schedules: the calls [`temet_work_world::schedule_issue`] asks for.
 
 use super::*;
 use std::sync::atomic::Ordering;
-use temet_work_core::schedule::{Action, Run};
-use temet_work_core::schedule_issue::{Answer, Ask, Last, Seen, Step};
-use temet_work_core::schedule_run::{Execution, Key, Read as History};
+use temet_work_world::schedule::{Action, Run};
+use temet_work_world::schedule_issue::{Answer, Ask, Last, Seen, Step};
+use temet_work_world::schedule_run::{Execution, Key, Read as History};
 
 /// The calls under way for schedules that open issues.
 #[derive(Default)]

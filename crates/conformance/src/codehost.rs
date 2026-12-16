@@ -15,7 +15,7 @@ pub struct Closed {
     /// A pull request that closed an issue and never merged.
     pub unmerged: String,
 }
-use temet_work_core::work::block_on;
+use temet_work_world::work::block_on;
 
 pub struct Linked {
     pub repo: String,

@@ -7,18 +7,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use temet_work_core::ids::OfferingId;
-use temet_work_core::model::{OutcomeSent, SessionRead};
+use temet_work_world::ids::OfferingId;
+use temet_work_world::model::{OutcomeSent, SessionRead};
 /// A lesson an offering gives, for a service.
-pub use temet_work_core::offering::NewLesson;
-use temet_work_core::{Due, Effect, Event, Note, Outcome, Part, Work, World};
+pub use temet_work_world::offering::NewLesson;
+use temet_work_world::{Due, Effect, Event, Note, Outcome, Part, Work, World};
 
 /// What the service reads, writes and posts, as the core keeps them, for a
 /// service, which does not depend on the core itself.
-pub use temet_work_core::ids::IssueId;
+pub use temet_work_world::ids::IssueId;
 /// Whether a read found the session, for a service.
-pub use temet_work_core::model::SessionRead as Read;
-pub use temet_work_core::model::{
+pub use temet_work_world::model::SessionRead as Read;
+pub use temet_work_world::model::{
     Correction, FEEDBACK_MOST, FEEDBACK_TEXT_CHARS, GivenLesson, Note as Written, NoteKind,
     SessionFeedback, SessionVerdict, StepOutcome, feedback_text,
 };

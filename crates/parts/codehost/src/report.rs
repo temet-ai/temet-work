@@ -2,7 +2,7 @@
 //! runs' markers reads.
 
 use super::*;
-use temet_work_core::schedule_report::{self as report, Comment, Conversation, Fault, Place};
+use temet_work_world::schedule_report::{self as report, Comment, Conversation, Fault, Place};
 
 impl From<CodeHostError> for Fault {
     fn from(e: CodeHostError) -> Self {
@@ -78,7 +78,7 @@ impl CodeHosts {
             }
             let host = adapters.iter().find(|a| a.id() == source.service)?;
             Some(
-                temet_work_core::work::block_on(host.recent_pulls(&source.name, since))
+                temet_work_world::work::block_on(host.recent_pulls(&source.name, since))
                     .map_err(|e| e.to_string()),
             )
         })

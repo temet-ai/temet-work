@@ -2,7 +2,7 @@
 //! and a tracker outside it through its bridge.
 
 use ::tracker::{Blocked, BlockingTracker, Tracker, TrackerError};
-use temet_work_core::work::block_on;
+use temet_work_world::work::block_on;
 
 /// What a tracker's tests supply.
 pub trait Harness {

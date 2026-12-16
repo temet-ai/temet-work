@@ -177,7 +177,7 @@ pub async fn answer(adapter: &dyn CodeHost, request: Request) -> Result<Reply, C
 
 /// The contract as one JSON Schema document.
 pub fn schema() -> serde_json::Value {
-    temet_work_core::wire::document::<Request, Reply, CodeHostError>(
+    temet_work_world::wire::document::<Request, Reply, CodeHostError>(
         FAMILY, MAJOR, MINOR, IN_PROCESS,
     )
 }

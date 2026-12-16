@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use temet_work_core::flow::{self, Kind};
-use temet_work_core::launch::Readiness;
-use temet_work_core::model::Step;
+use temet_work_world::flow::{self, Kind};
+use temet_work_world::launch::Readiness;
+use temet_work_world::model::Step;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Selection {

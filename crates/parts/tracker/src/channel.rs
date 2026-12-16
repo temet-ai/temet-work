@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-pub use temet_work_core::work::Wake;
+pub use temet_work_world::work::Wake;
 
 /// What a channel holds for one project, as [`Channel::take`] gives it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,7 +43,7 @@ pub trait Channel: Send + Sync {
     fn wake_with(&self, wake: Wake);
 
     /// Whether this part reports `project`'s channel state to the loop
-    /// ([`temet_work_core::Event::ChannelChanged`]), so that a channel two
+    /// ([`temet_work_world::Event::ChannelChanged`]), so that a channel two
     /// parts follow is logged once.
     fn reports(&self, project: &str) -> bool {
         let _ = project;

@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use temet_work_core::launch::{InputBox, InputCheck};
+use temet_work_world::launch::{InputBox, InputCheck};
 
 use crate::{
     Delivery, Feed, Program, Runner, RunnerError, Seen, Start, Status, TerminalId, Update,

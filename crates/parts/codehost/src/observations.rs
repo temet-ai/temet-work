@@ -3,7 +3,7 @@
 use crate::{Pull, PullState};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use temet_work_core::unheld::{Observation, PullId};
+use temet_work_world::unheld::{Observation, PullId};
 
 #[derive(Default)]
 struct Entry {

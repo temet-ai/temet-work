@@ -1,6 +1,6 @@
 use super::*;
-use temet_work_core::admission::{Key, ReadinessWait};
-use temet_work_core::launch::Readiness;
+use temet_work_world::admission::{Key, ReadinessWait};
+use temet_work_world::launch::Readiness;
 
 #[derive(Default)]
 pub(super) struct Checks {

@@ -5,7 +5,7 @@
 pub mod codehost;
 pub mod comments;
 
-use temet_work_core::repository_change::{CODE, ISSUES, Offers, Source};
+use temet_work_world::repository_change::{CODE, ISSUES, Offers, Source};
 
 pub fn check_changes(offered: Offers, expected: Offers) -> Result<(), String> {
     for (source, kinds) in [

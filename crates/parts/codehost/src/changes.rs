@@ -1,6 +1,6 @@
 use super::{CodeHosts, Pull, PullState, feed, work};
 use std::collections::{BTreeMap, BTreeSet};
-use temet_work_core::{Event, Outcome, Work, World, ids::ProjectId};
+use temet_work_world::{Event, Outcome, Work, World, ids::ProjectId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RangeRead {

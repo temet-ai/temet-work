@@ -1,7 +1,7 @@
 //! The comments a daemon keeps on an issue or a pull request: added once, found again by
 //! a marker and edited in place. Both families that offer them run the same steps.
 
-use temet_work_core::schedule_report::{Comment, has_line};
+use temet_work_world::schedule_report::{Comment, has_line};
 
 /// A find of the comments with a marker, or the one with an id.
 pub type Find<'a> = &'a dyn Fn(&str, Option<&str>) -> Result<Vec<Comment>, String>;

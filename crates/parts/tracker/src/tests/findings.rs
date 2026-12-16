@@ -1,8 +1,8 @@
 //! The comment and the close of an issue that closes with its finding, counted.
 
 use super::*;
-use temet_work_core::finding::{Change, Closing, Comment};
-use temet_work_core::model::Plan;
+use temet_work_world::finding::{Change, Closing, Comment};
+use temet_work_world::model::Plan;
 
 const FINDING: &str = "The clock is right.";
 const EVERY: u64 = 100;

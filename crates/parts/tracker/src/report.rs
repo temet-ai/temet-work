@@ -1,7 +1,7 @@
 //! A schedule's comment on an issue, and the recent issues a look for its runs' markers reads.
 
 use super::*;
-use temet_work_core::schedule_report::{self as report, Comment, Conversation, Fault, Place};
+use temet_work_world::schedule_report::{self as report, Comment, Conversation, Fault, Place};
 
 impl From<TrackerError> for Fault {
     fn from(e: TrackerError) -> Self {
@@ -80,7 +80,7 @@ impl Trackers {
             }
             let tracker = adapters.iter().find(|a| a.id() == source.service)?;
             Some(
-                temet_work_core::work::block_on(tracker.recent(&source.name, since))
+                temet_work_world::work::block_on(tracker.recent(&source.name, since))
                     .map_err(|e| e.to_string()),
             )
         })

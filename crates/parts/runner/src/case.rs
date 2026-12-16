@@ -2,12 +2,12 @@
 //! program ([`crate::bug_test`]) in the case worktree `<worktrees>/cases-<project>`, at
 //! the case's base and merged head, ending in one [`Event::CaseRan`].
 
-use temet_work_core::cases::{self, CASE_WITHIN, Case};
-use temet_work_core::ids::{MachineId, ProjectId};
-use temet_work_core::model::{FolderKind, Role};
-use temet_work_core::settings::Scope;
-use temet_work_core::tests_changed::BugRun;
-use temet_work_core::{Event, Outcome, World};
+use temet_work_world::cases::{self, CASE_WITHIN, Case};
+use temet_work_world::ids::{MachineId, ProjectId};
+use temet_work_world::model::{FolderKind, Role};
+use temet_work_world::settings::Scope;
+use temet_work_world::tests_changed::BugRun;
+use temet_work_world::{Event, Outcome, World};
 
 use crate::{Called, Program, RunnerError, Runners, bug_test};
 

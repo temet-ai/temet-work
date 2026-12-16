@@ -2,9 +2,9 @@
 //! repository, and a runtime outside it through its bridge.
 
 use ::harness::{Harness, Program, Resume, Session};
-use temet_work_core::ids::IssueId;
-use temet_work_core::launch::Brief;
-use temet_work_core::model::Role;
+use temet_work_world::ids::IssueId;
+use temet_work_world::launch::Brief;
+use temet_work_world::model::Role;
 
 fn brief(model: Option<&str>) -> Brief {
     Brief {
@@ -29,7 +29,7 @@ fn brief(model: Option<&str>) -> Brief {
 fn resumes(runtime: &dyn Harness, folder: &std::path::Path) -> Result<(), String> {
     let resume = Resume {
         by_person: false,
-        from: temet_work_core::ids::AgentId::new("author-1"),
+        from: temet_work_world::ids::AgentId::new("author-1"),
         session_id: "contract-session".into(),
         message: "Carry on with the contract-check test.".into(),
         messages: Vec::new(),

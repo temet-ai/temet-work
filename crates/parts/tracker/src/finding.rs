@@ -1,7 +1,7 @@
 //! The two writes that close an issue with its plan's finding: one comment, then the close.
 
 use super::*;
-use temet_work_core::finding::{Closing, Comment};
+use temet_work_world::finding::{Closing, Comment};
 
 pub(super) struct Answer {
     issue: IssueId,

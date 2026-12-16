@@ -2,10 +2,10 @@
 //! requests: one set of reads per replacement, however often the loop asks.
 
 use super::*;
-use temet_work_core::handover::{
+use temet_work_world::handover::{
     COMMENT_CHARS, HandoverAsk, HandoverComment, MOST_COMMENTS, MOST_COMMITS, RepoHandover, cut,
 };
-use temet_work_core::ids::AgentId;
+use temet_work_world::ids::AgentId;
 
 /// What the code host said of one pull request to read.
 pub(crate) struct Asked {

@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use temet_work_core::variants::{Do, Piece, Place};
+use temet_work_world::variants::{Do, Piece, Place};
 
 /// How long a variant folder is kept: a build removes its siblings older than
 /// this.

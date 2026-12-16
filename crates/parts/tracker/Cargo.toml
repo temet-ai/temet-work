@@ -8,11 +8,15 @@ publish.workspace = true
 
 [dependencies]
 jiff.workspace = true
-temet-work-core.workspace = true
+temet-work-world.workspace = true
 # The wire types and their schema (src/wire.rs).
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
+
+[dev-dependencies]
+# The tests run the part on a host, which is above what it builds with.
+temet-work-core.workspace = true
 
 [lints]
 workspace = true

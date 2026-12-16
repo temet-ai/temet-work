@@ -44,6 +44,10 @@ const DB_DRIVERS: [&str; 9] = [
     "sea-orm",
 ];
 
+/// The parts whose shipped code still builds with the crate that holds the host: `mirror` for
+/// the contract its services run, `store` for the names its services' tests take from it.
+const HOST_USERS: [&str; 2] = ["mirror", "store"];
+
 /// The service that serves the store part from a database.
 const DATABASE_SERVICE: &str = "postgres";
 
@@ -399,6 +403,57 @@ fn part_and_core_dependency_faults(ws: &[Krate], core: &Core) -> Vec<String> {
 fn no_part_depends_on_another_and_core_depends_on_none() {
     let found = part_and_core_dependency_faults(&workspace(), &core());
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// Each part of `ws`, and the conformance crate, that builds with the host's crate and is not
+/// in [`HOST_USERS`], and each name there that no longer does.
+fn host_dependency_faults(ws: &[Krate]) -> Vec<String> {
+    let host = format!("{APP}-core");
+    let mut found = Vec::new();
+    for k in ws
+        .iter()
+        .filter(|k| matches!(k.kind, Kind::Part | Kind::Conformance))
+    {
+        let builds = k.normal_deps.contains(&host);
+        let listed = HOST_USERS.contains(&k.name.as_str());
+        if builds && !listed {
+            found.push(format!("{} builds with {host}: only its tests may", k.name));
+        } else if listed && !builds {
+            found.push(format!(
+                "{} no longer builds with {host}: take it off HOST_USERS",
+                k.name
+            ));
+        }
+    }
+    found
+}
+
+fn a_parts_shipped_code_builds_without_the_host() {
+    let found = host_dependency_faults(&workspace());
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    let krate = |name: &str, normal: &[&str]| Krate {
+        name: name.into(),
+        dir: root().join("crates/parts").join(name),
+        kind: Kind::Part,
+        deps: Vec::new(),
+        normal_deps: normal.iter().map(|d| d.to_string()).collect(),
+        dev_deps: vec![format!("{APP}-core")],
+        serves: Vec::new(),
+    };
+    let (world, host) = (format!("{APP}-world"), format!("{APP}-core"));
+    let ws = [
+        krate("clacks", &[&world]),
+        krate("post", &[&world, &host]),
+        krate("mirror", &[&host]),
+        krate("store", &[&world]),
+    ];
+    assert_eq!(
+        host_dependency_faults(&ws),
+        [
+            format!("post builds with {host}: only its tests may"),
+            format!("store no longer builds with {host}: take it off HOST_USERS"),
+        ]
+    );
 }
 
 fn the_rules_hold_for_every_crate_of_a_core_of_several() {
@@ -926,6 +981,7 @@ fn the_workspace_keeps_the_core_parts_services_and_front_ends_apart() {
     each::cases!(
         every_crate_is_the_core_a_part_or_a_service_in_its_folder,
         no_part_depends_on_another_and_core_depends_on_none,
+        a_parts_shipped_code_builds_without_the_host,
         the_rules_hold_for_every_crate_of_a_core_of_several,
         a_service_depends_on_the_parts_it_serves_only,
         a_service_serves_each_part_from_a_module_of_its_name,

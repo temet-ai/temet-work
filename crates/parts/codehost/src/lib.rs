@@ -9,12 +9,12 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use temet_work_core::ids::{IssueId, ProjectId};
-use temet_work_core::model::{Addresses, Channel as ChannelState, Issue, MainRed, Stage};
-use temet_work_core::settings::Scope;
-use temet_work_core::tests_changed::{ReadyTests, TestChange};
-use temet_work_core::workflow::{PullChecks, PullReadiness};
-use temet_work_core::{Answer, At, Command, Due, Effect, Event, Note, Outcome, Part, Work, World};
+use temet_work_world::ids::{IssueId, ProjectId};
+use temet_work_world::model::{Addresses, Channel as ChannelState, Issue, MainRed, Stage};
+use temet_work_world::settings::Scope;
+use temet_work_world::tests_changed::{ReadyTests, TestChange};
+use temet_work_world::workflow::{PullChecks, PullReadiness};
+use temet_work_world::{Answer, At, Command, Due, Effect, Event, Note, Outcome, Part, Work, World};
 
 mod changes;
 pub mod channel;
@@ -33,9 +33,9 @@ pub mod wire;
 use copy::{Copies, Point};
 
 pub use channel::{Channel, FakeChannel, Heard, Wake};
-pub use temet_work_core::repository_change as feed;
-pub use temet_work_core::schedule_report;
-pub use temet_work_core::schedule_report::{Comment, FakeThreads, Item, Recent};
+pub use temet_work_world::repository_change as feed;
+pub use temet_work_world::schedule_report;
+pub use temet_work_world::schedule_report::{Comment, FakeThreads, Item, Recent};
 
 /// What a pull request's CI says about its latest commit.
 #[derive(
@@ -1734,7 +1734,7 @@ fn merge_retry_delay(failures: u32) -> u64 {
 /// in plan order, reads each project's file, and refuses `.temet-work/` changes at ready and merge.
 #[derive(Default)]
 pub struct CodeHosts {
-    reports: temet_work_core::schedule_report::Deliveries,
+    reports: temet_work_world::schedule_report::Deliveries,
     seen: observations::Pulls,
     reading_branches: BTreeSet<(IssueId, ProjectId)>,
     branches_failed: BTreeMap<(IssueId, ProjectId), (String, u64)>,
@@ -1824,7 +1824,7 @@ pub struct CodeHosts {
     /// The cases being read, by project and key.
     finding: BTreeSet<(ProjectId, String)>,
     /// The replaced authors whose pull requests are being read.
-    handing: BTreeSet<temet_work_core::ids::AgentId>,
+    handing: BTreeSet<temet_work_world::ids::AgentId>,
 }
 
 /// How long after a failed listing of a project's merged issues the next one
@@ -1853,13 +1853,13 @@ struct CasePulled {
 struct CaseRead {
     project: ProjectId,
     key: String,
-    found: Result<temet_work_core::cases::Found, temet_work_core::cases::Refusal>,
+    found: Result<temet_work_world::cases::Found, temet_work_world::cases::Refusal>,
     diff: String,
 }
 
 /// The issues `closers` lists, each with its merged pull requests, once each
 /// and in order, and when the last of them merged.
-fn by_issue(closers: Vec<Closer>) -> Vec<temet_work_core::cases::Listed> {
+fn by_issue(closers: Vec<Closer>) -> Vec<temet_work_world::cases::Listed> {
     let mut by_issue: BTreeMap<String, (BTreeSet<String>, u64)> = BTreeMap::new();
     for c in closers {
         let (pulls, merged_ms) = by_issue.entry(c.issue).or_default();
@@ -1868,11 +1868,13 @@ fn by_issue(closers: Vec<Closer>) -> Vec<temet_work_core::cases::Listed> {
     }
     by_issue
         .into_iter()
-        .map(|(key, (pulls, merged_ms))| temet_work_core::cases::Listed {
-            key,
-            pulls: pulls.into_iter().collect(),
-            merged_ms,
-        })
+        .map(
+            |(key, (pulls, merged_ms))| temet_work_world::cases::Listed {
+                key,
+                pulls: pulls.into_iter().collect(),
+                merged_ms,
+            },
+        )
         .collect()
 }
 
@@ -1880,7 +1882,7 @@ fn by_issue(closers: Vec<Closer>) -> Vec<temet_work_core::cases::Listed> {
 fn case_refused(
     project: &ProjectId,
     key: &str,
-    refusal: temet_work_core::cases::Refusal,
+    refusal: temet_work_world::cases::Refusal,
 ) -> Outcome {
     Outcome::Done {
         events: vec![Event::CaseRefused {
@@ -1947,7 +1949,7 @@ struct Landing {
 /// default branch: nowhere while this daemon does not write its stream or
 /// `looking`, else at the head or after the last commit reported.
 fn since_of(world: &World, project: &ProjectId, looking: bool) -> read::Since {
-    if looking || !world.writes(&temet_work_core::Stream::Project(project.clone())) {
+    if looking || !world.writes(&temet_work_world::Stream::Project(project.clone())) {
         return read::Since::Off;
     }
     match world
@@ -1976,10 +1978,10 @@ fn landed_event(
         .into_iter()
         .map(|c| {
             let pull = pulls.get(&c.commit).cloned().flatten();
-            let commit = temet_work_core::model::LandedCommit {
+            let commit = temet_work_world::model::LandedCommit {
                 closes: pull
                     .as_ref()
-                    .map(|p| temet_work_core::links::closes_in(&p.text))
+                    .map(|p| temet_work_world::links::closes_in(&p.text))
                     .unwrap_or_default(),
                 pull: pull.map(|p| p.number),
                 commit: c.commit,
@@ -2044,7 +2046,7 @@ fn look_up(project: ProjectId, range: read::Range, route: Route) -> Work {
 /// commit, with their texts, or why they could not be read. It has no `Debug`:
 /// it holds texts.
 struct WorkRead {
-    subject: temet_work_core::corpus::Subject,
+    subject: temet_work_world::corpus::Subject,
     project: ProjectId,
     /// Where it was read, in words.
     from: String,
@@ -2055,7 +2057,7 @@ struct WorkRead {
 /// texts of the files whose key the world has no mark for, once each. A read
 /// that failed lists nothing and says why.
 fn work_read(world: &World, read: WorkRead) -> Outcome {
-    use temet_work_core::corpus::{self, Half, Side};
+    use temet_work_world::corpus::{self, Half, Side};
     let WorkRead {
         subject,
         project,
@@ -2114,11 +2116,11 @@ struct Touched {
     /// The tests its change removes or skips and the assertions it removes;
     /// read at the ready check only, empty at the merge.
     tests: Vec<TestChange>,
-    size: Option<temet_work_core::tests_changed::ChangeSize>,
+    size: Option<temet_work_world::tests_changed::ChangeSize>,
 }
 
 struct WorkflowRead(
-    Box<temet_work_core::workflow::RoleRead>,
+    Box<temet_work_world::workflow::RoleRead>,
     Result<BTreeMap<String, String>, String>,
 );
 
@@ -2337,7 +2339,7 @@ fn work<T: std::any::Any + Send>(
     lost: impl FnOnce(String) -> T + Send + 'static,
 ) -> Work {
     if blocks {
-        Work::blocking_or(move || temet_work_core::work::block_on(f), lost)
+        Work::blocking_or(move || temet_work_world::work::block_on(f), lost)
     } else {
         Work::future_or(f, lost)
     }
@@ -2521,7 +2523,7 @@ struct Merge {
     judged: Option<String>,
     checked_main: Option<String>,
     read_commit: bool,
-    issued: Option<temet_work_core::model::MergeAttempt>,
+    issued: Option<temet_work_world::model::MergeAttempt>,
     execution: u32,
     request: Option<u64>,
 }
@@ -2602,7 +2604,7 @@ impl Merge {
             expected,
             source,
         } = open;
-        let attempt = temet_work_core::model::MergeAttempt {
+        let attempt = temet_work_world::model::MergeAttempt {
             execution: self.execution,
             serial,
             repo: self.repo.clone(),
@@ -2648,7 +2650,7 @@ impl Merge {
 }
 
 struct Inspected(Merge, Result<Inspection, String>);
-struct WrittenMerge(temet_work_core::model::MergeAttempt, MergeTried);
+struct WrittenMerge(temet_work_world::model::MergeAttempt, MergeTried);
 enum Inspection {
     Outstanding,
     Finished(Tried),
@@ -2804,7 +2806,7 @@ async fn inspect_merge(
             ));
         }
     }
-    let observed = temet_work_core::tidy::full_oid(&pull.head).then_some(pull.head.as_str());
+    let observed = temet_work_world::tidy::full_oid(&pull.head).then_some(pull.head.as_str());
     let expected = read_at.as_deref().or(judged).or(observed);
     let tried = match pull.state {
         PullState::Merged => Tried::Merged(None, pull.head, None, None),
@@ -3343,7 +3345,7 @@ impl CodeHosts {
                         match runs {
                             Ok(Observed { value: runs, .. }) => {
                                 if let Some(pull) = pull {
-                                    data.push(temet_work_core::pane::PullChecks {
+                                    data.push(temet_work_world::pane::PullChecks {
                                         project,
                                         number: number.clone(),
                                         title: pull.title,
@@ -3365,7 +3367,7 @@ impl CodeHosts {
                                             .map(|url| url.replace("{}", &number)),
                                         checks: runs
                                             .iter()
-                                            .map(|run| temet_work_core::pane::Check {
+                                            .map(|run| temet_work_world::pane::Check {
                                                 name: run.name.clone(),
                                                 state: run.state.word().into(),
                                                 link: run.address.clone(),
@@ -3399,7 +3401,7 @@ impl CodeHosts {
                     }
                 };
                 Ok(if blocks {
-                    Answer::Later(Box::new(move || temet_work_core::work::block_on(answer)))
+                    Answer::Later(Box::new(move || temet_work_world::work::block_on(answer)))
                 } else {
                     Answer::Future(Box::pin(answer))
                 })
@@ -3912,7 +3914,7 @@ impl CodeHosts {
         let Some(i) = world.issues.get(issue) else {
             return Outcome::Failed(format!("{issue} is not known"));
         };
-        if !world.decides(&temet_work_core::Stream::Issue(issue.clone()))
+        if !world.decides(&temet_work_world::Stream::Issue(issue.clone()))
             || (world.issue_flows_enabled() && i.stage != Stage::Merging)
         {
             return Outcome::done();
@@ -4000,13 +4002,13 @@ impl CodeHosts {
     fn finish_merge(
         &mut self,
         world: &World,
-        attempt: Option<temet_work_core::model::MergeAttempt>,
+        attempt: Option<temet_work_world::model::MergeAttempt>,
         result: MergeTried,
         now_ms: u64,
     ) -> Outcome {
         let issue = result.issue.clone();
         self.merging.remove(&issue);
-        if !world.decides(&temet_work_core::Stream::Issue(issue.clone()))
+        if !world.decides(&temet_work_world::Stream::Issue(issue.clone()))
             || world.issues.get(&issue).is_none_or(|i| {
                 i.selection.issued != attempt
                     || i.selection.merge_execution != result.execution
@@ -4040,9 +4042,9 @@ impl CodeHosts {
                 let evidence = source
                     .filter(|s| world.owns_branch(&issue, &repo, &s.branch))
                     .map(|s| {
-                        temet_work_core::tidy::proof(
+                        temet_work_world::tidy::proof(
                             &issue,
-                            temet_work_core::tidy::Proof::Merged(*s),
+                            temet_work_world::tidy::Proof::Merged(*s),
                         )
                     });
                 Outcome::Done {
@@ -4129,7 +4131,7 @@ impl CodeHosts {
                 .max(1);
             let connected = self.connected.contains(&project);
             let file = self.files.entry(project.clone()).or_default();
-            if !world.writes(&temet_work_core::Stream::Project(project.clone())) {
+            if !world.writes(&temet_work_world::Stream::Project(project.clone())) {
                 file.landing = None;
             }
             if file.reading {
@@ -4353,10 +4355,10 @@ impl CodeHosts {
     fn read_work(
         &mut self,
         world: &World,
-        subject: &temet_work_core::corpus::Subject,
+        subject: &temet_work_world::corpus::Subject,
         project: &ProjectId,
         commit: &str,
-        rules: &[temet_work_core::corpus::Rule],
+        rules: &[temet_work_world::corpus::Rule],
     ) -> Outcome {
         let Ok(copies) = self.shared_copies() else {
             return Outcome::NotMine;
@@ -4454,7 +4456,7 @@ impl CodeHosts {
     }
 }
 
-/// Eval cases ([`temet_work_core::cases`]): listing a project's merged issues,
+/// Eval cases ([`temet_work_world::cases`]): listing a project's merged issues,
 /// and reading a case's merged pull request and its change.
 impl CodeHosts {
     /// Lists the merged issues of `project` for its cases, away from the loop.
@@ -4547,7 +4549,7 @@ impl CodeHosts {
         key: &str,
         pull: Option<&str>,
     ) -> Outcome {
-        use temet_work_core::cases::Refusal;
+        use temet_work_world::cases::Refusal;
         let Some(pull) = pull else {
             return case_refused(project, key, Refusal::NoMergedPull);
         };
@@ -4593,7 +4595,7 @@ impl CodeHosts {
     /// Takes in what the code host said of a case's pull request, and reads
     /// its change from the shared copy next.
     fn case_pulled(&mut self, pulled: CasePulled) -> Outcome {
-        use temet_work_core::cases::Refusal;
+        use temet_work_world::cases::Refusal;
         let CasePulled {
             project,
             key,
@@ -4640,11 +4642,11 @@ impl CodeHosts {
                     &at,
                     &merged.head,
                     &merged.merge,
-                    temet_work_core::cases::DIFF_BYTES,
+                    temet_work_world::cases::DIFF_BYTES,
                 );
                 let (found, diff) = match read {
                     Ok(change) => (
-                        Ok(temet_work_core::cases::Found {
+                        Ok(temet_work_world::cases::Found {
                             pull,
                             pull_ref: at.head.clone(),
                             head: change.head,
@@ -4761,7 +4763,7 @@ fn ready_checked(world: &World, checked: ReadyChecked) -> Outcome {
         },
         Some(now) => Outcome::Failed(format!(
             "{issue} is {}, not being worked on",
-            temet_work_core::text::stage(now)
+            temet_work_world::text::stage(now)
         )),
         None => Outcome::Failed(format!("there is no issue {issue}")),
     }
@@ -4810,7 +4812,7 @@ fn with_tests(world: &World, event: Event, found: &[Touched]) -> Event {
         paths: ordered
             .iter()
             .filter_map(|t| {
-                Some(temet_work_core::history::Paths {
+                Some(temet_work_world::history::Paths {
                     repo: t.project.clone(),
                     pull: t.number.clone(),
                     head: t.head.clone(),
@@ -4839,7 +4841,7 @@ fn with_tests(world: &World, event: Event, found: &[Touched]) -> Event {
 /// Whether the part reads an issue's pull requests: in review, and while an
 /// issue merging by a person waits for them to merge ([`World::person_merges`]).
 fn reads_pulls(world: &World, i: &Issue) -> bool {
-    if !world.decides(&temet_work_core::Stream::Issue(i.id.clone())) {
+    if !world.decides(&temet_work_world::Stream::Issue(i.id.clone())) {
         return false;
     }
     if let Some(job) = i.pending_command() {
@@ -4873,12 +4875,12 @@ impl Part for CodeHosts {
     fn tidy_sources(
         &self,
         world: &World,
-        request: &temet_work_core::tidy::Request,
-    ) -> Option<temet_work_core::tidy::Checks> {
+        request: &temet_work_world::tidy::Request,
+    ) -> Option<temet_work_world::tidy::Checks> {
         Some(self.check_sources(world, request))
     }
 
-    fn observations(&mut self) -> Vec<temet_work_core::unheld::Observation> {
+    fn observations(&mut self) -> Vec<temet_work_world::unheld::Observation> {
         self.seen.take()
     }
 
@@ -5198,11 +5200,11 @@ impl Part for CodeHosts {
         due
     }
 
-    fn schedule_texts(&mut self, read: temet_work_core::schedule_report::TextOf) {
+    fn schedule_texts(&mut self, read: temet_work_world::schedule_report::TextOf) {
         self.reports.texts = Some(read);
     }
 
-    fn schedule_finder(&self) -> Option<temet_work_core::schedule_report::Finder> {
+    fn schedule_finder(&self) -> Option<temet_work_world::schedule_report::Finder> {
         Some(self.finder())
     }
 
@@ -5251,7 +5253,7 @@ impl Part for CodeHosts {
                     let suffix = file.retry.filter(|(n, _)| *n > 1).map_or(String::new(), |(n, at)| format!("; read failed {n} time(s), next attempt at {at} ms"));
                     Some(format!(
                         "{project}: its {} at the default branch's head could not be read: {why}{suffix}",
-                        temet_work_core::files::File::Project.path()
+                        temet_work_world::files::File::Project.path()
                     ))
                 }))
                 .chain(self.files.iter().filter_map(|(project, file)| {
@@ -5266,7 +5268,7 @@ impl Part for CodeHosts {
     }
 
     fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
-        let note = match note.downcast::<temet_work_core::schedule_report::Ended>() {
+        let note = match note.downcast::<temet_work_world::schedule_report::Ended>() {
             Ok(ended) => return self.reports.settled(*ended, world),
             Err(note) => note,
         };
@@ -5294,7 +5296,7 @@ impl Part for CodeHosts {
                 let WorkflowRead(read, found) = *result;
                 return match found {
                     Ok(texts) => {
-                        Outcome::Finish(temet_work_core::host::Finish::Roles { read, texts })
+                        Outcome::Finish(temet_work_world::host::Finish::Roles { read, texts })
                     }
                     Err(why) => Outcome::Failed(why),
                 };
@@ -5586,8 +5588,8 @@ impl Part for CodeHosts {
     fn gather(
         &self,
         world: &World,
-        request: &temet_work_core::prompt::Request,
-    ) -> Option<temet_work_core::prompt::Read> {
+        request: &temet_work_world::prompt::Request,
+    ) -> Option<temet_work_world::prompt::Read> {
         let copies = self.shared_copies();
         let request = request.clone();
         let wanted: Vec<_> = pulls_in_order(world, world.issues.get(&request.issue)?)

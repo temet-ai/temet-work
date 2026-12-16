@@ -2,7 +2,7 @@
 //! on: a screen's lines, box-drawing rules, a prompt mark at a line's start and
 //! dialog words. None of them reads anything but the text it is given.
 
-pub use temet_work_core::launch::{InputBox, InputCheck};
+pub use temet_work_world::launch::{InputBox, InputCheck};
 
 /// How many of a screen's last lines that are not blank count as its bottom,
 /// where an input box or a dialog is drawn. A dialog quoted higher up in the

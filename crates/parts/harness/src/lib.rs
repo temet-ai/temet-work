@@ -5,28 +5,28 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use temet_work_core::model::AgentState;
-use temet_work_core::settings::Choice;
-use temet_work_core::{Note, Outcome, Work, World};
+use temet_work_world::model::AgentState;
+use temet_work_world::settings::Choice;
+use temet_work_world::{Note, Outcome, Work, World};
 
 pub mod corpus;
 pub mod oneshot;
 pub use oneshot::{CommandLine, Execute, Process};
-pub use temet_work_core::summary::Failure;
+pub use temet_work_world::summary::Failure;
 
 pub mod wire;
 
-pub use temet_work_core::launch::Launch;
-pub use temet_work_core::variants::{Do, Piece, Place, Variant};
+pub use temet_work_world::launch::Launch;
+pub use temet_work_world::variants::{Do, Piece, Place, Variant};
 /// What a service that builds a variant's config folder, and its tests, name
 /// without a dependency on the core: the variant and its pieces, the launch a
 /// start carries and the effect it comes to.
-pub use temet_work_core::{Effect, Part};
+pub use temet_work_world::{Effect, Part};
 
 /// The core types this contract uses, re-exported so services need no other crate.
-pub use temet_work_core::corpus::{Ask, Dir, Rule, Spec, Subject};
-pub use temet_work_core::ids::{AgentId, IssueId, MachineId, ProjectId};
-pub use temet_work_core::launch::{
+pub use temet_work_world::corpus::{Ask, Dir, Rule, Spec, Subject};
+pub use temet_work_world::ids::{AgentId, IssueId, MachineId, ProjectId};
+pub use temet_work_world::launch::{
     BIN_VAR, Brief, InitialInput, InputBox, InputCheck, Program, Resume, ResumeRun, SECRET_VAR,
     Sandbox, ScheduleBrief, ScheduleProgram, WarmBrief,
 };
@@ -36,9 +36,9 @@ pub mod input;
 mod probe;
 pub mod session;
 pub mod transcript;
-pub use temet_work_core::launch::SignIn;
-pub use temet_work_core::model::{Account, AgentAccount, Reading, Role, SessionRequests};
-pub use temet_work_core::settings::Takes;
+pub use temet_work_world::launch::SignIn;
+pub use temet_work_world::model::{Account, AgentAccount, Reading, Role, SessionRequests};
+pub use temet_work_world::settings::Takes;
 
 /// An agent's session, as a reader of its runtime's own files finds it
 /// ([`Harness::usage`]).
@@ -148,8 +148,8 @@ pub trait Harness: Send + Sync {
     /// What this runtime loads, for the manifest of the corpus an agent runs
     /// under: its config folder and the rules for the instruction files in the
     /// config and work folders. The default loads nothing the daemon knows of.
-    fn corpus(&self, _ask: &temet_work_core::corpus::Ask) -> temet_work_core::corpus::Spec {
-        temet_work_core::corpus::Spec::default()
+    fn corpus(&self, _ask: &temet_work_world::corpus::Ask) -> temet_work_world::corpus::Spec {
+        temet_work_world::corpus::Spec::default()
     }
 
     /// The program that does what [`Harness::trust`] does, run on the machine
@@ -393,7 +393,7 @@ impl Harness for Shared {
     fn takes_session_id(&self) -> bool {
         self.0.takes_session_id()
     }
-    fn corpus(&self, ask: &temet_work_core::corpus::Ask) -> temet_work_core::corpus::Spec {
+    fn corpus(&self, ask: &temet_work_world::corpus::Ask) -> temet_work_world::corpus::Spec {
         self.0.corpus(ask)
     }
     fn project_sessions(&self, roots: &history::Roots) -> Option<Result<history::History, String>> {
@@ -472,7 +472,7 @@ pub fn forked_ms() -> Option<u64> {
 
 /// The continued review step whose requests the usage program counts.
 pub fn review_started_ms() -> Option<u64> {
-    std::env::var(temet_work_core::review_requests::REVIEW_STARTED_MS)
+    std::env::var(temet_work_world::review_requests::REVIEW_STARTED_MS)
         .ok()?
         .parse()
         .ok()
@@ -635,7 +635,7 @@ pub fn plugin_files(
 }
 
 /// The hidden command `temet-work signed-in RUNTIME`, with `var` set to the
-/// account's `folder`, which prints one [`temet_work_core::launch::SignIn`]
+/// account's `folder`, which prints one [`temet_work_world::launch::SignIn`]
 /// as JSON.
 pub fn signed_in_program(runtime: &str, var: &str, folder: &str) -> Program {
     Program {
@@ -1029,8 +1029,8 @@ impl Harnesses {
     pub fn corpus_spec(
         &self,
         id: &str,
-        ask: &temet_work_core::corpus::Ask,
-    ) -> Result<temet_work_core::corpus::Spec, String> {
+        ask: &temet_work_world::corpus::Ask,
+    ) -> Result<temet_work_world::corpus::Spec, String> {
         Ok(self.runtime(id)?.corpus(ask))
     }
 
@@ -1072,9 +1072,9 @@ impl Harnesses {
     /// Answers a corpus read: the runtime's own rules ([`Harness::corpus`])
     /// turned into the read of each half, or into a half that says why it was not
     /// read; nothing for a runtime this build lacks or one that loads nothing known.
-    fn read_corpus(&self, ask: &temet_work_core::corpus::Ask) -> Outcome {
-        use temet_work_core::Event;
-        use temet_work_core::corpus::{Half, Side};
+    fn read_corpus(&self, ask: &temet_work_world::corpus::Ask) -> Outcome {
+        use temet_work_world::Event;
+        use temet_work_world::corpus::{Half, Side};
         let Ok(runtime) = self.runtime(&ask.runtime) else {
             return Outcome::done();
         };
@@ -1139,7 +1139,7 @@ impl Harnesses {
     /// The harness `launch` runs: the runtime its brief names, else this
     /// build's default. A runtime this build lacks is refused, naming the ones
     /// it has.
-    fn pick(&self, launch: &temet_work_core::launch::Launch) -> Result<&dyn Harness, String> {
+    fn pick(&self, launch: &temet_work_world::launch::Launch) -> Result<&dyn Harness, String> {
         let brief = &launch.brief;
         let id = brief
             .runtime
@@ -1298,8 +1298,8 @@ fn warmed(
 }
 
 impl Part for Harnesses {
-    fn warm_builders(&self) -> temet_work_core::launch::WarmBuilders {
-        let mut map = temet_work_core::launch::WarmBuilders::new();
+    fn warm_builders(&self) -> temet_work_world::launch::WarmBuilders {
+        let mut map = temet_work_world::launch::WarmBuilders::new();
         for warm in &self.warms {
             let Some(runtime) = self.adapters.iter().find(|a| a.id() == warm.id()) else {
                 continue;
@@ -1316,8 +1316,8 @@ impl Part for Harnesses {
         map
     }
 
-    fn schedule_builders(&self) -> temet_work_core::launch::Builders {
-        let mut map = temet_work_core::launch::Builders::new();
+    fn schedule_builders(&self) -> temet_work_world::launch::Builders {
+        let mut map = temet_work_world::launch::Builders::new();
         for runtime in &self.adapters {
             let checked = self.checks.contains_key(runtime.id());
             let runtime = runtime.clone();
@@ -1378,14 +1378,14 @@ impl Part for Harnesses {
     /// The rules of each runtime's instruction files, by its id: what its
     /// corpus ([`Harness::corpus`]) loads for a start with no work folder and
     /// an empty environment, so no person's config or memory folder is named.
-    fn instruction_rules(&self) -> BTreeMap<String, temet_work_core::offering::InstructionRules> {
+    fn instruction_rules(&self) -> BTreeMap<String, temet_work_world::offering::InstructionRules> {
         self.adapters
             .iter()
             .map(|a| {
                 let spec = a.corpus(&rules_ask(a.id()));
                 (
                     a.id().to_string(),
-                    temet_work_core::offering::InstructionRules {
+                    temet_work_world::offering::InstructionRules {
                         config: spec.config,
                         work: spec.work,
                     },
@@ -1543,7 +1543,7 @@ impl Part for Harnesses {
                 let Some(group) = world
                     .issues
                     .get(issue)
-                    .and_then(|i| world.stage_group(i, temet_work_core::model::Step::Review))
+                    .and_then(|i| world.stage_group(i, temet_work_world::model::Step::Review))
                 else {
                     return Outcome::Failed(format!("{issue} has no group to review it"));
                 };
@@ -1567,7 +1567,7 @@ impl Part for Harnesses {
                     let (stage, _, seat) =
                         world.next_seat_where(issue, |stage, generation, seat| {
                             !reserved(&(
-                                temet_work_core::admission::Key::Seat {
+                                temet_work_world::admission::Key::Seat {
                                     issue: issue.clone(),
                                     role,
                                     stage: stage.to_owned(),
@@ -1582,10 +1582,10 @@ impl Part for Harnesses {
                         .filter(|(key, _)| {
                             matches!(
                                 key,
-                                temet_work_core::admission::Key::Seat {
+                                temet_work_world::admission::Key::Seat {
                                     role: Role::Reviewer,
                                     ..
-                                } | temet_work_core::admission::Key::Issue {
+                                } | temet_work_world::admission::Key::Issue {
                                     role: Role::Reviewer,
                                     ..
                                 }
@@ -1619,7 +1619,7 @@ impl Part for Harnesses {
                             .running_for(issue, role, Some(&r.stage), None)
                             .is_none()
                         && !reserved(&(
-                            temet_work_core::admission::Key::Seat {
+                            temet_work_world::admission::Key::Seat {
                                 issue: issue.clone(),
                                 role,
                                 stage: r.stage.clone(),
@@ -1634,7 +1634,7 @@ impl Part for Harnesses {
                     .filter(|(key, _)| {
                         matches!(
                             key,
-                            temet_work_core::admission::Key::Seat {
+                            temet_work_world::admission::Key::Seat {
                                 role: Role::Arbiter,
                                 ..
                             }
@@ -1752,14 +1752,14 @@ impl Part for Harnesses {
             let definition = runtime.agent_args("").and_then(|options| {
                 let (path, checkout) = world.stage_agent(&launch)?;
                 let add_dir = runtime.agent_directory(&path)?.into();
-                Some(temet_work_core::launch::AgentFile {
+                Some(temet_work_world::launch::AgentFile {
                     path,
                     checkout,
                     options,
                     add_dir,
                 })
             });
-            launch.initial = Some(temet_work_core::launch::InitialInput { check, definition });
+            launch.initial = Some(temet_work_world::launch::InitialInput { check, definition });
             program
         } else {
             runtime.program(&launch.brief)
@@ -1818,17 +1818,17 @@ struct Made {
     made: Result<Effect, String>,
 }
 
-type Starting = (temet_work_core::admission::Key, Option<u32>);
+type Starting = (temet_work_world::admission::Key, Option<u32>);
 
-fn starting_key(launch: &temet_work_core::launch::Launch) -> Starting {
+fn starting_key(launch: &temet_work_world::launch::Launch) -> Starting {
     (
-        temet_work_core::admission::Key::for_launch(launch),
+        temet_work_world::admission::Key::for_launch(launch),
         launch.execution,
     )
 }
 
 /// The agent a launch starts, in words: `watch#12's author` or `watch#12's reviewer (plan-review/plan-architect)`.
-fn starting_what(launch: &temet_work_core::launch::Launch) -> String {
+fn starting_what(launch: &temet_work_world::launch::Launch) -> String {
     match (&launch.brief.issue, &launch.stage, &launch.seat) {
         (Some(issue), Some(stage), Some(seat)) => {
             format!("{issue}'s {} ({stage}/{seat})", launch.brief.role.name())

@@ -201,7 +201,7 @@ pub(super) fn changes_at(
     )?;
     let paths = paths.split(|b| *b == 0).collect::<BTreeSet<_>>();
     if hide.is_empty() {
-        *files = Some(temet_work_core::history::names(
+        *files = Some(temet_work_world::history::names(
             paths
                 .iter()
                 .filter(|p| !p.is_empty())

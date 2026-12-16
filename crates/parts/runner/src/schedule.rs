@@ -1,8 +1,8 @@
 use super::*;
-use temet_work_core::launch::{Builders, ScheduleBrief};
-use temet_work_core::schedule::{Action, Change, ResultOfRun, Run};
-use temet_work_core::schedule_report::{Finder, Made};
-use temet_work_core::schedule_run::{Execution, Key, Phase, Read, Target, Verdict};
+use temet_work_world::launch::{Builders, ScheduleBrief};
+use temet_work_world::schedule::{Action, Change, ResultOfRun, Run};
+use temet_work_world::schedule_report::{Finder, Made};
+use temet_work_world::schedule_run::{Execution, Key, Phase, Read, Target, Verdict};
 
 #[derive(Default)]
 pub(super) struct Schedules {
@@ -85,7 +85,7 @@ impl Schedules {
         } else {
             &target.machine.0
         };
-        temet_work_core::corpus::hash_of(
+        temet_work_world::corpus::hash_of(
             format!("{endpoint}\0{}\0{machine}", target.runner).as_bytes(),
         )
     }
@@ -211,7 +211,7 @@ struct Preparation {
     shared: bool,
     read: Option<Read>,
     builder: Builders,
-    account: Option<temet_work_core::model::AgentAccount>,
+    account: Option<temet_work_world::model::AgentAccount>,
     permission: String,
     env: Vec<(String, String)>,
 }
@@ -538,7 +538,7 @@ impl Runners {
         if (host.is_some() || w.disk_limits.contains_key(m))
             && w.disk_free
                 .get(m)
-                .is_none_or(|r| now.saturating_sub(r.read_ms) > temet_work_core::disk::STALE_MS)
+                .is_none_or(|r| now.saturating_sub(r.read_ms) > temet_work_world::disk::STALE_MS)
         {
             if self.schedules.awaiting_disk.insert(m.clone()) {
                 self.wake.wake();
@@ -682,7 +682,7 @@ printf '%s/temet-work' "$state""#
             .and_then(|name| {
                 w.account_folders
                     .get(name)
-                    .map(|a| temet_work_core::model::AgentAccount {
+                    .map(|a| temet_work_world::model::AgentAccount {
                         name: name.clone(),
                         folder: a.folder.clone(),
                     })
@@ -877,11 +877,11 @@ printf '%s/temet-work' "$state""#
                 };
                 let mut effects = Vec::new();
                 let result = if let Some((verdict, log)) = result {
-                    let log = temet_work_core::redact::text(&log).into_owned();
+                    let log = temet_work_world::redact::text(&log).into_owned();
                     e.log = Some(e.log_key());
                     effects.push(Effect::KeepTexts {
                         project: key.0,
-                        texts: temet_work_core::corpus::Texts(vec![(e.log_key(), log)]),
+                        texts: temet_work_world::corpus::Texts(vec![(e.log_key(), log)]),
                     });
                     let result = if verdict.timed_out {
                         failure("command timed out")
@@ -1197,7 +1197,7 @@ fn retry_at(mut e: Execution, why: String, at: u64) -> Outcome {
     e.started_ms = None;
     e.attempt = e.attempt.saturating_add(1);
     e.retry_reason = Some(
-        temet_work_core::redact::text(&why)
+        temet_work_world::redact::text(&why)
             .chars()
             .take(256)
             .collect(),

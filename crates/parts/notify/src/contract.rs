@@ -1,7 +1,7 @@
 //! The contract every poster service runs: the same steps against the fake in
 //! this crate and against each service in this repository.
 
-use temet_work_core::work::block_on;
+use temet_work_world::work::block_on;
 
 use crate::{PostError, Poster};
 

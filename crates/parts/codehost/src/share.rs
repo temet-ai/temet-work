@@ -6,7 +6,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Poll, Waker};
 
-use temet_work_core::work::{block_on, caught};
+use temet_work_world::work::{block_on, caught};
 
 /// The calls in flight, by what they ask for.
 pub struct Shared<K, T> {

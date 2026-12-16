@@ -2,11 +2,11 @@
 
 use crate::{Called, PREPARE_AGAIN_MS, RunnerError, Runners, remember_failure};
 use std::time::Duration;
-use temet_work_core::ids::{IssueId, ProjectId};
-use temet_work_core::model::Role;
-use temet_work_core::settings::Scope;
-use temet_work_core::tests_changed::tail;
-use temet_work_core::{Event, Outcome, Work, World};
+use temet_work_world::ids::{IssueId, ProjectId};
+use temet_work_world::model::Role;
+use temet_work_world::settings::Scope;
+use temet_work_world::tests_changed::tail;
+use temet_work_world::{Event, Outcome, Work, World};
 
 const SCRIPT: &str = r#"checkout=$1
 path=$2
@@ -63,7 +63,7 @@ impl Runners {
         else {
             return Outcome::done();
         };
-        if !world.decides(&temet_work_core::Stream::Issue(issue.clone()))
+        if !world.decides(&temet_work_world::Stream::Issue(issue.clone()))
             || self.merge_checks.contains(repo)
         {
             return Outcome::done();
@@ -137,7 +137,7 @@ impl Runners {
     ) -> Outcome {
         let (issue, repo, head, execution, attempt) = &key;
         self.merge_checks.remove(repo);
-        if !world.decides(&temet_work_core::Stream::Issue(issue.clone()))
+        if !world.decides(&temet_work_world::Stream::Issue(issue.clone()))
             || !world
                 .projects
                 .get(repo)

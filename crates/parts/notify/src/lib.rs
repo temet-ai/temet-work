@@ -8,8 +8,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
 
-use temet_work_core::notice::{Notice, Record};
-use temet_work_core::{Due, Effect, Note, Outcome, Part, Work, World};
+use temet_work_world::notice::{Notice, Record};
+use temet_work_world::{Due, Effect, Note, Outcome, Part, Work, World};
 
 pub mod contract;
 mod fake;
@@ -305,7 +305,7 @@ async fn post_all(poster: Arc<dyn Poster>, posts: Vec<(String, String)>) -> Post
 /// address of each of its pull requests that the tracker and code-host parts
 /// give. It holds no issue text, review point, plan, brief or reason.
 pub fn text(notice: &Notice, world: &World) -> String {
-    let about = |issue: &temet_work_core::ids::IssueId, title: &str| {
+    let about = |issue: &temet_work_world::ids::IssueId, title: &str| {
         format!("{}: {issue} {title}", issue.project)
     };
     let mut lines = Vec::new();
@@ -319,8 +319,8 @@ pub fn text(notice: &Notice, world: &World) -> String {
             lines.push(about(issue, title));
             lines.push(format!(
                 "{} → {}",
-                temet_work_core::text::stage(*from),
-                temet_work_core::text::stage(*to)
+                temet_work_world::text::stage(*from),
+                temet_work_world::text::stage(*to)
             ));
         }
         Notice::Decision {
@@ -335,7 +335,7 @@ pub fn text(notice: &Notice, world: &World) -> String {
         }
     }
     let issue = notice.issue();
-    let at = |project: &temet_work_core::ids::ProjectId| world.addresses.get(project);
+    let at = |project: &temet_work_world::ids::ProjectId| world.addresses.get(project);
     if let Some(address) = at(&issue.project).and_then(|a| a.issue(&issue.key)) {
         lines.push(format!("Issue: {address}"));
     }

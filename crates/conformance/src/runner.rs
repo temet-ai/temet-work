@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use temet_work_core::launch::Program;
+use temet_work_world::launch::Program;
 
 use ::runner::{Runner, RunnerError, Start, Status, TerminalId};
 

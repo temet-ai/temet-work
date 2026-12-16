@@ -4,10 +4,12 @@
 
 use std::collections::BTreeMap;
 
-use temet_work_core::corpus::{CorpusFile, Dir, Half, Rule, Side, Subject, Texts, hash_of, unkept};
-use temet_work_core::ids::ProjectId;
-use temet_work_core::records::TEXT_BYTES;
-use temet_work_core::{Effect, Event, Outcome, World};
+use temet_work_world::corpus::{
+    CorpusFile, Dir, Half, Rule, Side, Subject, Texts, hash_of, unkept,
+};
+use temet_work_world::ids::ProjectId;
+use temet_work_world::records::TEXT_BYTES;
+use temet_work_world::{Effect, Event, Outcome, World};
 
 use crate::Program;
 

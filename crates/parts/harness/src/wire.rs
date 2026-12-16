@@ -202,5 +202,5 @@ pub fn answer(adapter: &dyn Harness, request: Request) -> Result<Reply, String> 
 
 /// The contract as one JSON Schema document.
 pub fn schema() -> serde_json::Value {
-    temet_work_core::wire::document::<Request, Reply, String>(FAMILY, MAJOR, MINOR, IN_PROCESS)
+    temet_work_world::wire::document::<Request, Reply, String>(FAMILY, MAJOR, MINOR, IN_PROCESS)
 }

@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::UNIX_EPOCH;
-pub use temet_work_core::project_reads::{History, ProjectSession};
+pub use temet_work_world::project_reads::{History, ProjectSession};
 
 pub struct Roots(BTreeSet<PathBuf>);
 

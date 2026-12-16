@@ -1,9 +1,9 @@
 //! The terminals of warm sessions: each is started, seen to end its turn, stopped and
-//! reported ([`temet_work_core::warm`]).
+//! reported ([`temet_work_world::warm`]).
 
 use super::*;
-use temet_work_core::launch::{ScheduleProgram, WarmBuilders};
-use temet_work_core::warm::{Phase, READ_WITHIN_MS, Session, Spec, reason};
+use temet_work_world::launch::{ScheduleProgram, WarmBuilders};
+use temet_work_world::warm::{Phase, READ_WITHIN_MS, Session, Spec, reason};
 
 /// The label that names a warm session's terminal, by the session's id.
 const LABEL: &str = "warm";
@@ -227,7 +227,7 @@ impl Runners {
         &mut self,
         world: &World,
         s: &Session,
-        start: temet_work_core::warm::Start,
+        start: temet_work_world::warm::Start,
     ) -> Result<Work, String> {
         let i = self
             .adapters
@@ -318,8 +318,9 @@ impl Runners {
         Reply(id, answer): Reply,
     ) -> Outcome {
         let expected = self.warms.busy.remove(&id);
-        let mine =
-            |s: &&Session| world.decides(&temet_work_core::Stream::Project(s.spec.project.clone()));
+        let mine = |s: &&Session| {
+            world.decides(&temet_work_world::Stream::Project(s.spec.project.clone()))
+        };
         let current = session(world, &id).filter(mine).filter(|_| expected);
         match answer {
             Answer::Prepared(result) => {
@@ -415,7 +416,7 @@ impl Runners {
             .stops
             .retain(|id, _| session(world, id).is_some());
         for s in world.warm.values().filter_map(|w| w.session.as_ref()) {
-            let project = temet_work_core::Stream::Project(s.spec.project.clone());
+            let project = temet_work_world::Stream::Project(s.spec.project.clone());
             let mine = world.decides(&project);
             if self.warms.busy.contains(&s.id) || (s.live() && !mine) {
                 continue;

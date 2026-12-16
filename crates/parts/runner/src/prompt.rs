@@ -6,7 +6,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use super::{Held, NotUp, Program, Start};
-use temet_work_core::launch::{AgentFile, InitialInput};
+use temet_work_world::launch::{AgentFile, InitialInput};
 
 #[cfg(test)]
 thread_local! {
