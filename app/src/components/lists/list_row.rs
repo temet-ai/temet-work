@@ -1,15 +1,20 @@
 //! ListRow: one row of a list, with a quiet rule above it. The title says what the row is,
-//! `meta` adds muted detail, `end` holds its status or its one action.
+//! `meta` adds muted detail, `end` holds its status or its actions, and `on_press` makes the row
+//! itself one.
+
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Styled,
-    Window, div, px,
+    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Pixels, RenderOnce, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::components::lists::reveal::ROW_GROUP;
-use crate::components::look::{baseline, box_of, padded, to_baseline, type_of};
+use crate::components::look::{baseline, box_of, focus_line, padded, to_baseline, type_of};
 use crate::theme::look::{self, State};
-use crate::theme::space;
+use crate::theme::{colour, space};
+
+type OnPress = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct ListRow {
@@ -23,6 +28,7 @@ pub struct ListRow {
     wraps: bool,
     untitled: bool,
     head: bool,
+    press: Option<(ElementId, FocusHandle, OnPress)>,
     children: Vec<AnyElement>,
 }
 
@@ -40,6 +46,7 @@ impl ListRow {
             wraps: false,
             untitled: false,
             head: false,
+            press: None,
             children: Vec::new(),
         }
     }
@@ -98,6 +105,18 @@ impl ListRow {
     /// the rows under it does.
     pub fn head(mut self, head: bool) -> Self {
         self.head = head;
+        self
+    }
+
+    /// Calls `handler` on a click on the row, or on Enter or Space while it holds `focus`. A press
+    /// counts for the row `id` alone, whatever row has taken its place by the time it ends.
+    pub fn on_press(
+        mut self,
+        id: impl Into<ElementId>,
+        focus: &FocusHandle,
+        handler: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.press = Some((id.into(), focus.clone(), Rc::new(handler)));
         self
     }
 }
@@ -219,13 +238,24 @@ impl RenderOnce for ListRow {
                 + baseline(cx, title_look.font_size, title_look.height).round();
             main = main.relative().top(tag_word - title_word);
         }
-        row.child(main).children(self.end.map(|end| {
+        let row = row.child(main).children(self.end.map(|end| {
             div()
                 .flex_none()
                 .flex()
                 .items_center()
                 .gap(space::s5(cx))
                 .child(end)
-        }))
+        }));
+        let Some((id, focus, handler)) = self.press else {
+            return row.into_any_element();
+        };
+        let (hover, line) = (colour::hover(cx), focus_line(cx, true));
+        row.id(id)
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .track_focus(&focus)
+            .focus_visible(move |style| style.shadow(line))
+            .on_click(move |_, window, cx| handler(window, cx))
+            .into_any_element()
     }
 }

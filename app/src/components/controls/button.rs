@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::components::labels::icon::{Icon, IconName};
-use crate::components::look::{box_of, type_of};
+use crate::components::look::{box_of, focus_line, type_of};
 use crate::components::overlays::tooltip::Tooltip;
 use crate::theme::look::{self, Look, State};
 use crate::theme::{Intent, colour, size};
@@ -395,7 +395,11 @@ impl RenderOnce for Button {
             button = button.invisible();
         }
         if let Some(focus) = &self.focus {
-            button = button.track_focus(focus);
+            let mut line = rest.shadow.clone();
+            line.extend(focus_line(cx, false));
+            button = button
+                .track_focus(focus)
+                .focus_visible(move |style| style.shadow(line));
         }
         if let Some(handler) = self.on_click.filter(|_| !off) {
             button = button.on_click(move |event, window, cx| handler(event, window, cx));

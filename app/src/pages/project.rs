@@ -88,7 +88,8 @@ use create::Creation;
 mod editor;
 mod list;
 mod problems;
-use problems::{ProblemFacts, ProblemListFacts, Reports, count_view};
+pub use problems::OpenIssues;
+use problems::{DetailsFacts, Opened, ProblemFacts, ProblemListFacts, Reports, count_view};
 mod run;
 pub use card::Reader;
 use card::{CardState, PaneCard};
@@ -428,6 +429,9 @@ pub struct Refining {
 /// it was not done, such as its refusal.
 pub type Sender = Rc<dyn Fn(Command, &mut App) -> Task<Result<String, String>>>;
 
+/// Takes the text a person copies.
+pub type Clipboard = Rc<dyn Fn(&str, &mut App)>;
+
 /// Maps the daemon's last view for the project a person chose, or the first project for none;
 /// `None` when the view lists no projects. The plumbing that reads the daemon sets it.
 pub type Source = Rc<dyn Fn(Option<&SharedString>) -> Option<ProjectView>>;
@@ -505,8 +509,11 @@ pub struct Project {
     /// Whether that list shows the cleared ones too.
     cleared_open: bool,
     reports: Reports,
-    /// The command copied last from a notice.
+    opened_problem: Opened,
+    /// The text copied last, from a notice or a problem's details.
     copied: Option<SharedString>,
+    /// Takes what a person copies; the system's clipboard for none.
+    clipboard: Option<Clipboard>,
     /// The issue open in the pane; none with the pane closed.
     selected: Option<SharedString>,
     mode: ViewMode,
@@ -631,7 +638,9 @@ impl Project {
             problems_open: false,
             cleared_open: false,
             reports,
+            opened_problem: Opened::default(),
             copied: None,
+            clipboard: None,
             selected: None,
             mode: ViewMode::List,
             grouping: Grouping::Milestone,
@@ -760,6 +769,7 @@ impl Project {
                 self.select(&key);
             }
         }
+        self.settle_awaited();
     }
 
     /// The project the person chose in SideNav, if they have chosen one.
@@ -775,6 +785,7 @@ impl Project {
     /// Shows the project `id`, as a click on it in SideNav does: the pane closes, a page across
     /// every project makes way for it, and the page maps the daemon's last view for it. Returns whether anything changed.
     pub fn choose_project(&mut self, id: &SharedString) -> bool {
+        self.stop_awaiting();
         let back = !self.on_project();
         self.screen = Screen::Project;
         if back {
@@ -1091,15 +1102,28 @@ impl Project {
             return;
         }
         if let ConnectionAction::Copy(text) = &action {
-            if std::env::var_os("TEMET_WORK_SANDBOX").is_none_or(|v| v.is_empty()) {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
-            }
-            self.copied = Some(text.clone().into());
+            self.copy(text.clone().into(), cx);
             cx.notify();
         }
         if let Some(act) = self.on_notice.clone() {
             cx.defer(move |cx| act(action, cx));
         }
+    }
+
+    /// Copies `text`, whose button then says so. The system's clipboard is left alone while the
+    /// app runs sandboxed (`TEMET_WORK_SANDBOX`).
+    fn copy(&mut self, text: SharedString, cx: &mut App) {
+        if let Some(clipboard) = &self.clipboard {
+            clipboard(&text, cx);
+        } else if std::env::var_os("TEMET_WORK_SANDBOX").is_none_or(|v| v.is_empty()) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
+        }
+        self.copied = Some(text);
+    }
+
+    /// Hands what a person copies to `take` in place of the system's clipboard.
+    pub fn set_clipboard(&mut self, take: impl Fn(&str, &mut App) + 'static) {
+        self.clipboard = Some(Rc::new(take));
     }
 
     /// The notice at `slot` of [`NOTICES`] as the page draws it.
@@ -1152,6 +1176,7 @@ impl Project {
     /// Opens the issue `key` in the pane, on Decisions when it has open decisions and on Plan
     /// otherwise. Returns whether anything changed.
     pub fn select(&mut self, key: &SharedString) -> bool {
+        self.stop_awaiting();
         self.creation.close();
         if self.selected.as_ref() == Some(key) {
             return false;
@@ -1168,6 +1193,7 @@ impl Project {
 
     /// Closes the pane.
     pub fn close(&mut self) {
+        self.stop_awaiting();
         self.creation.close();
         self.back_to_issue();
         self.selected = None;
@@ -2041,6 +2067,7 @@ struct PageFacts {
     no_projects: Option<Notice>,
     newer_build: Option<Notice>,
     problems_open: bool,
+    problem_details: Option<DetailsFacts>,
     mode: ViewMode,
     grouping: Grouping,
     shown: Option<SharedString>,
@@ -2288,6 +2315,7 @@ impl Project {
             no_projects: self.no_projects.clone(),
             newer_build: self.newer_build.clone(),
             problems_open: self.problems_open,
+            problem_details: self.details_facts(),
             mode: self.mode,
             grouping: self.grouping,
             shown: self.shown().map(|i| i.key.clone()),
@@ -2318,13 +2346,14 @@ impl Project {
         self.sync_nav(&page, drawing, cx);
         self.sync_all(&page, drawing, cx);
         self.sync_problems(&page, drawing, cx);
+        let problems = self.problem_facts(cx);
         let view = &self.view;
         let header = HeaderFacts {
             title: view.title.clone(),
             facts: view.facts.clone(),
             mode: self.mode,
             grouping: self.grouping,
-            problems: self.problem_facts(),
+            problems,
         };
         let lights = self.parts.lights.get_or_insert_with(|| {
             let page = page.clone();
@@ -3082,7 +3111,7 @@ fn header_build(page: WeakEntity<Project>) -> Build<HeaderFacts> {
             );
         }
         PageHeader::new(f.title.clone())
-            .beside(count_view(f.problems, &page))
+            .beside(count_view(&f.problems, &page))
             .facts(f.facts.clone())
             .actions_label("View")
             .actions(actions)
@@ -3888,6 +3917,7 @@ impl Render for Project {
                 .children(notice);
             return self
                 .all_page(shell, cx)
+                .children(self.details_view(&page))
                 .children(add)
                 .child(self.toaster(&page))
                 .into_any_element();
@@ -3991,6 +4021,7 @@ impl Render for Project {
         });
         shell
             .children(refine)
+            .children(self.details_view(&page))
             .children(add)
             .children(self.run_menu_view(&page))
             .child(toaster)

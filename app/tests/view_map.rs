@@ -9,7 +9,7 @@ use temet_work_app::components::labels::stage_square::SquareLook;
 use temet_work_app::components::labels::stage_tag::Stage;
 use temet_work_app::components::labels::status_tag::Status;
 use temet_work_app::components::nav::agent_row::{ContextFill, Minute, Used};
-use temet_work_app::composites::daemon::problem_list::Scope;
+use temet_work_app::composites::daemon::problem_list::{Scope, Target};
 use temet_work_app::composites::decisions::decision_row::UndoCost;
 use temet_work_app::composites::issues::issue_actions::IssueActionsAgent;
 use temet_work_app::composites::navigation::group_list::GroupListAgent;
@@ -1036,6 +1036,31 @@ fn a_problem_belongs_to_what_its_key_names_in_the_daemons_own_forms() {
     }
     for (key, scope) in cases {
         assert_eq!(view_map::problem_scope(&world, &key), scope, "{key}");
+    }
+    let project = |id: &str| Some(Target::Project(id.to_string().into()));
+    let issue = |of: &str, key: &str| {
+        Some(Target::Issue {
+            project: of.to_string().into(),
+            id: format!("{of}#{key}").into(),
+        })
+    };
+    for (key, target) in [
+        (format!("summary {WATCH}#12"), issue(WATCH, "12")),
+        (format!("summary {GUILD}#12"), issue(GUILD, "12")),
+        (format!("errored: {author}"), issue(GUILD, "3")),
+        (format!("{GUILD}'s {flow} at 5eed"), project(GUILD)),
+        (
+            "unheld pull git.example.com witches/broom#7".into(),
+            project("lancre/coven"),
+        ),
+        (format!("errored: {idle}"), None),
+        ("summary ankh-morpork#4".into(), None),
+        ("summary zz-unknown/nope#12".into(), None),
+        (format!("quota claude account {WATCH}"), None),
+        (format!("unheld worktree /src/{WATCH}"), None),
+        ("runner: work".into(), None),
+    ] {
+        assert_eq!(view_map::problem_target(&world, &key), target, "{key}");
     }
     world.projects[0].code_url = world.projects[2].code_url.clone();
     let shared = "unheld pull git.example.com witches/broom#7";

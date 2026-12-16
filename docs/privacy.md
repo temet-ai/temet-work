@@ -1209,7 +1209,7 @@ The app keeps the rest on your machine, stores none of it and writes no file:
 | You press **Check setup** | `temet-workd --version`, `temet-work --version` and `systemctl --user show` for the daemon's units. It checks that `~/.config/temet-work/config.toml` can be opened and looks in it for `[store]`, whether `~/.config/temet-work/database` exists, without opening it, and the last line of `~/.local/state/temet-work/starts` |
 | You press **Start daemon** | `systemctl --user start` for the daemon's two units, then the new lines of `starts`, for the reason of a failed start |
 | You press **Open the installed app** | That app, with this one's arguments and environment and `TEMET_WORK_APP_OPENED=1`. It prints `board shown` to the first app once it has a board |
-| You press **Copy** | It puts the command shown on the clipboard |
+| You press **Copy** | It puts the command shown, or the problem whose details are open, on the clipboard |
 
 The app runs none of these programs with a socket you named in `TEMET_WORK_SOCKET`, with
 `TEMET_WORK_DAEMON` set, for an agent, or in the sandbox. There it still runs the app at the path

@@ -149,7 +149,7 @@ impl Project {
                 title: self.all_title(),
                 agents,
                 views: agents || whole,
-                problems: self.problem_facts(),
+                problems: self.problem_facts(cx),
             };
             let built = page.clone();
             let build = || header_build(built);
@@ -258,7 +258,7 @@ fn header_build(page: WeakEntity<Project>) -> Build<AllHeaderFacts> {
     const PROJECTS: &str = "projects";
     const AGENTS: &str = "agents";
     std::rc::Rc::new(move |f: &AllHeaderFacts, _: &mut Window, _: &mut App| {
-        let header = PageHeader::new(f.title.clone()).beside(count_view(f.problems, &page));
+        let header = PageHeader::new(f.title.clone()).beside(count_view(&f.problems, &page));
         if !f.views {
             return header.into_any_element();
         }

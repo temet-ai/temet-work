@@ -1,12 +1,12 @@
 //! ProblemList: what is wrong now, as the daemon reports it, in a panel under the page head: one
 //! row each with what it is about and what is wrong. The rows scroll in an area of their own. A
-//! row or the head clears them, and the head shows the cleared ones or every project's.
+//! press on a row opens what it is about, and its Details and Clear are apart from that.
 
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
 use crate::components::controls::button::{Button, Size, Variant};
@@ -15,7 +15,7 @@ use crate::components::labels::heading_title::HeadingTitle;
 use crate::components::labels::icon::{Icon, IconName};
 use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::list_row::ListRow;
-use crate::components::lists::reveal::reveal;
+use crate::components::lists::reveal::reveal_if;
 use crate::components::surfaces::cut_panel::CutPanel;
 use crate::components::surfaces::head_row::{HeadRow, HeadRowKind};
 use crate::theme::{Intent, size, space};
@@ -31,6 +31,17 @@ pub enum Scope {
     Unplaced,
 }
 
+/// What a problem is about, when the window has a place for it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// An issue by its whole id, `project#key`, and the project that lists it.
+    Issue {
+        project: SharedString,
+        id: SharedString,
+    },
+    Project(SharedString),
+}
+
 /// One thing that is wrong now, as the daemon reports it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Problem {
@@ -39,12 +50,22 @@ pub struct Problem {
     /// What is wrong, such as "author-4 stopped on an error: usage limit reached".
     pub text: SharedString,
     pub scope: Scope,
+    /// What a press on it opens; none when only its details can be read.
+    pub target: Option<Target>,
     /// Which report of it this is, as the page counts them: one that went away and came back, or
     /// whose text changed, has another.
     pub report: u64,
 }
 
-type OnPress = Rc<dyn Fn(&mut Window, &mut App)>;
+impl Problem {
+    /// The problem in whole, as its details show it and Copy copies it.
+    pub fn diagnostic(&self) -> SharedString {
+        format!("{}\n{}", self.name, self.text).into()
+    }
+}
+
+pub(super) type OnPress = Rc<dyn Fn(&mut Window, &mut App)>;
+type OnReport = Rc<dyn Fn(u64, &mut Window, &mut App)>;
 type OnClear = Rc<dyn Fn(&[u64], &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
@@ -54,6 +75,8 @@ pub struct ProblemList {
     cleared_open: bool,
     of: Option<SharedString>,
     all: usize,
+    on_open: Option<OnReport>,
+    on_details: Option<OnReport>,
     on_clear: Option<OnClear>,
     on_cleared: Option<OnPress>,
     on_all: Option<OnPress>,
@@ -69,6 +92,8 @@ impl ProblemList {
             cleared_open: false,
             of: None,
             all: 0,
+            on_open: None,
+            on_details: None,
             on_clear: None,
             on_cleared: None,
             on_all: None,
@@ -79,6 +104,18 @@ impl ProblemList {
     /// Whose problems these are, beside the title; without it, every project's.
     pub fn of(mut self, of: Option<SharedString>) -> Self {
         self.of = of;
+        self
+    }
+
+    /// What a press on a row opens, called with the report drawn there.
+    pub fn on_open(mut self, open: impl Fn(u64, &mut Window, &mut App) + 'static) -> Self {
+        self.on_open = Some(Rc::new(open));
+        self
+    }
+
+    /// What a row's Details opens, called with the report drawn there.
+    pub fn on_details(mut self, open: impl Fn(u64, &mut Window, &mut App) + 'static) -> Self {
+        self.on_details = Some(Rc::new(open));
         self
     }
 
@@ -126,9 +163,60 @@ pub fn count(n: usize) -> String {
     }
 }
 
-/// The row of `problem`, with `end` at its right.
-fn row(problem: Problem, cleared: bool, end: Option<AnyElement>) -> Div {
+/// The focus of the control `id`, kept between frames, which Tab stops at.
+pub(super) fn stop(id: &str, window: &mut Window, cx: &mut App) -> FocusHandle {
+    let key = ElementId::Name(format!("{id}-focus").into());
+    let kept = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle().tab_stop(true));
+    kept.read(cx).clone()
+}
+
+/// Where the keyboard is in a row: on the row, its Details or its Clear.
+#[derive(Clone)]
+struct Stops {
+    row: FocusHandle,
+    details: FocusHandle,
+    clear: FocusHandle,
+}
+
+impl Stops {
+    /// Those of the row of the problem `name`, whichever report of it is drawn.
+    fn of(name: &str, window: &mut Window, cx: &mut App) -> Self {
+        let mut stop = |part: &str| stop(&format!("{part}-{name}"), window, cx);
+        Self {
+            row: stop("problem"),
+            details: stop("details"),
+            clear: stop("clear"),
+        }
+    }
+
+    /// Whether the keyboard is on one of them.
+    fn held(&self, window: &Window) -> bool {
+        window.last_input_was_keyboard()
+            && [&self.row, &self.details, &self.clear]
+                .iter()
+                .any(|stop| stop.is_focused(window))
+    }
+}
+
+/// The rows' scroll position, and the row the keyboard was on when it was last drawn.
+#[derive(Default)]
+struct Scroll {
+    handle: ScrollHandle,
+    held: Option<usize>,
+}
+
+/// The row of `problem`, with `end` at its right, opened by `press`.
+fn row(
+    problem: Problem,
+    cleared: bool,
+    end: Vec<AnyElement>,
+    stops: &Stops,
+    press: Option<OnReport>,
+    window: &Window,
+    cx: &App,
+) -> Div {
     let selector = format!("problem-{}", problem.name);
+    let report = problem.report;
     let name = Text::new(TextRole::Code).child(problem.name);
     let mut row = if cleared {
         ListRow::new(Text::new(TextRole::Muted).child(name))
@@ -137,14 +225,20 @@ fn row(problem: Problem, cleared: bool, end: Option<AnyElement>) -> Div {
     }
     .meta(problem.text)
     .inset(true);
-    if let Some(end) = end {
-        row = row.end(end);
+    if !end.is_empty() {
+        let end = div().flex().gap(space::s2(cx)).children(end);
+        row = row.end(reveal_if(end, stops.held(window)));
+    }
+    if let Some(press) = press {
+        row = row.on_press(("problem-row", report), &stops.row, move |window, cx| {
+            press(report, window, cx);
+        });
     }
     div().debug_selector(|| selector).child(row)
 }
 
 impl RenderOnce for ProblemList {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let shown = self.problems.len();
         let cleared = self.cleared.len();
         if shown == 0 && (cleared == 0 || !self.cleared_open) {
@@ -163,19 +257,12 @@ impl RenderOnce for ProblemList {
             heading = heading.note(of);
         }
         let small = |id: ElementId| Button::new(id).variant(Variant::Minimal).size(Size::Small);
-        let button = |id: &'static str, press: OnPress| {
-            small(id.into()).on_click(move |_, window, cx| press(window, cx))
+        let mut button = |id: &'static str, press: OnPress| {
+            small(id.into())
+                .track_focus(&stop(id, window, cx))
+                .on_click(move |_, window, cx| press(window, cx))
         };
         let reports: Vec<u64> = self.problems.iter().map(|p| p.report).collect();
-        let clear_all = self.on_clear.clone().filter(|_| shown > 1).map(|clear| {
-            let newest = reports.iter().copied().max().unwrap_or_default();
-            div().debug_selector(|| "problems-clear-all".into()).child(
-                small(("problems-clear-all", newest).into())
-                    .text(format!("Clear all {shown}"))
-                    .tooltip(format!("Clear the {shown} problems of {whose}"))
-                    .on_click(move |_, window, cx| clear(&reports, window, cx)),
-            )
-        });
         let toggle = self
             .on_cleared
             .filter(|_| shown > 0 && cleared > 0)
@@ -192,30 +279,77 @@ impl RenderOnce for ProblemList {
                 .icon(IconName::Cross)
                 .tooltip("Close")
         });
-        let on_clear = self.on_clear;
-        let rows = self.problems.into_iter().map(|p| {
-            let clear = on_clear.clone().map(|clear| {
-                let report = p.report;
-                let selector = format!("clear-{}", p.name);
-                reveal(
-                    small(("problem-clear", report).into())
-                        .text("Clear")
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            clear(&[report], window, cx);
-                        }),
-                )
-                .debug_selector(|| selector)
-                .into_any_element()
-            });
-            row(p, false, clear)
+        let clear_all = self.on_clear.clone().filter(|_| shown > 1).map(|clear| {
+            let newest = reports.iter().copied().max().unwrap_or_default();
+            div().debug_selector(|| "problems-clear-all".into()).child(
+                small(("problems-clear-all", newest).into())
+                    .text(format!("Clear all {shown}"))
+                    .tooltip(format!("Clear the {shown} problems of {whose}"))
+                    .track_focus(&stop("problems-clear-all", window, cx))
+                    .on_click(move |_, window, cx| clear(&reports, window, cx)),
+            )
         });
-        let cleared_rows = self
-            .cleared_open
-            .then_some(self.cleared)
-            .into_iter()
-            .flatten()
-            .map(|p| row(p, true, None));
+        let (on_open, on_details, on_clear) = (self.on_open, self.on_details, self.on_clear);
+        let listed = self.problems.into_iter().map(|p| (p, false));
+        let also = self.cleared.into_iter().map(|p| (p, true));
+        let drawn: Vec<(Problem, bool)> =
+            listed.chain(also.filter(|_| self.cleared_open)).collect();
+        let stops: Vec<Stops> = drawn
+            .iter()
+            .map(|(p, _)| Stops::of(&p.name, window, cx))
+            .collect();
+        let labelled = self.cleared_open && shown > 0 && cleared > 0;
+        let scroll = window.use_keyed_state("problems-scroll", cx, |_, _| Scroll::default());
+        let held = stops.iter().position(|stops| stops.held(window));
+        let scrolled = scroll.update(cx, |scroll, _| {
+            if let Some(at) = held.filter(|_| scroll.held != held) {
+                let label = usize::from(labelled && at >= shown);
+                scroll.handle.scroll_to_item(at + label);
+            }
+            scroll.held = held;
+            scroll.handle.clone()
+        });
+        let mut rows = Vec::with_capacity(drawn.len());
+        for (i, (p, cleared)) in drawn.into_iter().enumerate() {
+            let report = p.report;
+            let action = |part: &str, text: &str, focus: &FocusHandle, press: OnPress| {
+                let selector = format!("{part}-{}", p.name);
+                let id = ElementId::Name(format!("problem-{part}-{report}").into());
+                div()
+                    .debug_selector(|| selector)
+                    .child(
+                        small(id)
+                            .text(SharedString::from(text.to_string()))
+                            .track_focus(focus)
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                press(window, cx);
+                            }),
+                    )
+                    .into_any_element()
+            };
+            let details = on_details.clone().map(|open| {
+                let press: OnPress = Rc::new(move |window, cx| open(report, window, cx));
+                action("details", "Details", &stops[i].details, press)
+            });
+            let next = match i {
+                _ if i + 1 < shown => Some(i + 1),
+                _ => i.checked_sub(1),
+            };
+            let next = next.map(|next| stops[next].row.clone());
+            let clear = on_clear.clone().filter(|_| !cleared).map(|clear| {
+                let press: OnPress = Rc::new(move |window, cx| {
+                    if let Some(next) = next.as_ref().filter(|_| window.last_input_was_keyboard()) {
+                        next.focus(window, cx);
+                    }
+                    clear(&[report], window, cx);
+                });
+                action("clear", "Clear", &stops[i].clear, press)
+            });
+            let end = details.into_iter().chain(clear).collect();
+            rows.push(row(p, cleared, end, &stops[i], on_open.clone(), window, cx));
+        }
+        let cleared_rows = rows.split_off(shown);
         CutPanel::new()
             .child(
                 HeadRow::new(HeadRowKind::Panel).child(
@@ -246,8 +380,9 @@ impl RenderOnce for ProblemList {
                     .debug_selector(|| "problems-list".into())
                     .max_h(size::problem_rows_max(cx))
                     .overflow_y_scroll()
+                    .track_scroll(&scrolled)
                     .children(rows)
-                    .children((self.cleared_open && shown > 0 && cleared > 0).then(|| {
+                    .children(labelled.then(|| {
                         ListRow::new(Text::new(TextRole::Label).child("Cleared")).inset(true)
                     }))
                     .children(cleared_rows),

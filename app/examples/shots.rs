@@ -516,6 +516,13 @@ const SHOTS: &[Shot] = &[
         ..problems("problems-project-open-dark", "dark", Screen::default, true)
     },
     problems("problems-project-cleared", "dark", Screen::default, true),
+    problems("problems-all-details", "dark", all_projects, true),
+    problems(
+        "problems-project-light-details",
+        "light",
+        Screen::default,
+        true,
+    ),
     Shot {
         mode: ViewMode::Board,
         selected: Some("ankh-morpork/guild#3"),
@@ -907,6 +914,14 @@ fn main() -> gpui::Result<()> {
                     let reports: Vec<u64> = page.problems().skip(2).map(|p| p.report).collect();
                     page.clear_problems(&reports);
                     page.toggle_cleared();
+                }
+                if s.name.ends_with("-details") {
+                    if page.screen() == &Screen::Project {
+                        let all = temet_work_core::follow::Snapshot::of(&fixture, 0);
+                        page.set_open_issues(view_map::open_issues(&all));
+                    }
+                    let first = page.problems().next().map(|p| p.report);
+                    page.open_problem_details(first.expect("a problem"), None);
                 }
                 if s.creating {
                     page.set_issue_draft(temet_work_app::composites::issues::new_issue_form::Draft {
@@ -2695,6 +2710,7 @@ impl Render for Gallery {
                         name: st("tracker"),
                         text: st("GitHub answered 502 three times; the next read is in 2 min"),
                         scope: ProblemScope::Machine,
+                        target: None,
                         report: 1,
                     },
                     ListProblem {
@@ -2704,6 +2720,7 @@ impl Render for Gallery {
                              tries again when one frees",
                         ),
                         scope: ProblemScope::Project(st("clacks")),
+                        target: None,
                         report: 2,
                     },
                 ]))
