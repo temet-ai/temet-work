@@ -715,6 +715,13 @@ command's text; `act` adds `note`, `tell`, `ask`, `answer`, `plan`, `ready`, `re
 `assign`, `unassign`, `file`, `investigated`, `set` and `unset`. A tool above the server's
 level is not listed, and calling it is refused.
 
+At `read` each request says it is from a read-only run (`"read_only": true`), and the daemon
+holds it to that: it refuses a command that changes something, and a read that needs a call
+the runner's extension lists in its `acts` (`docs/extensions.md`, "Manifests and grants").
+`screen` needs `runner.screen`. `project_of`, `docs`, `sessions`, `show` with `on` and the
+session of a step need `runner.exec`, which runs a program. A discussion session is held the
+same way. Other requests are not.
+
 For example, call `code` with `{"project":"watch","query":"src/bell.rs:14","callers":true}`
 to list calls to the function at that line. Omit `callers` to read the function.
 Add `"at":"1a2b3c4d"` to read a particular commit.

@@ -451,6 +451,9 @@ fn panicked(why: String) -> RunnerError {
 struct Adapter {
     id: &'static str,
     default: bool,
+    /// Its calls that change something, as the wire names them, which a read-only run may
+    /// not make.
+    acts: BTreeSet<String>,
     /// Its calls, for work.
     runner: Held,
     /// What it has seen, for the loop.
@@ -1268,11 +1271,18 @@ impl Runners {
 
     /// Adds a runner. The root package calls this once per compiled-in service.
     pub fn add(&mut self, adapter: Box<dyn Runner>) {
+        self.add_acting(adapter, BTreeSet::new());
+    }
+
+    /// [`Runners::add`], for a runner whose calls `acts` a read-only run may not make. Each
+    /// is the method's name on the wire, such as `exec`.
+    pub fn add_acting(&mut self, adapter: Box<dyn Runner>, acts: BTreeSet<String>) {
         let feed = adapter.feed();
         feed.wake_with(self.wake.clone());
         self.adapters.push(Adapter {
             id: adapter.id(),
             default: adapter.is_default(),
+            acts,
             runner: Arc::from(adapter),
             feed,
             following: false,
@@ -4543,6 +4553,20 @@ impl Runners {
         Outcome::Failed(why)
     }
 
+    /// The runner of adapter `index` for a request that reads through its call `method`, or
+    /// why the read-only run being answered ([`temet_work_core::reading`]) may not make it.
+    fn reader(&self, index: usize, method: &str) -> Result<Held, String> {
+        let adapter = &self.adapters[index];
+        if temet_work_core::reading::read_only() && adapter.acts.contains(method) {
+            return Err(format!(
+                "the runner {} lists runner.{method} in its acts, the calls that change \
+                 something, and this run is read only",
+                adapter.id
+            ));
+        }
+        Ok(Arc::clone(&adapter.runner))
+    }
+
     /// What an agent's terminal shows now, read here: for tests, which have
     /// no loop to keep free.
     #[cfg(test)]
@@ -4984,8 +5008,8 @@ impl Part for Runners {
     ) -> Option<Result<Answer, String>> {
         Some(
             self.pick(world, &Scope::Task(source.step.issue.clone()), source.role)
-                .map(|index| {
-                    let runner = Arc::clone(&self.adapters[index].runner);
+                .and_then(|index| self.reader(index, "exec"))
+                .map(|runner| {
                     let program = program.clone();
                     let host = world.reached().host(&source.machine);
                     Answer::Later(Box::new(move || {
@@ -5038,7 +5062,10 @@ impl Part for Runners {
                 RunnerError::Unknown(TerminalId(agent.0.clone())).to_string()
             ));
         };
-        let held = Arc::clone(&self.adapters[i].runner);
+        let held = match self.reader(i, "screen") {
+            Ok(held) => held,
+            Err(why) => return Some(Err(why)),
+        };
         Some(Ok(Answer::Later(Box::new(move || {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| held.screen(&terminal)))
                 .unwrap_or_else(|_| Err(panicked("the screen read panicked".into())))

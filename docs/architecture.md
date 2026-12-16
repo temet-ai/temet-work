@@ -1285,6 +1285,14 @@ The core's `World::admit` compares those digests with the ones on record and ref
 request it cannot take at its word, before the step checks run (`docs/commands.md`).
 Reading the system's random source and reading a file are I/O, so the core does neither.
 
+A request can say it is from a read-only run (`Request::read_only`), as each from
+`temet-work mcp --allow read` does. The daemon then refuses a command that changes
+something, whoever sent it. A read is answered inside `temet_work_core::reading`, a mark on
+the loop's thread that ends when the answer is made or panics. While it is there the runner
+part looks whether the call the read needs is one of its runner's `acts`
+(`Runners::add_acting`) and refuses the read before it hands out any work, so the threads and
+futures that finish an answer carry nothing. A request that is not from a read-only run takes no part of this.
+
 This was issue 304's choice between two ways. The first gives one side a credential the
 other does not hold; the second asks herdr-core, the terminal layer, which terminal a
 connection came from. herdr-core cannot say: the terminal id a client gives it is the

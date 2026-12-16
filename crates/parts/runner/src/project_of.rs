@@ -2,7 +2,6 @@
 
 use super::{Answer, MachineId, Program, ProjectId, Role, Runners, Scope, World};
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::time::Duration;
 
 const ORIGIN: &str = r#"export LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0
@@ -53,7 +52,7 @@ impl Runners {
         path: &str,
     ) -> Result<Answer, String> {
         let index = self.pick(world, &Scope::Global, Role::Author)?;
-        let runner = Arc::clone(&self.adapters[index].runner);
+        let runner = self.reader(index, "exec")?;
         let machine = world.reached().host(machine)?;
         let known: Vec<_> = world
             .clone_addresses
@@ -146,11 +145,19 @@ fn project_of_probes_the_requested_machine_once() {
         };
         let calls = fake.calls();
         let mut part = Runners::default();
-        part.add(Box::new(fake));
+        part.add_acting(Box::new(fake), ["exec".into()].into());
         let command = Command::ProjectOf {
             machine: MachineId::new("pseudopolis"),
             path: path.into(),
         };
+        let held = part.read(&w, &command).expect("runner").expect("deferred");
+        assert!(matches!(held, Answer::Later(_)));
+        let refused = temet_work_core::reading::within(|| part.read(&w, &command));
+        assert_eq!(
+            refused.expect("runner").expect_err("read only"),
+            "the runner fake lists runner.exec in its acts, the calls that change something, and \
+             this run is read only"
+        );
         let answer = part.read(&w, &command).expect("runner").expect("deferred");
         assert!(matches!(answer, Answer::Later(_)));
         assert!(calls.lock().unwrap().is_empty());

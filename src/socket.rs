@@ -1877,6 +1877,36 @@ pub(crate) fn admitted(host: &Host, request: &Request, peer: &Peer) -> Result<Re
     })
 }
 
+/// The refusal of a command that changes something, from a read-only run
+/// ([`Request::read_only`]), whoever sent it.
+pub(crate) fn read_only_refusal(request: &Request) -> Option<Reply> {
+    (request.read_only && request.command.changes()).then(|| Reply::Refused {
+        conflict: None,
+        why: format!(
+            "{} changes work; this request is from a read-only run",
+            request.command.name()
+        ),
+    })
+}
+
+/// What `read` gives, made for a read-only run ([`temet_work_core::reading`]) when `request`
+/// is from one or from a discussion session, and as any other read otherwise.
+pub(crate) fn reading<T>(
+    request: &Request,
+    host: &mut Host,
+    read: impl FnOnce(&mut Host) -> T,
+) -> T {
+    let discusses = |id| {
+        let agent = host.world().agents.get(id);
+        agent.is_some_and(|a| a.discussion.is_some())
+    };
+    if request.read_only || request.by.as_ref().is_some_and(discusses) {
+        temet_work_core::reading::within(|| read(host))
+    } else {
+        read(host)
+    }
+}
+
 /// Answers one request against the host, from a sender the daemon learned
 /// `peer` about, making a read of code now ([`answer_or_defer`] hands it back
 /// to run apart). The error stops the daemon: an event could not be logged.
@@ -1898,6 +1928,9 @@ pub fn answer_or_defer(
     request: &Request,
     peer: &Peer,
 ) -> Result<Answered, String> {
+    if let Some(refused) = read_only_refusal(request) {
+        return Ok(Answered::now(refused));
+    }
     let refused = |why| {
         Ok(Answered::now(Reply::Refused {
             conflict: None,
@@ -2008,11 +2041,13 @@ pub fn answer_or_defer(
         return refused(why);
     }
     let answer = match &request.command {
-        temet_work_core::Command::Screen { agent } => host.screen(agent),
+        temet_work_core::Command::Screen { agent } => {
+            reading(request, host, |host| host.screen(agent))
+        }
         temet_work_core::Command::ProjectOf { machine, path } => {
             match host.world().project_at(machine, path) {
                 Ok(Some(project)) => Ok(temet_work_core::Answer::Now(format!("{project}\n"))),
-                Ok(None) => host.read(&request.command),
+                Ok(None) => reading(request, host, |host| host.read(&request.command)),
                 Err(why) => return refused(why),
             }
         }
@@ -2020,7 +2055,7 @@ pub fn answer_or_defer(
             host.set_clock(now_ms);
             host.read(command)
         }
-        command => host.read(command),
+        command => reading(request, host, |host| host.read(command)),
     };
     Ok(read_answer(&request.command, answer))
 }
@@ -4439,6 +4474,7 @@ mod tests {
             by: None,
             secret: None,
             relayed: false,
+            read_only: false,
             person: None,
             command: temet_work_core::Command::Note {
                 issue: temet_work_core::ids::IssueId::new("ankh", "1"),
@@ -5978,6 +6014,27 @@ mod tests {
             .expect("response");
         assert!(sent && response.to_string().contains("watch"), "{response}");
         assert!(seen.lock().unwrap().is_empty());
+        let move_it = serde_json::json!({"id":1,"method":"tools/call","params":{"name":"resume","arguments":{}}});
+        let hidden = crate::mcp::handle(
+            &move_it,
+            crate::mcp::Level::Read,
+            None,
+            None,
+            None,
+            &mut |_| panic!("a tool above the level is never sent"),
+        );
+        assert!(hidden.unwrap().to_string().contains("read only"));
+        let forged = temet_work_core::Request {
+            read_only: true,
+            ..temet_work_core::Request::new(None, Command::Resume)
+        };
+        assert_eq!(
+            super::answer(&mut host, 2, &forged, &Peer::Person),
+            Ok(Reply::Refused {
+                conflict: None,
+                why: "resume changes work; this request is from a read-only run".into()
+            })
+        );
         let mut miss = request.clone();
         miss.command = Command::ProjectOf {
             machine,

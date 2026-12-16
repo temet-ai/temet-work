@@ -357,7 +357,8 @@ and Claude Code reads them on the agent's machine.
 
 Each agent also gets `TEMET_WORK_PERSON_TOKEN` set to empty, which tells `temet-work` in
 the agent's shell to send no person token and read no file. The daemon reads no other
-process: it knows who sent a command only from what the request carries.
+process: it knows who sent a command only from what the request carries. A request from
+`temet-work mcp --allow read` also carries `"read_only": true`, which is not kept.
 
 `temet-work`, `temet-work mcp` and the desktop app put the person token in a request a
 person sends (`docs/commands.md`, "How the daemon knows who sent a command"): `temet-work`

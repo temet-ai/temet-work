@@ -120,6 +120,7 @@ fn request(command: Command) -> Request {
         secret: None,
         person: Some(PERSON.into()),
         relayed: false,
+        read_only: false,
         command,
     }
 }

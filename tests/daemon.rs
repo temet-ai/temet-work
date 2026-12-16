@@ -200,6 +200,7 @@ fn from(starts: &Starts, by: Option<&str>, command: Command) -> Request {
         secret: by.map(|a| secret(starts, a)),
         person: None,
         relayed: false,
+        read_only: false,
         command,
     }
 }

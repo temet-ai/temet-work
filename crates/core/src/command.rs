@@ -1489,6 +1489,11 @@ pub struct Request {
     /// The client id for command progress.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    /// Set for a read-only run, such as `temet-work mcp --allow read`: a command that
+    /// changes something is refused, and so is a read that needs a call an extension
+    /// lists in its `acts`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     /// The command.
     pub command: Command,
 }
@@ -1503,6 +1508,7 @@ impl Request {
             person: None,
             relayed: false,
             client_id: None,
+            read_only: false,
             command,
         }
     }
@@ -1515,6 +1521,7 @@ impl std::fmt::Debug for Request {
             .field("secret", &self.secret.as_ref().map(|_| "<hidden>"))
             .field("person", &self.person.as_ref().map(|_| "<hidden>"))
             .field("relayed", &self.relayed)
+            .field("read_only", &self.read_only)
             .field("command", &self.command)
             .finish()
     }

@@ -268,6 +268,7 @@ impl InProcess {
             secret: None,
             person: None,
             relayed: false,
+            read_only: false,
             command,
         };
         temet_work::socket::answer(host, temet_work::daemon::now_ms(), &request, peer)

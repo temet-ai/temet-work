@@ -61,6 +61,7 @@ pub mod prompt;
 pub mod public;
 pub mod question;
 pub mod quota;
+pub mod reading;
 pub mod records;
 pub mod redact;
 pub mod refine;
