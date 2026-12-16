@@ -19,6 +19,3 @@ pub(crate) use temet_work_model::brief::{MOST_POINTS, numbered, reply_flags};
 #[cfg(test)]
 #[cfg(test)]
 pub use temet_work_world::fixture::brief::before_stop;
-
-#[cfg(test)]
-pub(crate) mod tests {}
