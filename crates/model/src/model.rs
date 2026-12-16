@@ -1665,6 +1665,10 @@ impl SessionRequests {
 /// The latest reading of an agent's session from its runtime's file on the agent's
 /// machine: how full its context is and what it has used, kept in [`crate::World::readings`].
 /// A live agent's is not logged; an ended agent's last is, as [`crate::Event::AgentUsed`].
+#[cfg_attr(
+    doc,
+    doc = "\n\n[`crate::World::readings`]: ../../temet_work_world/world/struct.World.html#structfield.readings"
+)]
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]

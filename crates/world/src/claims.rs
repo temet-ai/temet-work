@@ -32,7 +32,7 @@ impl World {
 
     /// Whether this daemon carries `effect` out: one about an issue under that issue's
     /// claim, one about a group under the global claim, and worktree upkeep as
-    /// [`World::minds`] says.
+    /// `World::minds` says.
     pub fn acts_on(&self, effect: &Effect) -> bool {
         if self.claims.is_none() {
             return true;

@@ -6794,7 +6794,7 @@ impl World {
 
     /// What `group` does not list that it would need to for `issue` to be in its
     /// scope, its project or area before its milestone; `None` when it is in scope,
-    /// as when the group needs it ([`World::needed_by`]).
+    /// as when the group needs it (`World::needed_by`).
     pub fn unlisted(&self, group: &Group, issue: &Issue) -> Option<Unlisted> {
         match self.unlisted_by_lists(group, issue) {
             Some(Unlisted::Milestone(_) | Unlisted::NoMilestone)

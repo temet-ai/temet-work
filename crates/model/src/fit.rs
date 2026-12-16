@@ -27,7 +27,7 @@ const GUARD_NOTE: &str = "\n[The rest of this part is left out to hold the text 
 
 /// The order parts are given room in: an earlier rank takes what it needs of
 /// the room left, keeping back only what each later part is owed
-/// ([`Part::least`]).
+/// (`Part::least`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rank {
     /// The checks, points and replies its reader judges or answers.
