@@ -3366,7 +3366,7 @@ A daemon connects to a database at a network address over TLS when the address a
 Put the whole address in the owner-only file or the variable `[store] database` names:
 
 ```text
-postgres://temet_work:PASSWORD@db.example.com:5432/temet_work?sslmode=verify-full&sslrootcert=/home/vimes/.config/temet-work/db-ca.pem
+postgres://temet_work:PASSWORD@db.invalid:5432/temet_work?sslmode=verify-full&sslrootcert=/home/vimes/.config/temet-work/db-ca.pem
 ```
 
 With `sslmode=verify-full` the daemon checks that the server's certificate is signed by a
