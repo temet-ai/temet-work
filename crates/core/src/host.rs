@@ -244,6 +244,17 @@ pub fn catalog(parts: &[Box<dyn Part>]) -> BTreeMap<String, crate::settings::Cho
         .collect()
 }
 
+/// The model each runtime of `catalog` that writes summaries uses when none is named.
+pub fn small_models(
+    parts: &[Box<dyn Part>],
+    catalog: &BTreeMap<String, crate::settings::Choice>,
+) -> BTreeMap<String, String> {
+    let runtimes = catalog.get("runtime").into_iter().flat_map(|c| &c.allowed);
+    runtimes
+        .filter_map(|r| Some((r.clone(), parts.iter().find_map(|p| p.summary_model(r))?)))
+        .collect()
+}
+
 /// What [`Host::perform`] answers when no part in the build carries `effect`
 /// out, so a caller can tell that from a part's refusal.
 pub fn no_part(effect: &Effect) -> String {
@@ -260,6 +271,7 @@ impl Host {
             part.set_schedule_builders(&builders);
         }
         world.catalog = catalog(&parts);
+        world.small_models = small_models(&parts, &world.catalog);
         world.input_checks = parts.iter().flat_map(|p| p.input_checks()).collect();
         world.instruction_rules = parts.iter().flat_map(|p| p.instruction_rules()).collect();
         world.cost_runtimes = parts.iter().flat_map(|p| p.cost_runtimes()).collect();
@@ -2795,22 +2807,27 @@ impl Host {
         if limit == 0 || self.world.held {
             return Ok(());
         }
-        let Some((_, id)) = self.world.summaries.pending.first() else {
+        if self.world.summaries.pending.is_empty() {
             return Ok(());
-        };
+        }
         if let Some(at) = self.world.summaries.budget.deadline(limit, now) {
             self.next.insert(KEY, at);
             return Ok(());
         }
-        let (runtime, model) = match self
-            .world
-            .summary_model(|runtime| self.parts.iter().find_map(|p| p.summary_model(runtime)))
-        {
-            Ok(selection) => selection,
+        let mut problem = None;
+        let mut pending = self.world.summaries.pending.iter();
+        let next = pending.find_map(|(_, id)| match self.world.summary_model(id) {
+            Ok(choice) => Some((id, choice)),
             Err(why) => {
-                self.problems.insert(KEY.into(), format!("{id} {why}"));
-                return Ok(());
+                problem.get_or_insert(format!("{id} {why}"));
+                None
             }
+        });
+        if let Some(why) = problem {
+            self.problems.insert(KEY.into(), why);
+        }
+        let Some((id, (runtime, model))) = next else {
+            return Ok(());
         };
         let request = self.world.summary_request(id, runtime, model, now);
         self.handle(
@@ -3229,6 +3246,7 @@ impl Host {
         world.cost_runtimes = now.cost_runtimes.clone();
         world.native_agents = now.native_agents.clone();
         world.fork_runtimes = now.fork_runtimes.clone();
+        world.small_models = now.small_models.clone();
         world.takes_lessons = now.takes_lessons;
         world.takes_replays = now.takes_replays;
         world.reads_issue_branches = now.reads_issue_branches;

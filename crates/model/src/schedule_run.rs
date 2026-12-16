@@ -17,6 +17,36 @@ pub struct Target {
     pub account: Option<Account>,
     pub plugins: Vec<String>,
     pub session: bool,
+    /// What a route gave its session in place of what the schedule and the defaults say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routed: Option<Given>,
+}
+
+/// The agent a route gave a scheduled session; its runtime is the target's account's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Given {
+    /// The route's id.
+    pub route: String,
+    /// The agent's id.
+    pub agent: String,
+    /// The model the session runs.
+    pub model: String,
+    /// Its effort; none for a runtime that takes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+impl Target {
+    /// The model and effort its session runs, for a schedule that does `work`.
+    pub fn runs(&self, work: &crate::schedule::Work) -> (Option<String>, Option<String>) {
+        match &self.routed {
+            Some(g) => (Some(g.model.clone()), g.effort.clone()),
+            None => {
+                let named = |key: &str| work.option(key).map(String::from);
+                (named("model"), named("effort"))
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

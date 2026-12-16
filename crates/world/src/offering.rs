@@ -289,7 +289,7 @@ impl World {
         let scope = self.agent_scope(group, None);
         let (machine, folder) = self.analyst_place(g);
         let repos = self.group_repos(g);
-        let chosen = self.chosen(group, Role::Analyst, None);
+        let chosen = self.chosen_on(group, Role::Analyst, None, &machine);
         let account = self.start_account(&scope, Role::Analyst, &chosen, &machine);
         let trend = self
             .trends

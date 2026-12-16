@@ -607,7 +607,8 @@ projects = ["rota"]
 does = ["refine", "author", "review", "arbitrate"]
 agents = { refiner = "deep", author = "coder", reviewer = "gem", arbiter = "wide" }
 "#;
-    let w = world(machine, &[("rota", "[checks]\nci = true\n", &[])]);
+    let mut w = world(machine, &[("rota", "[checks]\nci = true\n", &[])]);
+    w.small_models = temet_work_core::host::small_models(&temet_work::parts(), &w.catalog);
     let mut run = Run::new(w, "rota", None);
     let mut harness = temet_work::parts()
         .into_iter()
@@ -661,6 +662,128 @@ agents = { refiner = "deep", author = "coder", reviewer = "gem", arbiter = "wide
     assert!(
         arbiter.contains("openrouter/google/gemini-2.5-pro#high"),
         "{arbiter}"
+    );
+    let checkout = "authors = 2\n\n[[project.checkout]]\nmachine = \"mac\"\npath = \"/srv/rota\"\n";
+    let routed = Config::parse(&format!(
+        "{}
+[[machine]]
+id = \"local\"
+runtimes = [\"codex\", \"gemini\"]
+
+[[route]]
+id = \"authors\"
+roles = [\"author\"]
+use = [\"deep\", \"gem\"]
+",
+        machine.replacen("authors = 2\n", checkout, 1)
+    ))
+    .expect("the routed file reads");
+    let mut by_route = run.w.clone();
+    by_route.apply(&Event::MachineListed {
+        machine: by_route.here().clone(),
+        listing: Box::new(routed.listing(&by_route)),
+    });
+    let (runtime, author) = argv(&by_route, &mut harness, Role::Author);
+    assert_eq!(runtime, "gemini", "this machine may not start claude");
+    assert!(author.contains("gemini-2.5-pro"), "{author}");
+    let effect = Effect::StartAgent {
+        group: group.clone(),
+        role: Role::Refiner,
+        issue: run.issue.clone(),
+        folder: None,
+    };
+    assert!(matches!(
+        harness.carry_out(&effect, &by_route, 0),
+        Outcome::Failed(why) if why.contains("local may not start claude")
+    ));
+    let target = temet_work_core::settings::Target::Issue(run.issue.clone());
+    let said = temet_work_core::text::settings(&by_route, &target, None).expect("settings");
+    for line in [
+        "author on local: gemini gemini-2.5-pro (gem of route authors)\n    \
+         passed over deep: local may not start claude",
+        "refiner on local: claude opus high (deep of group build)\n    \
+         no route matches it\n    cannot start: local may not start claude",
+    ] {
+        assert!(said.contains(line), "{line}\nin\n{said}");
+    }
+    let side = Config::parse(&format!(
+        "{machine}
+[[route]]
+id = \"nights\"
+roles = [\"schedule\"]
+use = [\"coder\"]
+
+[[route]]
+id = \"notes\"
+roles = [\"summary\"]
+use = [\"gem\"]
+"
+    ))
+    .expect("the side routes read");
+    let mut bells = run.w.clone();
+    let schedule = "[[schedule]]\nname = 'bell'\nevery = 'hour'\nbrief = 'Ring the bells'\n\
+                    program = 'claude'\nmodel = 'opus'\neffort = 'max'\n";
+    bells.apply(&Event::ProjectFileRead {
+        project: ProjectId::new("rota"),
+        commit: "be11be11be11".into(),
+        text: Some("[checks]\nci = true\n".into()),
+        briefs: [(temet_work_core::flow::FILE.into(), schedule.into())].into(),
+    });
+    let session = |w: &World, harness: &dyn Part| {
+        use temet_work_core::schedule::{Cause, Run as Night, Waiting};
+        let rota = ProjectId::new("rota");
+        let night = Night {
+            name: "bell".into(),
+            id: 1,
+            input: Waiting {
+                due_ms: 0,
+                arrival: 1,
+                attempt: 0,
+                causes: vec![Cause::Person],
+                payload: None,
+            },
+            work: w.schedule_plans[&rota].entries["bell"]
+                .schedule
+                .work
+                .clone(),
+        };
+        let target = w
+            .schedule_target(&rota, &night, w.here().clone())
+            .expect("it may start");
+        let (model, effort) = target.runs(&night.work);
+        let runtime = target.account.expect("a session").runtime;
+        let brief = temet_work_core::launch::ScheduleBrief {
+            task: "Ring the bells".into(),
+            folder: "/home/vimes/src/rota".into(),
+            permission: "auto".into(),
+            model,
+            effort,
+            ..Default::default()
+        };
+        let built = harness.schedule_builders()[&runtime](&brief).expect("a program");
+        built.program.argv.join(" ")
+    };
+    let own = session(&bells, harness.as_ref());
+    assert!(
+        own.starts_with("claude ") && own.contains("--model opus") && own.contains("max"),
+        "{own}"
+    );
+    bells.apply(&Event::MachineListed {
+        machine: bells.here().clone(),
+        listing: Box::new(side.listing(&bells)),
+    });
+    let given = session(&bells, harness.as_ref());
+    assert!(
+        given.starts_with("codex ")
+            && given.contains("gpt-5-codex")
+            && given.contains("model_reasoning_effort=medium")
+            && !given.contains("opus"),
+        "{given}"
+    );
+    let said = temet_work_core::text::settings(&bells, &target, None).expect("settings");
+    assert!(
+        said.contains("Starts\n  summary on local: gemini gemini-2.5-pro (gem of route notes)\n"),
+        "{said}"
     );
     run.apply(Event::AgentStarted {
         effort: None,

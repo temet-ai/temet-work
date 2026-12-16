@@ -371,6 +371,9 @@ pub struct World {
     pub cost_runtimes: std::collections::BTreeSet<String>,
     /// The runtimes that can fork a session, from the parts at start; not stored.
     pub fork_runtimes: std::collections::BTreeSet<String>,
+    /// The model each runtime that writes summaries uses when none is named, from the
+    /// parts at start; not stored.
+    pub small_models: BTreeMap<String, String>,
     /// Whether a part sends lessons to the session store; not stored.
     pub takes_lessons: bool,
     /// Whether a part runs replays; not stored.
@@ -5303,13 +5306,14 @@ impl World {
                 });
             }
         }
-        let chosen = self.chosen_for(
+        let chosen = crate::stages::Chosen::from(self.selection_on(
             group,
             role,
             Some(issue),
             stage_name.as_deref(),
             seat_name.as_deref(),
-        );
+            Some(&machine),
+        ));
         let mut resumed = None;
         let (mut resume, fresh) = if discussion.is_some() {
             (None, None)

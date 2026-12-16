@@ -47,17 +47,17 @@ pub fn edit(text: &str, change: &MachineChange) -> Result<Edited, String> {
                 doc.checkout(id, project, field, value)?;
             } else {
                 let replacement = match (key.as_str(),value.as_str()) {
-                    ("sessions" | "commands" | "disk_free_min" | "accept", "unset") => None,
+                    ("sessions" | "commands" | "disk_free_min" | "accept" | "runtimes", "unset") => None,
                     ("sessions" | "commands" | "disk_free_min", v) => {
                         let n=v.parse::<u64>().map_err(|_|format!("{key} takes a positive number or unset"))?;
                         Some(n.to_string())
                     }
                     ("accept", "" | "[]") => Some("[]".into()),
-                    ("accept", v) => {
+                    ("accept" | "runtimes", v) => {
                         let names: Vec<_> = v.split(',').map(|s|s.trim().to_string()).collect();
                         Some(list(&names))
                     }
-                    _ => return Err("machine set takes sessions, commands, accept, disk_free_min or checkout.PROJECT.FIELD".into()),
+                    _ => return Err("machine set takes sessions, commands, accept, runtimes, disk_free_min or checkout.PROJECT.FIELD".into()),
                 };
                 if key == "sessions" {
                     doc.remove_key("machine", id, "slots");
@@ -84,6 +84,23 @@ pub fn edit(text: &str, change: &MachineChange) -> Result<Edited, String> {
         MachineChange::ProjectRemove { id } => {
             if !listed("project", id) {
                 return Err(missing("project", id));
+            }
+            let only: Vec<&str> = entries(&table, "route")
+                .filter(|r| {
+                    listed_in(r, "projects", id)
+                        && !r.contains_key("areas")
+                        && r.get("projects")
+                            .and_then(toml::Value::as_array)
+                            .is_some_and(|ps| ps.len() == 1)
+                })
+                .filter_map(|r| string(r, "id"))
+                .collect();
+            if !only.is_empty() {
+                return Err(format!(
+                    "route {} is for project {id} alone and would match every project without \
+                     it; remove the route first",
+                    only.join(", ")
+                ));
             }
             remove_project(&mut doc, &table, id)
         }
@@ -246,6 +263,14 @@ fn list(items: &[String]) -> String {
     )
 }
 
+/// Whether the list `key` of `entry` holds `name`.
+fn listed_in(entry: &toml::Table, key: &str, name: &str) -> bool {
+    entry
+        .get(key)
+        .and_then(toml::Value::as_array)
+        .is_some_and(|items| items.iter().any(|v| v.as_str() == Some(name)))
+}
+
 /// Who still names agent `id`: the groups that run it and the agents that escalate to it.
 fn naming(table: &toml::Table, id: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -261,6 +286,11 @@ fn naming(table: &toml::Table, id: &str) -> Vec<String> {
     for a in entries(table, "agent") {
         if string(a, "escalate_to") == Some(id) {
             out.push(format!("agent {}", string(a, "id").unwrap_or_default()));
+        }
+    }
+    for r in entries(table, "route") {
+        if listed_in(r, "use", id) {
+            out.push(format!("route {}", string(r, "id").unwrap_or_default()));
         }
     }
     out
@@ -300,6 +330,7 @@ fn remove_project(doc: &mut Doc, table: &toml::Table, id: &str) -> String {
         ("group", "projects"),
         ("area", "projects"),
         ("machine", "accept"),
+        ("route", "projects"),
     ] {
         for entry in entries(table, kind) {
             let Some(projects) = entry.get(field).and_then(toml::Value::as_array) else {
@@ -732,6 +763,16 @@ pub fn from_world(world: &World) -> String {
             }
         }
     }
+    let routes = world
+        .listings
+        .get(world.here())
+        .map(|l| l.routes.clone())
+        .unwrap_or_default();
+    for s in routes.iter().flat_map(|r| r.ladders()) {
+        if !agents.iter().any(|a| a.id == s.id) {
+            agents.push(s.clone());
+        }
+    }
     agents.sort_by(|a, b| a.id.cmp(&b.id));
     for a in agents {
         out.push_str(&files::write_agent(&files::NewAgent {
@@ -742,6 +783,39 @@ pub fn from_world(world: &World) -> String {
         }));
         if let Some(next) = &a.escalate_to {
             out.push_str(&format!("escalate_to = {}\n", files::quote(&next.id)));
+        }
+        out.push('\n');
+    }
+    for r in &routes {
+        let machine = |m: &temet_work_core::ids::MachineId| {
+            if world.is_here(m) {
+                LOCAL.to_string()
+            } else {
+                m.0.clone()
+            }
+        };
+        out.push_str(&format!("[[route]]\nid = {}\n", files::quote(&r.id)));
+        if r.priority != 0 {
+            out.push_str(&format!("priority = {}\n", r.priority));
+        }
+        for (key, items) in [
+            (
+                "roles",
+                r.roles.iter().map(|x| x.name().to_string()).collect(),
+            ),
+            (
+                "projects",
+                r.projects.iter().map(|p| p.0.clone()).collect::<Vec<_>>(),
+            ),
+            ("areas", r.areas.iter().map(|a| a.0.clone()).collect()),
+            ("stages", r.stages.clone()),
+            ("reviewers", r.reviewers.clone()),
+            ("machines", r.machines.iter().map(machine).collect()),
+            ("use", r.agents.iter().map(|a| a.id.clone()).collect()),
+        ] {
+            if !items.is_empty() {
+                out.push_str(&format!("{key} = {}\n", list(&items)));
+            }
         }
         out.push('\n');
     }

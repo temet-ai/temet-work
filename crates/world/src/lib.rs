@@ -479,6 +479,7 @@ pub trait Part: Send {
 }
 
 pub mod role_choice;
+pub mod route;
 
 /// What the tests of this crate and of the core share.
 #[cfg(any(test, feature = "fixture"))]

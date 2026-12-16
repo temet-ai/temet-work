@@ -378,12 +378,24 @@ impl World {
         let key = Key::for_launch(launch);
         let account =
             crate::quota::Key::new(runtime, launch.account.as_ref().map(|a| a.name.as_str()));
+        if let Some(reason) = self.route_refuses(launch, runtime) {
+            return Some(Wait {
+                reason,
+                until_ms: None,
+            });
+        }
         self.rate_wait(&key, &launch.machine, &account, now_ms)
             .or_else(|| self.quota_launch_wait(launch, &account))
     }
 
     /// The wait [`Self::launch_wait`] finds for the launch `effect` leads to, before it takes a slot.
     pub fn start_wait(&self, effect: &Effect, now_ms: u64) -> Option<Wait> {
+        if let Some(reason) = self.route_stops(effect) {
+            return Some(Wait {
+                reason,
+                until_ms: None,
+            });
+        }
         if self.launches.is_empty() && self.quotas.is_empty() {
             return None;
         }

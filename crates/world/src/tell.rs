@@ -252,13 +252,14 @@ impl World {
         if by_person {
             return Ok(last);
         }
-        let chosen = self.chosen_for(
+        let chosen = crate::stages::Chosen::from(self.selection_on(
             &last.group,
             role,
             Some(issue),
             last.stage.as_deref(),
             last.seat.as_deref(),
-        );
+            Some(&machine),
+        ));
         let same_runtime = chosen.runtime.is_none() || chosen.runtime == last.runtime;
         if !same_runtime || chosen.model != last.model {
             return refused(format!(

@@ -55,6 +55,7 @@ fn an_edit_keeps_the_comments_and_order_and_names_what_it_did() {
         ("commands", "1"),
         ("accept", "rota"),
         ("disk_free_min", "10"),
+        ("runtimes", "claude,codex"),
         ("checkout.rota.path", "/yard/rota"),
         ("checkout.rota.authors", "main"),
     ] {
@@ -72,12 +73,22 @@ fn an_edit_keeps_the_comments_and_order_and_names_what_it_did() {
         (limits.sessions, limits.commands, limits.disk_free_min),
         (Some(4), Some(1), Some(10))
     );
+    assert_eq!(
+        limits.runtimes,
+        Some(vec!["claude".to_string(), "codex".to_string()])
+    );
     let without = edit(&text, &change("project", "remove", "rota", &[])).unwrap();
     assert!(!without.text.contains("pseudopolis"));
     let checkout = &parsed.projects[0].checkouts[0];
     assert_eq!(checkout.path, "/yard/rota");
     assert_eq!(checkout.authors, Authors::Main);
-    for key in ["sessions", "commands", "disk_free_min", "accept"] {
+    for key in [
+        "sessions",
+        "commands",
+        "disk_free_min",
+        "accept",
+        "runtimes",
+    ] {
         text = edit(
             &text,
             &change("machine", "set", "pseudopolis", &[key, "unset"]),
@@ -151,6 +162,21 @@ fn an_edit_keeps_the_comments_and_order_and_names_what_it_did() {
         assert!(got.contains(why), "{got}");
     }
     assert!(edit("[[project", &change("project", "remove", "a", &[])).is_err());
+    let routed =
+        format!("{FILE}\n[[route]]\nid = \"nights\"\nprojects = [\"rota\"]\nuse = [\"spare\"]\n");
+    for (c, why) in [
+        (
+            change("agent", "remove", "spare", &[]),
+            "still named by route nights",
+        ),
+        (
+            change("project", "remove", "rota", &[]),
+            "route nights is for project rota alone",
+        ),
+    ] {
+        let got = edit(&routed, &c).unwrap_err();
+        assert!(got.contains(why), "{got}");
+    }
 
     let nested = r#"[[project]]
 id = "rota"
@@ -208,7 +234,7 @@ reviewer = "deep"
 }
 
 #[test]
-fn the_file_written_from_the_world_reads_back_to_its_projects_groups_and_agents() {
+fn the_file_written_from_the_world_reads_back_to_its_projects_groups_agents_and_routes() {
     let path = std::path::Path::new("config.toml");
     let mut world = World {
         worktrees: Some("/srv/worktrees".into()),
@@ -258,6 +284,19 @@ fn the_file_written_from_the_world_reads_back_to_its_projects_groups_and_agents(
     assert_eq!(ids, back_ids);
     assert_eq!(again.agents.len(), 2);
     assert_eq!(again.agents[1].escalate_to.as_deref(), Some("deep"));
+    let routed = crate::config::Config::parse(&format!(
+        "{FILE}\n[[route]]\nid = \"nights\"\npriority = -2\nroles = [\"author\"]\n\
+         projects = [\"rota\"]\nstages = [\"mend\"]\nmachines = [\"local\"]\n\
+         use = [\"spare\", \"deep\"]\n\
+         [[route]]\nid = \"bells\"\nroles = [\"schedule\", \"summary\"]\nuse = [\"deep\"]\n"
+    ))
+    .expect("parses");
+    let here = world.here().clone();
+    let listing = routed.listing(&world);
+    world.listings.insert(here, listing);
+    let written = from_world(&world);
+    let again = crate::config::Config::parse(&written).unwrap_or_else(|e| panic!("{e}\n{written}"));
+    assert_eq!(again.routes, routed.routes, "{written}");
     let machine = MachineView::of(&world);
     assert_eq!(machine.projects[0].authors, "2");
     assert_eq!(machine.projects[0].path, "/home/vimes/src/rota");

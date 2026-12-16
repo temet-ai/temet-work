@@ -60,15 +60,6 @@ impl World {
             .values()
             .find(|g| !g.leaving && g.does(Step::of(role)) && self.group_repos(g).contains(project))
             .ok_or_else(|| format!("no group works on {project}'s stage {name}"))?;
-        let chosen = self.chosen_at(Some(&group.id), role, None, Some(stage), None);
-        let runtime = chosen
-            .runtime
-            .clone()
-            .or_else(|| self.catalog.get("runtime")?.default.clone())
-            .ok_or_else(|| format!("no runtime is named for {project}'s stage {name}"))?;
-        if !self.fork_runtimes.contains(&runtime) {
-            return Err(format!("{runtime} cannot fork a session"));
-        }
         let at = Scope::Project(project.clone());
         let machine = match self.text_at(&at, Some(role), "machine") {
             Some(named) => self.on(&MachineId::new(named)).clone(),
@@ -82,6 +73,15 @@ impl World {
         } else {
             machine
         };
+        let chosen = self.warm_choice(&group.id, role, project, stage, &machine)?;
+        let runtime = chosen
+            .runtime
+            .clone()
+            .or_else(|| self.catalog.get("runtime")?.default.clone())
+            .ok_or_else(|| format!("no runtime is named for {project}'s stage {name}"))?;
+        if !self.fork_runtimes.contains(&runtime) {
+            return Err(format!("{runtime} cannot fork a session"));
+        }
         if self.readers.is_none() || self.checkout_on(project, &machine).is_none() {
             return Err(format!("{project} has no checkout on {machine}"));
         }

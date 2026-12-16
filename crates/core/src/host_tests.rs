@@ -4309,6 +4309,78 @@ fn summary_setting(key: &str, value: crate::settings::Value) -> Event {
 }
 
 #[test]
+fn a_summary_its_route_cannot_write_leaves_the_others_going() {
+    use crate::route::{Route, Who};
+    let calls = SummaryCalls::default();
+    let mut host = calls.host(World::default());
+    let ids = ["ankh", "quirm"].map(|p| IssueId::new(p, "1"));
+    for (n, id) in (1..).zip(&ids) {
+        let mut event = synced("1");
+        if let Event::IssueSynced { issue, .. } = &mut event {
+            *issue = id.clone();
+        }
+        host.handle(n, event).unwrap();
+        let body = host.world().observe_body(id, "").unwrap();
+        host.handle(n, body).unwrap();
+    }
+    let writer = |project: &str, runtime: &str, model: &str| Route {
+        id: format!("{project}-notes"),
+        roles: vec![Who::Summary],
+        projects: vec![ProjectId::new(project)],
+        agents: vec![crate::model::AgentSpec {
+            id: "nib".into(),
+            runtime: runtime.into(),
+            model: model.into(),
+            effort: None,
+            escalate_to: None,
+        }],
+        ..Route::default()
+    };
+    let listed = Event::MachineListed {
+        machine: host.world().here().clone(),
+        listing: Box::new(crate::listing::Listing {
+            routes: vec![
+                writer("ankh", "golem", "clay"),
+                writer("quirm", "scribe", "imp-2"),
+            ],
+            ..Default::default()
+        }),
+    };
+    host.handle(3, listed).unwrap();
+    calls.complete(&mut host, 4);
+    assert_eq!(*calls.0.lock().unwrap(), ids[1..]);
+    let why = "route ankh-notes: golem writes no summaries";
+    assert_eq!(host.problems()["issue summaries"], format!("ankh#1 {why}"));
+    assert!(host.flush(5).unwrap().jobs.is_empty());
+    let starts = |host: &Host, id: &IssueId| {
+        let target = crate::settings::Target::Issue(id.clone());
+        crate::text::settings(host.world(), &target, None).unwrap()
+    };
+    let none = starts(&host, &ids[0]);
+    assert!(none.contains(&format!("cannot start: {why}\n")), "{none}");
+    let routed = starts(&host, &ids[1]);
+    assert!(
+        routed.contains("scribe imp-2 (nib of route quirm-notes)\n"),
+        "{routed}"
+    );
+    let set = summary_setting(
+        "summary_model",
+        crate::settings::Value::Text("golem:clay".into()),
+    );
+    host.handle(6, set).unwrap();
+    assert!(host.flush(6).unwrap().jobs.is_empty());
+    let refused = host.problems()["issue summaries"].clone();
+    let (_, why) = refused.split_once(' ').unwrap();
+    let shown = starts(&host, &ids[1]);
+    assert!(
+        shown.contains(&format!(
+            "cannot start: {why}\n    passed over route quirm-notes"
+        )),
+        "{why} in {shown}"
+    );
+}
+
+#[test]
 fn summary_fingerprints_call_once() {
     use crate::model::{Stage, StepResult, StepStart};
     let calls = SummaryCalls::default();

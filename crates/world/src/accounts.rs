@@ -136,9 +136,10 @@ impl World {
         let execution = next.as_ref().map(|(_, n, _)| *n);
         let seat = next.as_ref().map(|(_, _, s)| s.as_str());
         let chosen = if next.is_some() {
-            self.chosen_for(&group, role, issue, stage, seat)
+            self.selection_on(&group, role, issue, stage, seat, Some(&machine))
+                .into()
         } else {
-            self.chosen(&group, role, issue)
+            self.chosen_on(&group, role, issue, &machine)
         };
         if let Some(resume) = issue
             .filter(|_| !matches!(role, Role::Investigator | Role::Analyst))

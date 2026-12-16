@@ -342,11 +342,12 @@ echo "done $out""#,
             Action::Session { .. } => {
                 let account = e.target.account.as_ref().ok_or("session has no runtime")?;
                 let work = &e.run.work;
+                let (model, effort) = e.target.runs(work);
                 let brief = ScheduleBrief {
                     folder: e.cwd.clone().into(),
                     permission: self.permission,
-                    model: work.option("model").map(String::from),
-                    effort: work.option("effort").map(String::from),
+                    model,
+                    effort,
                     agent: work.option("agent").map(String::from),
                     account: self.account,
                     task: e.prompt(&changes),
@@ -728,6 +729,9 @@ printf '%s/temet-work' "$state""#
             && let Some(at) = self.start_after(i, &e.target.machine, now)
         {
             return retry_at(e, "runner backing off".into(), at);
+        }
+        if let Some(why) = w.schedule_rerouted(&e) {
+            return failed(e, &why, now);
         }
         if !w.may_start_schedule(&e) || self.check_candidate(w, &e.target, now).is_err() {
             return failed(e, "schedule admission changed", now);
@@ -1453,7 +1457,11 @@ mod tests {
                     };
                     Ok(ScheduleProgram {
                         program: Program {
-                            argv: vec!["quill".into(), brief.task.clone()],
+                            argv: ["quill".to_string(), brief.task.clone()]
+                                .into_iter()
+                                .chain(brief.model.clone())
+                                .chain(brief.effort.clone())
+                                .collect(),
                             env: vec![],
                         },
                         trust: Some(step("trust")),
@@ -1466,6 +1474,55 @@ mod tests {
         let result = part.carry_out(&effect, &w, 1);
         assert!(settle(&mut w, &mut part, result, 1).is_empty());
         (w, part, fake, key)
+    }
+
+    #[test]
+    fn a_routed_session_starts_with_the_routes_model_and_not_after_the_route_changed() {
+        use temet_work_core::route::{Route, Who};
+        let options = "brief='light the lamps'\nprogram='feather'\nmodel='goose'\ntimeout='5m'";
+        for (model, started) in [("steel", true), ("brass", false)] {
+            let (w, _, fake, key) = start_with(options, false, |w, _, _| {
+                let agent = temet_work_core::model::AgentSpec {
+                    id: "nib".into(),
+                    runtime: "quill".into(),
+                    model: model.into(),
+                    effort: Some("fine".into()),
+                    escalate_to: None,
+                };
+                w.apply(&Event::MachineListed {
+                    machine: w.here().clone(),
+                    listing: Box::new(temet_work_core::listing::Listing {
+                        routes: vec![Route {
+                            id: "nights".into(),
+                            roles: vec![Who::Schedule],
+                            agents: vec![agent],
+                            ..Route::default()
+                        }],
+                        ..Default::default()
+                    }),
+                });
+                let queue = w.schedule_queues.values_mut().next().unwrap();
+                let entry = queue.entries.get_mut("bell").unwrap();
+                entry.target.as_mut().unwrap().routed =
+                    Some(temet_work_core::schedule_run::Given {
+                        route: "nights".into(),
+                        agent: "nib".into(),
+                        model: "steel".into(),
+                        effort: Some("fine".into()),
+                    });
+            });
+            let starts = fake.starts().lock().unwrap().clone();
+            assert_eq!(starts.len(), usize::from(started), "{model}");
+            if started {
+                let argv = &starts[0].program.argv;
+                let given: Vec<_> = argv.iter().rev().take(2).collect();
+                assert_eq!(given, ["fine", "steel"], "{argv:?}");
+                assert!(!argv.iter().any(|a| a == "goose" || a == "feather"));
+            } else {
+                let said = format!("{:?}", w.schedule_runs[&key].result);
+                assert!(said.contains("route changed after it was placed"), "{said}");
+            }
+        }
     }
 
     fn tick(w: &mut World, part: &mut Runners, now: u64) -> Vec<Effect> {

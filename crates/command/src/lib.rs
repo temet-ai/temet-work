@@ -113,6 +113,7 @@ pub use command::Commands;
 pub use sender::{Peer, Sender};
 
 pub mod role_choice;
+pub use temet_work_world::route;
 
 /// What the tests of this crate and of the core share.
 #[cfg(any(test, feature = "fixture"))]

@@ -11,10 +11,51 @@ use temet_work_core::ids::{GroupId, MachineId, MilestoneId, ProjectId};
 use temet_work_core::listing::{self, ListedFolder, ListedGroup, ListedProject, Listing};
 use temet_work_core::machine::Limits;
 use temet_work_core::model::{AccountFolder, AgentSpec, Area, FolderKind, Role, Step};
+use temet_work_core::route::{Route, Who};
 use temet_work_core::settings::{self, FILE, Key, Scope, Value};
 use temet_work_core::variants::{Do, Piece, Place, Variant};
 use temet_work_core::world::LOCAL;
 use temet_work_core::{Event, Host, World};
+
+mod routes;
+
+pub use routes::{Refused, RouteConf};
+
+/// Why a machine file is refused as it is read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// Its routes.
+    Routes(Refused),
+    /// Anything else, in words that can hold the file's own.
+    Other(String),
+}
+
+impl From<String> for Fault {
+    fn from(why: String) -> Self {
+        Self::Other(why)
+    }
+}
+
+impl From<&str> for Fault {
+    fn from(why: &str) -> Self {
+        Self::Other(why.into())
+    }
+}
+
+impl From<Refused> for Fault {
+    fn from(why: Refused) -> Self {
+        Self::Routes(why)
+    }
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Routes(why) => why.fmt(f),
+            Self::Other(why) => f.write_str(why),
+        }
+    }
+}
 
 /// The TCP listener and its optional TLS identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +102,8 @@ pub struct Config {
     /// program the daemon starts and speaks to through a bridge. Read when the
     /// daemon starts.
     pub extensions: Vec<ExtensionConf>,
+    /// Which agents may run which work ([`temet_work_core::route`]).
+    pub routes: Vec<RouteConf>,
     /// The accounts agents may start under, each a runtime's config folder.
     pub accounts: Vec<AccountConf>,
     /// The corpus variants sessions may run, each a list of pieces to add,
@@ -169,6 +212,7 @@ impl Config {
                     "sessions",
                     "commands",
                     "accept",
+                    "runtimes",
                     "checkout",
                 ],
                 &at,
@@ -222,6 +266,17 @@ impl Config {
                     Ok(ids.into_iter().collect())
                 })
                 .transpose()?;
+            let runtimes = m
+                .get("runtimes")
+                .map(|v| {
+                    let names = words(v, &format!("{at} runtimes"))?;
+                    let mut seen = BTreeSet::new();
+                    match names.iter().find(|n| !seen.insert(n.as_str())) {
+                        Some(twice) => Err(format!("{at} runtimes lists {twice} twice")),
+                        None => Ok(names),
+                    }
+                })
+                .transpose()?;
             out.push(MachineConf {
                 id,
                 limits: Limits {
@@ -233,6 +288,7 @@ impl Config {
                     commands: limit("commands")?,
                     accept,
                     disk_free_min,
+                    runtimes,
                 },
             });
         }
@@ -1022,6 +1078,12 @@ impl Config {
     /// disk: what it names exists, no key is in the wrong file, and every group
     /// says what it does with an agent for each role.
     pub fn parse(text: &str) -> Result<Self, String> {
+        Self::read(text).map_err(|why| why.to_string())
+    }
+
+    /// [`Self::parse`], with what is refused kept apart from the file's own words where
+    /// that is known.
+    pub fn read(text: &str) -> Result<Self, Fault> {
         let table: toml::Table = text
             .parse()
             .map_err(|e: toml::de::Error| e.to_string().trim().replace('\n', " "))?;
@@ -1031,7 +1093,8 @@ impl Config {
                 "this file is in the shape before temet-work#271, which this build no longer \
                  reads; docs/configuration.md shows the new one. Replace:\n- {}",
                 old.join("\n- ")
-            ));
+            )
+            .into());
         }
         let mut config = Self {
             schedules: temet_work_core::schedule::personal(&table)?,
@@ -1064,8 +1127,8 @@ impl Config {
                     );
                 }
                 "project" | "area" | "milestone" | "agent" | "group" | "machine" | "extension"
-                | "account" | "variant" | "schedules" | "schedule" => {}
-                other => return Err(files::unknown(File::Machine, "", other)),
+                | "account" | "variant" | "schedules" | "schedule" | "route" => {}
+                other => return Err(files::unknown(File::Machine, "", other).into()),
             }
         }
         let mut projects: Vec<_> = entries(&table, "project")?.into_iter().cloned().collect();
@@ -1092,7 +1155,7 @@ impl Config {
                         .iter()
                         .any(|k| project.contains_key(*k))
                     {
-                        return Err(format!("project {name} lists two checkouts on {id}"));
+                        return Err(format!("project {name} lists two checkouts on {id}").into());
                     }
                     project.extend(fields);
                 } else {
@@ -1163,7 +1226,9 @@ impl Config {
         config.extensions = Self::extensions(&table)?;
         config.accounts = Self::accounts(&table, &config.projects)?;
         config.variants = Self::variants(&table)?;
+        config.routes = routes::read(&table)?;
         config.check()?;
+        config.check_routes()?;
         Ok(config)
     }
 
@@ -2006,6 +2071,8 @@ impl Config {
             out.extend(self.agents.iter().flat_map(|a| agent_refused(a, c)));
             out.extend(self.permissions_refused(&wanted, c));
             out.extend(self.accounts_refused(c));
+            out.extend(self.runtimes_refused(c));
+            out.extend(self.writers_refused(&world.small_models));
         }
         out
     }
@@ -2036,6 +2103,25 @@ impl Config {
                             table_name(scope, *role),
                             g.id,
                             r.name(),
+                            a.id
+                        ));
+                    }
+                }
+            }
+            let every = Step::ALL.map(|s| Who::Role(s.role()));
+            for who in every.into_iter().chain([Who::Schedule]) {
+                if role.is_some_and(|role| who != Who::Role(role)) {
+                    continue;
+                }
+                for (route, a) in self.route_agents(who) {
+                    let refused = runtimes.takes.get(&a.runtime).and_then(|takes| {
+                        takes.check_permission(&a.runtime, &value.to_string()).err()
+                    });
+                    if let Some(e) = refused {
+                        out.push(format!(
+                            "{}: route {route} lets {}s run agent {}: {e}",
+                            table_name(scope, *role),
+                            who.name(),
                             a.id
                         ));
                     }
@@ -2105,6 +2191,15 @@ impl Config {
                     investigate_every: g.investigate_every,
                     does: g.does.clone(),
                     agents: self.agents_of(g),
+                })
+                .collect(),
+            routes: self
+                .routes
+                .iter()
+                .map(|r| Route {
+                    machines: r.when.machines.iter().map(|m| on(&m.0)).collect(),
+                    agents: self.agents_on(r),
+                    ..r.when.clone()
                 })
                 .collect(),
             limits: self

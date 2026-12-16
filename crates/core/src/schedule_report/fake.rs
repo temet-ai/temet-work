@@ -41,6 +41,7 @@ pub fn begin(h: &mut Host, project: &ProjectId, name: &str, at: u64) -> Result<E
         account: None,
         plugins: vec![],
         session: false,
+        routed: None,
     });
     h.handle(at, changed(project, name, Change::Placed { target }))?;
     let w = h.world();

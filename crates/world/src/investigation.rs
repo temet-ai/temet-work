@@ -324,7 +324,7 @@ impl World {
                 Some((p.clone(), text))
             })
             .collect();
-        let chosen = self.chosen(group, Role::Investigator, None);
+        let chosen = self.chosen_on(group, Role::Investigator, None, &machine);
         let account = self.start_account(&scope, Role::Investigator, &chosen, &machine);
         let variant = self.variant_of(&scope, Role::Investigator);
         let variant_folder = self.variant_folder_of(variant.as_ref(), &investigation.agent);

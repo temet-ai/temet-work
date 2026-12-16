@@ -14,6 +14,7 @@ use crate::ids::{GroupId, IssueId};
 use crate::model::{Agent, AgentState, Issue, Role, Stage, Step};
 use crate::placement::StartWait;
 use crate::world::World;
+use temet_work_model::stages::{Chosen, Pick};
 
 pub fn functions(world: &World, by: Option<&crate::ids::AgentId>, id: &IssueId) -> String {
     let Some(issue) = world.issues.get(id) else {
@@ -894,7 +895,10 @@ fn role_line(world: &World, i: &Issue, step: Step) -> String {
     let Some(group) = world.stage_group(i, step) else {
         return format!("{}: {}", role.name(), World::none_does(i, step));
     };
-    let chosen = world.chosen(&group, role, Some(&i.id));
+    let selection = world.selection(&group, role, Some(&i.id));
+    let routed = selection.routed.clone().filter(|r| r.followed);
+    let refused = selection.refused.clone();
+    let chosen = Chosen::from(selection);
     let agent = chosen.agent.as_ref();
     let step = i.escalations.last().filter(|_| role == Role::Author);
     let marked =
@@ -932,8 +936,17 @@ fn role_line(world: &World, i: &Issue, step: Step) -> String {
             None => format!("effort {}", own(e, agents)),
         });
     }
-    let what = what.join(", ");
+    let mut what = what.join(", ");
+    if let Some(why) = refused {
+        what.push_str(&format!("; cannot start: {why}"));
+    }
     match agent {
+        Some(a) if routed.is_some() => format!(
+            "{}: {}{switched} of route {}: {what}",
+            role.name(),
+            a.id,
+            routed.map(|r| r.route).unwrap_or_default()
+        ),
         Some(a) => format!(
             "{}: {}{switched} of group {group}: {what}",
             role.name(),
@@ -953,6 +966,9 @@ pub fn settings(
     let scope = crate::settings::scope_of(world, target)?;
     let head = role.map_or_else(|| target.to_string(), |r| format!("{target}, {}", r.name()));
     let mut text = format!("{head}\n{}", lines(world, &scope, role));
+    if let crate::settings::Scope::Task(id) = &scope {
+        text.push_str(&routes(world, id));
+    }
     text.push_str("Local versions\n");
     for (key, _) in world.in_effect(&scope, role) {
         let role = role.filter(|_| crate::settings::spec(key).is_ok_and(|spec| spec.per_role));
@@ -962,6 +978,98 @@ pub fn settings(
         let _ = writeln!(text, "  {key}  {version}");
     }
     Ok(text)
+}
+
+/// What writes `id`'s summary, or why none is made, by the choice the call itself takes;
+/// empty when no machine's file routes work.
+fn summary_line(world: &World, id: &IssueId) -> String {
+    if !world.routes_work() {
+        return String::new();
+    }
+    let set = world.text_at(&crate::settings::Scope::Global, None, "summary_model");
+    let route = world.summary_agent(id).ok().flatten();
+    let what = match world.summary_model(id) {
+        Err(why) => format!("cannot start: {why}"),
+        Ok((runtime, model)) => {
+            let from = match (&set, route) {
+                (Some(_), _) => "summary_model".into(),
+                (None, Some((route, agent))) => format!("{} of route {route}", agent.id),
+                (None, None) => "the runtime's small model".into(),
+            };
+            format!("{runtime} {model} ({from})")
+        }
+    };
+    let mut out = format!("  summary on {}: {what}\n", world.here());
+    if let (Some(_), Some((route, _))) = (set, route) {
+        out.push_str(&format!(
+            "    passed over route {route}: summary_model is set\n"
+        ));
+    }
+    if world.summary_limit() == 0 {
+        out.push_str("    none is made: summaries_per_hour is 0\n");
+    }
+    out
+}
+
+/// What each agent of `id`'s stages would run if it started now, with the route it
+/// follows and what was passed over; empty when no machine's file routes work.
+fn routes(world: &World, id: &crate::ids::IssueId) -> String {
+    let starts = world.route_preview(id);
+    let summary = summary_line(world, id);
+    if starts.is_empty() && summary.is_empty() {
+        return String::new();
+    }
+    let mut out = format!("Starts\n{summary}");
+    for p in starts {
+        let who = p.seat.as_deref().unwrap_or(p.role.name());
+        let s = &p.selection;
+        let agent = s.agent.as_ref().map_or("no agent", |a| a.id.as_str());
+        let from = |pick: &Pick| match pick {
+            Pick::Task(by) => format!("set by {by}"),
+            Pick::Experiment(id) => format!("experiment {}", id.0),
+            Pick::Escalation => format!("escalated to {agent}"),
+            Pick::Flow(_) => "the stage file".into(),
+            Pick::Workflow(_) => "the issue's workflow".into(),
+            Pick::BuiltIn => "the built-in stages".into(),
+            Pick::Agent => format!("{agent} of group {}", p.group),
+            Pick::Route(route) => format!("{agent} of route {route}"),
+        };
+        let mut what: Vec<String> = Vec::new();
+        let mut last = None;
+        for (value, pick) in [&s.runtime, &s.model, &s.effort].into_iter().flatten() {
+            let from = from(pick);
+            if last.as_ref() == Some(&from) {
+                what.push(value.clone());
+            } else {
+                if let Some(last) = last {
+                    what.push(format!("({last})"));
+                }
+                what.push(value.clone());
+                last = Some(from);
+            }
+        }
+        what.push(last.map_or_else(
+            || "the build's default runtime".into(),
+            |last| format!("({last})"),
+        ));
+        let _ = writeln!(
+            out,
+            "  {} {who} on {}: {}",
+            p.stage,
+            p.machine,
+            what.join(" ")
+        );
+        if p.unmatched {
+            out.push_str("    no route matches it\n");
+        }
+        for why in s.routed.iter().flat_map(|r| &r.passed) {
+            let _ = writeln!(out, "    passed over {why}");
+        }
+        if let Some(why) = &s.refused {
+            let _ = writeln!(out, "    cannot start: {why}");
+        }
+    }
+    out
 }
 
 /// The longest value listed in the value column.

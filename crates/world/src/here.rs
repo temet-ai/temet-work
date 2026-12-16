@@ -64,7 +64,7 @@ impl World {
 
     /// The machine whose daemon looks after `machine`: itself when it has a file in
     /// the world, else the keeper of a folder there.
-    fn minder<'a>(&'a self, machine: &'a MachineId) -> Option<&'a MachineId> {
+    pub(crate) fn minder<'a>(&'a self, machine: &'a MachineId) -> Option<&'a MachineId> {
         if self.listings.contains_key(machine) {
             return Some(machine);
         }
@@ -166,7 +166,7 @@ impl World {
     }
 
     /// The only machine whose file is in the world; none when there are more, or none.
-    fn only_listed(&self) -> Option<&MachineId> {
+    pub(crate) fn only_listed(&self) -> Option<&MachineId> {
         let mut names = self.listings.keys();
         names.next().filter(|_| names.next().is_none())
     }
