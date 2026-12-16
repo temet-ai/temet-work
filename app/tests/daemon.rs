@@ -315,7 +315,7 @@ fn start(cx: &mut TestAppContext, path: PathBuf) -> Entity<Daemon> {
 
 /// Runs the entity until the app has closed a connection answered with a line, then runs what the
 /// line woke. The app hands the line over before it closes, so the entity has taken it when this
-/// returns. After [`Answer::Close`] a test waits for the entity's state instead.
+/// returns. After [`Answer::Close`] a test waits for the entity's state, then for the close.
 #[track_caller]
 fn answered(cx: &mut TestAppContext, socket: &Socket) {
     until(cx, |_| socket.closed.try_recv().is_ok());
@@ -532,6 +532,7 @@ fn an_unreadable_reply_says_why(cx: &mut TestAppContext) {
         )
     );
     assert_eq!(socket.asks(), 3, "one connection for each answer");
+    assert_eq!(socket.next_closed(), "", "the app wrote nothing more");
     assert!(
         Problem::Unreadable { why: "x".into() }
             .to_string()
