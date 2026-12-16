@@ -47,6 +47,7 @@ fn a_daemon_writes_only_its_own_issues_rows_and_a_stream_it_gains_whole() {
     an_event_on_another_daemons_issue_is_left_to_it_but_its_projects_sync_is_not();
     a_followed_event_brings_both_worlds_to_the_same_objects();
     a_stream_gained_is_written_whole_in_the_next_batch();
+    a_daemon_records_the_model_rule_once_while_it_decides_the_global_stream();
 }
 
 fn two_daemons_each_start_agents_only_for_their_own_issues() {
@@ -174,6 +175,35 @@ fn a_stream_gained_is_written_whole_in_the_next_batch() {
             .put
             .contains_key(&ObjectKey::Issue(watch("13")))
     );
+}
+
+fn a_daemon_records_the_model_rule_once_while_it_decides_the_global_stream() {
+    let claims = |global| {
+        Some(crate::Claims {
+            daemon: "vimes".into(),
+            global,
+            ..Default::default()
+        })
+    };
+    let recorded = |host: &crate::Host| {
+        host.logged()
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::StageModelsKept))
+            .count()
+    };
+    let mut host = crate::Host::new(World::default(), Vec::new());
+    host.set_claims(claims(false));
+    host.keep_stage_models(1).expect("a start");
+    host.recover(2).expect("a round");
+    assert_eq!(recorded(&host), 0, "another daemon decides the stream");
+    host.set_claims(claims(true));
+    host.recover(3).expect("a round");
+    host.recover(4).expect("a round");
+    assert_eq!(recorded(&host), 1, "it took the stream over");
+    host.reload(World::default());
+    host.recover(5).expect("a round");
+    host.recover(6).expect("a round");
+    assert_eq!(recorded(&host), 1, "the commit that held it failed");
 }
 
 #[test]
