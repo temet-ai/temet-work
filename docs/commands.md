@@ -601,7 +601,11 @@ and the decisions waiting on a person), `{"group":ID}`, `{"agent":ID}`, `{"issue
 (the issue's line, including its status, board column, `waits`, `open_blockers` and decision counts) and
 `{"detail":"project#key"}` (the issue's stage rows, dependency chain, choices, runtime offers, notes, steps,
 messages, reviews, checks, use and decisions). The project item includes its ordered flow
-columns. Its at-work lines include their status and board column. Each notice sits at `{"notice":ID}` ("Notices", below). The first answer holds
+columns. Its at-work lines include their status and board column. Its `attention` lists the issues
+that need a person (`kind` is `stopped`, `blocked` or `errored`), the one holding most others up
+first, then the one to start next (`next`): an issue no agent is on that waits for nothing but a
+held daemon or room on a machine. Each entry gives `issue`, `title`, `milestone`, `stage`, `agent`
+and `holds`, how many open issues wait for it. Each notice sits at `{"notice":ID}` ("Notices", below). The first answer holds
 the summary keys. It omits `issue`, `detail` and `list`. The daemon builds the view at most once a second and
 sends each connection the changes to the items it holds.
 

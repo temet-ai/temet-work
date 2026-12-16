@@ -1229,9 +1229,30 @@ impl std::fmt::Display for At {
 }
 
 impl crate::flow::Facts {
+    /// The body to file for `session`, which the project may require it to name; a body that
+    /// lacks what the project asks for is refused.
     pub fn issue_body(&self, body: &str, session: Option<&str>) -> Result<String, String> {
+        let attribution = self.check_body(body)?;
+        if self.filed_by {
+            match (
+                session.map(str::trim).filter(|s| !s.is_empty()),
+                attribution,
+            ) {
+                (Some(id), None) => return Ok(format!("Filed by session {id}.\n\n{body}")),
+                (Some(id), Some(other)) if id != other => {
+                    return Err("Filed by session must name the filing session".into());
+                }
+                (None, None) => return Err("the issue needs a Filed by session ID. line".into()),
+                _ => {}
+            }
+        }
+        Ok(body.to_owned())
+    }
+
+    /// Checks that `body` has the project's sections, and returns the session it names, if any.
+    pub fn check_body<'a>(&self, body: &'a str) -> Result<Option<&'a str>, String> {
         if self.issue_sections.is_empty() && !self.filed_by {
-            return Ok(body.into());
+            return Ok(None);
         }
         let mut attribution = None;
         let mut found: Vec<String> = Vec::new();
@@ -1279,20 +1300,7 @@ impl crate::flow::Facts {
         if !missing.is_empty() {
             return Err(format!("the issue lacks {}", missing.join(", ")));
         }
-        if self.filed_by {
-            match (
-                session.map(str::trim).filter(|s| !s.is_empty()),
-                attribution,
-            ) {
-                (Some(id), None) => return Ok(format!("Filed by session {id}.\n\n{body}")),
-                (Some(id), Some(other)) if id != other => {
-                    return Err("Filed by session must name the filing session".into());
-                }
-                (None, None) => return Err("the issue needs a Filed by session ID. line".into()),
-                _ => {}
-            }
-        }
-        Ok(body.to_owned())
+        Ok(attribution)
     }
 }
 

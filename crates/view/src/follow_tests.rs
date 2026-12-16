@@ -1204,3 +1204,51 @@ fn followed_start_decisions() {
     w.apply(&started("carrot", Role::Author, "12"));
     compare(&w, "implement", "live");
 }
+
+#[test]
+fn a_summary_lists_what_needs_a_person_and_the_one_issue_to_start_next() {
+    use crate::attention::{Attention, AttentionKind};
+    use crate::view::{Wait, WaitKind};
+    let mut seen = view(&events());
+    let of = |seen: &View| {
+        let listed = crate::attention::of(seen, &ProjectId::new("watch"));
+        let line = |a: &Attention| (a.kind, a.issue.clone(), a.holds);
+        listed.iter().map(line).collect::<Vec<_>>()
+    };
+    let stuck: Vec<AgentId> = seen.agents.iter().map(|a| a.id.clone()).collect();
+    seen.agents.clear();
+    let blank = seen.issues[0].clone();
+    let issue = |key: &str, status, depends_on: &[&str]| {
+        let mut issue = blank.clone();
+        issue.id = format!("watch#{key}");
+        issue.status = status;
+        issue.depends_on = depends_on.iter().map(|d| format!("watch#{d}")).collect();
+        issue.stopped = None;
+        issue.waits = vec![Wait {
+            kind: WaitKind::Held,
+            words: "daemon is held".into(),
+        }];
+        issue
+    };
+    let mut stopped = issue("12", StatusWord::Blocked, &[]);
+    stopped.stopped = stuck.first().cloned();
+    let mut untaken = issue("3", StatusWord::Waiting, &[]);
+    untaken.waits[0].kind = WaitKind::NoGroup;
+    seen.issues = vec![
+        issue("1", StatusWord::New, &["99"]),
+        issue("2", StatusWord::Waiting, &[]),
+        untaken,
+        stopped,
+        issue("24", StatusWord::Blocked, &["12"]),
+        issue("25", StatusWord::Blocked, &["24", "12"]),
+    ];
+    let both = [
+        (AttentionKind::Stopped, "watch#12".to_string(), 2),
+        (AttentionKind::Next, "watch#2".to_string(), 0),
+    ];
+    assert_eq!(of(&seen), both, "work begun goes before new work");
+    seen.issues.retain(|i| i.id != "watch#2");
+    assert_eq!(of(&seen)[1].1, "watch#1", "a closed issue holds nothing up");
+    seen.issues.retain(|i| i.id != "watch#1");
+    assert_eq!(of(&seen).len(), 1, "no group takes #3");
+}

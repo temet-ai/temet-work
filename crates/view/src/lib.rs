@@ -15,6 +15,7 @@ pub mod accounts;
 pub mod activity;
 pub mod admission;
 pub mod after_merge;
+pub mod attention;
 pub mod brief;
 pub mod capacity;
 pub mod cases;

@@ -274,7 +274,12 @@ impl Kept {
         self.body(VIEW, &format!("folded/{milestone}")) == Some(&Value::Bool(true))
     }
 
-    /// The statuses the list leaves out.
+    /// Whether the person chose which statuses the list leaves out.
+    pub fn filters(&self) -> bool {
+        self.body(VIEW, HIDDEN).is_some_and(Value::is_array)
+    }
+
+    /// The statuses the list leaves out: those the person chose, else the done.
     pub fn hidden(&self) -> BTreeSet<IssueStatus> {
         self.body(VIEW, HIDDEN)
             .and_then(Value::as_array)
@@ -285,7 +290,7 @@ impl Kept {
                     .filter_map(IssueStatus::from_name)
                     .collect()
             })
-            .unwrap_or_default()
+            .unwrap_or_else(|| BTreeSet::from([IssueStatus::Done]))
     }
 
     /// The command that sets `kind` and `key` to `body`, at the version read.

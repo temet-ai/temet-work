@@ -189,7 +189,12 @@ fn project_issue_format_applies_to_file_and_issue_write() {
         let filed = crate::command::filing(&w, Some(&me), &file_with(body));
         let asked = w.events(None, &write(body));
         let case = format!("{settings} {body:?}");
-        if let Some(missing) = missing {
+        let unsigned =
+            missing.is_some_and(|m| m.starts_with("Filed")) && body != "Filed by session .";
+        if unsigned {
+            assert!(filed.unwrap_err().contains("Filed by session"), "{case}");
+            assert!(asked.is_ok(), "a person names no session: {case}");
+        } else if let Some(missing) = missing {
             assert!(filed.unwrap_err().contains(missing), "{case}");
             assert!(asked.unwrap_err().contains(missing), "{case}");
         } else {

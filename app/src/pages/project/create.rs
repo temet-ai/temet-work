@@ -30,6 +30,8 @@ pub(super) struct Creation {
     issue: Option<u64>,
     milestone: bool,
     local: Vec<WriteLine>,
+    /// What each issue the daemon has not taken was written as, by its write's id.
+    written: HashMap<String, (SharedString, Draft)>,
 }
 
 impl Creation {
@@ -39,7 +41,10 @@ impl Creation {
     /// Whether a form for a new issue or milestone is open, or a closed one kept its text.
     pub(super) fn unsent(&self) -> bool {
         let typed = |d: &Draft| !d.title.is_empty() || !d.body.is_empty();
-        self.issue.is_some() || self.milestone || self.drafts.values().any(typed)
+        self.issue.is_some()
+            || self.milestone
+            || !self.written.is_empty()
+            || self.drafts.values().any(typed)
     }
     pub(super) fn close(&mut self) {
         self.issue = None;
@@ -48,6 +53,11 @@ impl Creation {
     pub(super) fn reconcile(&mut self, view: &ProjectView) {
         self.local
             .retain(|w| !view.writes.iter().any(|line| line.id == w.id));
+        for line in &view.writes {
+            if matches!(line.state, WriteState::Done { .. }) {
+                self.written.remove(&line.id);
+            }
+        }
     }
 }
 
@@ -89,6 +99,24 @@ impl Project {
         if let Some(name) = milestone {
             draft.milestone = (name != "No milestone").then(|| name.to_owned());
         }
+    }
+
+    /// Opens the form again with what the refused issue of the row `key` was written as.
+    pub(super) fn write_again(&mut self, key: &str, now: u64) {
+        let Some(id) = key.strip_prefix("write:") else {
+            return;
+        };
+        let refused = |w: &&WriteLine| matches!(w.state, WriteState::Failed { .. });
+        if !self.creations().filter(refused).any(|w| w.id == id) {
+            return;
+        }
+        let Some((project, draft)) = self.creation.written.remove(id) else {
+            return;
+        };
+        self.creation.local.retain(|w| w.id != id);
+        self.close();
+        self.creation.issue = Some(now);
+        self.creation.drafts.insert(project, draft);
     }
 
     pub fn issue_draft(&self) -> Option<&Draft> {
@@ -156,6 +184,7 @@ impl Project {
             Edit::Create if d.title.trim().is_empty() => d.invalid = true,
             Edit::Create => {
                 let draft = d.clone();
+                let written = draft.clone();
                 let title = draft.title.trim().to_owned();
                 let body = draft.body.to_string();
                 let milestone = draft.milestone;
@@ -172,6 +201,10 @@ impl Project {
                 self.submit_creation(write, cx);
                 if !self.creation.issue_open() {
                     self.creation.drafts.remove(&project);
+                    if let Some(line) = self.creation.local.last() {
+                        let id = line.id.clone();
+                        self.creation.written.insert(id, (project, written));
+                    }
                 }
             }
         }
@@ -249,6 +282,7 @@ impl Project {
                             {
                                 line.state = WriteState::Done { made };
                             }
+                            page.creation.written.remove(&id);
                             Ok(None)
                         }
                         _ => Ok(None),
@@ -259,6 +293,7 @@ impl Project {
             match result {
                 Ok(Some(text)) => {
                     page.creation.local.retain(|w| w.id != id);
+                    page.creation.written.remove(&id);
                     page.sent(Ok(text));
                 }
                 Ok(None) => return,

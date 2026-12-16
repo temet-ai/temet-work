@@ -1191,7 +1191,7 @@ fn check_after_version(
             if let crate::write::Write::Issue { body, workflow, .. } = write {
                 let project = world.issue_target(repo)?;
                 if let Some(project) = &project {
-                    world.issue_format(project).issue_body(body, None)?;
+                    world.issue_format(project).check_body(body)?;
                 }
                 if let Some(initial) = workflow {
                     let project = project.ok_or_else(|| {

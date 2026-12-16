@@ -991,6 +991,10 @@ fn a_press_outside_the_open_menu_closes_it_and_sends_nothing() {
     vcx.simulate_click(main.origin + point(px(4.), px(4.)), Modifiers::none());
     vcx.run_until_parked();
     assert!(!vcx.read_entity(&page, |p, _| p.actions_open()));
+    click(vcx, "issue-actions");
+    vcx.simulate_keystrokes("escape");
+    draw(vcx);
+    assert!(!vcx.read_entity(&page, |p, _| p.actions_open()), "Escape");
     assert!(sent.borrow().is_empty());
 }
 
@@ -2396,7 +2400,7 @@ mod milestone_list {
         v.tracker_id = Some("github".into());
         v.tracker_name = Some(REPO.into());
         v.open_milestones = vec!["Soul Cake".into(), "Hogswatch".into()];
-        let (page, vcx, sent, _) = list(v.clone(), Daemon::default());
+        let (page, vcx, sent, held) = list(v.clone(), Daemon::default());
         commands(&sent);
         click(vcx, "new-issue-Soul Cake");
         click(vcx, "create-issue");
@@ -2442,6 +2446,21 @@ mod milestone_list {
         assert_eq!(labels, &["boots"]);
         assert!(drawn(vcx, &format!("issue-write:{id}")));
         assert!(!drawn(vcx, "new-title"));
+        held.borrow_mut().write = Some(json!({"reply": "done", "text": "refused"}));
+        click(vcx, "new-issue-Soul Cake");
+        type_into(vcx, "new-title", "Mend the boots");
+        click(vcx, "create-issue");
+        let refused = commands(&sent);
+        let [Command::Write { id, .. }] = refused.as_slice() else {
+            panic!("{refused:?}")
+        };
+        let row: &'static str = format!("issue-write:{id}").leak();
+        click(vcx, row);
+        let title = vcx.read_entity(&page, |p, _| p.issue_draft().map(|d| d.title.clone()));
+        assert_eq!(title.as_deref(), Some("Mend the boots"), "its text is kept");
+        assert!(!drawn(vcx, row), "the form has taken its place");
+        vcx.simulate_keystrokes("escape");
+        draw(vcx);
         reveal(vcx, "new-milestone");
         click(vcx, "new-milestone");
         type_into(vcx, "milestone-title", "First watch");
@@ -2772,6 +2791,19 @@ mod milestone_list {
             "Soul Cake is folded"
         );
         assert!(!drawn(vcx, &format!("issue-{REPO}#30")), "Done is hidden");
+
+        let closed = "issue-ankh-morpork/watch#30";
+        let (_, vcx, _, _) = list(view(false), Daemon::default());
+        assert!(!drawn(vcx, closed), "and is before a person chooses");
+        let daemon = Daemon {
+            records: vec![record("view", "status/hidden", 10, json!([]))],
+            ..Default::default()
+        };
+        let (page, vcx, _, _) = list(view(false), daemon);
+        click(vcx, closed);
+        let open = vcx.read_entity(&page, |p, _| p.selected().cloned());
+        assert_eq!(open.as_deref(), Some("ankh-morpork/watch#30"));
+        assert!(drawn(vcx, "pane-close-ankh-morpork/watch#30"), "it opens");
     }
 
     #[test]
@@ -4132,6 +4164,71 @@ mod all_pages {
             w.hears(&world, sample::NOW_MS);
             assert_eq!(w.followed(), [(project(WATCH), false)]);
         }
+    }
+
+    #[test]
+    fn needs_you_and_next_open_their_issue_and_send_what_they_say() {
+        let mut w = Every::open();
+        let mut world = sample::world();
+        let (blocked, next) = ("ankh-morpork/watch#15", "ankh-morpork/watch#18");
+        let stop = |world: &mut View, agent: Option<&str>| {
+            let issue = world.issues.iter_mut().find(|i| i.id == blocked);
+            issue.expect("in the world").stopped = agent.map(AgentId::new);
+        };
+        click(w.vcx, "work-ankh-morpork/watch#15");
+        assert_eq!(
+            w.shown().2,
+            Some(blocked.into()),
+            "the blocked agent's issue"
+        );
+        for screen in [Some("lancre"), None] {
+            w.page.update(w.vcx, |p, cx| {
+                p.show_projects(screen.map(Into::into));
+                p.changed(cx);
+            });
+            w.settle();
+            assert_eq!(drawn(w.vcx, "work-ankh-morpork/watch#18"), screen.is_none());
+        }
+        w.sent.borrow_mut().clear();
+        click(w.vcx, "work-ankh-morpork/watch#18-act");
+        stop(&mut world, Some("refiner-5"));
+        w.hears(&world, sample::NOW_MS);
+        click(w.vcx, "work-ankh-morpork/watch#15-act");
+        click(w.vcx, "overturn-4");
+        type_into(w.vcx, "overturn-4-reason", "The bridge floods");
+        click(w.vcx, "overturn-4-confirm");
+        w.settle();
+        let id = |key: &str| IssueId::parse(key).expect("an id");
+        let sent = std::mem::take(&mut *w.sent.borrow_mut());
+        assert_eq!(
+            sent,
+            [
+                Command::StartStage {
+                    issue: id(next),
+                    stage: "plan".into(),
+                    guard: Default::default(),
+                },
+                Command::Start { issue: id(blocked) },
+                Command::Overturn {
+                    decision: temet_work_view::ids::DecisionId(4),
+                    option: 2,
+                    reason: "The bridge floods".into(),
+                },
+            ],
+            "each button sends for its own issue alone"
+        );
+        assert!(
+            drawn(w.vcx, "overturn-4-reason"),
+            "a refusal keeps the draft"
+        );
+
+        world.held = true;
+        w.hears(&world, sample::NOW_MS);
+        click(w.vcx, "work-ankh-morpork/watch#18-act");
+        assert!(
+            w.sent.borrow().is_empty(),
+            "nothing starts on a held daemon"
+        );
     }
 
     /// Whether the element is drawn in the window, above its lower edge.

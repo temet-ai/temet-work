@@ -22,7 +22,7 @@ use crate::composites::decisions::decision_row::{
 };
 use crate::composites::issues::check_list::{CheckList, PlanCheck};
 use crate::composites::issues::issue_actions::IssueActions;
-use crate::composites::issues::stages_card::StagesCard;
+use crate::composites::issues::stages_card::{StagesCard, StartStage};
 use crate::theme::space;
 
 /// How an issue is to be done and shown to be done.
@@ -174,6 +174,12 @@ impl IssuePane {
         self.detail = detail;
         self.reads = reads;
         self.on_read = handler;
+        self
+    }
+
+    /// What starts the issue's stage, in the head of its Stages card.
+    pub fn start(mut self, start: Option<StartStage>) -> Self {
+        self.stages = self.stages.map(|stages| stages.start(start));
         self
     }
 

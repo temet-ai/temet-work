@@ -1283,6 +1283,14 @@ fn detail(view: &View, issue: &Issue, counts: &Counts) -> IssueDetail {
         assignable: assignable(view, issue),
         assigned: assigned(view, issue),
         stopped: issue.stopped.as_ref().map(|a| s(a.0.clone())),
+        start: issue
+            .column
+            .clone()
+            .filter(|_| {
+                issue.stopped.is_none()
+                    && matches!(issue.status, StatusWord::New | StatusWord::Waiting)
+            })
+            .map(s),
         round: usize::from(issue.round),
         facts: facts(view, issue),
         plan,
@@ -1625,7 +1633,19 @@ pub fn project_view_with(
         cards,
         machines: all_agents(view, now_ms),
         agents: view.agents.clone(),
-        decisions: waiting(view).into_iter().map(issue_decision).collect(),
+        decisions: waiting(view)
+            .into_iter()
+            .map(|d| {
+                let mut row = issue_decision(d);
+                row.decision.issue = Some(s(d.issue.clone()));
+                row
+            })
+            .collect(),
+        attention: view
+            .projects
+            .iter()
+            .flat_map(|p| p.attention.iter().map(|a| (s(p.id.0.clone()), a.clone())))
+            .collect(),
     };
     Some(ProjectView {
         all,
