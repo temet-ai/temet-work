@@ -95,7 +95,7 @@ pub enum AddEvent {
     Next,
     /// Add: sends `add_project`.
     Add,
-    /// The close button, Escape, the backdrop, Cancel or Close.
+    /// The close button or Close, and Escape or the backdrop while nothing typed would be lost.
     Close,
 }
 
@@ -505,8 +505,10 @@ impl RenderOnce for AddProjectDialog {
             }
         };
 
+        let typed = !d.source.trim().is_empty() || !d.answers.is_empty();
         let mut dialog = Dialog::new("add-dialog")
             .is_open(self.is_open)
+            .unsaved(typed && d.done.is_none())
             .title(title)
             .icon(IconName::Add)
             .widest(true)

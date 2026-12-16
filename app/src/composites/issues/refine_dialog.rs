@@ -1,6 +1,6 @@
 //! RefineDialog: an issue's title and the checks of its plan, for the person to edit. Save keeps
-//! the edit, and Save and send to refiner also hands the issue to a refiner; its close button,
-//! Escape and Cancel close it unsaved. A refusal's reason shows over the fields.
+//! the edit, and Save and send to refiner also hands the issue to a refiner; its close button and
+//! Cancel close it unsaved, and Escape while nothing is edited. A refusal shows over the fields.
 
 use std::rc::Rc;
 
@@ -113,7 +113,7 @@ impl RefineDialog {
         self
     }
 
-    /// Closes it without saving: its close button, Escape and Cancel.
+    /// Closes it without saving: its close button, Cancel, and Escape while nothing is edited.
     pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Rc::new(handler));
         self
@@ -314,6 +314,7 @@ impl RenderOnce for RefineDialog {
 
         let mut dialog = Dialog::new("refine")
             .is_open(self.is_open)
+            .unsaved(title != self.title || checks != self.checks)
             .title(format!("Refine {}", self.issue_key))
             .icon(IconName::Edit)
             .wide(true)

@@ -1,12 +1,14 @@
 use super::pane_parts::{self, Action, Handler};
 use crate::components::controls::{
     InputGroup, TextArea,
-    button::{Button, Variant},
+    button::{Button, Size, Variant},
     select::Select,
 };
+use crate::components::labels::icon::IconName;
 use crate::components::look::code;
 use crate::components::motion::grow;
 use crate::components::overlays::popover::{Placement, Popover};
+use crate::components::overlays::stack;
 use crate::theme::{Intent, colour, text};
 use gpui::{
     App, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
@@ -93,11 +95,26 @@ impl RenderOnce for NewIssueForm {
             options: self.milestones,
             pick: Rc::new(move |v, cx| change(Edit::Milestone(v), cx)),
         };
+        let close = self.change.clone();
         let mut parts = vec![
-            code(div(), cx)
-                .text_color(accent)
-                .text_size(small)
-                .child(format!("new issue on {}", self.project))
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    code(div(), cx)
+                        .text_color(accent)
+                        .text_size(small)
+                        .child(format!("new issue on {}", self.project)),
+                )
+                .child(
+                    Button::new("close-issue")
+                        .variant(Variant::Minimal)
+                        .size(Size::Small)
+                        .icon(IconName::Cross)
+                        .tooltip("Close (Esc)")
+                        .on_click(move |_, _, cx| close(Edit::Cancel, cx)),
+                )
                 .into_any_element(),
             title.into_any_element(),
             div()
@@ -190,6 +207,7 @@ impl RenderOnce for NewIssueForm {
             .capture_key_down(move |event, _, cx| {
                 let key = &event.keystroke;
                 let action = match key.key.as_str() {
+                    _ if stack::took(cx) => return,
                     "escape" => Edit::Cancel,
                     "enter" if key.modifiers.control || key.modifiers.platform => Edit::Create,
                     _ => return,

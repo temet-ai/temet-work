@@ -1,5 +1,5 @@
 //! Toast: a short message at the window's bottom right, with an icon in its intent's colour and
-//! a close button, such as "Overturned on WATCH-51: ...". It stays until it is closed.
+//! a close button, such as "Overturned on WATCH-51: ...". It stays until that or Escape closes it.
 
 use std::rc::Rc;
 
@@ -10,6 +10,7 @@ use gpui::{
 use crate::components::controls::button::{Button, Variant};
 use crate::components::labels::icon::{Icon, IconName};
 use crate::components::look::{box_of, type_of};
+use crate::components::overlays::stack::{self, Layer};
 use crate::theme::look::{self, State};
 use crate::theme::{Intent, colour, size};
 
@@ -53,7 +54,7 @@ impl Toast {
         self
     }
 
-    /// Called by the close button.
+    /// Called by the close button and Escape.
     pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(handler));
         self
@@ -61,7 +62,7 @@ impl Toast {
 }
 
 impl RenderOnce for Toast {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let toast = match self.intent {
             Intent::Success => look::get(cx, "Toast", "intent-success", State::Rest),
             Intent::Warning => look::get(cx, "Toast", "intent-warning", State::Rest),
@@ -73,6 +74,7 @@ impl RenderOnce for Toast {
                 plain
             }
         };
+        stack::hold("toast", Layer::Toast, self.on_dismiss.clone(), window, cx);
         let (narrowest, widest) = size::toast_width(cx);
         let mut close = Button::new("toast-close")
             .variant(Variant::Minimal)

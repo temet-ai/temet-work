@@ -70,17 +70,24 @@ impl Project {
             Some(open) => open.clone(),
             None => facts.at_work.clone(),
         };
-        let editor = state
-            .chosen
-            .as_ref()
-            .and_then(|s| s.as_ref())
-            .and_then(|stage| self.editor_facts(key, stage));
         Some(PaneCard {
-            editor,
+            editor: self.editor(key),
             facts,
             view: state.view,
             open,
         })
+    }
+
+    /// The editor of the stage the person opened on the card of the issue `key`.
+    fn editor(&self, key: &SharedString) -> Option<crate::stage_edit::EditorFacts> {
+        let chosen = self.cards.get(key)?.chosen.as_ref()?;
+        self.editor_facts(key, chosen.as_ref()?)
+    }
+
+    /// Whether the pane edits a stage, for which it is wider.
+    pub(super) fn editing(&self) -> bool {
+        let key = self.selected.as_ref();
+        key.is_some_and(|key| self.editor(key).is_some())
     }
 
     /// What the selected issue's card shows now, once it has read something or failed to.

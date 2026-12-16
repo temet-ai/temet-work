@@ -1,12 +1,13 @@
 //! ProblemList: what is wrong now, as the daemon reports it, in a panel under the page head: one
-//! row each with what it is about and what is wrong. The rows scroll in an area of their own. A
-//! press on a row opens what it is about, and its Details and Clear are apart from that.
+//! row each with what it is about and what is wrong. The rows scroll in an area of their own, as
+//! tall as the person drags it. A press on a row opens what it is about; Details and Clear do not.
 
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    div,
 };
 
 use crate::components::controls::button::{Button, Size, Variant};
@@ -17,6 +18,7 @@ use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::list_row::ListRow;
 use crate::components::lists::reveal::reveal_if;
 use crate::components::surfaces::cut_panel::CutPanel;
+use crate::components::surfaces::edge_drag::{EdgeDrag, Grows};
 use crate::components::surfaces::head_row::{HeadRow, HeadRowKind};
 use crate::theme::{Intent, size, space};
 
@@ -66,10 +68,20 @@ impl Problem {
 
 pub(super) type OnPress = Rc<dyn Fn(&mut Window, &mut App)>;
 type OnReport = Rc<dyn Fn(u64, &mut Window, &mut App)>;
+type OnHeight = Rc<dyn Fn(Option<Pixels>, &mut Window, &mut App)>;
 type OnClear = Rc<dyn Fn(&[u64], &mut Window, &mut App)>;
+
+/// How tall the rows may be, and how short and tall the person can drag them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowsHeight {
+    pub most: Pixels,
+    pub range: (Pixels, Pixels),
+}
 
 #[derive(IntoElement)]
 pub struct ProblemList {
+    height: Option<RowsHeight>,
+    on_height: Option<OnHeight>,
     problems: Vec<Problem>,
     cleared: Vec<Problem>,
     cleared_open: bool,
@@ -87,6 +99,8 @@ impl ProblemList {
     /// The problems, in the daemon's order.
     pub fn new(problems: Vec<Problem>) -> Self {
         Self {
+            height: None,
+            on_height: None,
             problems,
             cleared: Vec::new(),
             cleared_open: false,
@@ -104,6 +118,18 @@ impl ProblemList {
     /// Whose problems these are, beside the title; without it, every project's.
     pub fn of(mut self, of: Option<SharedString>) -> Self {
         self.of = of;
+        self
+    }
+
+    /// The rows' height, and what takes the one the person drags or steps their edge to, or none
+    /// by a double click on it.
+    pub fn height(
+        mut self,
+        height: RowsHeight,
+        change: impl Fn(Option<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.height = Some(height);
+        self.on_height = Some(Rc::new(change));
         self
     }
 
@@ -349,6 +375,30 @@ impl RenderOnce for ProblemList {
             let end = details.into_iter().chain(clear).collect();
             rows.push(row(p, cleared, end, &stops[i], on_open.clone(), window, cx));
         }
+        let edge = self.height.zip(self.on_height).filter(|_| rows.len() > 1);
+        let edge = edge.map(|(height, change)| {
+            let (least, most) = height.range;
+            let (at, step) = (size::edge_grip(cx) / 2., space::s6(cx));
+            let drawn = scrolled.clone();
+            let now = move || drawn.bounds().size.height;
+            let drawn = scrolled.clone();
+            let fit = move |wanted: Pixels| {
+                let whole = drawn.bounds().size.height + drawn.max_offset().y;
+                Some(wanted.round().min(whole.ceil()).clamp(least, most))
+            };
+            let (drag, reset, stepped, size) =
+                (change.clone(), change.clone(), fit.clone(), now.clone());
+            EdgeDrag::new("problems-edge", Grows::Down, at, now)
+                .on_drag(move |wanted, window, cx| drag(fit(wanted), window, cx))
+                .on_step(move |more, window, cx| {
+                    let wanted = if more { size() + step } else { size() - step };
+                    change(stepped(wanted), window, cx);
+                })
+                .on_reset(move |window, cx| reset(None, window, cx))
+        });
+        let most = self
+            .height
+            .map_or_else(|| size::problem_rows_max(cx), |h| h.most);
         let cleared_rows = rows.split_off(shown);
         CutPanel::new()
             .child(
@@ -376,16 +426,22 @@ impl RenderOnce for ProblemList {
             )
             .child(
                 div()
-                    .id("problems-list")
-                    .debug_selector(|| "problems-list".into())
-                    .max_h(size::problem_rows_max(cx))
-                    .overflow_y_scroll()
-                    .track_scroll(&scrolled)
-                    .children(rows)
-                    .children(labelled.then(|| {
-                        ListRow::new(Text::new(TextRole::Label).child("Cleared")).inset(true)
-                    }))
-                    .children(cleared_rows),
+                    .relative()
+                    .child(
+                        div()
+                            .id("problems-list")
+                            .debug_selector(|| "problems-list".into())
+                            .max_h(most)
+                            .overflow_y_scroll()
+                            .track_scroll(&scrolled)
+                            .children(rows)
+                            .children(labelled.then(|| {
+                                ListRow::new(Text::new(TextRole::Label).child("Cleared"))
+                                    .inset(true)
+                            }))
+                            .children(cleared_rows),
+                    )
+                    .children(edge),
             )
             .into_any_element()
     }

@@ -1,6 +1,7 @@
 //! The agents of an issue, with actions for their live and ended sessions.
 
 use crate::components::controls::button::{Button, Size, Variant};
+use crate::components::controls::fold_toggle::{FoldBody, FoldToggle};
 use crate::components::labels::heading::Heading;
 use crate::components::labels::state_mark::{AgentState, StateMark};
 use crate::components::labels::text::{Text, TextRole};
@@ -41,6 +42,7 @@ pub struct AgentsCard {
     agents: Vec<Agent>,
     action: Action,
     stop: Stop,
+    fold: Option<FoldToggle>,
 }
 
 impl AgentsCard {
@@ -53,7 +55,14 @@ impl AgentsCard {
             agents,
             action: Rc::new(action),
             stop: Rc::new(stop),
+            fold: None,
         }
+    }
+
+    /// What folds the card to its head, at the right of it.
+    pub fn fold(mut self, fold: FoldToggle) -> Self {
+        self.fold = Some(fold);
+        self
     }
 }
 
@@ -79,7 +88,10 @@ impl RenderOnce for AgentsCard {
             .child(
                 Text::new(TextRole::Accent)
                     .child(Text::new(TextRole::Code).child(self.agents.len().to_string())),
-            );
+            )
+            .child(div().flex_1());
+        let folded = self.fold.as_ref().is_some_and(FoldToggle::folded);
+        let head = head.children(self.fold);
         let rows = self
             .agents
             .into_iter()
@@ -147,6 +159,9 @@ impl RenderOnce for AgentsCard {
                     )
             })
             .collect::<Vec<_>>();
-        CutPanel::new().padded(true).child(head).children(rows)
+        CutPanel::new()
+            .padded(true)
+            .child(head)
+            .child(FoldBody::new("Agents", folded, div().children(rows)))
     }
 }

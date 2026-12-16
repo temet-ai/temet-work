@@ -215,7 +215,7 @@ pub struct StageBoard {
     on_assign: Option<OnAssign>,
     menu: Option<MenuFor>,
     limit: usize,
-    pane_over: bool,
+    pane_over: Option<Pixels>,
     card_view: Option<CardView>,
 }
 
@@ -233,7 +233,7 @@ impl StageBoard {
             on_assign: None,
             menu: None,
             limit: 4,
-            pane_over: false,
+            pane_over: None,
             card_view: None,
         }
     }
@@ -296,11 +296,11 @@ impl StageBoard {
         self
     }
 
-    /// The issue pane lies over the board's right, as AppShell lays it with `side_over`. The
-    /// board keeps its width and gains room after its columns as wide as the pane, and a selected
-    /// card the pane would cover scrolls beside it.
-    pub fn pane_over(mut self, over: bool) -> Self {
-        self.pane_over = over;
+    /// The issue pane lies this wide over the board's right, as AppShell lays it with `side_over`.
+    /// The board keeps its width and gains room after its columns as wide as the pane, and a
+    /// selected card the pane would cover scrolls beside it.
+    pub fn pane_over(mut self, width: Option<Pixels>) -> Self {
+        self.pane_over = width;
         self
     }
 
@@ -598,11 +598,7 @@ impl RenderOnce for StageBoard {
 
         let gap = space::s2(cx);
         let min = size::board_col_min(cx);
-        let room = if self.pane_over {
-            size::col_right(cx, window.viewport_size().width)
-        } else {
-            Pixels::ZERO
-        };
+        let room = self.pane_over.unwrap_or(Pixels::ZERO);
         let target = column_widths(
             &used.iter().map(|used| named || *used).collect::<Vec<_>>(),
             measured_width.unwrap_or(Pixels::ZERO),
@@ -902,7 +898,7 @@ impl RenderOnce for StageBoard {
         .left_0()
         .size_full();
 
-        if self.pane_over {
+        if self.pane_over.is_some() {
             let now = state.read(cx);
             let column = self.selected.as_ref().and_then(|key| {
                 let (_, stage) = cells.get(key)?;

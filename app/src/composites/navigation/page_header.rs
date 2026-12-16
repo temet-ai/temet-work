@@ -106,6 +106,8 @@ impl RenderOnce for PageHeader {
             .children((!self.actions.is_empty()).then(|| {
                 div()
                     .flex()
+                    .flex_wrap()
+                    .min_w_0()
                     .items_center()
                     .gap(space::s4(cx))
                     .whitespace_nowrap()

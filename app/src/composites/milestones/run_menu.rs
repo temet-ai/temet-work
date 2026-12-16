@@ -20,6 +20,7 @@ use crate::components::motion::{Clip, steps};
 use crate::components::overlays::menu::menu_box;
 use crate::components::overlays::menu_divider::MenuDivider;
 use crate::components::overlays::menu_item::MenuItem;
+use crate::components::overlays::stack::{self, Layer};
 use crate::runs::STOPS;
 
 /// The menu's width.
@@ -215,6 +216,8 @@ impl RenderOnce for RunMenu {
                 }
             });
         }
+        let escape = self.on_close.clone();
+        stack::hold("run-menu", Layer::Menu, escape, window, cx);
         let menu = Clip::playing(steps::UNFOLD, self.opened, menu, window, cx)
             .unwrap_or_else(|| div().into_any_element());
         let left = self.at.x.min(screen.width - px(WIDTH + 8.)).max(px(0.));

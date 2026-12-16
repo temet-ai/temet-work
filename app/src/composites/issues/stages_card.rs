@@ -9,6 +9,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use crate::components::controls::fold_toggle::{FoldBody, FoldToggle};
 use crate::components::controls::workflow_switch::{SwitchLook, WorkflowSwitch};
 use crate::components::labels::heading::Heading;
 use crate::components::labels::text::{Text, TextRole};
@@ -17,7 +18,6 @@ use crate::components::lists::stage_row::{RowPull, STAGE_ROW_HEIGHT, StageRow, S
 use crate::components::motion::clock;
 use crate::components::motion::grow;
 use crate::components::surfaces::cut_panel::CutPanel;
-use crate::theme::size;
 
 /// A stage on the card: its row, and its runs, oldest first.
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +94,8 @@ pub struct StagesCard {
     facts: StagesCardFacts,
     view: StagesView,
     open: Option<SharedString>,
+    wide: bool,
+    fold: Option<FoldToggle>,
     on_row: Option<OnKey>,
     on_view: Option<OnView>,
     on_switch: Option<OnClick>,
@@ -119,6 +121,8 @@ impl StagesCard {
             facts,
             view: StagesView::Stages,
             open: None,
+            wide: false,
+            fold: None,
             on_row: None,
             on_view: None,
             on_switch: None,
@@ -137,6 +141,18 @@ impl StagesCard {
 
     pub fn view(mut self, view: StagesView) -> Self {
         self.view = view;
+        self
+    }
+
+    /// Whether the pane it is in has room for the wide rows of runs.
+    pub fn wide(mut self, wide: bool) -> Self {
+        self.wide = wide;
+        self
+    }
+
+    /// What folds the card to its head, at the right of it.
+    pub fn fold(mut self, fold: FoldToggle) -> Self {
+        self.fold = Some(fold);
         self
     }
 
@@ -281,8 +297,8 @@ impl RenderOnce for StagesCard {
         let open_share = shown.open_share(window, cx);
         let shut = shown.shut_share(window, cx);
 
-        let right = size::col_right(cx, window.viewport_size().width);
-        let wide = right >= px(600.);
+        let wide = self.wide;
+        let folded = self.fold.as_ref().is_some_and(FoldToggle::folded);
         let facts = self.facts;
         let any_runs = facts.stages.iter().any(|s| !s.runs.is_empty());
 
@@ -323,7 +339,15 @@ impl RenderOnce for StagesCard {
                     Text::new(TextRole::Link).child(format!("{}/{}", facts.done, facts.total)),
                 ))
                 .child(div().flex_1())
-                .children(link);
+                .children(link.filter(|_| !folded))
+                .children(self.fold);
+        let selector = format!("stages-card-{id}");
+        let card = div()
+            .debug_selector(move || selector)
+            .flex()
+            .flex_col()
+            .py(px(4.))
+            .child(head);
         let line = |text: SharedString, selector: &'static str| {
             div()
                 .debug_selector(move || selector.to_string())
@@ -402,17 +426,12 @@ impl RenderOnce for StagesCard {
                 }
             }
         }
-        let selector = format!("stages-card-{id}");
-        CutPanel::new().child(
-            div()
-                .debug_selector(move || selector)
-                .flex()
-                .flex_col()
-                .py(px(4.))
-                .child(head)
-                .children(waits)
-                .children(problem)
-                .children(body),
-        )
+        let body = div()
+            .flex()
+            .flex_col()
+            .children(waits)
+            .children(problem)
+            .children(body);
+        CutPanel::new().child(card.child(FoldBody::new("Stages", folded, body)))
     }
 }

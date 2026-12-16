@@ -52,6 +52,7 @@ pub struct ConnectionNotice {
     copied: Option<SharedString>,
     on_action: Option<OnAction>,
     on_details: Option<OnDetails>,
+    on_close: Option<OnDetails>,
 }
 
 impl ConnectionNotice {
@@ -64,6 +65,7 @@ impl ConnectionNotice {
             copied: None,
             on_action: None,
             on_details: None,
+            on_close: None,
         }
     }
 
@@ -87,6 +89,12 @@ impl ConnectionNotice {
     /// Called when the person opens or closes the details.
     pub fn on_details(mut self, handler: impl Fn(&mut App) + 'static) -> Self {
         self.on_details = Some(Rc::new(handler));
+        self
+    }
+
+    /// Puts Dismiss on a notice of something that needs nothing from the person.
+    pub fn on_close(mut self, handler: impl Fn(&mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(handler));
         self
     }
 }
@@ -139,6 +147,14 @@ impl RenderOnce for ConnectionNotice {
                     .text(if self.open { "Hide details" } else { "Details" })
                     .variant(Variant::Minimal)
                     .on_click(move |_, _, cx| on_details(cx)),
+            );
+        }
+        if let Some(on_close) = self.on_close {
+            buttons.push(
+                Button::new(SharedString::from(format!("{id}-dismiss")))
+                    .text("Dismiss")
+                    .variant(Variant::Minimal)
+                    .on_click(move |_, _, cx| on_close(cx)),
             );
         }
         if !buttons.is_empty() {

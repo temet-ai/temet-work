@@ -9,7 +9,7 @@ use gpui::{App, Context, FocusHandle, IntoElement, SharedString, WeakEntity, Win
 use super::{Project, Screen, keep};
 use crate::composites::daemon::problem_count::ProblemCount;
 use crate::composites::daemon::problem_details::ProblemDetails;
-use crate::composites::daemon::problem_list::{Problem, ProblemList, Scope, Target};
+use crate::composites::daemon::problem_list::{Problem, ProblemList, RowsHeight, Scope, Target};
 use crate::pages::part::{Build, Slot};
 use crate::problem_key;
 
@@ -93,6 +93,7 @@ pub(super) struct ProblemListFacts {
     /// The project or area they are of; none for every project's.
     of: Option<SharedString>,
     all: usize,
+    height: RowsHeight,
 }
 
 impl Project {
@@ -375,6 +376,7 @@ impl Project {
                 let all = self.view.problems.iter();
                 all.filter(|p| !cleared.contains(&p.report)).count()
             },
+            height: self.problems_height(cx),
         };
         let build = || list_build(page.clone());
         keep(
@@ -392,8 +394,14 @@ impl Project {
 fn list_build(page: WeakEntity<Project>) -> Build<ProblemListFacts> {
     std::rc::Rc::new(move |f: &ProblemListFacts, _, _| {
         let (opens, details, clears) = (page.clone(), page.clone(), page.clone());
+        let heights = page.clone();
         ProblemList::new(f.problems.clone())
             .of(f.of.clone())
+            .height(f.height, move |height, window, cx| {
+                act(&heights, window, cx, |p, _, _| {
+                    p.set_problems_height(height)
+                });
+            })
             .on_open(move |report, window, cx| {
                 let from = window.focused(cx);
                 act(&opens, window, cx, |p, _, _| p.open_problem(report, from));

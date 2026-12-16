@@ -4,6 +4,7 @@
 use gpui::{App, Context, IntoElement, ParentElement, SharedString, WeakEntity, Window};
 
 use super::problems::{ProblemFacts, count_view};
+use super::room::{RoomFacts, room_actions};
 use super::{Project, agent_pane_build, keep, keep_keyed, view_of};
 use crate::components::Intent;
 use crate::components::controls::segmented_control::{SegmentedControl, SegmentedControlOption};
@@ -51,6 +52,7 @@ pub(super) struct AllHeaderFacts {
     /// Whether the View control is drawn; an area's page has none.
     views: bool,
     problems: ProblemFacts,
+    room: RoomFacts,
 }
 
 /// The agent open in the side pane of the Agents page.
@@ -150,6 +152,7 @@ impl Project {
                 agents,
                 views: agents || whole,
                 problems: self.problem_facts(cx),
+                room: self.room_facts(cx),
             };
             let built = page.clone();
             let build = || header_build(built);
@@ -259,8 +262,9 @@ fn header_build(page: WeakEntity<Project>) -> Build<AllHeaderFacts> {
     const AGENTS: &str = "agents";
     std::rc::Rc::new(move |f: &AllHeaderFacts, _: &mut Window, _: &mut App| {
         let header = PageHeader::new(f.title.clone()).beside(count_view(&f.problems, &page));
+        let room = room_actions(&f.room, &page);
         if !f.views {
-            return header.into_any_element();
+            return header.actions(room).into_any_element();
         }
         let page = page.clone();
         let option = |label: &'static str, value: &'static str| SegmentedControlOption {
@@ -285,7 +289,7 @@ fn header_build(page: WeakEntity<Project>) -> Build<AllHeaderFacts> {
             });
         header
             .actions_label("View")
-            .actions([control.into_any_element()])
+            .actions([control.into_any_element()].into_iter().chain(room))
             .into_any_element()
     })
 }

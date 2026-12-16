@@ -1,11 +1,11 @@
 //! The issue head and one scrolling column of its cards. The head stays put; q closes it.
 
-use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    AnyElement, App, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
 use crate::components::controls::button::{Button, Size, Variant};
@@ -17,6 +17,7 @@ use crate::components::lists::property_list::{PropertyItem, PropertyList};
 use crate::components::overlays::popover::{Placement, Popover};
 use crate::components::surfaces::head_row::{HeadRow, HeadRowKind};
 use crate::components::surfaces::pane_body::PaneBody;
+use crate::components::surfaces::pane_close::PaneClose;
 use crate::composites::decisions::decision_row::{
     Decision, DecisionRow, OverturnChoice, OverturnDraft,
 };
@@ -83,6 +84,7 @@ pub struct IssuePane {
     decisions: Option<Vec<IssueDecision>>,
     detail: crate::pages::project::IssueDetail,
     reads: crate::pane_reads::PaneReads,
+    folded: BTreeSet<SharedString>,
     on_read: super::pane_parts::Handler,
     on_overturn: Option<OnOverturn>,
     on_close: Option<OnClose>,
@@ -108,6 +110,7 @@ impl IssuePane {
             decisions: None,
             detail: Default::default(),
             reads: Default::default(),
+            folded: BTreeSet::new(),
             on_read: Rc::new(|_, _, _| {}),
             on_overturn: None,
             on_close: None,
@@ -177,6 +180,12 @@ impl IssuePane {
         self
     }
 
+    /// The titles of the sections folded to their heads. The pane's handler folds and opens them.
+    pub fn folded(mut self, folded: BTreeSet<SharedString>) -> Self {
+        self.folded = folded;
+        self
+    }
+
     /// Called with a decision's id and the option and reason given, once its overturn is
     /// confirmed. Without it the decisions have no Overturn button.
     pub fn on_overturn(
@@ -208,48 +217,13 @@ pub fn one_deadline(decisions: &[Decision]) -> Option<SharedString> {
         .flatten()
 }
 
-/// What closes the pane on q: the latest `on_close`, read by an observer of every keystroke the
-/// app takes, which lives as long as the pane is drawn.
-struct CloseOnQ {
-    on_close: Rc<RefCell<Option<OnClose>>>,
-    _keys: Subscription,
-}
-
-/// Whether a keystroke closes the pane: a q with no modifier but shift, typed outside a text
-/// field (an `Input` key context on the focused path).
-pub fn closes(key: &str, command: bool, in_field: bool) -> bool {
-    key == "q" && !command && !in_field
-}
-
 impl RenderOnce for IssuePane {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let key = self.issue_key.clone();
-        if let Some(on_close) = self.on_close.clone() {
-            let id = ElementId::Name(SharedString::from(format!("pane-q-{key}")));
-            let state = window.use_keyed_state(id, cx, |_, cx| CloseOnQ {
-                on_close: Rc::default(),
-                _keys: cx.observe_keystrokes(|this: &mut CloseOnQ, event, window, cx| {
-                    let m = &event.keystroke.modifiers;
-                    let in_field = event.context_stack.iter().any(|c| c.contains("Input"));
-                    let command = m.control || m.alt || m.platform;
-                    if !closes(&event.keystroke.key, command, in_field) {
-                        return;
-                    }
-                    let handler = this.on_close.borrow().clone();
-                    if let Some(handler) = handler {
-                        handler(window, cx);
-                    }
-                }),
-            });
-            *state.read(cx).on_close.borrow_mut() = Some(on_close);
-        }
-
         let close = self.on_close.clone().map(|on_close| {
-            Button::new(SharedString::from(format!("pane-close-{key}")))
-                .variant(Variant::Minimal)
-                .size(Size::Small)
-                .icon(IconName::Cross)
-                .on_click(move |_, window, cx| on_close(window, cx))
+            PaneClose::new(format!("pane-close-{key}"), move |window, cx| {
+                on_close(window, cx)
+            })
         });
         let actions_focus = self.actions_focus;
         let on_actions = self.on_actions;
@@ -410,39 +384,40 @@ impl RenderOnce for IssuePane {
 
         use super::pane_parts;
         use crate::pane_reads::ReadKind;
+        let folds = pane_parts::Folds {
+            folded: &self.folded,
+            on: &self.on_read,
+        };
         let mut parts = Vec::new();
         if let Some(stages) = self.stages {
-            parts.push(stages.into_any_element());
+            parts.push(stages.fold(folds.toggle("Stages")).into_any_element());
         }
         if let Some(agents) = self.agents {
-            parts.push(agents.into_any_element());
+            parts.push(agents.fold(folds.toggle("Agents")).into_any_element());
         }
-        if let Some(pull) = pane_parts::read_card(ReadKind::Ci, &self.reads, &self.on_read, cx) {
+        if let Some(pull) = pane_parts::read_card(ReadKind::Ci, &self.reads, folds, cx) {
             panels.retain(|p| p.0 != "pull");
             parts.push(pull);
         } else if let Some(n) = panels.iter().position(|p| p.0 == "pull") {
             let (_, title, content) = panels.remove(n);
-            parts.push(pane_parts::card(title, content, cx));
+            parts.push(pane_parts::card(title, content, folds.toggle(title), cx));
         }
-        if let Some(files) = pane_parts::read_card(ReadKind::Files, &self.reads, &self.on_read, cx)
-        {
+        if let Some(files) = pane_parts::read_card(ReadKind::Files, &self.reads, folds, cx) {
             parts.push(files);
         }
         for (_, title, content) in panels {
-            parts.push(pane_parts::card(title, content, cx));
+            parts.push(pane_parts::card(title, content, folds.toggle(title), cx));
         }
-        if let Some(notes) = pane_parts::notes_card(&self.detail, &self.reads, &self.on_read, cx) {
+        if let Some(notes) = pane_parts::notes_card(&self.detail, &self.reads, folds, cx) {
             parts.push(notes);
         }
         if let Some(cost) = pane_parts::cost_line(&self.detail, cx) {
             parts.push(cost);
         }
-        if let Some(activity) =
-            pane_parts::read_card(ReadKind::Activity, &self.reads, &self.on_read, cx)
-        {
+        if let Some(activity) = pane_parts::read_card(ReadKind::Activity, &self.reads, folds, cx) {
             parts.push(activity);
         }
-        if let Some(text) = pane_parts::read_card(ReadKind::Issue, &self.reads, &self.on_read, cx) {
+        if let Some(text) = pane_parts::read_card(ReadKind::Issue, &self.reads, folds, cx) {
             parts.push(text);
         }
         let expanded = self.reads.expanded.as_ref().map(|(title, text)| {

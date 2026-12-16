@@ -418,8 +418,12 @@ pub struct Tokens {
     pub tm_col_left_wide: Px,
     /// `--tm-col-rail`
     pub tm_col_rail: Px,
+    /// `--tm-col-main-min`
+    pub tm_col_main_min: Px,
     /// `--tm-col-right-medium`
     pub tm_col_right_medium: Px,
+    /// `--tm-col-right-min`
+    pub tm_col_right_min: Px,
     /// `--tm-col-right-narrow`
     pub tm_col_right_narrow: Px,
     /// `--tm-col-right-wide`
@@ -944,7 +948,9 @@ pub const DARK: Tokens = Tokens {
     tm_col_left_narrow: Px(256.0),
     tm_col_left_wide: Px(300.0),
     tm_col_rail: Px(48.0),
+    tm_col_main_min: Px(320.0),
     tm_col_right_medium: Px(440.0),
+    tm_col_right_min: Px(320.0),
     tm_col_right_narrow: Px(360.0),
     tm_col_right_wide: Px(520.0),
     tm_stage_editor_width: Px(760.0),
@@ -1374,7 +1380,9 @@ pub const LIGHT: Tokens = Tokens {
     tm_col_left_narrow: Px(256.0),
     tm_col_left_wide: Px(300.0),
     tm_col_rail: Px(48.0),
+    tm_col_main_min: Px(320.0),
     tm_col_right_medium: Px(440.0),
+    tm_col_right_min: Px(320.0),
     tm_col_right_narrow: Px(360.0),
     tm_col_right_wide: Px(520.0),
     tm_stage_editor_width: Px(760.0),
