@@ -409,7 +409,9 @@ does, needs each helper in `commands` by its path.
 What is shown and not enforced, on any system: which host the program reaches, UDP, the
 arguments it gives a command, and Unix sockets. An interpreter it may start can run any script
 it may read. A runner that starts agents itself passes its confinement on to them, so it needs
-every path and program they need.
+every path and program they need, and the programs the daemon runs through `runner.exec`, such
+as `sh`, `git` and `temet-work`. The example runner asks only for `cat`, `true` and `false`,
+which the runner contract has it start.
 
 When the kernel has Landlock and a rule cannot be applied, such as a granted command that is not
 installed, the program is not started. When the kernel lacks Landlock or has it turned off, and

@@ -257,6 +257,7 @@ fn a_manifest_stands_for_its_program_and_is_granted_only_at_a_terminal() {
             "tracker/temet-ext.toml",
         ),
         (&[][..], "runtime"),
+        (&[][..], "runner"),
     ] {
         let out = ext_test_with(options, example, &[]);
         assert!(
