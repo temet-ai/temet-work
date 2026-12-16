@@ -4,6 +4,12 @@
 
 use serde::{Deserialize, Serialize};
 
+/// What the key of each health problem starts with.
+pub const KEY: &str = "health: ";
+
+/// The key of each problem a client reports with `report_problem`.
+pub const CLIENT_KEY: &str = "client: ";
+
 /// One reading against its budget.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reading {
