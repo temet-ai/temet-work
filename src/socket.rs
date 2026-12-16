@@ -1890,17 +1890,14 @@ pub(crate) fn read_only_refusal(request: &Request) -> Option<Reply> {
 }
 
 /// What `read` gives, made for a read-only run ([`temet_work_core::reading`]) when `request`
-/// is from one or from a discussion session, and as any other read otherwise.
+/// is from one or from a discussion session, named or known by its secret alone, and as any
+/// other read otherwise.
 pub(crate) fn reading<T>(
     request: &Request,
     host: &mut Host,
     read: impl FnOnce(&mut Host) -> T,
 ) -> T {
-    let discusses = |id| {
-        let agent = host.world().agents.get(id);
-        agent.is_some_and(|a| a.discussion.is_some())
-    };
-    if request.read_only || request.by.as_ref().is_some_and(discusses) {
+    if request.read_only || host.world().discusses(&sender_of(request, &Peer::NONE)) {
         temet_work_core::reading::within(|| read(host))
     } else {
         read(host)
@@ -4831,6 +4828,65 @@ mod tests {
         ]);
         world.issues.get_mut(&watch_12()).expect("issue").stage = Stage::Working;
         world
+    }
+
+    /// A read through a part is made as a read-only run's when the sender is a discussion
+    /// session, however the request says so, and as any other read for everyone else.
+    #[test]
+    fn a_discussion_sessions_reads_are_held_back_by_its_name_or_its_secret() {
+        use temet_work_core::{Answer, Command, Part, World, ids::AgentId, ids::MachineId};
+        struct Held(std::sync::Arc<std::sync::Mutex<Vec<bool>>>);
+        impl Part for Held {
+            fn id(&self) -> &'static str {
+                "held"
+            }
+            fn read(&mut self, _: &World, _: &Command) -> Option<Result<Answer, String>> {
+                let held = temet_work_core::reading::read_only();
+                self.0.lock().expect("reads").push(held);
+                Some(Ok(Answer::Now("read".into())))
+            }
+        }
+        let mut world = working();
+        let author = AgentId::new("author-1");
+        let mut talker = world.agents[&author].clone();
+        talker.id = AgentId::new("author-2");
+        talker.discussion = Some(1);
+        talker.secret_digest = Some(crate::token::digest("bell"));
+        world.agents.insert(talker.id.clone(), talker);
+        let named = world.agents.get_mut(&author).expect("the author");
+        named.secret_digest = Some(crate::token::digest("lantern"));
+        let held = std::sync::Arc::default();
+        let part = Held(std::sync::Arc::clone(&held));
+        let mut host = Host::new(world, vec![Box::new(part)]);
+        for (by, secret, expected) in [
+            (Some("author-2"), Some("bell"), Some(true)),
+            (None, Some("bell"), Some(true)),
+            (Some("author-1"), Some("bell"), None),
+            (Some("author-9"), Some("bell"), None),
+            (Some("author-2"), None, None),
+            (Some("author-1"), Some("lantern"), Some(false)),
+            (None, Some("lantern"), Some(false)),
+            (None, None, Some(false)),
+        ] {
+            let request = Request {
+                secret: secret.map(String::from),
+                ..Request::new(
+                    by.map(AgentId::new),
+                    Command::ProjectOf {
+                        machine: MachineId::new("pseudopolis"),
+                        path: "/srv/nowhere".into(),
+                    },
+                )
+            };
+            let reply = super::answer(&mut host, 1, &request, &Peer::NONE).expect("an answer");
+            let reads = std::mem::take(&mut *held.lock().expect("reads"));
+            assert_eq!(
+                reads,
+                Vec::from_iter(expected),
+                "{by:?} {secret:?}: {reply:?}"
+            );
+            assert!(!temet_work_core::reading::read_only(), "{by:?} {secret:?}");
+        }
     }
 
     #[test]
