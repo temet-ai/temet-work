@@ -111,13 +111,44 @@ const FORMS: &[&str] = &[
 
 /// What the problem listed under `key` is about.
 pub fn subject(key: &str) -> Subject<'_> {
-    FORMS
-        .iter()
-        .find_map(|form| {
-            let mut named = Subject::Other;
-            fit(form, key, &mut named).then_some(named)
-        })
-        .unwrap_or(Subject::Machine)
+    form(key).map_or(Subject::Machine, |(_, named)| named)
+}
+
+/// The form `key` is in and the subject it names, for a key in a known form.
+fn form(key: &str) -> Option<(&'static str, Subject<'_>)> {
+    FORMS.iter().find_map(|form| {
+        let mut named = Subject::Other;
+        fit(form, key, &mut named).then_some((*form, named))
+    })
+}
+
+/// What problems that are one fault over and over share: what they are about, in words, and the
+/// reason without the one each names. None for a problem of its own.
+pub fn fault(key: &str, text: &str) -> Option<(String, String)> {
+    let (form, subject) = form(key)?;
+    let (Subject::Issue(id) | Subject::Project(id) | Subject::Agent(id)) = subject else {
+        return None;
+    };
+    let about = match form {
+        "summary {issue}" => "issue summaries".to_string(),
+        _ => form
+            .split(' ')
+            .map(|word| if word.contains('{') { "\u{2026}" } else { word })
+            .collect::<Vec<_>>()
+            .join(" "),
+    };
+    let reason = text.replace(id, "");
+    Some((about, reason.trim().to_string()))
+}
+
+/// Where the problem `key` goes in the list: what can stop work on a machine or an account first,
+/// a failed summary, which stops nothing, last.
+pub fn rank(key: &str) -> u8 {
+    match form(key) {
+        None => 0,
+        Some(("summary {issue}", _)) => 2,
+        Some(_) => 1,
+    }
 }
 
 /// Whether the problem `key` still says `now` what it `was`. The text of a disk or a health reading

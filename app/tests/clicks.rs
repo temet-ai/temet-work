@@ -4778,7 +4778,26 @@ mod all_pages {
         assert_eq!(listed(&mut w), (97, false));
         assert!(in_window(w.vcx, WATCH_CARD) && !drawn(w.vcx, "problems-list"));
         click(w.vcx, "problems-count");
-        assert!(reaches(w.vcx, UNPLACED));
+        let top = |w: &mut Every, row| w.vcx.debug_bounds(row).map(|b| b.top());
+        let shared = "problem-issue summaries";
+        assert!(
+            top(&mut w, OF_DAEMON) < top(&mut w, UNPLACED),
+            "what stops work first"
+        );
+        assert!(
+            top(&mut w, UNPLACED) < top(&mut w, shared),
+            "summaries last"
+        );
+        assert!(!drawn(w.vcx, OF_WATCH), "95 failed summaries are one row");
+        click(w.vcx, shared);
+        assert!(
+            drawn(w.vcx, OF_WATCH) && drawn(w.vcx, OF_GUILD),
+            "until it is pressed"
+        );
+        click(w.vcx, shared);
+        assert!(!drawn(w.vcx, OF_WATCH));
+        click(w.vcx, shared);
+        assert!(reaches(w.vcx, "problem-summary ankh-morpork/watch#9"));
         assert!(
             in_window(w.vcx, WATCH_CARD),
             "the cards stay under the list"
@@ -4802,7 +4821,7 @@ mod all_pages {
         let before = asked(&w);
         w.followed();
         click(w.vcx, "problems-count");
-        assert!(reaches(w.vcx, OF_DAEMON));
+        assert!(reaches(w.vcx, "problem-summary ankh-morpork/watch#9"));
         assert!(!drawn(w.vcx, OF_GUILD) && !drawn(w.vcx, UNPLACED));
         click(w.vcx, "problems-close");
         assert!(!drawn(w.vcx, "problems-list"));
@@ -4874,6 +4893,9 @@ mod all_pages {
             }
             asked(&mut w);
             click(w.vcx, "problems-count");
+            if project.is_none() {
+                click(w.vcx, "problem-issue summaries");
+            }
             w.settle();
             assert_eq!(rows(&mut w), 240., "{project:?}");
             pull(w.vcx, "problems-edge", (0., 120.));
@@ -5114,10 +5136,11 @@ mod all_pages {
         assert_eq!(tally(&mut w), (95, 0, false), "all recovered and back");
         click(w.vcx, "problems-count");
         asked(&mut w);
-        click(w.vcx, "problems-clear-all");
+        click(w.vcx, "clear-issue summaries");
         assert_eq!(tally(&mut w), (0, 95, false));
         assert!(!asked(&mut w), "clearing asks the daemon for nothing");
         click(w.vcx, "problems-count");
+        click(w.vcx, "problem-issue summaries");
         assert!(drawn(w.vcx, "problem-summary ankh-morpork/guild#35"));
 
         let mut bare = world.clone();
@@ -5270,8 +5293,7 @@ mod all_pages {
         click(w.vcx, "problems-count");
 
         const HEAD: usize = 2;
-        const ROW: usize = 3;
-        key(&mut w, "tab", HEAD + ROW + 1);
+        key(&mut w, "tab", HEAD + 1);
         key(&mut w, "enter", 1);
         assert_eq!(details(&mut w).as_deref(), Some(QUOTA));
         assert!(!drawn(w.vcx, "problem-open"), "a quota has no place");
