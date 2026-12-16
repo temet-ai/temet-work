@@ -408,10 +408,64 @@ fn web_token(args: &[String]) -> ExitCode {
     }
 }
 
+/// `temet-work ext install [--config FILE] [--secret NAME=REF]... PATH`: a person's, at a
+/// terminal, since it grants what the extension asks for (`temet_work::ext::install`).
+#[cfg(any(
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+fn ext_install(args: &[String]) -> ExitCode {
+    let wanted = match temet_work::ext::install::wanted(args) {
+        Ok(wanted) => wanted,
+        Err(why) => {
+            eprintln!("{why}");
+            return ExitCode::from(2);
+        }
+    };
+    let shell = temet_work::token::Shell::here(false);
+    if shell.agent || shell.person.as_deref() == Some("") || !shell.terminal {
+        eprintln!(
+            "refused: ext install asks a person what an extension may have; run it at a terminal"
+        );
+        return ExitCode::FAILURE;
+    }
+    let mut ask = |question: &str| {
+        use std::io::Write;
+        print!("{question}: ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        match std::io::stdin().read_line(&mut line) {
+            Ok(_) => Ok(line.trim().to_string()),
+            Err(e) => Err(format!("standard input: {e}")),
+        }
+    };
+    match temet_work::ext::install::install(wanted, &mut |text| println!("{text}"), &mut ask) {
+        Ok(text) => output(&text),
+        Err(why) => {
+            eprintln!("refused: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(any(
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+)))]
+fn ext_install(_: &[String]) -> ExitCode {
+    eprintln!("this build has no ext install: it was built without a bridge for any family");
+    ExitCode::from(2)
+}
+
 /// `temet-work ext test [--project NAME] [--writable KEY] [--secret REF]
 /// PROGRAM [ARG...]`: runs the contract checks of the program's family through
 /// the bridge, with no daemon (`temet_work::ext::test`).
 fn ext(args: &[String]) -> ExitCode {
+    if args.first().is_some_and(|a| a == "install") {
+        return ext_install(&args[1..]);
+    }
     let Some(("test", command)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) else {
         eprintln!("{}", temet_work::ext::USAGE);
         return ExitCode::from(2);
@@ -449,7 +503,8 @@ fn check(args: &[String]) -> ExitCode {
     let configured = temet_work::config::Config::parse(&text)
         .map(|c| c.extensions)
         .unwrap_or_default();
-    let started = temet_work::ext::start(&configured).and_then(|extensions| {
+    let started = temet_work::ext::start_from(&configured, &path).and_then(|extensions| {
+        let extensions = extensions.read_only();
         let parts = temet_work::parts_with_extensions(None, &extensions)?;
         Ok((extensions, parts))
     });

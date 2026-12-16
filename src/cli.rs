@@ -285,10 +285,18 @@ temet-work health [--wait SECONDS]          whether the daemon answers, waiting 
                                             times since the last install
 temet-work daemon-failed [--config FILE]    tells each project's notify webhook that systemd
                                             stopped the daemon; run by temet-workd-failed.service
+temet-work ext install [--config FILE] [--secret NAME=REF]... PATH
+                                            a person's, at a terminal: shows what the extension
+                                            whose temet-ext.toml is at PATH, or in that folder,
+                                            asks for, and adds it to the machine file only on a
+                                            yes; a secret is env:NAME or file:PATH
 temet-work ext test PROGRAM [ARG...]        runs the contract checks of the program's family,
                                             runtime, runner or tracker, through the subprocess
                                             bridge, with no daemon; prints pass, or exits 1
-                                            naming the check that failed. A tracker takes
+                                            naming the check that failed. A temet-ext.toml or
+                                            its folder stands for its program, which then gets
+                                            no variable of this shell but those --env NAME
+                                            names, each asked for there. A tracker takes
                                             --project NAME, the project the checks read,
                                             --writable KEY, an issue they may change, and
                                             --secret REF, where its token is, before PROGRAM

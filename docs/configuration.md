@@ -3140,6 +3140,45 @@ address in `temet-work status` and the desktop app. A call that finds no answer 
 seconds fails, is listed under Problems as any tracker's failed sync is, and is tried again at
 the next sync.
 
+### An extension with a manifest
+
+An extension that has a `temet-ext.toml` beside its program says there what it runs and what it
+needs. `temet-work ext install PATH` shows that and writes this entry once you agree
+(`docs/commands.md`). `manifest` takes the place of `command` and `secret`:
+
+```toml
+# ~/.config/temet-work/config.toml
+[[extension]]
+family = "tracker"  # runtime, runner or tracker: the setting whose value its id becomes, or the tracker a project or area names
+id = "clacks"  # a short name, a value of the runtime or runner setting or a tracker's id; not the id of one of this build's own runtimes, runners or trackers
+manifest = "/home/vimes/clacks/temet-ext.toml"  # its temet-ext.toml, which says what it is, what it runs and what it asks for; in place of command and secret
+acts = ["tracker.comment", "tracker.close"]  # its calls a read-only run may not make, beside those its manifest lists
+
+[extension.grants]
+net = ["clacks.invalid"]  # the hosts it says it reaches; with none, Linux 6.7 refuses it TCP; which host is not enforced
+commands = [["git", "fetch", "*"]]  # the programs it may start, each with its arguments; held to the programs under Landlock, and the arguments are not enforced
+read = ["./watch.json"]  # what it may read, held to under Landlock
+write = ["~/.local/state/clacks"]  # what it may read and change, held to under Landlock
+env = ["CLACKS_REGION"]  # the daemon's variables it gets, beside a fixed PATH and LANG
+secrets = { CLACKS_TOKEN = "file:/home/vimes/.clacks-token" }  # where each secret it is sent is, env:NAME or file:PATH, by the name its manifest gives it; sent with each call, never in its environment
+```
+
+What is not under `[extension.grants]` is not granted, so an extension whose manifest later asks
+for more gets no more until you add it. Remove an item to take it away, or narrow it: a folder
+to one under it, `*.clacks.invalid` to one host, `*` in a command to the argument it stands for.
+An item the manifest does not ask for stops the daemon's start, naming it, and so does a granted
+path or program that is not there. `acts` can add calls to those the manifest lists and cannot
+remove one. `docs/extensions.md` has the rules of each ("Manifests and grants") and says what the
+system holds the program to ("Confinement on Linux"). On macOS nothing holds it to its paths,
+programs or hosts: it runs as you.
+
+The daemon writes a line such as `extension clacks: Landlock holds it to the granted paths and
+programs, ...` or `extension clacks: not confined: macOS has no Landlock. ...` on its standard
+error when it starts the program. An extension with `command` runs as described above, with no
+grants and no confinement on any system.
+
+### Checking an extension
+
 Before naming an extension here, check it with `temet-work ext test PROGRAM [ARG...]`
 (`docs/commands.md`), which runs its family's contract checks through the same bridge with no
 daemon; a tracker takes `--project NAME` first. `tests/ext/runtime/nobby`,

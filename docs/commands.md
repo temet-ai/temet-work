@@ -1568,7 +1568,7 @@ project file: one that does not read is listed as a problem, and its last good v
 
 `check` starts each `[[extension]]` of the machine file and asks it what it is, as the
 daemon does at a start, so an extension's id counts as a runtime or a runner of this
-machine. One that cannot start, or that speaks another family or another major version, is
+machine. It makes no call the extension lists in its `acts`. One that cannot start, or that speaks another family or another major version, is
 named under `Not true of this machine:` and `check` exits 1.
 
 The readiness checks run only when you invoke `check`. A failure appears once under
@@ -1594,10 +1594,57 @@ runtime extensions print `Sign-in NAME: verify sign-in manually on this machine`
 the exit status unchanged. The database check reads the migration ledger without
 applying migrations. After a fix, rerun `check` with the same machine file.
 
+### temet-work ext install
+
+```
+temet-work ext install [--config FILE] [--secret NAME=REF]... PATH
+```
+
+`ext install` adds a runtime, a runner or a tracker from outside the repository to the machine
+file, with what you agree it may have. `PATH` is its `temet-ext.toml` or the folder that holds
+it (`docs/extensions.md`, "Manifests and grants"). It shows what the extension is, the program it
+runs, the hosts, programs, paths, variables and secrets it asks for, its calls that change
+something, and what this machine can hold it to. Each path that is a link is shown with where it
+leads. Then it asks where each secret is, as `env:NAME` or `file:PATH`, unless `--secret` says
+so, and an empty answer leaves that secret out. A secret written out is refused and not repeated.
+
+```text
+$ temet-work ext install ~/clacks
+clacks 0.1.0, a tracker extension that speaks tracker/1.13
+Runs: /home/vimes/clacks/clacks
+Hosts it says it reaches: none
+Programs it starts: none
+Reads: ./watch.json, which is /home/vimes/clacks/watch.json
+Reads and changes: none
+Variables of the daemon's: none
+Secrets sent with each call: CLACKS_TOKEN
+Calls that change something, refused in a read-only run: tracker.close; tracker.comment
+On this machine: Landlock holds it to the granted paths and programs, and refuses TCP when no host is granted; which host it reaches, UDP and a command's arguments are shown and not enforced
+It can also read, whatever is granted: /lib, /lib32, ...
+Where is the secret CLACKS_TOKEN? env:NAME or file:PATH, or nothing to leave it out: file:/home/vimes/.clacks-token
+Add clacks to /home/vimes/.config/temet-work/config.toml with all of this? yes or no: yes
+added clacks to /home/vimes/.config/temet-work/config.toml; the daemon starts it when it starts again. ...
+```
+
+Only `y` or `yes` adds it. Nothing of the extension runs before that. When the manifest or the
+machine file has changed since it was shown, nothing is started or written. Otherwise the
+program is started once as it was shown, with its grants, and asked what it is. The file is
+written only when that works and neither file has changed meanwhile. Each grant is written out
+in `[extension.grants]`, where you can narrow it (`docs/configuration.md`, "An extension with a
+manifest").
+
+The extension's files are not copied, and what you agree to is its manifest, not the content of
+its program. Whoever can change those files can change what runs, so keep them where only you
+can write. A changed manifest still gets no more than the grants you agreed to.
+
+A build needs only the bridge of the extension's family, and refuses a family it has no bridge
+for. It needs a terminal and refuses an agent's shell. It exits 1, saying why, when the manifest
+cannot be used, when you do not agree and when the file already has an extension of that id.
+
 ### temet-work ext test
 
 ```
-temet-work ext test [--project NAME] [--writable KEY] [--secret REF] PROGRAM [ARG...]
+temet-work ext test [--project NAME] [--writable KEY] [--secret REF] [--env NAME]... PROGRAM [ARG...]
 ```
 
 `ext test` checks a runtime, a runner or a tracker from outside the repository before a
@@ -1615,6 +1662,21 @@ retitle, comment on, close and reopen issue `KEY`; without it they only read, so
 project is left as it was. `--secret REF` says where the tracker's token is, `env:NAME` or
 `file:PATH`, as the machine file's `secret` does. The three options are refused for a
 runtime or a runner.
+
+A `temet-ext.toml`, or the folder that holds it, can stand in place of `PROGRAM`. Running the
+command is what grants that extension the following, for this one run. Nobody is asked, and
+nothing is saved.
+
+| Asked for in the manifest | Given by `ext test` |
+|---|---|
+| `net`, `commands`, `read`, `write` | All of it. Where Linux has Landlock the program is held to it, and may change the `write` paths. Elsewhere it runs as you. Read the manifest first. |
+| `env` | None of it, unless `--env NAME` names the variable. Repeat `--env` for more. A name the manifest does not ask for is refused. |
+| `secrets` | None, unless `--secret REF` says where the one secret it asks for is. It goes with each call after `discover`. |
+
+The program always gets the fixed `PATH` and `LANG`, and nothing else of your shell. `--env` is
+refused with a `PROGRAM`, which gets `PATH`, `HOME`, `LANG`, `TMPDIR` and `XDG_RUNTIME_DIR`
+as an entry with `command` does. A tracker without `--writable` is held to a read-only run, so
+a call in its `acts` is refused and not made.
 
 ```text
 $ temet-work ext test tests/ext/runtime/nobby

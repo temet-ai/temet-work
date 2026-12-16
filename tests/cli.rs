@@ -249,6 +249,99 @@ fn ext_test_with(options: &[&str], example: &str, flags: &[&str]) -> std::proces
     feature = "tracker-bridge"
 ))]
 #[test]
+fn a_manifest_stands_for_its_program_and_is_granted_only_at_a_terminal() {
+    for (options, example) in [
+        (&["--project", "night-watch"][..], "tracker"),
+        (
+            &["--project", "night-watch", "--writable", "2"][..],
+            "tracker/temet-ext.toml",
+        ),
+        (&[][..], "runtime"),
+        (&[][..], "runner"),
+    ] {
+        let out = ext_test_with(options, example, &[]);
+        assert!(
+            out.status.success(),
+            "by its manifest, {options:?}: {out:?}"
+        );
+    }
+    let out = ext_test_with(&["--env", "HOME"], "runtime/nobby", &[]);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).starts_with("fail: --env is for a manifest"),
+        "{out:?}"
+    );
+    let out = temet_work(&["ext", "install", "tests/ext/tracker"])
+        .output()
+        .expect("runs");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("run it at a terminal"),
+        "{out:?}"
+    );
+}
+
+/// An extension that says in its answer to `discover`, the first call, which of two variables
+/// it has: `ext test` gives it neither unless the caller names it.
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+#[test]
+fn ext_test_gives_a_manifest_only_the_variables_the_caller_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ext-test-env");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("made");
+    let program = dir.join("lamp");
+    let script = r#"#!/bin/sh
+read -r _
+printf '{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"lamp %s, bell %s"}}\n' \
+    "${WATCH_LAMP-absent}" "${WATCH_BELL-absent}"
+"#;
+    std::fs::write(&program, script).expect("written");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    std::fs::write(
+        dir.join("temet-ext.toml"),
+        "id = \"lamp\"\nversion = \"0.1.0\"\nfamily = \"tracker\"\nprotocol = \"tracker/1.0\"\n\
+         run = [\"lamp\"]\n\n[grants]\nenv = [\"WATCH_LAMP\", \"WATCH_BELL\"]\n",
+    )
+    .expect("written");
+    let at = dir.display().to_string();
+    for (options, said) in [
+        (&[][..], "lamp absent, bell absent"),
+        (&["--env", "WATCH_LAMP"][..], "lamp lit, bell absent"),
+        (
+            &["--env", "WATCH_LAMP", "--env", "WATCH_BELL"][..],
+            "lamp lit, bell rung",
+        ),
+        (
+            &["--env", "WATCH_HELMET"][..],
+            "fail: --env WATCH_HELMET: its manifest asks for no such variable",
+        ),
+    ] {
+        let args = [&["ext", "test"], options, &[at.as_str()]].concat();
+        let out = temet_work(&args)
+            .env("WATCH_LAMP", "lit")
+            .env("WATCH_BELL", "rung")
+            .env("WATCH_HELMET", "polished")
+            .output()
+            .expect("runs");
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.trim_end().ends_with(said), "{options:?}: {err}");
+        assert!(!err.contains("polished"), "{err}");
+    }
+}
+
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+#[test]
 fn the_example_extensions_report_their_results_and_require_their_own_flags() {
     each::cases!(
         ext_test_passes_the_example_runtime_fails_a_broken_one_naming_the_test_and_takes_no_project_for_it,

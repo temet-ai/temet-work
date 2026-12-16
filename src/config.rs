@@ -82,6 +82,30 @@ pub struct ExtensionConf {
     /// For a tracker, where its token is: `env:NAME` or `file:PATH`, never
     /// the token. Read at each call and sent with it alone.
     pub secret: Option<String>,
+    /// Its manifest, which takes the place of `command` and `secret`.
+    pub manifest: Option<PathBuf>,
+    /// The calls held back in a read-only run beside the manifest's own.
+    pub acts: Vec<String>,
+    /// What it is granted of what its manifest asks for.
+    pub grants: ExtensionGrants,
+}
+
+/// `[extension.grants]`: what an extension is granted, each item as its manifest writes it
+/// or narrower. What is not here is not granted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExtensionGrants {
+    /// The hosts it says it reaches.
+    pub net: Vec<String>,
+    /// The programs it may start, with their arguments.
+    pub commands: Vec<Vec<String>>,
+    /// What it may read.
+    pub read: Vec<String>,
+    /// What it may read and change.
+    pub write: Vec<String>,
+    /// The daemon's variables it gets.
+    pub env: Vec<String>,
+    /// Where each secret it is sent is, `env:NAME` or `file:PATH`, by its name.
+    pub secrets: BTreeMap<String, String>,
 }
 
 /// One `[[account]]`: a runtime's sign-in, kept in a config folder of its own
@@ -745,10 +769,9 @@ fn store(v: &toml::Value) -> Result<Option<String>, String> {
     Ok(database)
 }
 
-/// An `[[extension]]`'s `secret` as written: where the tracker's token is, as
-/// `env:NAME` or `file:PATH`, never the token, which the refusal does not
-/// repeat.
-fn secret_reference(v: &toml::Value, at: &str) -> Result<String, String> {
+/// An `[[extension]]`'s secret as written: where it is, as `env:NAME` or `file:PATH`,
+/// never the secret, which the refusal does not repeat.
+pub(crate) fn secret_reference(v: &toml::Value, at: &str) -> Result<String, String> {
     let text = v.as_str().unwrap_or_default();
     let named = |rest: Option<&str>| rest.is_some_and(|r| !r.trim().is_empty());
     if named(text.strip_prefix("env:")) || named(text.strip_prefix("file:")) {
@@ -756,7 +779,7 @@ fn secret_reference(v: &toml::Value, at: &str) -> Result<String, String> {
     }
     Err(format!(
         "{at} secret takes env:NAME or file:PATH in quotes, the environment variable or the file \
-         only you may read that holds the tracker's token, never the token itself"
+         only you may read that holds the token, never the token itself"
     ))
 }
 
@@ -1152,7 +1175,14 @@ impl Config {
         for e in entries(table, "extension")? {
             let id = id_of(e, "extension")?;
             let at = format!("[[extension]] {id}");
-            only(e, "extension", &["family", "id", "command", "secret"], &at)?;
+            only(
+                e,
+                "extension",
+                &[
+                    "family", "id", "command", "secret", "manifest", "acts", "grants",
+                ],
+                &at,
+            )?;
             if !plain_name(&id) {
                 return Err(format!(
                     "{at}: the id is not a plain name: it is a value of the runtime or runner \
@@ -1168,6 +1198,22 @@ impl Config {
                 return Err(format!(
                     "{at} family is runtime, runner or tracker, not \"{family}\""
                 ));
+            }
+            let manifest = Self::extension_manifest(e, &at)?;
+            if manifest.is_some() {
+                out.push(ExtensionConf {
+                    family,
+                    id,
+                    manifest,
+                    acts: e
+                        .get("acts")
+                        .map(|v| words(v, &format!("{at} acts")))
+                        .transpose()?
+                        .unwrap_or_default(),
+                    grants: Self::extension_grants(e, &at)?,
+                    ..ExtensionConf::default()
+                });
+                continue;
             }
             let secret = match e.get("secret") {
                 None => None,
@@ -1191,8 +1237,8 @@ impl Config {
                 Some(_) => return Err(format!("{at} command is a list of strings")),
                 None => {
                     return Err(format!(
-                        "{at} has no command: {}",
-                        files::comment(File::Machine, "extension", "command")
+                        "{at} has no manifest and no command: {}",
+                        files::comment(File::Machine, "extension", "manifest")
                     ));
                 }
             };
@@ -1207,9 +1253,81 @@ impl Config {
                 id,
                 command,
                 secret,
+                ..ExtensionConf::default()
             });
         }
         Ok(out)
+    }
+
+    /// The `manifest` of the `[[extension]]` `e`, a whole path, refused beside a key it takes
+    /// the place of; an entry without one has no `acts` and no `grants`.
+    fn extension_manifest(e: &toml::Table, at: &str) -> Result<Option<PathBuf>, String> {
+        let Some(manifest) = e.get("manifest") else {
+            return match ["acts", "grants"].iter().find(|k| e.contains_key(**k)) {
+                Some(key) => Err(format!("{at}: {key} needs a manifest")),
+                None => Ok(None),
+            };
+        };
+        if let Some(key) = ["command", "secret"].iter().find(|k| e.contains_key(**k)) {
+            let instead = match *key {
+                "command" => "its run names the program",
+                _ => "[extension.grants] secrets says where each secret is",
+            };
+            return Err(format!(
+                "{at}: {key} and manifest are not given together: {instead}"
+            ));
+        }
+        let manifest = PathBuf::from(word(manifest, &format!("{at} manifest"))?);
+        if !manifest.is_absolute() {
+            return Err(format!(
+                "{at} manifest {} is not a whole path; it starts at /",
+                manifest.display()
+            ));
+        }
+        Ok(Some(manifest))
+    }
+
+    /// The `[extension.grants]` of the `[[extension]]` `e`; nothing granted without one.
+    fn extension_grants(e: &toml::Table, at: &str) -> Result<ExtensionGrants, String> {
+        let Some(grants) = e.get("grants") else {
+            return Ok(ExtensionGrants::default());
+        };
+        let grants = grants
+            .as_table()
+            .ok_or_else(|| format!("{at} grants is a table, [extension.grants]"))?;
+        let at = format!("{at} grants");
+        let keys = ["net", "commands", "read", "write", "env", "secrets"];
+        only(grants, "extension.grants", &keys, &at)?;
+        let list = |key: &str| match grants.get(key) {
+            Some(v) => words(v, &format!("{at} {key}")),
+            None => Ok(Vec::new()),
+        };
+        let commands = match grants.get("commands") {
+            None => Vec::new(),
+            Some(v) => v
+                .as_array()
+                .ok_or_else(|| format!("{at} commands is a list of lists of strings"))?
+                .iter()
+                .map(|c| words(c, &format!("{at}: each of commands")))
+                .collect::<Result<_, _>>()?,
+        };
+        let secrets = match grants.get("secrets") {
+            None => BTreeMap::new(),
+            Some(v) => v
+                .as_table()
+                .ok_or_else(|| format!("{at} secrets is a table of NAME = \"file:PATH\""))?
+                .iter()
+                .map(|(name, v)| Ok((name.clone(), secret_reference(v, &format!("{at} {name}:"))?)))
+                .collect::<Result<_, String>>()?,
+        };
+        Ok(ExtensionGrants {
+            net: list("net")?,
+            commands,
+            read: list("read")?,
+            write: list("write")?,
+            env: list("env")?,
+            secrets,
+        })
     }
 
     fn project(p: &toml::Table) -> Result<ProjectConf, String> {
