@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use gpui::{App, IntoElement, RenderOnce, Window, div};
+use gpui::{App, FocusHandle, IntoElement, RenderOnce, Window, div};
 
 use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::labels::icon::IconName;
@@ -18,6 +18,7 @@ pub struct ProblemCount {
     count: usize,
     cleared: usize,
     open: bool,
+    focus: Option<FocusHandle>,
     on_toggle: Option<OnToggle>,
 }
 
@@ -27,6 +28,7 @@ impl ProblemCount {
             count,
             cleared: 0,
             open: false,
+            focus: None,
             on_toggle: None,
         }
     }
@@ -40,6 +42,12 @@ impl ProblemCount {
     /// Whether the list is on show.
     pub fn open(mut self, open: bool) -> Self {
         self.open = open;
+        self
+    }
+
+    /// The focus the button holds, so the keyboard reaches it and comes back to it from the list.
+    pub fn focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
         self
     }
 
@@ -72,6 +80,9 @@ impl RenderOnce for ProblemCount {
             .icon(icon)
             .text(text)
             .tooltip(tip);
+        if let Some(focus) = &self.focus {
+            button = button.track_focus(focus);
+        }
         if let Some(handler) = self.on_toggle {
             button = button.on_click(move |_, window, cx| handler(window, cx));
         }

@@ -1,10 +1,30 @@
 //! The helpers that turn a measured look into GPUI style, and that place text on a line box as
 //! a browser does: for the components only.
 
-use gpui::{App, Pixels, Refineable, Styled, Window, font, px};
+use gpui::{App, BoxShadow, Pixels, Point, Refineable, Styled, Window, font, px};
 
 use crate::theme::look::{self, Look, State};
-use crate::theme::text;
+use crate::theme::{colour, shape, text};
+
+/// The focus line of what the keyboard is on: around it, or within its edge (`inside`) for a row
+/// its neighbours would cover.
+pub(crate) fn focus_line(cx: &App, inside: bool) -> Vec<BoxShadow> {
+    let (width, offset) = shape::focus_ring(cx);
+    let line = |spread, color| BoxShadow {
+        color,
+        offset: Point::default(),
+        blur_radius: Pixels::ZERO,
+        spread_radius: spread,
+        inset: inside,
+    };
+    if inside {
+        return vec![line(width, colour::focus(cx))];
+    }
+    vec![
+        line(offset, colour::page(cx)),
+        line(offset + width, colour::focus(cx)),
+    ]
+}
 
 /// How far below the top of its line box the baseline of `size` text sits, in the text face in
 /// force, as GPUI places a line: half the leading, then the ascent. GPUI rounds a line height to

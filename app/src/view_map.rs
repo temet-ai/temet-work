@@ -7,6 +7,7 @@ use std::path::Path;
 
 use gpui::SharedString;
 use temet_work_core::View;
+use temet_work_core::follow::{Item, Mirror};
 use temet_work_core::ids::ProjectId;
 use temet_work_core::milestone_run::MilestoneRun;
 use temet_work_core::model::{CheckState, Cost, Point};
@@ -24,7 +25,7 @@ use crate::components::lists::work_line::WorkFacts;
 use crate::components::nav::agent_row::{ContextFill, Minute, SharedFolder, Used};
 use crate::components::nav::project_colour::ProjectColour;
 use crate::composites::board::stage_board::{BoardColumn, BoardIssue, BoardLane};
-use crate::composites::daemon::problem_list::{Problem, Scope};
+use crate::composites::daemon::problem_list::{Problem, Scope, Target};
 use crate::composites::daemon::status_items::{StatusData, Tracker};
 use crate::composites::daemon::world_line::WorldFacts;
 use crate::composites::decisions::decision_row::{
@@ -48,7 +49,8 @@ use crate::daemon::{Daemon, Problem as DaemonProblem, Recovery};
 use crate::diagnosis;
 use crate::list_state::{IssueStatus, StatusFacts, status_of};
 use crate::pages::project::{
-    AllView, DaemonView, FactValue, IssueDetail, IssueFact, Milestone, Notice, Project, ProjectView,
+    AllView, DaemonView, FactValue, IssueDetail, IssueFact, Milestone, Notice, OpenIssues, Project,
+    ProjectView,
 };
 use crate::problem_key::{self, Subject};
 use crate::theme::values::Rgba;
@@ -153,6 +155,59 @@ pub fn problem_scope(view: &View, key: &str) -> Scope {
         .map_or(Scope::Unplaced, |id| Scope::Project(s(id)))
 }
 
+/// What the problem `key` of `view` is about that the window can open: the issue it names, or the
+/// one the agent it names is on, in a listed project, else the one listed project it names.
+pub fn problem_target(view: &View, key: &str) -> Option<Target> {
+    let listed = |id: &str| view.projects.iter().any(|p| p.id.0 == id);
+    let issue = |id: &str| {
+        let project = problem_key::project_of(id).filter(|project| listed(project))?;
+        Some(Target::Issue {
+            project: s(project),
+            id: s(id),
+        })
+    };
+    match problem_key::subject(key) {
+        Subject::Issue(id) => issue(id),
+        Subject::Agent(id) => {
+            let agent = view.agents.iter().find(|a| a.id.0 == id)?;
+            issue(agent.issue.as_deref()?)
+        }
+        Subject::Project(_) | Subject::Pull { .. } => match problem_scope(view, key) {
+            Scope::Project(id) if listed(&id) => Some(Target::Project(id)),
+            _ => None,
+        },
+        Subject::Other | Subject::Machine => None,
+    }
+}
+
+/// The open issues `mirror` holds, and the projects of which it holds every one.
+pub fn open_issues(mirror: &Mirror) -> OpenIssues {
+    let mut open = OpenIssues::default();
+    let mut held: HashMap<&str, usize> = HashMap::new();
+    for item in mirror.items.values() {
+        match item {
+            Item::Issue(line) => {
+                open.issues.insert(s(line.issue.id.clone()));
+                *held.entry(project_of(&line.issue.id)).or_default() += 1;
+            }
+            Item::Project(p) => open
+                .issues
+                .extend(p.at_work.iter().map(|i| s(i.id.clone()))),
+            _ => {}
+        }
+    }
+    for item in mirror.items.values() {
+        if let Item::Project(p) = item {
+            let id = p.project.id.0.as_str();
+            let count: usize = p.stages.iter().map(|stage| stage.issues).sum();
+            if held.get(id).copied().unwrap_or_default() >= count {
+                open.whole.insert(s(id));
+            }
+        }
+    }
+    open
+}
+
 /// What the daemon reports wrong in `view`, on every project.
 fn problems(view: &View) -> Vec<Problem> {
     view.problems
@@ -161,6 +216,7 @@ fn problems(view: &View) -> Vec<Problem> {
             name: s(name.clone()),
             text: s(text.clone()),
             scope: problem_scope(view, name),
+            target: problem_target(view, name),
             report: 0,
         })
         .collect()
@@ -1766,6 +1822,7 @@ pub fn sync(page: &mut Project, daemon: &Daemon) {
     let counts = daemon
         .view()
         .map(|_| daemon.mirror().decision_counts().into_iter().collect());
+    page.set_open_issues(open_issues(daemon.mirror()));
     show_with(
         page,
         daemon.view(),

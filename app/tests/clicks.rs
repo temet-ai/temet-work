@@ -3850,7 +3850,7 @@ mod all_pages {
     use temet_work_app::pages::part::Counts;
     use temet_work_app::pages::project::Screen;
     use temet_work_core::View;
-    use temet_work_core::follow::Snapshot;
+    use temet_work_core::follow::{Following, Snapshot};
 
     const WATCH: &str = "ankh-morpork/watch";
     const WATCH_CARD: &str = "project-card-ankh-morpork/watch";
@@ -3920,9 +3920,20 @@ mod all_pages {
 
         /// [`Every::hears`] in one frame.
         fn told(&mut self, world: &View, now: u64) {
-            let view = Snapshot::of(world, 1).heard_by(&Default::default()).view();
+            self.follows_and_is_told(world, now, &[]);
+        }
+
+        /// [`Every::told`] by a daemon that sends every open issue of `projects` too.
+        fn follows_and_is_told(&mut self, world: &View, now: u64, projects: &[&str]) {
+            let mut following = Following::default();
+            for id in projects {
+                following.follow(&project(id));
+            }
+            let mirror = Snapshot::of(world, 1).heard_by(&following);
+            let view = mirror.view();
             self.page.update(self.vcx, |page, cx| {
                 let path = std::path::Path::new("/run/user/1000/temet-work.sock");
+                page.set_open_issues(view_map::open_issues(&mirror));
                 view_map::show(page, Some(&view), None, path, now);
                 page.follow_shown(cx);
                 page.apply(cx);
@@ -4452,5 +4463,191 @@ mod all_pages {
         w.told(&bare, sample::NOW_MS);
         w.told(&world, sample::NOW_MS);
         assert_eq!(tally(&mut w), (95, 0, false), "and sees them recover");
+    }
+
+    /// The problem whose details are on show.
+    fn details(w: &mut Every) -> Option<String> {
+        let name = |p: &Project| p.problem_details().map(|p| p.name.to_string());
+        let shown = w.vcx.read_entity(&w.page, |p, _| name(p));
+        assert_eq!(drawn(w.vcx, "problem-diagnostic"), shown.is_some());
+        shown
+    }
+
+    /// What the window sent or read since it was last asked, apart from the reads with which a
+    /// project and an issue open.
+    fn acted(w: &mut Every) -> Vec<Command> {
+        let mut all = std::mem::take(&mut *w.sent.borrow_mut());
+        all.append(&mut w.reads.borrow_mut());
+        all.retain(|command| {
+            !matches!(
+                command,
+                Command::Records { .. }
+                    | Command::Repo { .. }
+                    | Command::Issue { .. }
+                    | Command::Workflow { .. }
+                    | Command::Runs { .. }
+                    | Command::Timeline { .. }
+            )
+        });
+        all
+    }
+
+    /// Presses and lets go of `key`, `times` over.
+    fn key(w: &mut Every, key: &'static str, times: usize) {
+        for _ in 0..times {
+            w.vcx.simulate_keystrokes(key);
+            w.vcx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse(key).expect("a key"),
+            });
+            draw(w.vcx);
+        }
+    }
+
+    #[test]
+    fn a_failed_summary_opens_its_own_projects_issue_when_the_issues_arrive() {
+        const GUILD: &str = "ankh-morpork/guild";
+        const COVEN: &str = "lancre/coven";
+        const OF_WATCH: &str = "problem-summary ankh-morpork/watch#18";
+        const OF_GUILD: &str = "problem-summary ankh-morpork/guild#18";
+        const OF_COVEN: &str = "problem-summary lancre/coven#18";
+        let mut world = failing(&[(WATCH, 18..=18), (GUILD, 18..=18), (COVEN, 18..=18)]);
+        let idle = world.issues.iter_mut().find(|i| i.id.ends_with("guild#6"));
+        idle.expect("in the world").id = format!("{GUILD}#18");
+        let mut w = Every::open();
+        w.told(&world, sample::NOW_MS);
+        let from_all = |w: &mut Every, row: &'static str| {
+            click(w.vcx, "all-projects");
+            w.told(&world, sample::NOW_MS);
+            click(w.vcx, "problems-count");
+            w.followed();
+            click(w.vcx, row);
+        };
+        let on = |project: &str, issue: Option<&str>| {
+            let issue = issue.map(str::to_string);
+            (Screen::Project, project.to_string(), issue)
+        };
+
+        from_all(&mut w, OF_WATCH);
+        assert_eq!(w.shown(), on(WATCH, None), "its issues are not here yet");
+        assert_eq!(w.followed(), [(project(WATCH), true)]);
+        w.follows_and_is_told(&world, sample::NOW_MS, &[GUILD]);
+        assert_eq!(w.shown(), on(WATCH, None), "the guild's #18 is not it");
+        assert!(!drawn(w.vcx, "problem-diagnostic"));
+        w.follows_and_is_told(&world, sample::NOW_MS, &[WATCH]);
+        assert_eq!(w.shown(), on(WATCH, Some("ankh-morpork/watch#18")));
+        assert!(drawn(w.vcx, "pane-close-ankh-morpork/watch#18"));
+        let issue = Followed::Issue(IssueId::new(WATCH, "18"));
+        assert_eq!(w.followed(), [(issue, true)]);
+
+        from_all(&mut w, OF_GUILD);
+        click(w.vcx, "project-ankh-morpork/watch");
+        w.follows_and_is_told(&world, sample::NOW_MS, &[GUILD, WATCH]);
+        assert_eq!(w.shown(), on(WATCH, None), "the person went elsewhere");
+        click(w.vcx, "project-ankh-morpork/guild");
+        w.follows_and_is_told(&world, sample::NOW_MS, &[GUILD]);
+        click(w.vcx, "problems-count");
+        click(w.vcx, OF_GUILD);
+        assert_eq!(w.shown(), on(GUILD, Some("ankh-morpork/guild#18")));
+
+        from_all(&mut w, OF_COVEN);
+        assert_eq!((w.shown(), details(&mut w)), (on(COVEN, None), None));
+        w.follows_and_is_told(&world, sample::NOW_MS, &[COVEN]);
+        let closed = Some("summary lancre/coven#18".to_string());
+        assert_eq!(w.shown(), on(COVEN, None), "a closed issue opens no pane");
+        assert_eq!(details(&mut w), closed);
+        assert!(!drawn(w.vcx, "problem-open"));
+        key(&mut w, "escape", 1);
+        assert_eq!(details(&mut w), None);
+        key(&mut w, "enter", 1);
+        assert!(drawn(w.vcx, OF_COVEN), "the focus is on the count");
+
+        let mut none = world.clone();
+        none.issues.retain(|i| !i.id.starts_with(COVEN));
+        click(w.vcx, "all-projects");
+        w.told(&none, sample::NOW_MS);
+        click(w.vcx, "problems-count");
+        click(w.vcx, OF_COVEN);
+        assert_eq!(details(&mut w), closed, "a project with no open issue");
+        assert_eq!(w.shown().0, Screen::Projects { area: None });
+        key(&mut w, "escape", 1);
+        let mut without = none.clone();
+        without.problems.remove("summary lancre/coven#18");
+        press_through(&mut w, OF_COVEN, &[&without, &none]);
+        assert!(drawn(w.vcx, OF_COVEN));
+        assert_eq!(
+            details(&mut w),
+            None,
+            "a press on a row that went and is back"
+        );
+        assert_eq!(acted(&mut w), [], "opening a problem acts on nothing");
+    }
+
+    #[test]
+    fn the_keyboard_opens_copies_and_clears_a_problem_and_keeps_its_place() {
+        const GUILD: &str = "ankh-morpork/guild";
+        const FLOW: &str = "ankh-morpork/guild's .temet/flow.toml at 5eed";
+        const QUOTA: &str = "quota claude account lamps";
+        const WHY: &str = "no usage left until 18:00\n  window: 5 h, 100% used";
+        let mut world = sample::world();
+        world
+            .problems
+            .insert(FLOW.into(), "stage sweep has no runtime".into());
+        world.problems.insert(QUOTA.into(), WHY.into());
+        let mut w = Every::open();
+        let copied: Rc<RefCell<Vec<String>>> = Rc::default();
+        let take = copied.clone();
+        w.page.update(w.vcx, |p, _| {
+            p.set_clipboard(move |text, _| take.borrow_mut().push(text.to_string()));
+        });
+        w.told(&world, sample::NOW_MS);
+        asked(&mut w);
+        click(w.vcx, "problems-count");
+
+        const HEAD: usize = 2;
+        const ROW: usize = 3;
+        key(&mut w, "tab", HEAD + ROW + 1);
+        key(&mut w, "enter", 1);
+        assert_eq!(details(&mut w).as_deref(), Some(QUOTA));
+        assert!(!drawn(w.vcx, "problem-open"), "a quota has no place");
+        key(&mut w, "tab", 1);
+        key(&mut w, "enter", 1);
+        assert_eq!(*copied.borrow(), [format!("{QUOTA}\n{WHY}")]);
+        let mut other = world.clone();
+        other
+            .problems
+            .insert(QUOTA.into(), "no usage left until 19:00".into());
+        w.told(&other, sample::NOW_MS);
+        click(w.vcx, "problem-copy");
+        assert_eq!(copied.borrow()[0], copied.borrow()[1], "as it was opened");
+        key(&mut w, "escape", 1);
+        assert_eq!(details(&mut w), None);
+        key(&mut w, "space", 1);
+        assert_eq!(details(&mut w).as_deref(), Some(QUOTA), "back on its row");
+        key(&mut w, "escape", 1);
+        key(&mut w, "tab", 1);
+        key(&mut w, "enter", 1);
+        assert_eq!(details(&mut w).as_deref(), Some(QUOTA), "its Details");
+        click(w.vcx, "problem-details-close");
+        key(&mut w, "tab", 1);
+        assert_eq!(tally(&mut w), (2, 0, true));
+        key(&mut w, "enter", 1);
+        assert_eq!(tally(&mut w), (1, 1, true), "its Clear");
+        assert_eq!(details(&mut w), None, "Clear opens nothing");
+        assert!(!asked(&mut w), "none of it asks the daemon for anything");
+
+        key(&mut w, "enter", 1);
+        assert_eq!(w.shown(), (Screen::Project, GUILD.into(), None));
+        assert_eq!(details(&mut w), None, "the project is its place");
+        key(&mut w, "enter", 1);
+        click(
+            w.vcx,
+            "problem-ankh-morpork/guild's .temet/flow.toml at 5eed",
+        );
+        assert_eq!(details(&mut w).as_deref(), Some(FLOW), "already there");
+        assert!(!drawn(w.vcx, "problem-open"));
+        key(&mut w, "escape", 1);
+        key(&mut w, "enter", 1);
+        assert_eq!(details(&mut w).as_deref(), Some(FLOW), "back on its row");
+        assert_eq!(acted(&mut w), [], "opening a problem acts on nothing");
     }
 }
