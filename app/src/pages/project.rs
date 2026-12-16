@@ -255,8 +255,8 @@ pub struct IssueDetail {
     /// The agent a person stopped on it, while nothing starts on it until a person starts it
     /// again: Start again is in its menu.
     pub stopped: Option<SharedString>,
-    /// The stage a person may start it at now, when no agent is on it and nothing holds it back.
-    pub start: Option<SharedString>,
+    /// The stage a person may start, when no agent is on it, and why that stage can't start now.
+    pub start: Option<(SharedString, Option<SharedString>)>,
     /// The review round it is in; 0 before its first review.
     pub round: usize,
     pub facts: Vec<IssueFact>,
@@ -2080,8 +2080,7 @@ struct PaneFacts {
     card: Option<PaneCard>,
     reads: crate::pane_reads::PaneReads,
     actions_open: bool,
-    /// Whether the daemon is held, and whether the person's start of the issue is on its way.
-    held: bool,
+    /// Whether the person's start of the issue is on its way.
     starting: bool,
     before: Option<(IssueSummary, IssueDetail, Option<PaneCard>)>,
 }
@@ -2516,7 +2515,6 @@ impl Project {
                     .map(Cow::into_owned)
                     .unwrap_or_default(),
             ),
-            held: self.held(),
             starting: self.starting(&issue.key),
             issue: issue.clone().into_owned(),
             card: self.pane_card(&issue.key, now_ms),
@@ -3710,14 +3708,15 @@ fn pane_build(page: WeakEntity<Project>, focus: FocusHandle) -> Build<PaneFacts>
                 .ok();
             }
         })
-        .start(f.detail.start.clone().map(|stage| {
+        .start(f.detail.start.clone().map(|(stage, barred)| {
             let (page, key) = (page.clone(), f.issue.key.clone());
+            let version = f.detail.version;
             crate::composites::issues::stages_card::StartStage {
-                barred: f.held.then(|| needs::HELD.into()),
+                barred: barred.map(needs::barred),
                 pending: f.starting,
                 on_start: Rc::new(move |_, cx| {
                     page.update(cx, |p, cx| {
-                        p.start_issue(&key, &stage, cx);
+                        p.start_issue(&key, &stage, version, cx);
                         p.changed(cx);
                     })
                     .ok();

@@ -8,6 +8,7 @@ use gpui::{App, Context, IntoElement, SharedString, WeakEntity, Window};
 use temet_work_view::Command;
 use temet_work_view::attention::{Attention, AttentionKind};
 use temet_work_view::ids::{DecisionId, IssueId};
+use temet_work_view::version::{Guard, Version};
 
 use super::{IssueDetail, Project, keep};
 use crate::composites::decisions::decision_row::OverturnChoice;
@@ -17,8 +18,12 @@ use crate::composites::decisions::work_row::{OnWork, WorkRowFacts};
 use crate::composites::issues::issue_pane::IssueDecision;
 use crate::pages::part::{Build, Slot};
 
-/// Why nothing starts while the daemon is held.
-pub(super) const HELD: &str = "The daemon is held. Resume lets work start on every project";
+/// Why a stage can't start, for a tooltip: the daemon's words, as a sentence.
+pub(super) fn barred(why: SharedString) -> SharedString {
+    let mut letters = why.chars();
+    let first = letters.next().map(|c| c.to_uppercase().to_string());
+    format!("{}{}", first.unwrap_or_default(), letters.as_str()).into()
+}
 
 /// What the person asked for and the daemon has not answered, or refused.
 #[derive(Default)]
@@ -40,10 +45,6 @@ pub(super) struct NeedsFacts {
 }
 
 impl Project {
-    pub(super) fn held(&self) -> bool {
-        self.view.daemon.held
-    }
-
     /// Whether the start of the issue `key` is on its way.
     pub(super) fn starting(&self, key: &SharedString) -> bool {
         self.asked.starts.contains(key)
@@ -93,15 +94,24 @@ impl Project {
         self.dirty = true;
     }
 
-    /// Starts `stage` of the issue `key` alone.
-    pub fn start_issue(&mut self, key: &SharedString, stage: &str, cx: &mut Context<Self>) {
+    /// Starts `stage` of the issue `key` alone, as it was read at `version`.
+    pub fn start_issue(
+        &mut self,
+        key: &SharedString,
+        stage: &str,
+        version: u64,
+        cx: &mut Context<Self>,
+    ) {
         let Some(issue) = IssueId::parse(key) else {
             return;
         };
         let command = Command::StartStage {
             issue,
             stage: stage.to_string(),
-            guard: Default::default(),
+            guard: Guard {
+                expect: Some(Version::Revision(version)),
+                force: false,
+            },
         };
         let (done, asked) = (key.clone(), format!("Start {key}"));
         let sent = self.ask(command, cx, move |p, answer, _| {
@@ -129,9 +139,9 @@ impl Project {
                     self.send(Command::Start { issue }, Some(asked), cx);
                 }
             }
-            (AttentionKind::Next, Some(stage)) => {
-                let stage = stage.clone();
-                self.start_issue(key, &stage, cx);
+            (AttentionKind::Next | AttentionKind::Waits, Some(stage)) if a.refusal.is_none() => {
+                let (stage, version) = (stage.clone(), a.version);
+                self.start_issue(key, &stage, version, cx);
             }
             _ => {
                 let project = found
@@ -161,12 +171,17 @@ impl Project {
                 words.push(format!("{agent} stopped on an error").into());
                 "Open"
             }
+            AttentionKind::Waits => {
+                let why = a.why.clone().unwrap_or_else(|| "waits for you".into());
+                words.push(barred(why.into()));
+                if a.refusal.is_none() { "Start" } else { "Open" }
+            }
             AttentionKind::Next | AttentionKind::Unknown => "Start",
         };
         if let Some(milestone) = &a.milestone {
             words.push(milestone.0.clone().into());
         }
-        if a.kind == AttentionKind::Next
+        if action == "Start"
             && let Some(stage) = &a.stage
         {
             words.push(stage.clone().into());
@@ -182,7 +197,9 @@ impl Project {
             title: a.title.clone().into(),
             words,
             action: action.into(),
-            barred: (a.kind == AttentionKind::Next && self.held()).then(|| HELD.into()),
+            barred: (a.refusal.clone())
+                .filter(|_| a.kind == AttentionKind::Next)
+                .map(|why| barred(why.into())),
             pending: self.starting(&key),
             key,
         }

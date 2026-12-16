@@ -1283,14 +1283,14 @@ fn detail(view: &View, issue: &Issue, counts: &Counts) -> IssueDetail {
         assignable: assignable(view, issue),
         assigned: assigned(view, issue),
         stopped: issue.stopped.as_ref().map(|a| s(a.0.clone())),
-        start: issue
-            .column
-            .clone()
-            .filter(|_| {
-                issue.stopped.is_none()
-                    && matches!(issue.status, StatusWord::New | StatusWord::Waiting)
-            })
-            .map(s),
+        start: {
+            let (stage, barred) = temet_work_view::attention::start(issue, view.held);
+            let idle = issue.stopped.is_none()
+                && matches!(issue.status, StatusWord::New | StatusWord::Waiting);
+            stage
+                .filter(|_| idle)
+                .map(|stage| (s(stage), barred.map(s)))
+        },
         round: usize::from(issue.round),
         facts: facts(view, issue),
         plan,

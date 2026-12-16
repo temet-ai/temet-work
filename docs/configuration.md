@@ -1507,8 +1507,8 @@ do not matter. Lines inside fenced code blocks do not count. The investigator
 and analyst briefs list the requirements for each destination.
 
 A custom flow that omits `issue_sections` requires no headings. Independently,
-omitting `filed_by` or setting it to false makes attribution optional. An issue a person
-creates in the desktop app, or a client with `write`, needs no session line either. When true,
+omitting `filed_by` or setting it to false makes attribution optional. An issue created
+with `write`, as the desktop app creates one on GitHub, needs no session line either. When true,
 a standalone `Filed by session ID.` line is required. The daemon adds it for an
 authenticated agent whose session it knows, keeps a matching line and refuses a
 different identity. Other callers include the line in the body.

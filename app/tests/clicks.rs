@@ -4170,6 +4170,10 @@ mod all_pages {
     fn needs_you_and_next_open_their_issue_and_send_what_they_say() {
         let mut w = Every::open();
         let mut world = sample::world();
+        for issue in &mut world.issues {
+            issue.version = 9;
+        }
+        w.hears(&world, sample::NOW_MS);
         let (blocked, next) = ("ankh-morpork/watch#15", "ankh-morpork/watch#18");
         let stop = |world: &mut View, agent: Option<&str>| {
             let issue = world.issues.iter_mut().find(|i| i.id == blocked);
@@ -4206,7 +4210,10 @@ mod all_pages {
                 Command::StartStage {
                     issue: id(next),
                     stage: "plan".into(),
-                    guard: Default::default(),
+                    guard: temet_work_view::version::Guard {
+                        expect: Some(temet_work_view::version::Version::Revision(9)),
+                        force: false,
+                    },
                 },
                 Command::Start { issue: id(blocked) },
                 Command::Overturn {

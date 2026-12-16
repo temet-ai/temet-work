@@ -1251,4 +1251,34 @@ fn a_summary_lists_what_needs_a_person_and_the_one_issue_to_start_next() {
     assert_eq!(of(&seen)[1].1, "watch#1", "a closed issue holds nothing up");
     seen.issues.retain(|i| i.id != "watch#1");
     assert_eq!(of(&seen).len(), 1, "no group takes #3");
+
+    let (mut world, _) = World::replay(&crate::world::tests::stopped_after_plan());
+    let shown = View::new(&world, &Default::default());
+    let listed = crate::attention::of(&shown, &ProjectId::new("ankh"));
+    let [next] = listed.as_slice() else {
+        panic!("one issue to start: {listed:?}")
+    };
+    let said = (next.kind, next.stage.as_deref(), next.why.as_deref());
+    let want = (
+        AttentionKind::Waits,
+        Some("implement"),
+        Some("stopped at plan-review"),
+    );
+    assert_eq!(said, want, "the stage past the one its workflow stops at");
+    let start = |expect: Option<u64>| crate::Command::StartStage {
+        issue: IssueId::parse(&next.issue).unwrap(),
+        stage: next.stage.clone().unwrap(),
+        guard: crate::version::Guard {
+            expect: expect.map(crate::version::Version::Revision),
+            force: false,
+        },
+    };
+    assert!(world.versioned_events(None, &start(None)).is_err());
+    let events = world.versioned_events(None, &start(Some(next.version)));
+    let [Event::StageStartRequested { .. }] = events.expect("the daemon takes it")[..] else {
+        panic!("one start")
+    };
+    world.held = true;
+    let held = world.versioned_events(None, &start(Some(next.version)));
+    assert!(held.unwrap_err().why.contains("held"));
 }
