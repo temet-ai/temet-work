@@ -451,8 +451,8 @@ impl World {
         self.apply_redacted_at(at_ms, &crate::redact::event(event))
     }
 
-    /// Applies a redacted event from before this world was loaded: the count of events and
-    /// the time of the last one, which hold it already, stay as they are.
+    /// Applies a redacted event from before this world was loaded. The count of events and
+    /// the time of the last one hold it already and stay as they are.
     pub fn apply_counted_at(&mut self, at_ms: u64, event: &Event) -> Vec<Effect> {
         let last = self.activity.as_of_ms();
         let out = self.apply_counting(at_ms, event, 0);

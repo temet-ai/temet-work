@@ -4,7 +4,7 @@
 -- text.sql read, and every eval case without its diff and text, which cases.sql and case.sql
 -- read. An experiment's outcome decision is the global stream's (temet-work#390),
 -- so it loads even when its issue is done. Each stream's last number ('streams') and the oldest transaction still running
--- ('after') say where a reader of the events after the load starts; the 'after' row's number
+-- ('after') say where a reader of the events after the load starts. The number of the 'after' row
 -- is the time of the last event in that order, in milliseconds since 1970. For each done issue that has a plan or rounds, a 'held_out' row says whether
 -- it has a plan (body 'true' or 'false') and how many rounds (round), so the daemon knows they are kept and can remove them when the
 -- issue is reopened. issue.sql reads a done issue's whole rows.

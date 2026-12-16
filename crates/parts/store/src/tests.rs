@@ -1491,7 +1491,6 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
     ensure(
         checked.agrees()
             && checked.pruned.len() == 1
-            && checked.retained.contains(&"Applied".to_string())
             && retained_steps == [1, 4].map(|n| format!("{:?}", ObjectKey::Step(twelve(), n))),
         &format!("verify after a prune found {checked:?}"),
     )?;
@@ -1535,23 +1534,35 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
     edited.points[0].push_str(", and when");
     let mut moved = round.clone();
     moved.heads.get_mut(&ankh()).expect("a head").head = "beef".into();
-    for (case, stored, agrees) in [
-        ("without its commits", older, true),
-        ("without its commits, with another point", edited, false),
-        ("with another commit", moved, false),
+    let all = events.len() as u64;
+    for (case, stored, agrees, count) in [
+        ("without its commits", older, true, all - 1),
+        (
+            "without its commits, with another point",
+            edited,
+            false,
+            all - gone.agent_changes,
+        ),
+        ("with another commit", moved, false, all + 1),
     ] {
         let mut changed = Batch::default();
         changed.changes.put.extend([
             (key.clone(), Object::Round(stored)),
-            (ObjectKey::Applied, Object::Applied(events.len() as u64 - 1)),
+            (ObjectKey::Applied, Object::Applied(count)),
+            (ObjectKey::AsOf, Object::AsOf(Some(last_ms + 1))),
         ]);
         block_on(store.commit(vec![changed])).map_err(|e| format!("a round {case}: {e}"))?;
         let checked = block_on(crate::history::verify(store.as_ref(), Default::default()))
             .map_err(|e| format!("a verify failed: {e}"))?;
         ensure(
             checked.differs.contains(&format!("{key:?}")) != agrees
-                && checked.differs.contains(&"Applied".to_string()),
-            &format!("verify of a round stored {case}, with a low count, found {checked:?}"),
+                && ["Applied", "AsOf"]
+                    .iter()
+                    .all(|k| checked.differs.iter().any(|d| d == k)),
+            &format!(
+                "verify of a round stored {case}, with the count {count} of {all} and a time no \
+                 event has, found {checked:?}"
+            ),
         )?;
     }
     Ok(())

@@ -64,8 +64,8 @@ impl Step {
     }
 }
 
-/// Whether the world's count of events holds a followed event already: one from before
-/// the load does.
+/// Whether the world's count of events holds a followed event already, as it holds each
+/// one from before the load.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Counted {
     No,
@@ -724,7 +724,7 @@ impl Host {
     }
 
     /// Whether nothing waits for the next batch: no event logged, no work queued,
-    /// no record written and nothing set aside.
+    /// no record written, no corrected count to write and nothing set aside.
     pub fn settled(&self) -> bool {
         self.logged.is_empty()
             && self.queued.is_empty()
@@ -733,6 +733,14 @@ impl Host {
             && self.parked.is_empty()
             && self.followed_parked.is_empty()
             && self.gained.is_empty()
+            && !self.recounts()
+    }
+
+    /// Whether the next batch writes the count and time a load corrected, which only the
+    /// holder of the global claim does.
+    fn recounts(&self) -> bool {
+        let claims = self.world.claims.as_ref();
+        self.world.recounted && claims.is_some_and(|c| c.writes(&crate::Stream::Global))
     }
 
     /// Sets this machine's name as other machines reach it over SSH
@@ -3202,13 +3210,13 @@ impl Host {
         changes.put.extend(records.put);
         changes.removed.extend(records.removed);
         let mut owners = std::mem::take(&mut self.workflow_owners);
+        let recounts = self.recounts();
         if self.world.claims.is_some() {
             let w = &self.world;
             changes
                 .put
                 .retain(|k, o| claim_free(k) || w.writes(&w.owner(k, Some(o))));
             changes.removed.retain(|k| w.writes(&w.owner(k, None)));
-            let recounts = w.recounted && w.writes(&crate::Stream::Global);
             if recounts {
                 let as_of = w.activity.as_of_ms();
                 changes.put.extend([

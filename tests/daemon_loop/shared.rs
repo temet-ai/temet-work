@@ -1798,10 +1798,11 @@ fn carrot_lists(fake: &Fake, times: &[u64]) {
         carrot.host.handle(*at, listed).expect("listed");
     }
     carrot.commit().expect("kept on its own origin");
+    assert!(carrot.host.settled(), "the count is not Carrot's to write");
 }
 
-/// A store Vimes holds the global claim of and stopped on, with two events Carrot
-/// committed at once since; and the count Vimes left.
+/// A store with the count Vimes left when it stopped, holding the global claim, and two
+/// events Carrot committed at once since.
 fn written_past() -> (Fake, u64) {
     let fake = store();
     let mut vimes = Daemon::start(fake.daemon("vimes"), |_| Wants::default());
@@ -1859,7 +1860,9 @@ fn events_committed_past_the_stopped_global_claimant_are_counted_when_it_returns
     carrot_lists(&fake, &[]);
     assert_eq!(rows(&fake), (count, NOW + 1), "not Carrot's to write");
     let mut vimes = start(&fake);
+    assert!(!vimes.host.settled(), "the count waits for a batch");
     vimes.commit().expect("a commit with no event");
+    assert!(vimes.host.settled());
     assert_eq!(fake.events().len() as u64, count + 2);
     assert_eq!(rows(&fake), (count + 2, NOW + 3));
     let found = replay(&fake).expect("a replay");
@@ -1900,27 +1903,44 @@ fn events_committed_past_the_stopped_global_claimant_are_counted_when_it_returns
     assert!(found.behind.is_empty() && !found.agrees(), "{found:?}");
     assert!(found.missing[0].contains("origin carrot"), "{found:?}");
 
-    let fake = store();
-    let mut lone = Host::new(store::tests::loaded(&fake).unwrap(), Vec::new());
-    for e in [
-        synced_three(false),
-        Event::PlanWritten {
-            issue: issue("3"),
-            plan: Plan {
-                checks: vec![Check::new("the lamp burns", "a look at midnight")],
-                ..Plan::default()
-            },
+    let closed_after = |done: Event| {
+        let fake = store();
+        let mut lone = Host::new(store::tests::loaded(&fake).unwrap(), Vec::new());
+        for e in [synced_three(false), done, synced_three(true)] {
+            lone.handle(NOW, e).expect("an event");
+        }
+        block_on(fake.commit(vec![lone.take_batch()])).expect("a commit");
+        fake
+    };
+    let fake = closed_after(Event::PlanWritten {
+        issue: issue("3"),
+        plan: Plan {
+            checks: vec![Check::new("the lamp burns", "a look at midnight")],
+            ..Plan::default()
         },
-        synced_three(true),
-    ] {
-        lone.handle(NOW, e).expect("an event");
-    }
-    block_on(fake.commit(vec![lone.take_batch()])).expect("a commit");
+    });
     fake.lose("PlanWritten");
     let found = replay(&fake).expect("a replay");
     assert!(
         found.pruned.is_empty() && found.missing[0].contains("issue watch#3"),
         "a done issue with no pruned agent: {found:?}"
+    );
+
+    let fake = closed_after(refiner("refiner-3", "3"));
+    let key = ObjectKey::Agent(AgentId::new("refiner-3"));
+    let held = block_on(store::contract::whole(&fake)).expect("a load");
+    let mut row = held.objects[&key].clone();
+    if let Object::Agent(agent) = &mut row {
+        agent.heard += 7;
+    }
+    let mut edited = Batch::default();
+    edited.changes.put.insert(key.clone(), row);
+    block_on(fake.commit(vec![edited])).expect("the row is set");
+    let found = replay(&fake).expect("a replay");
+    assert_eq!(
+        found.differs,
+        [format!("{key:?}")],
+        "no event of the issue is gone"
     );
 
     let (fake, _) = written_past();

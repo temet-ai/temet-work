@@ -286,7 +286,14 @@ pub async fn verify(
     }
     let stored = held.objects.len();
     let seqs = held.after.seqs.clone();
-    let mut kept = World::from_loaded(held, catalog).objects().objects;
+    let is_numbered = !seqs.is_empty() || !store.daemon().is_empty();
+    let last_of = |i: &IssueId| {
+        let on = Stream::Issue(i.clone());
+        let numbered = seqs.get(&on).copied().unwrap_or_default();
+        (numbered, read.get(&on).copied().unwrap_or_default())
+    };
+    let loaded = World::from_loaded(held, catalog);
+    let mut kept = loaded.objects().objects;
     kept.insert(ObjectKey::Applied, Object::Applied(count));
     kept.insert(ObjectKey::AsOf, Object::AsOf(time));
     let replayed = world.objects().objects;
@@ -296,10 +303,12 @@ pub async fn verify(
             _ => None,
         };
         issue.is_some_and(|i| {
-            matches!(
-                kept.get(&ObjectKey::Issue(i)),
-                Some(Object::Issue { issue, .. }) if issue.stage == Stage::Done
-            )
+            let (numbered, (events, _)) = last_of(&i);
+            (!is_numbered || events < numbered)
+                && matches!(
+                    kept.get(&ObjectKey::Issue(i)),
+                    Some(Object::Issue { issue, .. }) if issue.stage == Stage::Done
+                )
         })
     };
     let pruned = |a: &AgentId| !changed.contains(a) && done_issue(a);
@@ -369,10 +378,10 @@ pub async fn verify(
         objects: stored,
         ..Verified::default()
     };
-    let streams: BTreeSet<&Stream> = if seqs.is_empty() && store.daemon().is_empty() {
-        BTreeSet::new()
-    } else {
+    let streams: BTreeSet<&Stream> = if is_numbered {
         seqs.keys().chain(read.keys()).collect()
+    } else {
+        BTreeSet::new()
     };
     for stream in streams {
         let numbered = seqs.get(stream).copied().unwrap_or_default();
@@ -397,12 +406,24 @@ pub async fn verify(
     }
     let numbered: u64 = seqs.values().sum();
     let whole = out.missing.is_empty() && out.pruned.is_empty();
-    let behind = whole && tail.left;
-    let counted = out.missing.is_empty() && !out.pruned.is_empty() && count == numbered;
+    let behind = !seqs.is_empty() && whole && tail.left;
+    let counted = Object::Applied(if whole { world.applied } else { numbered });
+    let last_deleted = time > world.activity.as_of_ms()
+        && pruned_agents.iter().any(|a| {
+            loaded.activity.since_ms(a) == time
+                && matches!(kept.get(&ObjectKey::Agent(a.clone())),
+                Some(Object::Agent(agent)) if agent.issue.as_ref().is_some_and(|i| {
+                    let (numbered, (_, last)) = last_of(i);
+                    last < numbered
+                }))
+        });
     let keys: BTreeSet<&ObjectKey> = kept.keys().chain(replayed.keys()).collect();
     for key in keys {
-        if kept.get(key) == replayed.get(key) || lacks_only_heads(kept.get(key), replayed.get(key))
-        {
+        let replayed = match key {
+            ObjectKey::Applied => Some(&counted),
+            _ => replayed.get(key),
+        };
+        if kept.get(key) == replayed || lacks_only_heads(kept.get(key), replayed) {
             continue;
         }
         let line = format!("{key:?}");
@@ -418,12 +439,14 @@ pub async fn verify(
             ObjectKey::Issue(i) => pruned_issue(i),
             ObjectKey::Step(..) => pruned_end(key),
             ObjectKey::Write(_) => pruned_write(key),
-            ObjectKey::Applied => counted,
-            ObjectKey::AsOf => counted && time > world.activity.as_of_ms(),
+            ObjectKey::AsOf => last_deleted,
             _ => false,
         };
         if by_retention {
-            out.retained.push(line);
+            out.retained.push(match key {
+                ObjectKey::AsOf => format!("{line} (the time of a deleted state change)"),
+                _ => line,
+            });
         } else {
             out.differs.push(line);
         }
