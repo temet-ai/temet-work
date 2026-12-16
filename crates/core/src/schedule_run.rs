@@ -533,7 +533,9 @@ impl World {
             && self.schedule_current(e)
             && self.accepts(&e.target.machine, &e.window.project)
             && self.room_for(&e.slot)
-            && (self.claims.is_none() || e.slot.limit(self).is_none() || self.granted(&e.slot))
+            && (self.claims.is_none()
+                || self.slot_limit(&e.slot).is_none()
+                || self.granted(&e.slot))
             && (self.disk_short(&e.target.machine).is_none() || e.run.low_disk())
     }
     pub(crate) fn record_execution(&mut self, e: &Execution, _at: u64) {

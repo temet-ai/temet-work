@@ -5677,23 +5677,23 @@ mod plan_settings {
             .unwrap();
         assert_eq!(read.files["vimes"].path, "roles/vimes.md");
         let roles = || [("vimes".into(), "Read the ledger".into())].into();
-        assert!(read.finish(&w, Default::default()).is_err());
+        assert!(w.finish_role_read(&read, Default::default()).is_err());
         let mut follower = w.clone();
         follower.claims = Some(Default::default());
-        assert!(read.finish(&follower, roles()).is_err());
+        assert!(follower.finish_role_read(&read, roles()).is_err());
         let mut stopped = w.clone();
         stopped.agents.remove(&sender);
-        assert!(read.finish(&stopped, roles()).is_err());
+        assert!(stopped.finish_role_read(&read, roles()).is_err());
         let mut changed = w.clone();
         changed.project_files.get_mut(&id.project).unwrap().commit = "faded".into();
-        assert!(read.finish(&changed, roles()).is_err());
-        let batch = read.finish(&w, roles()).unwrap();
+        assert!(changed.finish_role_read(&read, roles()).is_err());
+        let batch = w.finish_role_read(&read, roles()).unwrap();
         assert!(matches!(batch.as_slice(), [
             Event::SettingSet { .. }, Event::WorkflowSet { workflow }, Event::PlanWritten { .. }
         ] if workflow.planned && workflow.agents["vimes"] == "Read the ledger"));
         let replayed = w.replay_onto(&batch).0;
         assert_eq!(replayed.workflows[&id].agents["vimes"], "Read the ledger");
-        assert!(read.finish(&replayed, roles()).is_err());
+        assert!(replayed.finish_role_read(&read, roles()).is_err());
     }
 
     fn a_refused_staged_plan_returns_no_partial_batch() {

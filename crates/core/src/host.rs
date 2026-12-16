@@ -1606,7 +1606,7 @@ impl Host {
         if self.world.active_slots.contains(s) || !self.world.room_for(s) {
             return Err(format!("{} waits for a free slot on {}", s.job, s.machine));
         }
-        if self.world.claims.is_some() && s.limit(&self.world).is_some() {
+        if self.world.claims.is_some() && self.world.slot_limit(s).is_some() {
             if !self.world.requests.contains_key(s) {
                 let ticket = self
                     .world
@@ -1655,7 +1655,7 @@ impl Host {
                 .any(|e| matches!(e, Event::AgentStarted { .. } | Event::WarmChanged { .. }))
         {
             self.world.active_slots.insert(s.clone());
-            return ((self.world.claims.is_some() || s.limit(&self.world).is_some())
+            return ((self.world.claims.is_some() || self.world.slot_limit(s).is_some())
                 && !self.world.requests.contains_key(s))
             .then(|| Event::SlotRequested {
                 slot: s.clone(),
@@ -2907,7 +2907,7 @@ impl Host {
     fn refuse_initial(&mut self, now_ms: u64, id: &str, why: String) -> Result<(), String> {
         if let Some(w) = self.world.writes.get(id)
             && self.world.pending_creations.contains(id)
-            && w.workflow_status(&self.world) == Ok(false)
+            && self.world.write_workflow_status(w) == Ok(false)
             && let Some(issue) = w.created_issue()
             && self.world.holds_claim(&crate::Stream::Issue(issue.clone()))
         {
@@ -2961,7 +2961,7 @@ impl Host {
                 }
                 continue;
             }
-            if record.workflow_status(&self.world) != Ok(false)
+            if self.world.write_workflow_status(record) != Ok(false)
                 || !self.world.holds_claim(&crate::Stream::Issue(issue.clone()))
                 || self.workflow_checks.values().any(|x| x == &id)
             {

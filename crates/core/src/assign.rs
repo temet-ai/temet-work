@@ -395,7 +395,7 @@ impl World {
             .into_iter()
             .cloned()
             .collect();
-        Some(
+        Some(self.with_heads(
             brief::moved_prompt(
                 &line,
                 a.role,
@@ -419,9 +419,9 @@ impl World {
                     self.evidence(i, a.role, a.stage.as_deref(), &heard),
                     self.prompt_limit(&i.id),
                 ),
-            )
-            .with_heads(self, i),
-        )
+            ),
+            i,
+        ))
     }
 }
 

@@ -740,13 +740,15 @@ impl WriteRecord {
         self.retry = None;
         self.dispatched_ms = None;
     }
+}
 
-    pub fn workflow_status(&self, world: &World) -> Result<bool, String> {
-        let Some(issue) = self.created_issue() else {
+impl World {
+    pub fn write_workflow_status(&self, record: &WriteRecord) -> Result<bool, String> {
+        let Some(issue) = record.created_issue() else {
             return Ok(true);
         };
         if !matches!(
-            self.write,
+            record.write,
             Write::Issue {
                 workflow: Some(_),
                 ..
@@ -754,23 +756,23 @@ impl WriteRecord {
         ) {
             return Ok(true);
         }
-        if world.workflows.contains_key(&issue) {
+        if self.workflows.contains_key(&issue) {
             return Ok(true);
         }
-        if let Some(why) = &self.workflow_error {
+        if let Some(why) = &record.workflow_error {
             return Err(why.clone());
         }
-        if !world
+        if !self
             .projects
             .get(&issue.project)
-            .is_some_and(|p| tracks(p, &self.repo))
+            .is_some_and(|p| tracks(p, &record.repo))
         {
             return Err(format!(
                 "the project for {issue} no longer tracks {}",
-                self.repo
+                record.repo
             ));
         }
-        if world
+        if self
             .issues
             .get(&issue)
             .is_some_and(|i| i.stage == crate::model::Stage::Done)

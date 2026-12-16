@@ -1344,7 +1344,7 @@ pub fn recent_writes(world: &World, repo: &str, now_ms: u64) -> Vec<RecentWrite>
 
 fn finish_creation(id: &str, w: &WriteRecord, world: &World) -> Option<Event> {
     let c = w.creation.as_ref()?;
-    let workflow = w.workflow_status(world);
+    let workflow = world.write_workflow_status(w);
     if workflow == Ok(false) {
         return None;
     }

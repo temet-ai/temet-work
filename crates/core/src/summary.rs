@@ -199,20 +199,26 @@ impl Request {
             Err(Failure::Invalid)
         }
     }
+}
 
-    pub fn finish(&self, world: &World, reply: Result<String, Failed>) -> Option<Event> {
-        let summaries = &world.summaries;
-        if !world.decides(&Stream::Global)
-            || summaries.budget.active.as_ref() != Some(&self.reservation)
+impl World {
+    pub fn finish_summary(
+        &self,
+        request: &Request,
+        reply: Result<String, Failed>,
+    ) -> Option<Event> {
+        let summaries = &self.summaries;
+        if !self.decides(&Stream::Global)
+            || summaries.budget.active.as_ref() != Some(&request.reservation)
         {
             return None;
         }
         let result = summaries
-            .current(&self.reservation)
-            .then(|| reply.and_then(|s| self.parse(&s).map_err(Failed::from)));
+            .current(&request.reservation)
+            .then(|| reply.and_then(|s| request.parse(&s).map_err(Failed::from)));
         let failed = result.as_ref().and_then(|r| r.as_ref().err());
         Some(Event::SummarySettled {
-            reservation: self.reservation.clone(),
+            reservation: request.reservation.clone(),
             said: failed.and_then(Failed::kept),
             unsent: failed.is_some_and(|f| f.unsent),
             outcome: result.map(|r| r.map_err(|f| f.why)),

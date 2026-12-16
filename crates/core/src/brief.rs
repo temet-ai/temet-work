@@ -2703,7 +2703,7 @@ impl crate::World {
         }
         parts.splice(at..at, evidence);
         parts.insert(0, Part::Whole(format!("{MARKER} ")));
-        fit::layout(parts, self.prompt_limit(&issue.id)).with_heads(self, issue)
+        self.with_heads(fit::layout(parts, self.prompt_limit(&issue.id)), issue)
     }
 }
 
