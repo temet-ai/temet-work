@@ -1,0 +1,6 @@
+//! A person's move of an issue to another stage (`temet-work move`): which moves
+//! the loop takes, what each does to the issue's agents, folders, pull requests
+//! and review rounds, and what the reply says.
+
+#[cfg(test)]
+pub use temet_work_view::fixture::moves::may_move;
