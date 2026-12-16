@@ -1,5 +1,5 @@
 //! The analyst and the changes it offers: when an analysis starts, what an offering may
-//! name, the gates every offering goes through by one function ([`crate::offering::offering_events`]),
+//! name, the gates every offering goes through by one function (`crate::offering::offering_events`),
 //! and what an analyst may not read (`docs/commands.md`, `docs/objects.md`).
 
 pub use temet_work_model::offering::{

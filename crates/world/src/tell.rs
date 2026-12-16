@@ -1,5 +1,5 @@
 //! Messages between the agents of one issue (`temet-work tell`). A message moves
-//! no stage; it is taken by a working recipient ([`crate::tell::hear`]), else typed once
+//! no stage; it is taken by a working recipient (`crate::tell::hear`), else typed once
 //! its turn ends, or resumes the role's last session when none runs.
 
 use crate::effect::Effect;

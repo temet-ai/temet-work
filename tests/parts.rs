@@ -48,6 +48,9 @@ const DB_DRIVERS: [&str; 9] = [
 /// the contract its services run, `store` for the names its services' tests take from it.
 const HOST_USERS: [&str; 2] = ["mirror", "store"];
 
+/// The most lines of Rust a core crate may hold, its tests included.
+const MOST_LINES: usize = 60_000;
+
 /// The service that serves the store part from a database.
 const DATABASE_SERVICE: &str = "postgres";
 
@@ -227,8 +230,13 @@ fn named(ws: &[Krate], kind: Kind) -> Vec<String> {
 
 /// Every `.rs` file under `dir/src`, with its text.
 fn sources(dir: &Path) -> Vec<(PathBuf, String)> {
+    rust_files(dir.join("src"))
+}
+
+/// Every `.rs` file under `folder`, with its text.
+fn rust_files(folder: PathBuf) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
-    let mut todo = vec![dir.join("src")];
+    let mut todo = vec![folder];
     while let Some(d) = todo.pop() {
         let Ok(entries) = std::fs::read_dir(&d) else {
             continue;
@@ -465,6 +473,43 @@ fn a_parts_shipped_code_builds_without_the_host() {
             format!("post builds with {command}: only its tests may"),
             "store builds with no crate above the world: take it off HOST_USERS".into(),
         ]
+    );
+}
+
+/// Each crate of `lines` that holds more than [`MOST_LINES`].
+fn size_faults(lines: &[(String, usize)]) -> Vec<String> {
+    let over = lines.iter().filter(|(_, n)| *n > MOST_LINES);
+    over.map(|(name, n)| format!("{name} holds {n} lines, over {MOST_LINES}"))
+        .collect()
+}
+
+fn no_core_crate_grows_past_what_compiles_beside_the_others() {
+    let ws = workspace();
+    let lines: Vec<(String, usize)> = ws
+        .iter()
+        .filter(|k| k.kind == Kind::Core)
+        .map(|k| {
+            let files = rust_files(k.dir.join("src"));
+            let tests = rust_files(k.dir.join("tests"));
+            let all = files.iter().chain(&tests);
+            (
+                k.name.clone(),
+                all.map(|(_, text)| text.lines().count()).sum(),
+            )
+        })
+        .collect();
+    assert!(lines.iter().all(|(_, n)| *n > 0), "{lines:?}");
+    let found = size_faults(&lines);
+    assert!(
+        found.is_empty(),
+        "divide a core crate before it grows further:\n{}",
+        found.join("\n")
+    );
+    let held = |n| [("clacks".to_string(), n)];
+    assert!(size_faults(&held(MOST_LINES)).is_empty());
+    assert_eq!(
+        size_faults(&held(MOST_LINES + 1)),
+        ["clacks holds 60001 lines, over 60000"]
     );
 }
 
@@ -994,6 +1039,7 @@ fn the_workspace_keeps_the_core_parts_services_and_front_ends_apart() {
         every_crate_is_the_core_a_part_or_a_service_in_its_folder,
         no_part_depends_on_another_and_core_depends_on_none,
         a_parts_shipped_code_builds_without_the_host,
+        no_core_crate_grows_past_what_compiles_beside_the_others,
         the_rules_hold_for_every_crate_of_a_core_of_several,
         a_service_depends_on_the_parts_it_serves_only,
         a_service_serves_each_part_from_a_module_of_its_name,

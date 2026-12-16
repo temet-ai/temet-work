@@ -1,6 +1,6 @@
 //! Scores of issues and of the steps that worked on them, read from what people
 //! decided: merges, overturns, moves, re-runs, corrections and reverts. They are
-//! a fold over the timed log ([`Scorer::apply`]) through a private [`World`].
+//! a fold over the timed log (`Scorer::apply`) through a private `World`.
 
 use crate::ids::{AgentId, IssueId, ProjectId};
 use crate::model::Outcome;
@@ -48,7 +48,7 @@ pub struct Judged {
     /// What came of it ([`crate::model::Outcome`]); none while its issue settled nothing.
     pub outcome: Option<Outcome>,
     /// Whether it passed a change that merged and whose merge was reverted
-    /// within [`REVERT_WINDOW_MS`]; none when its issue's
+    /// within `REVERT_WINDOW_MS`; none when its issue's
     /// [`IssueScore::reverted`] is.
     pub reverted: Option<bool>,
 }
@@ -69,10 +69,10 @@ pub struct IssueScore {
     pub done: bool,
     /// Whether it merged: the loop merged it, or a commit that landed has a
     /// pull request that is its own or closes it. None when the loop did not
-    /// merge it and it was done before its project's first [`Event::Landed`].
+    /// merge it and it was done before its project's first `Event::Landed`.
     pub merged: Option<bool>,
     /// Whether a revert of a commit that merged it landed within
-    /// [`REVERT_WINDOW_MS`] of that commit, by committer times. None when
+    /// `REVERT_WINDOW_MS` of that commit, by committer times. None when
     /// its merge commit cannot be known.
     pub reverted: Option<bool>,
     /// The steps started, by stage; a loop agent's stage is its role.
@@ -134,11 +134,11 @@ pub struct StepScore {
     pub kind: Kind,
     /// The key of its brief; none when none was recorded.
     pub brief: Option<String>,
-    /// `runtime/model/effort` ([`agent_key`]).
+    /// `runtime/model/effort` (`agent_key`).
     pub agent: String,
     /// The lesson arm its session was in; none when not recorded.
     pub lessons: Option<String>,
-    /// The hash of its corpus manifest ([`corpus_key`]); none until read.
+    /// The hash of its corpus manifest (`corpus_key`); none until read.
     pub corpus: Option<String>,
     /// Its corpus manifest's size in tokens at its start; none until read.
     pub corpus_tokens: Option<u64>,
@@ -167,7 +167,7 @@ pub struct StepScore {
     /// Review: the points it repeated from an earlier round, or kept open.
     pub repeated_points: Option<u32>,
     /// Review: the points it made on what the approved plan settled
-    /// ([`SETTLED_BY_PLAN`]).
+    /// (`SETTLED_BY_PLAN`).
     pub settled_points: Option<u32>,
     /// Arbiter: the rulings it gave on work with the same head as the ruling
     /// before; none counted when no head was recorded.

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use crate::ids::{GroupId, IssueId, MachineId, MilestoneId, ProjectId};
 use crate::model::{Issue, Stage};
 
-/// A person's checkout of a project on one machine ([`World::checkout_on`]).
+/// A person's checkout of a project on one machine (`World::checkout_on`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checkout {
     /// Where it is on that machine.
@@ -18,7 +18,7 @@ pub struct Checkout {
     pub clones: bool,
 }
 
-/// The checkout a reader's folder is a worktree of ([`World::readers_checkout`]).
+/// The checkout a reader's folder is a worktree of (`World::readers_checkout`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadersCheckout {
     /// The project whose readers' folder it is.
@@ -30,7 +30,7 @@ pub struct ReadersCheckout {
 }
 
 /// What a reader's folder is, which says how the reader reads the code
-/// ([`World::readers_folder_on`]).
+/// (`World::readers_folder_on`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ReadersFolder {
     /// An empty folder, or none: the reader reads the code through temet-work's
@@ -56,7 +56,7 @@ pub struct Waiting {
 }
 
 /// Why a ready issue would not start once a work folder is free
-/// ([`World::start_waits`]).
+/// (`World::start_waits`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartWait {
     /// The ready issue.
@@ -113,7 +113,7 @@ pub enum Unlisted {
     NoMilestone,
 }
 
-/// What a dependency is to the walk of [`World::start_waits`].
+/// What a dependency is to the walk of `World::start_waits`.
 pub enum Step<'a> {
     /// It is done and holds nothing.
     Done,

@@ -1718,7 +1718,7 @@ pub fn without_commit(key: &str) -> String {
     }
 }
 
-/// Whether `key` is the key of a line [`crate::world::World::project_file_problems`]
+/// Whether `key` is the key of a line `crate::world::World::project_file_problems`
 /// gives, so the host can drop the lines of files that have since been applied.
 pub fn of_a_project_file(key: &str) -> bool {
     key.starts_with("schedules of ")

@@ -286,7 +286,7 @@ pub enum Delivered {
     Absent,
 }
 
-/// Which comment a delivery is, in [`World::schedule_reports`].
+/// Which comment a delivery is, in `World::schedule_reports`.
 pub type ReportKey = (ProjectId, String, String);
 
 /// One delivery for the part that reaches the source.
@@ -512,7 +512,7 @@ pub trait Conversation: Send + Sync {
 pub struct Ended {
     pub order: Order,
     pub outcome: Delivered,
-    /// The delivery it is of, as [`Deliveries`] holds it.
+    /// The delivery it is of, as `Deliveries` holds it.
     pub live: Arc<AtomicBool>,
 }
 

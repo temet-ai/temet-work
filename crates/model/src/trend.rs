@@ -1,5 +1,5 @@
 //! The analyst's daily trend read: the step scores of the last 37 days by score group
-//! (`STAGE|BRIEF|AGENT`, [`group_key`]), each marked fallen when its last 7 days' mean
+//! (`STAGE|BRIEF|AGENT`, `group_key`), each marked fallen when its last 7 days' mean
 //! lies below the 95% interval of the 30 days before them, in thousandths.
 
 /// A day, in milliseconds.

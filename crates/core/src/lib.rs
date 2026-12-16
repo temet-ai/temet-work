@@ -1,4 +1,4 @@
-//! What works on temet-work's world above its views: scores and the host. It gives the names of
+//! The host that runs temet-work's world, and what only the host uses. It gives the names of
 //! the crates below it under its own paths. It does no I/O, names no tool or service, and holds
 //! no UI type.
 

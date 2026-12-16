@@ -28,7 +28,7 @@ impl Issue {
     }
 
     /// Puts an issue that waits after its review back where the review left it
-    /// ([`World::waits_after_review`]).
+    /// (`World::waits_after_review`).
     pub fn reopen_approval(&mut self) {
         let stage = match self.selection.deferred.as_deref() {
             Some(Deferred::Resume(Stage::Merging)) => Stage::Merging,

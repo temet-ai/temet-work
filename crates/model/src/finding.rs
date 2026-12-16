@@ -192,5 +192,5 @@ pub fn finding_move_refusal(
     ))
 }
 
-/// The start of the key of each problem of [`World::finding_problems`].
+/// The start of the key of each problem of `World::finding_problems`.
 pub const PROBLEM: &str = "finding of ";

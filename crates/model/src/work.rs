@@ -1,5 +1,5 @@
 //! Work a part asks for, which the daemon runs away from the state owner, and
-//! the [`Note`] it brings back to the same part's [`crate::Part::settled`].
+//! the [`Note`] it brings back to the same part's `crate::Part::settled`.
 
 use std::any::Any;
 use std::future::Future;
@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Waker};
 
 use crate::event::Event;
 
-/// What a part's work brings back, for that part's [`crate::Part::settled`]
+/// What a part's work brings back, for that part's `crate::Part::settled`
 /// alone: each part puts in a type of its own and takes it out again.
 pub type Note = Box<dyn Any + Send>;
 
@@ -209,7 +209,7 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// Asks the daemon to call a part's [`crate::Part::due`] soon, from a service's
+/// Asks the daemon to call a part's `crate::Part::due` soon, from a service's
 /// own thread when something it follows has news. Calling it again before the
 /// part is called costs nothing.
 #[derive(Clone)]
@@ -250,7 +250,7 @@ impl std::fmt::Debug for Wake {
     }
 }
 
-/// What a part reports when the owner calls it ([`crate::Part::due`]).
+/// What a part reports when the owner calls it (`crate::Part::due`).
 #[derive(Debug, Default)]
 pub struct Due {
     /// What it has seen, as events, such as an agent that went idle.

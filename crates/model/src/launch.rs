@@ -295,7 +295,7 @@ pub struct Readiness {
 }
 
 /// An agent about to start: who it is, where it runs, and its brief. The loop
-/// makes one from its decision to start an agent ([`crate::World::launch`]).
+/// makes one from its decision to start an agent (`crate::World::launch`).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Launch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -326,7 +326,7 @@ pub struct Launch {
     #[serde(skip)]
     pub prompts: crate::prompt::Modes,
     /// The earlier session this agent carries on, for interrupted work, a
-    /// later round or a message ([`crate::World::resume_of`]). A message-only
+    /// later round or a message (`crate::World::resume_of`). A message-only
     /// resume requires that session and never starts fresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<Resume>,
@@ -446,7 +446,7 @@ pub enum InputBox {
 
 /// A runtime's check of a screen's text, a pure function of the text it is
 /// given. The part that runs terminals calls it before and after it types into
-/// an agent ([`crate::World::input_checks`]).
+/// an agent (`crate::World::input_checks`).
 #[derive(Clone, Copy)]
 pub struct InputCheck(pub fn(&str) -> InputBox);
 

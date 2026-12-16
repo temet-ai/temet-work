@@ -21,7 +21,7 @@ pub fn names(value: &str) -> Vec<String> {
         .collect()
 }
 
-/// Which account an agent about to start runs under ([`World::account_pick`]).
+/// Which account an agent about to start runs under (`World::account_pick`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
     /// The daemon's own sign-in: no `account` value is set, or none of the

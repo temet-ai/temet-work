@@ -1,6 +1,6 @@
 //! The daemon's loop, without its I/O: it records and applies each event, and offers each effect to
 //! the parts, which hand their I/O back as [`Work`]. The daemon commits a batch and starts its work
-//! only once the commit returns; [`Host::new`] runs work in place for tests, the daemon [`Host::defer`]s.
+//! only once the commit returns; `Host::new` runs work in place for tests, the daemon `Host::defer`s.
 
 use crate::command::Command;
 use crate::effect::Effect;
@@ -12,7 +12,7 @@ use crate::workflow::RoleRead;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a part did with an effect it was offered, or with what its work
-/// brought back ([`crate::Part::settled`]).
+/// brought back (`crate::Part::settled`).
 #[derive(Default)]
 pub enum Outcome {
     /// Not this part's to do.
@@ -99,7 +99,7 @@ impl std::fmt::Debug for Outcome {
 }
 
 /// Outcomes compare by what they say. Work cannot be compared, so a `Later` is
-/// equal to nothing: a test settles it first ([`carry_out_here`]).
+/// equal to nothing: a test settles it first (`carry_out_here`).
 impl PartialEq for Outcome {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -119,7 +119,7 @@ impl PartialEq for Outcome {
 }
 
 /// A command waiting on a part's work, such as filing an issue: the host
-/// answers it from [`Host::settle`] when the work comes back.
+/// answers it from `Host::settle` when the work comes back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ticket(pub u64);
 
@@ -225,7 +225,7 @@ impl Back {
     }
 }
 
-/// A job whose work has run, for [`Host::settle`].
+/// A job whose work has run, for `Host::settle`.
 pub struct Finished {
     pub part: &'static str,
     pub origin: Origin,
@@ -249,7 +249,7 @@ pub struct Batch {
     /// milliseconds since 1970.
     pub events: Vec<(u64, Event)>,
     /// The stream of each event, in the same order, as the world read it once
-    /// the event was applied ([`World::stream`]). A batch made by hand may
+    /// the event was applied (`World::stream`). A batch made by hand may
     /// leave it empty: [`Batch::stream_of`] then reads every event as global.
     pub streams: Vec<crate::Stream>,
     /// The objects the events changed, as they are after the last one.
@@ -257,7 +257,7 @@ pub struct Batch {
     /// Streams checked at commit for changed rows and every member of a workflow edit.
     pub owners: BTreeSet<crate::Stream>,
     /// The parts' kept answers that changed since the last batch
-    /// ([`crate::Part::kept`]), for a daemon that shares its store.
+    /// (`crate::Part::kept`), for a daemon that shares its store.
     pub facts: Vec<crate::Fact>,
     /// The last number applied for each stream whose version guards the batch.
     pub applied: BTreeMap<crate::Stream, u64>,
@@ -301,7 +301,7 @@ impl Batch {
     }
 }
 
-/// What the end of a batch hands the daemon ([`Host::flush`]).
+/// What the end of a batch hands the daemon (`Host::flush`).
 #[derive(Debug, Default)]
 pub struct Flushed {
     /// What the batch applied, for the store to commit before anything else

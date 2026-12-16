@@ -40,13 +40,13 @@ pub enum Effect {
         folder: Option<FolderId>,
     },
     /// Start a group's investigator, for the investigation the group began. It
-    /// holds no folder and works on no issue ([`crate::World::launch_investigator`]).
+    /// holds no folder and works on no issue (`crate::World::launch_investigator`).
     Investigate {
         /// The group.
         group: GroupId,
     },
     /// Start a group's analyst, for the analysis the group began. It holds no folder
-    /// and works on no issue ([`crate::World::launch_analyst`]).
+    /// and works on no issue (`crate::World::launch_analyst`).
     Analyse {
         /// The group.
         group: GroupId,
@@ -238,13 +238,13 @@ pub enum Effect {
         issue: IssueId,
     },
     /// Do the next tracker write of an issue that closes with its finding
-    /// ([`crate::World::close_owed`]).
+    /// (`crate::World::close_owed`).
     CloseFinding {
         /// The issue.
         issue: IssueId,
     },
     /// Read one issue from its tracker and take it in as the tracker has it,
-    /// closed or open ([`crate::World::unread_issue`]).
+    /// closed or open (`crate::World::unread_issue`).
     ReadIssue {
         /// The issue.
         issue: IssueId,
@@ -255,7 +255,7 @@ pub enum Effect {
         folder: FolderId,
     },
     /// Send a running agent a person moved onto `issue` the brief a fresh agent
-    /// of its role there would start with ([`crate::World::moved_brief`]), once
+    /// of its role there would start with (`crate::World::moved_brief`), once
     /// the agent's turn ends.
     Brief {
         /// The agent.
@@ -418,7 +418,7 @@ pub enum Effect {
     },
     /// Keep texts by their keys under `project`: the host puts each in the store with the next
     /// batch, at version 1. A part sends only the texts whose key has no mark
-    /// ([`crate::corpus::unkept`]). It prints keys, not texts.
+    /// (`crate::corpus::unkept`). It prints keys, not texts.
     KeepTexts {
         /// The project.
         project: ProjectId,

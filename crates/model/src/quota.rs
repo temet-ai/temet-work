@@ -42,7 +42,7 @@ impl std::fmt::Display for Key {
 }
 
 /// How long a recovery turn runs without showing a limit before its runner reads the
-/// terminal again and reports [`Event::QuotaTurnRan`].
+/// terminal again and reports `Event::QuotaTurnRan`.
 pub const RUNS_MS: u64 = 3 * 60_000;
 
 /// How long after a recovery session ended without showing a limit the next may start.

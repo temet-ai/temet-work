@@ -1,6 +1,6 @@
 //! Which group does each stage of an issue: a group does only the stages its
 //! `does` names, and at most one group does each stage for a project and
-//! milestone. An issue whose next stage no group does says so ([`World::waits`]).
+//! milestone. An issue whose next stage no group does says so (`World::waits`).
 
 use crate::model::AgentSpec;
 

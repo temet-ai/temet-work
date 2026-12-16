@@ -191,7 +191,7 @@ pub struct World {
     /// daemon at start; none for the default under `$XDG_STATE_HOME/temet-work`.
     pub worktrees: Option<std::path::PathBuf>,
     /// This machine as another machine reaches it over SSH (`daemon_host` in the
-    /// configuration), put in by [`crate::Host::set_daemon_host`]. None starts no
+    /// configuration), put in by `crate::Host::set_daemon_host`. None starts no
     /// agent on another machine.
     pub daemon_host: Option<String>,
     /// This daemon's own machine by name ([`World::here`]), put in by the host and kept
@@ -200,7 +200,7 @@ pub struct World {
     /// What each machine's file lists, by machine ([`crate::listing`]).
     pub listings: BTreeMap<MachineId, crate::listing::Listing>,
     /// The `[[agent]]`s the machine file lists, put in by
-    /// [`crate::Host::set_listed_agents`]. It is not built from events.
+    /// `crate::Host::set_listed_agents`. It is not built from events.
     pub listed_agents: Vec<crate::machine::ListedAgent>,
     /// When each issue last changed, from the times events were applied at.
     pub updated: Updated,
@@ -256,7 +256,7 @@ pub struct World {
     /// from what the parts give. It is not built from events.
     pub usage_programs: BTreeMap<AgentId, Program>,
     /// The gigabytes that must stay free on the disk that holds each machine's
-    /// work folders (`disk_free_min`), put in by [`crate::Host::set_disk_limits`].
+    /// work folders (`disk_free_min`), put in by `crate::Host::set_disk_limits`.
     /// A machine not listed has no limit.
     pub disk_limits: BTreeMap<MachineId, u64>,
     /// The latest reading of the free space on the disk that holds each machine's
@@ -6794,7 +6794,7 @@ impl World {
 
     /// What `group` does not list that it would need to for `issue` to be in its
     /// scope, its project or area before its milestone; `None` when it is in scope,
-    /// as when the group needs it ([`World::needed_by`]).
+    /// as when the group needs it (`World::needed_by`).
     pub fn unlisted(&self, group: &Group, issue: &Issue) -> Option<Unlisted> {
         match self.unlisted_by_lists(group, issue) {
             Some(Unlisted::Milestone(_) | Unlisted::NoMilestone)

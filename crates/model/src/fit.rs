@@ -27,7 +27,7 @@ const GUARD_NOTE: &str = "\n[The rest of this part is left out to hold the text 
 
 /// The order parts are given room in: an earlier rank takes what it needs of
 /// the room left, keeping back only what each later part is owed
-/// ([`Part::least`]).
+/// (`Part::least`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rank {
     /// The checks, points and replies its reader judges or answers.
@@ -239,7 +239,7 @@ pub(crate) fn laid_out(parts: Vec<Part>) -> String {
     laid_out_spans(parts).0
 }
 
-/// [`laid_out`], with where each passage its marks name lies in the text, in
+/// `laid_out`, with where each passage its marks name lies in the text, in
 /// the order the passages start.
 pub(crate) fn laid_out_spans(parts: Vec<Part>) -> (String, Vec<Span>) {
     let fitted = layout(parts, LIMIT);

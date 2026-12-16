@@ -65,14 +65,14 @@ pub enum Command {
     },
     /// The state as text.
     Status,
-    /// The state as data ([`View`](crate::View)), for a front end.
+    /// The state as data (`View`), for a front end.
     View,
     /// The state as data, then again each time it changes, on the same
     /// connection: a front end follows it instead of asking for `view` again and
     /// again. Admitted as `view` is.
     Watch,
     /// The state as a summary ([`crate::follow`]), then each change to it: a line per project,
-    /// no issue. Answered with a [`Reply::Changed`](crate::Reply::Changed); the connection then
+    /// no issue. Answered with a `Reply::Changed`; the connection then
     /// reads [`Command::Follow`] and [`Command::Unfollow`] and sends no news lines.
     WatchSummary,
     /// On a connection that sent `watch_summary`: also send a project's issues, or an issue's
@@ -177,7 +177,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         by_commit: bool,
         /// Paths whose diff the answer leaves out, set by the core for the admitted
-        /// sender ([`offering::narrowed`]) whatever a client sent.
+        /// sender (`offering::narrowed`) whatever a client sent.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         hide: Vec<String>,
     },
@@ -237,7 +237,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<At>,
         /// Paths whose lines the answer leaves out, set by the core for the
-        /// admitted sender ([`offering::narrowed`]) whatever a client sent:
+        /// admitted sender (`offering::narrowed`) whatever a client sent:
         /// the scorers' and hidden tests' for an analyst, none for anyone else.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         hide: Vec<String>,
@@ -683,7 +683,7 @@ pub enum Command {
         kind: String,
         /// Its key within the kind.
         key: String,
-        /// The body, JSON of at most [`crate::records::RECORD_BYTES`]; never
+        /// The body, JSON of at most `crate::records::RECORD_BYTES`; never
         /// null.
         #[serde(default)]
         body: serde_json::Value,
@@ -1024,7 +1024,7 @@ pub enum Command {
         project: ProjectId,
     },
     /// A person holds the daemon: nothing new starts, and agents at work finish
-    /// their turn ([`World::held`]).
+    /// their turn (`World::held`).
     Hold,
     /// A person lifts the hold, so work starts again.
     Resume,
@@ -1145,7 +1145,7 @@ pub enum Command {
         guard: crate::version::Guard,
     },
     /// A person moves a running refiner, reviewer or arbiter onto an issue whose
-    /// stage needs that role now ([`World::assignment`]).
+    /// stage needs that role now (`World::assignment`).
     Assign {
         /// The issue it is moved to.
         issue: IssueId,

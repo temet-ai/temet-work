@@ -189,7 +189,7 @@ impl Better {
 }
 
 /// What an experiment is judged by: one of the per-issue score keys
-/// ([`crate::scores::ISSUE_KEYS`]), and which way it is better.
+/// (`crate::scores::ISSUE_KEYS`), and which way it is better.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Judge {
     /// The score key.
@@ -331,7 +331,7 @@ pub struct Experiment {
     #[serde(default)]
     pub members: Vec<Member>,
     /// What its members' agents have cost while it ran, in cents, counted as
-    /// each [`Event::AgentUsed`] is applied.
+    /// each `Event::AgentUsed` is applied.
     #[serde(default)]
     pub spent_cents: u64,
     /// Where it is.

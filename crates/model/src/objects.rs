@@ -1,6 +1,6 @@
 //! The objects the world keeps between runs, each under a key of its own, and
-//! what a batch changed among them ([`Snapshot`]). A daemon starts from them
-//! ([`World::from_loaded`]) instead of replaying every event.
+//! what a batch changed among them (`Snapshot`). A daemon starts from them
+//! (`World::from_loaded`) instead of replaying every event.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,37 +20,37 @@ use crate::write::WriteRecord;
 /// for each single value.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ObjectKey {
-    /// The notices one stream's claimant keeps ([`World::notices`]).
+    /// The notices one stream's claimant keeps (`World::notices`).
     Notices(crate::Stream),
     Tidy(crate::Stream),
     SummaryHistory(IssueId),
     SummaryInput(IssueId),
     SummaryBody(IssueId),
     SummaryBudget,
-    /// The log's id ([`World::log`]).
+    /// The log's id (`World::log`).
     Log,
-    /// Whether a person held the daemon ([`World::held`]).
+    /// Whether a person held the daemon (`World::held`).
     Held,
-    /// When the hold began ([`World::held_since`]).
+    /// When the hold began (`World::held_since`).
     HeldSince,
-    /// How many events have been applied ([`World::applied`]).
+    /// How many events have been applied (`World::applied`).
     Applied,
     /// The agents started of each role and the last decision's number
-    /// ([`World::counters`]).
+    /// (`World::counters`).
     Counters,
     /// The models an older log's plain `model` was bound to
-    /// ([`World::plain_models`]).
+    /// (`World::plain_models`).
     PlainModels,
     /// The time of the last event applied with a time
-    /// ([`Activity::as_of_ms`]).
+    /// (`Activity::as_of_ms`).
     AsOf,
     /// A project.
     Project(ProjectId),
-    /// A project that left the configuration and has gone ([`World::gone`]).
+    /// A project that left the configuration and has gone (`World::gone`).
     Gone(ProjectId),
     /// An area.
     Area(ProjectId),
-    /// What a project's own file said ([`World::project_files`]).
+    /// What a project's own file said (`World::project_files`).
     ProjectFile(ProjectId),
     Merge(crate::history::Key),
     RepositoryFeed(ProjectId),
@@ -58,12 +58,12 @@ pub enum ObjectKey {
     Milestones(ProjectId),
     /// A project's channel.
     Channel(ProjectId),
-    /// How a person ran a milestone ([`World::milestone_runs`]).
+    /// How a person ran a milestone (`World::milestone_runs`).
     MilestoneRun(ProjectId, MilestoneId),
-    /// A session stage's warm session, by project and stage ([`World::warm`]).
+    /// A session stage's warm session, by project and stage (`World::warm`).
     Warm(ProjectId, String),
     /// The current warm sessions an issue's agents could not fork
-    /// ([`World::fork_failures`]).
+    /// (`World::fork_failures`).
     ForkFailures(IssueId),
     /// An issue without its plan and review rounds, with when it last changed.
     Issue(IssueId),
@@ -71,9 +71,9 @@ pub enum ObjectKey {
     Plan(IssueId),
     /// An issue's review round, by its place in the issue's rounds, from 0.
     Round(IssueId, usize),
-    /// An issue a person stopped an agent of ([`World::stopped_issues`]).
+    /// An issue a person stopped an agent of (`World::stopped_issues`).
     StoppedIssue(IssueId),
-    /// A machine's limits ([`World::slots`]).
+    /// A machine's limits (`World::slots`).
     MachineSlots(MachineId),
     SlotRequest(crate::capacity::Slot),
     SlotGrant(crate::capacity::Slot),
@@ -86,18 +86,18 @@ pub enum ObjectKey {
     /// A quota shared across the runtime account's machines.
     Quota(crate::quota::Key),
     /// An account the machine file declares, by name
-    /// ([`World::account_folders`]).
+    /// (`World::account_folders`).
     Account(String),
     /// What a machine's file lists, by the machine ([`crate::listing`]).
     Listing(MachineId),
     /// A corpus variant the machine file declares, by name
-    /// ([`World::variants`]).
+    /// (`World::variants`).
     Variant(String),
     PersonalSchedules(ProjectId),
     ScheduleQueue(ProjectId),
     ScheduleRun(ProjectId, u64),
     /// A schedule's comment on one issue or pull request
-    /// ([`World::schedule_reports`]).
+    /// (`World::schedule_reports`).
     ScheduleReport(ProjectId, String, String),
     /// A group.
     Group(GroupId),
@@ -105,9 +105,9 @@ pub enum ObjectKey {
     Investigation(GroupId),
     /// An agent.
     Agent(AgentId),
-    /// When an agent's state word changed ([`World::activity`]).
+    /// When an agent's state word changed (`World::activity`).
     Activity(AgentId),
-    /// An agent a person stopped ([`World::person_stops`]).
+    /// An agent a person stopped (`World::person_stops`).
     PersonStop(AgentId),
     /// A work folder.
     Folder(FolderId),
@@ -127,34 +127,34 @@ pub enum ObjectKey {
     Write(String),
     /// A note on an issue, by its id.
     Note(String),
-    /// An issue's workflow ([`World::workflows`]).
+    /// An issue's workflow (`World::workflows`).
     Workflow(IssueId),
-    /// An issue's step, by its number ([`World::steps`]).
+    /// An issue's step, by its number (`World::steps`).
     Step(IssueId, u32),
-    /// A client's record, by project, kind and key ([`World::records`]).
+    /// A client's record, by project, kind and key (`World::records`).
     Record(ProjectId, String, String),
-    /// The highest record version a project has given ([`World::record_tops`]).
+    /// The highest record version a project has given (`World::record_tops`).
     RecordTop(ProjectId),
-    /// A client's text, by project and key ([`World::texts`]).
+    /// A client's text, by project and key (`World::texts`).
     Text(ProjectId, String),
     /// A project's client lease, by its project, kind and key
-    /// ([`World::client_leases`]).
+    /// (`World::client_leases`).
     Lease(crate::ids::ProjectId, String, String),
-    /// A project whose eval cases a person asked for ([`World::case_projects`]).
+    /// A project whose eval cases a person asked for (`World::case_projects`).
     CaseProject(ProjectId),
     /// An eval case without its diff and text, by project and key
-    /// ([`World::cases`]).
+    /// (`World::cases`).
     Case(ProjectId, String),
     /// An eval case's diff and text, which the store alone keeps: the host
     /// puts it ([`crate::Effect::KeepCaseBody`]), and the world holds none.
     CaseBody(ProjectId, String),
-    /// A group's last analysis ([`World::analyses`]).
+    /// A group's last analysis (`World::analyses`).
     Analysis(GroupId),
-    /// An offering ([`World::offerings`]).
+    /// An offering (`World::offerings`).
     Offering(crate::ids::OfferingId),
-    /// A score group below its interval ([`World::falls`]).
+    /// A score group below its interval (`World::falls`).
     Fall(String),
-    /// The latest trend read ([`World::trends`]).
+    /// The latest trend read (`World::trends`).
     Trends,
 }
 
@@ -204,7 +204,7 @@ pub enum Object {
     /// [`ObjectKey::ForkFailures`].
     ForkFailures(Vec<crate::warm::ForkFailure>),
     /// [`ObjectKey::Issue`]: the issue with no plan and no rounds, and when it
-    /// last changed ([`Updated::at`]).
+    /// last changed (`Updated::at`).
     Issue {
         /// The issue, its plan and rounds left out.
         issue: Issue,
@@ -321,7 +321,7 @@ impl Changes {
     }
 
     /// What changed from `old` to `new`, found by comparing every object: what
-    /// a [`Snapshot`] finds without the walk over unchanged ones.
+    /// a `Snapshot` finds without the walk over unchanged ones.
     pub fn between(old: &Loaded, new: &Loaded) -> Self {
         let mut changes = Self::default();
         for (key, value) in &new.objects {
@@ -360,7 +360,7 @@ pub struct AfterLoad {
     pub seqs: BTreeMap<crate::Stream, u64>,
     /// The first transaction whose events the load may not hold.
     pub xid: u64,
-    /// The parts' kept answers ([`crate::Part::kept`]), to seed them with.
+    /// The parts' kept answers (`crate::Part::kept`), to seed them with.
     pub facts: Vec<crate::Fact>,
 }
 

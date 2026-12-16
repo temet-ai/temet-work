@@ -1,5 +1,5 @@
 //! The work loop: state built from events, and the effects each event asks for.
-//! [`World::apply`] takes one event, changes the state and returns what the daemon
+//! `World::apply` takes one event, changes the state and returns what the daemon
 //! must do. Nothing here reads a clock, a file or the network.
 
 use crate::effect::Effect;
@@ -9,7 +9,7 @@ use crate::model::{Issue, Role};
 use crate::settings::Scope;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What [`World::missing`] finds.
+/// What `World::missing` finds.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Missing {
     /// The agents to start.
@@ -24,7 +24,7 @@ pub struct Missing {
 pub const LOCAL: &str = "local";
 
 /// How many agents of one role whose programs were lost one issue may wait on,
-/// for each start the `starts` setting allows, before [`World::missing`] gives
+/// for each start the `starts` setting allows, before `World::missing` gives
 /// up on it. Lost programs do not use up `starts`.
 pub const LOST_PER_START: u64 = 3;
 
@@ -100,7 +100,7 @@ pub struct Counters {
 }
 
 /// When each issue last changed: the time of the last event after which its
-/// record differed. Only events applied with a time ([`World::apply_at`]) set
+/// record differed. Only events applied with a time (`World::apply_at`) set
 /// one; a world replayed without times has none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Updated {
@@ -120,7 +120,7 @@ impl Updated {
     }
 
     /// Sets when `issue` last changed, or forgets it: for the copy a
-    /// [`crate::objects::Snapshot`] keeps, which compares times alone.
+    /// `crate::objects::Snapshot` keeps, which compares times alone.
     pub fn set_at(&mut self, issue: &IssueId, at: Option<u64>) {
         match at {
             Some(at) => self.at.insert(issue.clone(), at),

@@ -1,4 +1,4 @@
-//! What the daemon answers a [`Request`](crate::Request) with.
+//! What the daemon answers a `Request` with.
 
 use crate::version::Version;
 use serde::{Deserialize, Serialize};
