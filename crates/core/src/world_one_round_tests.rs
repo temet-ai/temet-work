@@ -1,6 +1,8 @@
 //! A review under the rules after [`Event::LoopRulesChanged`]: a recorded block
 //! goes to the arbiter, whose ruling is final and reaches every running agent.
 
+use crate::command::Commands as _;
+
 use super::*;
 use crate::command::Command;
 use crate::event::Verdict;

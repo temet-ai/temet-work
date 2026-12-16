@@ -195,6 +195,8 @@ impl Part for GlobalWrites {
 
 #[cfg(test)]
 mod tests {
+    use temet_work_core::Commands as _;
+
     use std::sync::Arc;
 
     use crate::fake::FakeMirror;

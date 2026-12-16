@@ -65,61 +65,63 @@ impl World {
         };
         Some((Value::Text(value.clone()), source))
     }
+}
 
-    /// The settings in declaration order, followed by the repository's flow facts.
-    pub fn settings_read(
-        &self,
-        target: &Target,
-        role: Option<Role>,
-    ) -> Result<Vec<SettingRow>, String> {
-        let scope = self.scope_of(target)?;
-        let chain = self.chain(&scope);
-        let project = chain.iter().find_map(|(_, at)| {
-            if let Scope::Project(p) = at {
-                Some(p)
-            } else {
-                None
-            }
-        });
-        let picked_role = role.unwrap_or(Role::Author);
-        let chosen = if let Scope::Task(id) = &scope {
-            let group = self
-                .issues
-                .get(id)
-                .and_then(|i| self.stage_group(i, Step::of(picked_role)))
-                .unwrap_or_else(|| GroupId::new(""));
-            let selection = self.selection(&group, picked_role, Some(id));
-            Some((group, selection))
+/// The settings in declaration order, followed by the repository's flow facts.
+pub fn settings_read(
+    world: &World,
+    target: &Target,
+    role: Option<Role>,
+) -> Result<Vec<SettingRow>, String> {
+    let scope = crate::settings::scope_of(world, target)?;
+    let chain = world.chain(&scope);
+    let project = chain.iter().find_map(|(_, at)| {
+        if let Scope::Project(p) = at {
+            Some(p)
         } else {
             None
+        }
+    });
+    let picked_role = role.unwrap_or(Role::Author);
+    let chosen = if let Scope::Task(id) = &scope {
+        let group = world
+            .issues
+            .get(id)
+            .and_then(|i| world.stage_group(i, Step::of(picked_role)))
+            .unwrap_or_else(|| GroupId::new(""));
+        let selection = world.selection(&group, picked_role, Some(id));
+        Some((group, selection))
+    } else {
+        None
+    };
+    let mut rows = Vec::new();
+    for spec in specs() {
+        if spec.key == "setup"
+            || !chain.iter().any(|(level, _)| spec.levels.contains(level))
+            || (spec.levels == ONLY_GLOBAL && !matches!(scope, Scope::Global))
+            || (spec.levels == ONLY_PROJECT && !matches!(scope, Scope::Project(_)))
+        {
+            continue;
+        }
+        let effective = match spec.key {
+            "runtime" | "model" | "effort" => chosen.as_ref().and_then(|(group, selected)| {
+                world.selected_setting(&scope, picked_role, group, selected, spec.key)
+            }),
+            _ => world.resolve(&scope, role, spec.key).map(Source::resolved),
         };
-        let mut rows = Vec::new();
-        for spec in specs() {
-            if spec.key == "setup"
-                || !chain.iter().any(|(level, _)| spec.levels.contains(level))
-                || (spec.levels == ONLY_GLOBAL && !matches!(scope, Scope::Global))
-                || (spec.levels == ONLY_PROJECT && !matches!(scope, Scope::Project(_)))
-            {
-                continue;
-            }
-            let effective = match spec.key {
-                "runtime" | "model" | "effort" => chosen.as_ref().and_then(|(group, selected)| {
-                    self.selected_setting(&scope, picked_role, group, selected, spec.key)
-                }),
-                _ => self.resolve(&scope, role, spec.key).map(Source::resolved),
-            };
-            rows.push(SettingRow::new(
-                spec.key,
-                self.setting_default(spec.key),
-                effective,
-            ));
-        }
-        if let Some(project) = project {
-            self.read_facts(project, &mut rows);
-        }
-        Ok(rows)
+        rows.push(SettingRow::new(
+            spec.key,
+            world.setting_default(spec.key),
+            effective,
+        ));
     }
+    if let Some(project) = project {
+        world.read_facts(project, &mut rows);
+    }
+    Ok(rows)
+}
 
+impl World {
     fn read_facts(&self, project: &ProjectId, rows: &mut Vec<SettingRow>) {
         let (flow, _, fallback) = self.flow_of(project);
         let defaults = crate::flow::default_facts();

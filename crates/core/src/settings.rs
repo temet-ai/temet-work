@@ -19,6 +19,7 @@ use crate::model::Role;
 use crate::world::World;
 
 mod read;
+pub use read::settings_read;
 
 impl World {
     /// Where `project`'s notices go, as its `notify` setting names it
@@ -33,61 +34,63 @@ impl World {
             .keys()
             .any(|p| self.notify_reference(p).is_some())
     }
+}
 
-    /// Refuses a value that names a service this build does not have, or a
-    /// model for a runtime it does not have, and says which ones it has.
-    pub fn check_choice(&self, key: &str, value: &Value) -> Result<(), String> {
-        self.check_model_runtime(key)?;
-        self.check_accounts(key, &value.to_string())?;
-        self.check_variants(key, &value.to_string())?;
-        if key == EFFORT_CAP {
-            return self.check_effort_anywhere(key, value);
-        }
-        let Some(choice) = self.catalog.get(key) else {
-            return Ok(());
-        };
-        match value {
-            Value::Text(t) if choice.allowed.iter().any(|a| a == t) => Ok(()),
-            _ => Err(format!(
-                "{key} \"{value}\" is not in this build; this build has: {}",
-                choice.listed()
-            )),
-        }
+/// Refuses a value that names a service this build does not have, or a
+/// model for a runtime it does not have, and says which ones it has.
+pub fn check_choice(world: &World, key: &str, value: &Value) -> Result<(), String> {
+    check_model_runtime(world, key)?;
+    crate::accounts::check_accounts(world, key, &value.to_string())?;
+    crate::variants::check_variants(world, key, &value.to_string())?;
+    if key == EFFORT_CAP {
+        return check_effort_anywhere(world, key, value);
     }
-
-    /// Refuses an effort no runtime of this build takes, when some take one: a
-    /// cap no runtime names would never be reached.
-    fn check_effort_anywhere(&self, key: &str, value: &Value) -> Result<(), String> {
-        let Some(c) = self.catalog.get("runtime") else {
-            return Ok(());
-        };
-        let efforts: std::collections::BTreeSet<&str> = c
-            .takes
-            .values()
-            .flat_map(|t| t.efforts.iter().map(String::as_str))
-            .collect();
-        let v = value.to_string();
-        if efforts.is_empty() || efforts.contains(v.as_str()) {
-            return Ok(());
-        }
-        Err(format!(
-            "{key} \"{v}\" is no effort a runtime of this build takes; they take: {}",
-            efforts.into_iter().collect::<Vec<_>>().join(", ")
-        ))
+    let Some(choice) = world.catalog.get(key) else {
+        return Ok(());
+    };
+    match value {
+        Value::Text(t) if choice.allowed.iter().any(|a| a == t) => Ok(()),
+        _ => Err(format!(
+            "{key} \"{value}\" is not in this build; this build has: {}",
+            choice.listed()
+        )),
     }
+}
 
-    /// Refuses a `model.<runtime>` key whose runtime this build does not have.
-    pub(crate) fn check_model_runtime(&self, key: &str) -> Result<(), String> {
-        match (model_runtime(key), self.catalog.get("runtime")) {
-            (Some(runtime), Some(c)) if !c.allowed.iter().any(|a| a == runtime) => Err(format!(
-                "{key} is for runtime \"{runtime}\", which is not in this build; \
+/// Refuses an effort no runtime of this build takes, when some take one: a
+/// cap no runtime names would never be reached.
+fn check_effort_anywhere(world: &World, key: &str, value: &Value) -> Result<(), String> {
+    let Some(c) = world.catalog.get("runtime") else {
+        return Ok(());
+    };
+    let efforts: std::collections::BTreeSet<&str> = c
+        .takes
+        .values()
+        .flat_map(|t| t.efforts.iter().map(String::as_str))
+        .collect();
+    let v = value.to_string();
+    if efforts.is_empty() || efforts.contains(v.as_str()) {
+        return Ok(());
+    }
+    Err(format!(
+        "{key} \"{v}\" is no effort a runtime of this build takes; they take: {}",
+        efforts.into_iter().collect::<Vec<_>>().join(", ")
+    ))
+}
+
+/// Refuses a `model.<runtime>` key whose runtime this build does not have.
+pub(crate) fn check_model_runtime(world: &World, key: &str) -> Result<(), String> {
+    match (model_runtime(key), world.catalog.get("runtime")) {
+        (Some(runtime), Some(c)) if !c.allowed.iter().any(|a| a == runtime) => Err(format!(
+            "{key} is for runtime \"{runtime}\", which is not in this build; \
                  this build has: {}",
-                c.listed()
-            )),
-            _ => Ok(()),
-        }
+            c.listed()
+        )),
+        _ => Ok(()),
     }
+}
 
+impl World {
     /// What a build that cannot start says: a part with no default service and
     /// no global value for its setting. Empty when it can start.
     pub fn unready(&self) -> Vec<String> {
@@ -307,46 +310,48 @@ impl World {
             _ => key.to_string(),
         }
     }
+}
 
-    /// The key a change of `key` at `scope` for `role` is recorded under: a plain
-    /// `model` is bound to the global runtime ([`World::bound_key`]), and refused
-    /// where the runtime in effect there is another.
-    pub fn model_key(
-        &self,
-        scope: &Scope,
-        role: Option<Role>,
-        key: &str,
-    ) -> Result<String, String> {
-        if let Scope::Task(issue) = scope
-            && (key == "model" || model_runtime(key).is_some())
-        {
-            return self.task_model_key(issue, role, key);
-        }
-        let bound = self.bound_key(key);
-        if bound == key {
-            return Ok(bound);
-        }
-        let global = self.global_runtime().map(|r| r.to_string());
-        let here = self
-            .resolve(scope, role, "runtime")
-            .map(|r| r.value.to_string());
-        match (here, global) {
-            (Some(here), Some(global)) if here != global => {
-                let who =
-                    role.map_or_else(|| "every role".to_string(), |r| format!("the {}", r.name()));
-                let at = match scope {
-                    Scope::Global => "globally".to_string(),
-                    other => format!("at {other}"),
-                };
-                Err(format!(
-                    "a plain model is the global runtime's ({global}), and {who} runs \
-                     {here} {at}: name the runtime, as model.{here}"
-                ))
-            }
-            _ => Ok(bound),
-        }
+/// The key a change of `key` at `scope` for `role` is recorded under: a plain
+/// `model` is bound to the global runtime ([`World::bound_key`]), and refused
+/// where the runtime in effect there is another.
+pub fn model_key(
+    world: &World,
+    scope: &Scope,
+    role: Option<Role>,
+    key: &str,
+) -> Result<String, String> {
+    if let Scope::Task(issue) = scope
+        && (key == "model" || model_runtime(key).is_some())
+    {
+        return task_model_key(world, issue, role, key);
     }
+    let bound = world.bound_key(key);
+    if bound == key {
+        return Ok(bound);
+    }
+    let global = world.global_runtime().map(|r| r.to_string());
+    let here = world
+        .resolve(scope, role, "runtime")
+        .map(|r| r.value.to_string());
+    match (here, global) {
+        (Some(here), Some(global)) if here != global => {
+            let who =
+                role.map_or_else(|| "every role".to_string(), |r| format!("the {}", r.name()));
+            let at = match scope {
+                Scope::Global => "globally".to_string(),
+                other => format!("at {other}"),
+            };
+            Err(format!(
+                "a plain model is the global runtime's ({global}), and {who} runs \
+                     {here} {at}: name the runtime, as model.{here}"
+            ))
+        }
+        _ => Ok(bound),
+    }
+}
 
+impl World {
     /// The runtime an agent of `role` on `issue` runs: the issue's own, else
     /// the agent the group that does its stage names, else the build's
     /// default. For every role, the author's.
@@ -366,64 +371,66 @@ impl World {
             })
             .or_else(|| self.catalog.get("runtime").and_then(|c| c.default.clone()))
     }
+}
 
-    /// The key one issue's model for `role` is recorded under, checked against
-    /// what that agent's runtime takes.
-    fn task_model_key(
-        &self,
-        issue: &IssueId,
-        role: Option<Role>,
-        key: &str,
-    ) -> Result<String, String> {
-        let runs = self.task_runtime(issue, role);
-        let runtime = match (model_runtime(key), &runs) {
-            (Some(named), Some(runs)) if named != runs => {
-                let who = role.map_or("author", Role::name);
-                return Err(format!(
-                    "{key} is for {named}, and the {who} of {issue} runs {runs}: name the \
+/// The key one issue's model for `role` is recorded under, checked against
+/// what that agent's runtime takes.
+fn task_model_key(
+    world: &World,
+    issue: &IssueId,
+    role: Option<Role>,
+    key: &str,
+) -> Result<String, String> {
+    let runs = world.task_runtime(issue, role);
+    let runtime = match (model_runtime(key), &runs) {
+        (Some(named), Some(runs)) if named != runs => {
+            let who = role.map_or("author", Role::name);
+            return Err(format!(
+                "{key} is for {named}, and the {who} of {issue} runs {runs}: name the \
                      model as model.{runs}, or a plain model"
-                ));
-            }
-            (Some(named), _) => named.to_string(),
-            (None, Some(runs)) => runs.clone(),
-            (None, None) => return Ok(key.to_string()),
-        };
-        Ok(format!("model.{runtime}"))
-    }
+            ));
+        }
+        (Some(named), _) => named.to_string(),
+        (None, Some(runs)) => runs.clone(),
+        (None, None) => return Ok(key.to_string()),
+    };
+    Ok(format!("model.{runtime}"))
+}
 
-    /// Refuses `value` for one issue's `key` when the runtime the agent of
-    /// `role` runs does not take it: a model or an effort.
-    pub fn check_task_value(
-        &self,
-        issue: &IssueId,
-        role: Option<Role>,
-        key: &str,
-        value: &Value,
-    ) -> Result<(), String> {
-        let Some(runtime) = model_runtime(key)
-            .map(String::from)
-            .or_else(|| self.task_runtime(issue, role))
-        else {
-            return Ok(());
-        };
-        let Some(takes) = self
-            .catalog
-            .get("runtime")
-            .and_then(|c| c.takes.get(&runtime))
-        else {
-            return Ok(());
-        };
-        let who = role.map_or("author", Role::name);
-        let why = match key {
-            "effort" => takes.check_effort(&runtime, &value.to_string()),
-            k if k == "model" || model_runtime(k).is_some() => {
-                takes.check_model(&runtime, &value.to_string())
-            }
-            _ => Ok(()),
-        };
-        why.map_err(|e| format!("the {who} of {issue} runs {runtime}: {e}"))
-    }
+/// Refuses `value` for one issue's `key` when the runtime the agent of
+/// `role` runs does not take it: a model or an effort.
+pub fn check_task_value(
+    world: &World,
+    issue: &IssueId,
+    role: Option<Role>,
+    key: &str,
+    value: &Value,
+) -> Result<(), String> {
+    let Some(runtime) = model_runtime(key)
+        .map(String::from)
+        .or_else(|| world.task_runtime(issue, role))
+    else {
+        return Ok(());
+    };
+    let Some(takes) = world
+        .catalog
+        .get("runtime")
+        .and_then(|c| c.takes.get(&runtime))
+    else {
+        return Ok(());
+    };
+    let who = role.map_or("author", Role::name);
+    let why = match key {
+        "effort" => takes.check_effort(&runtime, &value.to_string()),
+        k if k == "model" || model_runtime(k).is_some() => {
+            takes.check_model(&runtime, &value.to_string())
+        }
+        _ => Ok(()),
+    };
+    why.map_err(|e| format!("the {who} of {issue} runs {runtime}: {e}"))
+}
 
+impl World {
     /// The runtime in effect at `scope` for `role` (none: for every role), with
     /// who set it, when it is neither `bound`, the runtime a plain `model` there
     /// was bound to, nor the global runtime.
@@ -725,6 +732,8 @@ impl World {
 
 #[cfg(test)]
 mod level {
+    use crate::command::Commands as _;
+
     use super::*;
     use crate::event::Event;
     use crate::ids::MilestoneId;
@@ -1082,7 +1091,8 @@ mod milestone {
         }
         {
             let w = world(&base());
-            let target = |s: &str| w.scope_of(&crate::settings::Target::parse(s));
+            let target =
+                |s: &str| crate::settings::scope_of(&w, &crate::settings::Target::parse(s));
             assert_eq!(
                 target("radar:Sign-in rework"),
                 Ok(Scope::Milestone {
@@ -1705,6 +1715,8 @@ mod replay {
 
 #[cfg(test)]
 mod unknown_adapter {
+    use crate::command::Commands as _;
+
     use super::level::{base, world};
     use super::*;
     use crate::command::Command;
@@ -1908,40 +1920,38 @@ mod unknown_adapter {
     }
 }
 
-impl World {
-    /// The scope a target names, or why it names none.
-    pub fn scope_of(&self, target: &Target) -> Result<Scope, String> {
-        let place = |id: &str| {
-            let id = ProjectId::new(id);
-            if self.projects.contains_key(&id) {
-                Ok(Scope::Project(id))
-            } else if self.areas.contains_key(&id) {
-                Ok(Scope::Area(id))
+/// The scope a target names, or why it names none.
+pub fn scope_of(world: &World, target: &Target) -> Result<Scope, String> {
+    let place = |id: &str| {
+        let id = ProjectId::new(id);
+        if world.projects.contains_key(&id) {
+            Ok(Scope::Project(id))
+        } else if world.areas.contains_key(&id) {
+            Ok(Scope::Area(id))
+        } else {
+            Err(format!("there is no project or area {id}"))
+        }
+    };
+    match target {
+        Target::Global => Ok(Scope::Global),
+        Target::Id(id) => place(id),
+        Target::Milestone { of, name } => {
+            if name.trim().is_empty() {
+                return Err(format!("{of}: needs a milestone name after the colon"));
+            }
+            match place(of)? {
+                Scope::Project(of) | Scope::Area(of) => Ok(Scope::Milestone {
+                    of,
+                    name: name.clone(),
+                }),
+                _ => unreachable!("place returns a project or an area"),
+            }
+        }
+        Target::Issue(issue) => {
+            if world.issues.contains_key(issue) {
+                Ok(Scope::Task(issue.clone()))
             } else {
-                Err(format!("there is no project or area {id}"))
-            }
-        };
-        match target {
-            Target::Global => Ok(Scope::Global),
-            Target::Id(id) => place(id),
-            Target::Milestone { of, name } => {
-                if name.trim().is_empty() {
-                    return Err(format!("{of}: needs a milestone name after the colon"));
-                }
-                match place(of)? {
-                    Scope::Project(of) | Scope::Area(of) => Ok(Scope::Milestone {
-                        of,
-                        name: name.clone(),
-                    }),
-                    _ => unreachable!("place returns a project or an area"),
-                }
-            }
-            Target::Issue(issue) => {
-                if self.issues.contains_key(issue) {
-                    Ok(Scope::Task(issue.clone()))
-                } else {
-                    Err(format!("there is no issue {issue}"))
-                }
+                Err(format!("there is no issue {issue}"))
             }
         }
     }

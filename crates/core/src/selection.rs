@@ -44,11 +44,13 @@ impl World {
         flow.control = self.workflow_control(id, &id.project, &flow, pinned);
         flow
     }
+}
 
-    pub(crate) fn selected_flow(&self, id: &IssueId) -> Flow {
-        self.projected_flow(id).0
-    }
+pub(crate) fn selected_flow(world: &World, id: &IssueId) -> Flow {
+    world.projected_flow(id).0
+}
 
+impl World {
     fn projected_flow(&self, id: &IssueId) -> (Flow, bool) {
         #[cfg(test)]
         RESOLUTIONS.set(RESOLUTIONS.get() + 1);
@@ -63,15 +65,17 @@ impl World {
                 .overlay(flow, self.after_merge_stages_enabled())
         })
     }
+}
 
-    /// The issue's flow once `stages` are its own.
-    pub(crate) fn proposed_flow(&self, id: &IssueId, stages: &[Stage]) -> Flow {
-        let mut flow = self.project_flow(&id.project);
-        flow.use_stages(stages);
-        self.pin_executions(id, &mut flow);
-        flow
-    }
+/// The issue's flow once `stages` are its own.
+pub(crate) fn proposed_flow(world: &World, id: &IssueId, stages: &[Stage]) -> Flow {
+    let mut flow = world.project_flow(&id.project);
+    flow.use_stages(stages);
+    world.pin_executions(id, &mut flow);
+    flow
+}
 
+impl World {
     pub(crate) fn flow_for_view<'a>(
         &self,
         i: &Issue,

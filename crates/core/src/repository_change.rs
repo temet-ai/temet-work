@@ -59,19 +59,19 @@ impl World {
             .get(project)
             .is_some_and(|f| f.deliveries.contains(id))
     }
+}
 
-    pub(crate) fn emit(&self, project: &ProjectId, detail: &Detail) -> Result<Event, String> {
-        self.configured(project)?;
-        detail.validate()?;
-        let serial = self
-            .repository_feeds
-            .get(project)
-            .map_or(1, |f| f.serial + 1);
-        Ok(change(
-            project,
-            detail.clone(),
-            Source::Person,
-            format!("person-{project}-{serial}"),
-        ))
-    }
+pub(crate) fn emit(world: &World, project: &ProjectId, detail: &Detail) -> Result<Event, String> {
+    world.configured(project)?;
+    detail.validate()?;
+    let serial = world
+        .repository_feeds
+        .get(project)
+        .map_or(1, |f| f.serial + 1);
+    Ok(change(
+        project,
+        detail.clone(),
+        Source::Person,
+        format!("person-{project}-{serial}"),
+    ))
 }

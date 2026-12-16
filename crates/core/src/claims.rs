@@ -321,16 +321,16 @@ impl World {
             _ => crate::ids::AgentId::new(format!("{}-{n}", role.name())),
         }
     }
+}
 
-    /// `n`, or for a daemon that shares its store the first number from `n`
-    /// in its own slot ([`Claims::slot`]).
-    pub(crate) fn decision_number(&self, n: u64) -> u64 {
-        match &self.claims {
-            Some(c) => {
-                let slot = c.slot();
-                n + (slot + DECISION_SLOTS - n % DECISION_SLOTS) % DECISION_SLOTS
-            }
-            None => n,
+/// `n`, or for a daemon that shares its store the first number from `n`
+/// in its own slot ([`Claims::slot`]).
+pub(crate) fn decision_number(world: &World, n: u64) -> u64 {
+    match &world.claims {
+        Some(c) => {
+            let slot = c.slot();
+            n + (slot + DECISION_SLOTS - n % DECISION_SLOTS) % DECISION_SLOTS
         }
+        None => n,
     }
 }

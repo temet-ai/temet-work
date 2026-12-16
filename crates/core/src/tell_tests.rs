@@ -2,6 +2,8 @@
 //! send one, how it reaches a running agent or the resumed session of an ended
 //! one, and the wait of an agent whose question is not answered yet.
 
+use crate::command::Commands as _;
+
 pub(crate) use temet_work_model::fixture::tell::{agent, watch_12};
 
 use crate::command::Command;
@@ -614,7 +616,10 @@ fn a_working_author_hears_its_messages_oldest_first_once_and_an_oversized_one_wa
     w.apply(&working("author-1"));
     let hear = |w: &World, by: &str| w.events(Some(&agent(by)), &Command::Hear);
     let handed = |w: &World, by: &str| -> Vec<u32> {
-        w.hear(&w.agents[&agent(by)]).iter().map(|m| m.n).collect()
+        crate::tell::hear(w, &w.agents[&agent(by)])
+            .iter()
+            .map(|m| m.n)
+            .collect()
     };
     let heard = |w: &World, by: &str, messages: &[u32]| {
         w.events(
@@ -657,7 +662,7 @@ fn a_working_author_hears_its_messages_oldest_first_once_and_an_oversized_one_wa
         "a hear records nothing"
     );
     assert_eq!(handed(&w, "author-1"), [1, 2], "oldest first");
-    let taken = w.hear(&w.agents[&author]);
+    let taken = crate::tell::hear(&w, &w.agents[&author]);
     let text = w.heard_text(&taken);
     assert!(
         text.find("Mend the Hogswatch rota") < text.find("And the Watch clock")
@@ -795,7 +800,7 @@ fn peer_questions_link_replies_on_the_same_issue() {
             message: 2
         }]
     );
-    let prompt = w.heard_text(&w.hear(&w.agents[&agent("refiner-2")]));
+    let prompt = w.heard_text(&crate::tell::hear(&w, &w.agents[&agent("refiner-2")]));
     assert!(
         prompt.contains("Question 1") && prompt.contains("temet-work answer watch#12 1 -"),
         "{prompt}"
@@ -859,7 +864,7 @@ fn peer_questions_link_replies_on_the_same_issue() {
             message: 6
         }]
     );
-    let reply = w.heard_text(&w.hear(&w.agents[&agent("author-1")]));
+    let reply = w.heard_text(&crate::tell::hear(&w, &w.agents[&agent("author-1")]));
     assert!(
         reply.contains("Answer to question 1")
             && reply.contains("refiner-2")
@@ -974,7 +979,7 @@ fn peer_questions_use_the_existing_delivery_paths() {
             "reviewer-1",
             ask("author", &"é".repeat(4096)),
         );
-        let taken = w.hear(&w.agents[&by]);
+        let taken = crate::tell::hear(&w, &w.agents[&by]);
         assert_eq!(taken.len(), 1);
         assert!(w.heard_text(&taken).len() <= 9000);
         assert_eq!(w.deliveries(&id).len(), n);
@@ -985,7 +990,7 @@ fn peer_questions_use_the_existing_delivery_paths() {
     assert_eq!(w.events(Some(&by), &Command::Hear), Ok(vec![]));
     send(&mut w, &mut log, "author-1", ack.clone());
     assert!(w.events(Some(&by), &ack).unwrap().is_empty());
-    assert_eq!(w.hear(&w.agents[&by])[0].n, 2);
+    assert_eq!(crate::tell::hear(&w, &w.agents[&by])[0].n, 2);
     w.apply(&state("author-1", AgentState::Idle));
     assert_eq!(
         w.deliveries(&id),

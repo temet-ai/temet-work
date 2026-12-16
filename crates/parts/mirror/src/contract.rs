@@ -2,6 +2,8 @@
 //! this crate and against each service, on a stand-in service that holds one
 //! open issue, one open milestone and one open pull request that can merge.
 
+use temet_work_core::Commands as _;
+
 use std::sync::Arc;
 
 use serde_json::Value;

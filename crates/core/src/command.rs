@@ -109,216 +109,183 @@ struct Judged {
     kept: Vec<String>,
 }
 
-impl World {
-    /// The events a command becomes, in the order they are applied: a plan's
-    /// settings come before the plan, so they hold when its author starts.
-    pub fn events(&self, by: Option<&AgentId>, command: &Command) -> Result<Vec<Event>, String> {
-        self.versioned_events(by, command)
-            .map_err(|refusal| refusal.why)
+pub(crate) fn events_before_workflow(
+    world: &World,
+    by: Option<&AgentId>,
+    command: &Command,
+) -> Result<Vec<Event>, String> {
+    if let Command::RunNote { run, text } = command {
+        if by.is_some() || text.trim().is_empty() || text.len() > 1_000_000 || text.contains('\0') {
+            return Err("a run result needs 1 to 1000000 bytes of text from its session".into());
+        }
+        let mut e = crate::schedule_run::live_result(world, run)?.clone();
+        return Ok(e.finish(crate::schedule::ResultOfRun::Passed, world.clock.now_ms));
     }
-
-    /// The events a command becomes, with conflict information for the reply.
-    pub fn versioned_events(
-        &self,
-        by: Option<&AgentId>,
-        command: &Command,
-    ) -> Result<Vec<Event>, crate::version::Refusal> {
-        if matches!(
-            command,
-            Command::PreviewWorkflow { .. } | Command::ApplyWorkflow { .. }
-        ) {
-            return Ok(self.workflow_plan(by, command)?.events);
-        }
-        self.check_version(by, command)?;
-        let events = self.events_before_workflow(by, command)?;
-        if matches!(command, Command::PlanStages { .. }) {
-            return crate::workflow::with_plan(events, self.checked_workflow(command)?)
-                .map_err(Into::into);
-        }
-        Ok(events)
-    }
-
-    pub(crate) fn events_before_workflow(
-        &self,
-        by: Option<&AgentId>,
-        command: &Command,
-    ) -> Result<Vec<Event>, String> {
-        if let Command::RunNote { run, text } = command {
-            if by.is_some()
-                || text.trim().is_empty()
-                || text.len() > 1_000_000
-                || text.contains('\0')
-            {
-                return Err(
-                    "a run result needs 1 to 1000000 bytes of text from its session".into(),
-                );
-            }
-            let mut e = self.live_result(run)?.clone();
-            return Ok(e.finish(crate::schedule::ResultOfRun::Passed, self.clock.now_ms));
-        }
-        if let Command::Heard { messages } = command {
-            let Some(agent) = by.and_then(|b| self.agents.get(b)) else {
-                return Err("heard is for the agents that work on an issue".into());
-            };
-            let Some(issue) = agent.issue.as_ref() else {
-                return Ok(Vec::new());
-            };
-            if self.person_stops.contains_key(&agent.id)
-                || self
-                    .issues
-                    .get(issue)
-                    .is_some_and(|i| !self.agent_is_active_for_stage(agent, i))
-            {
-                return Ok(Vec::new());
-            }
-            return Ok(self
-                .unheard(issue, agent.role)
-                .into_iter()
-                .filter(|m| messages.contains(&m.n) && self.for_reader(m, agent))
-                .map(|m| Event::MessageHeard {
-                    issue: m.issue.clone(),
-                    message: m.n,
-                    agent: agent.id.clone(),
-                    resumed: false,
-                })
-                .collect());
-        }
-        let Some(event) = self.check_after_version(by, command)? else {
+    if let Command::Heard { messages } = command {
+        let Some(agent) = by.and_then(|b| world.agents.get(b)) else {
+            return Err("heard is for the agents that work on an issue".into());
+        };
+        let Some(issue) = agent.issue.as_ref() else {
             return Ok(Vec::new());
         };
-        let mut out = Vec::new();
-        if let Event::PlanWritten { issue, plan } = &event {
-            let who = by.map_or_else(|| PERSON.to_string(), |a| a.0.clone());
-            let scope = Scope::Task(issue.clone());
-            for (key, value) in &plan.settings {
-                let role = settings::recorded_role(None, key, &who);
-                out.push(Event::SettingSet {
-                    scope: scope.clone(),
-                    role,
-                    key: self.model_key(&scope, role, key)?,
-                    value: value.clone(),
-                    by: who.clone(),
-                });
-            }
-            let flow_def = self.issue_flow(issue);
-            let is_default = self.saved_stages(issue).is_none() && self.flow_of(&issue.project).2;
-            if let Some(producer) = flow_def.stage_of(Step::Refine)
-                && flow_def.stage_of(Step::Author).is_some()
-            {
-                let state = self.issues[issue].flow.as_ref();
-                let note = self.producer_result_note(
-                    issue,
-                    by,
-                    Role::Refiner,
-                    state.map(|f| f.generation),
-                );
-                let current = self.one_round() || !is_default || state.is_some() || note.is_some();
-                let reviews_plan = flow_def
-                    .executed_review_stages()
-                    .iter()
-                    .any(|r| flow_def.is_pre_worktree(&r.name));
-                if current
-                    && note.is_none()
-                    && (reviews_plan || state.is_some_and(|f| f.revised_by.is_some()))
-                {
-                    return Err(format!(
-                        "record your updated plan as a result note first: temet-work note {issue} --kind result -"
-                    ));
-                }
-                if current {
-                    out.push(Event::StageEntered {
-                        issue: issue.clone(),
-                        stage: state.map_or_else(|| producer.name.clone(), |f| f.stage.clone()),
-                        source_note: note.map(|n| n.id.clone()),
-                    });
-                }
-            }
-        }
-        if let Event::NoteWritten { note } = &event
-            && note.kind == crate::model::NoteKind::Result
-            && note.role() == Some(Role::Author)
-            && let Some(i) = self.issues.get(&note.issue)
-            && matches!(i.stage, Stage::Working | Stage::Fixing { .. })
-            && let Some(flow) = &i.flow
+        if world.person_stops.contains_key(&agent.id)
+            || world
+                .issues
+                .get(issue)
+                .is_some_and(|i| !world.agent_is_active_for_stage(agent, i))
         {
-            out.push(Event::StageEntered {
-                issue: note.issue.clone(),
-                stage: flow.stage.clone(),
-                source_note: Some(note.id.clone()),
+            return Ok(Vec::new());
+        }
+        return Ok(world
+            .unheard(issue, agent.role)
+            .into_iter()
+            .filter(|m| messages.contains(&m.n) && world.for_reader(m, agent))
+            .map(|m| Event::MessageHeard {
+                issue: m.issue.clone(),
+                message: m.n,
+                agent: agent.id.clone(),
+                resumed: false,
+            })
+            .collect());
+    }
+    let Some(event) = check_after_version(world, by, command)? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    if let Event::PlanWritten { issue, plan } = &event {
+        let who = by.map_or_else(|| PERSON.to_string(), |a| a.0.clone());
+        let scope = Scope::Task(issue.clone());
+        for (key, value) in &plan.settings {
+            let role = settings::recorded_role(None, key, &who);
+            out.push(Event::SettingSet {
+                scope: scope.clone(),
+                role,
+                key: crate::settings::model_key(world, &scope, role, key)?,
+                value: value.clone(),
+                by: who.clone(),
             });
         }
-        if let Event::ReviewFinished {
-            issue,
-            round,
-            verdict: Verdict::Block { .. },
-            ..
-        } = &event
+        let flow_def = world.issue_flow(issue);
+        let is_default = world.saved_stages(issue).is_none() && world.flow_of(&issue.project).2;
+        if let Some(producer) = flow_def.stage_of(Step::Refine)
+            && flow_def.stage_of(Step::Author).is_some()
         {
-            out.extend(self.renewal(issue, *round));
-        }
-        let mut ruled = Vec::new();
-        let active_review = match &event {
-            Event::DecisionMade { decision } => {
-                self.ruling_review(&decision.issue, Some(&decision.by))
-            }
-            _ => None,
-        };
-        if let Event::DecisionMade { decision } = &event
-            && let DecisionKind::Ruling { approve } = decision.kind
-            && (self.one_round() || active_review.is_some())
-        {
-            if !approve && active_review.is_none_or(|r| !r.pre_worktree) {
-                out.extend(self.fresh_author(&decision.issue));
-            }
-            ruled = self.ruling_messages(decision);
-        }
-        if let Event::DecisionMade { decision } = &event
-            && let DecisionKind::Question { n } = decision.kind
-        {
-            ruled.extend(
-                self.question_answer(decision, n)
-                    .map(|message| Event::MessageSent { message }),
-            );
-        }
-        let rule = match &event {
-            Event::DecisionOverturned {
-                decision,
-                to,
-                reason,
+            let state = world.issues[issue].flow.as_ref();
+            let note = crate::notes::producer_result_note(
+                world,
+                issue,
                 by,
-            } => self.propose(*decision, *to, reason, by),
-            _ => None,
-        };
-        if let Event::NoteWritten { note } = &event {
-            ruled.extend(self.result_edits(note));
-        }
-        out.push(event);
-        out.extend(ruled);
-        out.extend(rule.map(|rule| Event::RuleProposed { rule }));
-        Ok(out)
-    }
-
-    /// The fresh author a block of review round `round` of `issue` calls for,
-    /// under the rules before [`Event::LoopRulesChanged`]: when the round sends
-    /// the issue back to its author ([`Self::fresh_author`]).
-    fn renewal(&self, issue: &IssueId, round: u8) -> Option<Event> {
-        let cap = if let Some(review) = self.issues.get(issue)?.active_review() {
-            let flow = self.issue_flow(issue);
-            if flow.revise_target(&review.stage)? != flow.stage_of(Step::Author)? {
-                return None;
+                Role::Refiner,
+                state.map(|f| f.generation),
+            );
+            let current = world.one_round() || !is_default || state.is_some() || note.is_some();
+            let reviews_plan = flow_def
+                .executed_review_stages()
+                .iter()
+                .any(|r| flow_def.is_pre_worktree(&r.name));
+            if current
+                && note.is_none()
+                && (reviews_plan || state.is_some_and(|f| f.revised_by.is_some()))
+            {
+                return Err(format!(
+                    "record your updated plan as a result note first: temet-work note {issue} --kind result -"
+                ));
             }
-            u64::from(flow.stage_by_name(&review.stage)?.review_rounds())
-        } else if self.one_round() {
-            1
-        } else {
-            self.old_review_rounds(issue)
-        };
-        if u64::from(round) >= cap {
+            if current {
+                out.push(Event::StageEntered {
+                    issue: issue.clone(),
+                    stage: state.map_or_else(|| producer.name.clone(), |f| f.stage.clone()),
+                    source_note: note.map(|n| n.id.clone()),
+                });
+            }
+        }
+    }
+    if let Event::NoteWritten { note } = &event
+        && note.kind == crate::model::NoteKind::Result
+        && note.role() == Some(Role::Author)
+        && let Some(i) = world.issues.get(&note.issue)
+        && matches!(i.stage, Stage::Working | Stage::Fixing { .. })
+        && let Some(flow) = &i.flow
+    {
+        out.push(Event::StageEntered {
+            issue: note.issue.clone(),
+            stage: flow.stage.clone(),
+            source_note: Some(note.id.clone()),
+        });
+    }
+    if let Event::ReviewFinished {
+        issue,
+        round,
+        verdict: Verdict::Block { .. },
+        ..
+    } = &event
+    {
+        out.extend(renewal(world, issue, *round));
+    }
+    let mut ruled = Vec::new();
+    let active_review = match &event {
+        Event::DecisionMade { decision } => {
+            world.ruling_review(&decision.issue, Some(&decision.by))
+        }
+        _ => None,
+    };
+    if let Event::DecisionMade { decision } = &event
+        && let DecisionKind::Ruling { approve } = decision.kind
+        && (world.one_round() || active_review.is_some())
+    {
+        if !approve && active_review.is_none_or(|r| !r.pre_worktree) {
+            out.extend(fresh_author(world, &decision.issue));
+        }
+        ruled = ruling_messages(world, decision);
+    }
+    if let Event::DecisionMade { decision } = &event
+        && let DecisionKind::Question { n } = decision.kind
+    {
+        ruled.extend(
+            crate::question::question_answer(world, decision, n)
+                .map(|message| Event::MessageSent { message }),
+        );
+    }
+    let rule = match &event {
+        Event::DecisionOverturned {
+            decision,
+            to,
+            reason,
+            by,
+        } => propose(world, *decision, *to, reason, by),
+        _ => None,
+    };
+    if let Event::NoteWritten { note } = &event {
+        ruled.extend(crate::notes::result_edits(world, note));
+    }
+    out.push(event);
+    out.extend(ruled);
+    out.extend(rule.map(|rule| Event::RuleProposed { rule }));
+    Ok(out)
+}
+
+/// The fresh author a block of review round `round` of `issue` calls for,
+/// under the rules before [`Event::LoopRulesChanged`]: when the round sends
+/// the issue back to its author ([`fresh_author`]).
+fn renewal(world: &World, issue: &IssueId, round: u8) -> Option<Event> {
+    let cap = if let Some(review) = world.issues.get(issue)?.active_review() {
+        let flow = world.issue_flow(issue);
+        if flow.revise_target(&review.stage)? != flow.stage_of(Step::Author)? {
             return None;
         }
-        self.fresh_author(issue)
+        u64::from(flow.stage_by_name(&review.stage)?.review_rounds())
+    } else if world.one_round() {
+        1
+    } else {
+        world.old_review_rounds(issue)
+    };
+    if u64::from(round) >= cap {
+        return None;
     }
+    fresh_author(world, issue)
+}
 
+impl World {
     pub(crate) fn ruling_review(
         &self,
         issue: &IssueId,
@@ -333,586 +300,808 @@ impl World {
                 })
         })
     }
+}
 
-    /// Refuses `rulings` of `issue`'s disputed points unless they rule each
-    /// point of its last block once.
-    fn check_rulings(
-        &self,
-        issue: &IssueId,
-        review: Option<&crate::model::ReviewState>,
-        rulings: &[crate::model::PointRuling],
-    ) -> Result<(), String> {
-        let count = self
-            .issues
-            .get(issue)
-            .and_then(|i| {
-                review
-                    .map(|r| r.block_points.len())
-                    .filter(|&n| n > 0)
-                    .or_else(|| {
-                        i.reviews
-                            .iter()
-                            .rev()
-                            .find(|r| r.blocks())
-                            .map(|r| r.points.len())
-                    })
-            })
-            .unwrap_or(0);
-        for (n, r) in (1..).zip(rulings) {
-            if r.point != n {
-                return Err(format!(
-                    "line {n} of the ruling rules point {}: rule the disputed points 1 to \
-                     {count} in order, one line each",
-                    r.point
-                ));
-            }
-        }
-        if rulings.len() != count {
+/// Refuses `rulings` of `issue`'s disputed points unless they rule each
+/// point of its last block once.
+fn check_rulings(
+    world: &World,
+    issue: &IssueId,
+    review: Option<&crate::model::ReviewState>,
+    rulings: &[crate::model::PointRuling],
+) -> Result<(), String> {
+    let count = world
+        .issues
+        .get(issue)
+        .and_then(|i| {
+            review
+                .map(|r| r.block_points.len())
+                .filter(|&n| n > 0)
+                .or_else(|| {
+                    i.reviews
+                        .iter()
+                        .rev()
+                        .find(|r| r.blocks())
+                        .map(|r| r.points.len())
+                })
+        })
+        .unwrap_or(0);
+    for (n, r) in (1..).zip(rulings) {
+        if r.point != n {
             return Err(format!(
-                "the ruling rules {} points and {issue}'s block has {count}: rule each, one line \
-                 each, as \"N upheld: why\" or \"N rejected: why\"",
-                rulings.len()
+                "line {n} of the ruling rules point {}: rule the disputed points 1 to \
+                     {count} in order, one line each",
+                r.point
             ));
         }
-        Ok(())
     }
+    if rulings.len() != count {
+        return Err(format!(
+            "the ruling rules {} points and {issue}'s block has {count}: rule each, one line \
+                 each, as \"N upheld: why\" or \"N rejected: why\"",
+            rulings.len()
+        ));
+    }
+    Ok(())
+}
 
-    /// A message from the arbiter to each running agent of the ruling's issue
-    /// but the arbiter, carrying `decision`'s ruling.
-    fn ruling_messages(&self, decision: &Decision) -> Vec<Event> {
-        let issue = &decision.issue;
-        let first = u32::try_from(self.messages_on(issue).len()).unwrap_or(u32::MAX - 8) + 1;
-        let review = self.ruling_review(issue, Some(&decision.by));
-        let target = review.and_then(|r| {
-            let flow = self.issue_flow(issue);
-            flow.revise_target(&r.stage)
-                .map(|s| (s.name.clone(), s.is_worktree()))
-        });
-        let approves = matches!(decision.kind, DecisionKind::Ruling { approve: true });
-        let verdict = match (approves, &target) {
-            (true, Some(_)) => "it moves to the next stage".to_owned(),
-            (true, None) => "it merges".to_owned(),
-            (false, Some((stage, _))) => format!("{stage} takes the upheld points"),
-            (false, None) => {
-                "the author fixes the upheld points, then it merges once CI passes".to_owned()
+/// A message from the arbiter to each running agent of the ruling's issue
+/// but the arbiter, carrying `decision`'s ruling.
+fn ruling_messages(world: &World, decision: &Decision) -> Vec<Event> {
+    let issue = &decision.issue;
+    let first = u32::try_from(world.messages_on(issue).len()).unwrap_or(u32::MAX - 8) + 1;
+    let review = world.ruling_review(issue, Some(&decision.by));
+    let target = review.and_then(|r| {
+        let flow = world.issue_flow(issue);
+        flow.revise_target(&r.stage)
+            .map(|s| (s.name.clone(), s.is_worktree()))
+    });
+    let approves = matches!(decision.kind, DecisionKind::Ruling { approve: true });
+    let verdict = match (approves, &target) {
+        (true, Some(_)) => "it moves to the next stage".to_owned(),
+        (true, None) => "it merges".to_owned(),
+        (false, Some((stage, _))) => format!("{stage} takes the upheld points"),
+        (false, None) => {
+            "the author fixes the upheld points, then it merges once CI passes".to_owned()
+        }
+    };
+    [Role::Refiner, Role::Author, Role::Reviewer]
+        .into_iter()
+        .filter(|role| {
+            review.is_none()
+                || (*role == Role::Author
+                    && (approves || target.as_ref().is_some_and(|(_, author)| *author)))
+        })
+        .filter(|role| world.running(issue, *role).is_some())
+        .zip(first..)
+        .map(|(to, n)| Event::MessageSent {
+            message: crate::model::Message {
+                n,
+                issue: issue.clone(),
+                from: decision.by.clone(),
+                from_role: Role::Arbiter,
+                to,
+                text: format!(
+                    "{}{issue}, final: {verdict}.\n{}",
+                    crate::brief::RULING,
+                    decision.reason
+                ),
+                at: 0,
+                heard_by: None,
+                change: None,
+                not_heard: None,
+                peer: None,
+            },
+        })
+        .collect()
+}
+
+/// The fresh author a send-back of `issue` calls for: when the running
+/// author's latest reading holds at least `fresh_at` tokens of context.
+fn fresh_author(world: &World, issue: &IssueId) -> Option<Event> {
+    let author = world.running(issue, Role::Author)?;
+    let tokens = world.readings.get(&author.id)?.context_tokens;
+    (tokens >= world.setting_number(issue, None, "fresh_at")).then(|| Event::AuthorRenewed {
+        issue: issue.clone(),
+        agent: author.id.clone(),
+        tokens,
+    })
+}
+
+/// The rule an overturn of `decision` to option index `to` proposes, unless the
+/// decision already has one.
+fn propose(world: &World, decision: DecisionId, to: usize, reason: &str, by: &str) -> Option<Rule> {
+    let d = world.decisions.get(&decision)?;
+    if world.rules.values().any(|r| r.decision == decision)
+        || matches!(
+            d.kind,
+            crate::model::DecisionKind::Experiment { .. }
+                | crate::model::DecisionKind::Question { .. }
+        )
+    {
+        return None;
+    }
+    let preferred = d.options.get(to)?;
+    let id = world.rules.keys().next_back().map_or(1, |r| r.0 + 1);
+    Some(Rule {
+        id: RuleId(id),
+        text: format!("{} Prefer: {preferred}. Why: {}", d.question, reason.trim()),
+        decision,
+        issue: d.issue.clone(),
+        decided_by: d.by.clone(),
+        overturned_by: by.to_string(),
+        state: RuleState::Proposed,
+        trial: None,
+    })
+}
+
+/// Why `by` may not change `key` at `scope` for `role` (none: the command names no role). A
+/// person may change any setting anywhere; an agent only what [`settings::Spec`] leaves to
+/// agents, as the refiner of the issue at `scope` while it is refining.
+pub(crate) fn may_set(
+    world: &World,
+    by: Option<&AgentId>,
+    scope: &Scope,
+    role: Option<Role>,
+    key: &str,
+) -> Result<(), String> {
+    let Some(by) = by else {
+        return Ok(());
+    };
+    let Some(agent) = world.agents.get(by) else {
+        return Err(format!("{by} is not an agent this daemon started"));
+    };
+    let spec = settings::spec(key)?;
+    let agents = spec.agents;
+    if let Agents::MayNot(why) = agents {
+        return Err(format!("only a person sets {key}, because {why}"));
+    }
+    match scope {
+        Scope::Task(issue) if agent.role == Role::Refiner && agent.works_on(issue) => {
+            if let Some(why) = crate::moves::moved_past(world, agent, "set") {
+                return Err(why);
             }
-        };
-        [Role::Refiner, Role::Author, Role::Reviewer]
-            .into_iter()
-            .filter(|role| {
-                review.is_none()
-                    || (*role == Role::Author
-                        && (approves || target.as_ref().is_some_and(|(_, author)| *author)))
-            })
-            .filter(|role| self.running(issue, *role).is_some())
-            .zip(first..)
-            .map(|(to, n)| Event::MessageSent {
-                message: crate::model::Message {
-                    n,
-                    issue: issue.clone(),
-                    from: decision.by.clone(),
-                    from_role: Role::Arbiter,
-                    to,
-                    text: format!(
-                        "{}{issue}, final: {verdict}.\n{}",
-                        crate::brief::RULING,
-                        decision.reason
-                    ),
-                    at: 0,
-                    heard_by: None,
-                    change: None,
-                    not_heard: None,
-                    peer: None,
-                },
-            })
-            .collect()
-    }
-
-    /// The fresh author a send-back of `issue` calls for: when the running
-    /// author's latest reading holds at least `fresh_at` tokens of context.
-    fn fresh_author(&self, issue: &IssueId) -> Option<Event> {
-        let author = self.running(issue, Role::Author)?;
-        let tokens = self.readings.get(&author.id)?.context_tokens;
-        (tokens >= self.setting_number(issue, None, "fresh_at")).then(|| Event::AuthorRenewed {
-            issue: issue.clone(),
-            agent: author.id.clone(),
-            tokens,
-        })
-    }
-
-    /// The rule an overturn of `decision` to option index `to` proposes, unless the
-    /// decision already has one.
-    fn propose(&self, decision: DecisionId, to: usize, reason: &str, by: &str) -> Option<Rule> {
-        let d = self.decisions.get(&decision)?;
-        if self.rules.values().any(|r| r.decision == decision)
-            || matches!(
-                d.kind,
-                crate::model::DecisionKind::Experiment { .. }
-                    | crate::model::DecisionKind::Question { .. }
-            )
-        {
-            return None;
-        }
-        let preferred = d.options.get(to)?;
-        let id = self.rules.keys().next_back().map_or(1, |r| r.0 + 1);
-        Some(Rule {
-            id: RuleId(id),
-            text: format!("{} Prefer: {preferred}. Why: {}", d.question, reason.trim()),
-            decision,
-            issue: d.issue.clone(),
-            decided_by: d.by.clone(),
-            overturned_by: by.to_string(),
-            state: RuleState::Proposed,
-            trial: None,
-        })
-    }
-
-    /// Why `by` may not change `key` at `scope` for `role` (none: the command names no role). A
-    /// person may change any setting anywhere; an agent only what [`settings::Spec`] leaves to
-    /// agents, as the refiner of the issue at `scope` while it is refining.
-    pub(crate) fn may_set(
-        &self,
-        by: Option<&AgentId>,
-        scope: &Scope,
-        role: Option<Role>,
-        key: &str,
-    ) -> Result<(), String> {
-        let Some(by) = by else {
-            return Ok(());
-        };
-        let Some(agent) = self.agents.get(by) else {
-            return Err(format!("{by} is not an agent this daemon started"));
-        };
-        let spec = settings::spec(key)?;
-        let agents = spec.agents;
-        if let Agents::MayNot(why) = agents {
-            return Err(format!("only a person sets {key}, because {why}"));
-        }
-        match scope {
-            Scope::Task(issue) if agent.role == Role::Refiner && agent.works_on(issue) => {
-                if let Some(why) = self.moved_past(agent, "set") {
-                    return Err(why);
-                }
-                match self.issues.get(issue).map(|i| i.stage) {
-                    Some(Stage::Refining) => match role {
-                        Some(other) if agents == Agents::ForAuthor && other != Role::Author => {
-                            Err(format!(
-                                "only a person sets {key} for the {}, because the {}s of \
+            match world.issues.get(issue).map(|i| i.stage) {
+                Some(Stage::Refining) => match role {
+                    Some(other) if agents == Agents::ForAuthor && other != Role::Author => {
+                        Err(format!(
+                            "only a person sets {key} for the {}, because the {}s of \
                                  reviewers, arbiters, refiners and investigators are a person's \
                                  to set; a refiner's {key} is for the author",
-                                other.name(),
-                                spec.key
-                            ))
-                        }
-                        _ => Ok(()),
-                    },
-                    Some(now) => Err(format!(
-                        "{} may change settings of {issue} only while it is refining; \
+                            other.name(),
+                            spec.key
+                        ))
+                    }
+                    _ => Ok(()),
+                },
+                Some(now) => Err(format!(
+                    "{} may change settings of {issue} only while it is refining; \
                          it is {} now",
-                        agent.id,
-                        stage(now)
-                    )),
-                    None => Err(format!("there is no issue {issue}")),
-                }
+                    agent.id,
+                    stage(now)
+                )),
+                None => Err(format!("there is no issue {issue}")),
             }
-            Scope::Task(_) => Err(format!(
-                "{} may change settings of the issue it is refining only",
-                agent.id
-            )),
-            _ => Err(format!(
-                "{} may change task-level settings only; a wider level is a person's to change",
-                agent.id
-            )),
         }
+        Scope::Task(_) => Err(format!(
+            "{} may change settings of the issue it is refining only",
+            agent.id
+        )),
+        _ => Err(format!(
+            "{} may change task-level settings only; a wider level is a person's to change",
+            agent.id
+        )),
     }
+}
 
-    /// The author's replies `ready` sends for `issue`, trimmed, or why they are
-    /// refused. The first ready after a block carries exactly one reply for each
-    /// of its points; any other ready carries none.
-    fn replies(&self, issue: &IssueId, replies: &[String]) -> Result<Vec<String>, String> {
-        let replies: Vec<String> = replies
-            .iter()
-            .map(|r| clean(r).trim().to_string())
-            .collect();
-        let Some(block) = self.issues.get(issue).and_then(|i| i.block_to_answer()) else {
-            if replies.is_empty() {
-                return Ok(replies);
-            }
-            return Err(format!(
-                "{issue} has no review point to reply to: replies answer the points of the block \
-                 that sent the change back, once, with the first ready after it. Run temet-work \
-                 ready {issue} without --reply"
-            ));
-        };
-        if replies.len() == block.points.len() && !replies.iter().any(String::is_empty) {
+/// The author's replies `ready` sends for `issue`, trimmed, or why they are
+/// refused. The first ready after a block carries exactly one reply for each
+/// of its points; any other ready carries none.
+fn replies(world: &World, issue: &IssueId, replies: &[String]) -> Result<Vec<String>, String> {
+    let replies: Vec<String> = replies
+        .iter()
+        .map(|r| clean(r).trim().to_string())
+        .collect();
+    let Some(block) = world.issues.get(issue).and_then(|i| i.block_to_answer()) else {
+        if replies.is_empty() {
             return Ok(replies);
         }
-        let got = if replies.iter().any(String::is_empty) {
-            "one of its replies is empty".to_string()
-        } else {
-            match replies.len() {
-                0 => "it has none".to_string(),
-                1 => "it has 1 reply".to_string(),
-                n => format!("it has {n} replies"),
-            }
-        };
-        Err(format!(
-            "this ready answers review round {round} of {issue}, so it needs exactly one reply for \
+        return Err(format!(
+            "{issue} has no review point to reply to: replies answer the points of the block \
+                 that sent the change back, once, with the first ready after it. Run temet-work \
+                 ready {issue} without --reply"
+        ));
+    };
+    if replies.len() == block.points.len() && !replies.iter().any(String::is_empty) {
+        return Ok(replies);
+    }
+    let got = if replies.iter().any(String::is_empty) {
+        "one of its replies is empty".to_string()
+    } else {
+        match replies.len() {
+            0 => "it has none".to_string(),
+            1 => "it has 1 reply".to_string(),
+            n => format!("it has {n} replies"),
+        }
+    };
+    Err(format!(
+        "this ready answers review round {round} of {issue}, so it needs exactly one reply for \
              each of the round's points below, in this order, saying what you did about it or why \
              you did not; {got}:\n{points}Run: temet-work ready {issue} {flags}\n\
              In the MCP ready tool, give replies with one entry for each point, in this order.",
-            round = block.round,
-            points = numbered(&block.points),
-            flags = reply_flags(block.points.len()),
-        ))
-    }
+        round = block.round,
+        points = numbered(&block.points),
+        flags = reply_flags(block.points.len()),
+    ))
+}
 
-    /// The `review` command's `failed` and `open` for `issue` in round `round`, sorted, with the
-    /// points they keep open; or why they are refused: on an approve, a check the plan does not
-    /// have, a point in round 1, or a point the round before does not have.
-    fn judged(
-        &self,
-        issue: &IssueId,
-        stage: Option<&str>,
-        round: u8,
-        verdict: &Verdict,
-        failed: &[usize],
-        open: &[usize],
-    ) -> Result<Judged, String> {
-        let tidy = |list: &[usize]| {
-            let mut list = list.to_vec();
-            list.sort_unstable();
-            list.dedup();
-            list
-        };
-        let (failed, open) = (tidy(failed), tidy(open));
-        if matches!(verdict, Verdict::Approve) {
-            if !failed.is_empty() {
-                return Err(format!(
-                    "an approve passes every check of {issue}; to name a check that does not hold \
+/// The `review` command's `failed` and `open` for `issue` in round `round`, sorted, with the
+/// points they keep open; or why they are refused: on an approve, a check the plan does not
+/// have, a point in round 1, or a point the round before does not have.
+fn judged(
+    world: &World,
+    issue: &IssueId,
+    stage: Option<&str>,
+    round: u8,
+    verdict: &Verdict,
+    failed: &[usize],
+    open: &[usize],
+) -> Result<Judged, String> {
+    let tidy = |list: &[usize]| {
+        let mut list = list.to_vec();
+        list.sort_unstable();
+        list.dedup();
+        list
+    };
+    let (failed, open) = (tidy(failed), tidy(open));
+    if matches!(verdict, Verdict::Approve) {
+        if !failed.is_empty() {
+            return Err(format!(
+                "an approve passes every check of {issue}; to name a check that does not hold \
                      with --failed, block"
-                ));
-            }
-            if !open.is_empty() {
-                return Err(
-                    "an approve resolves every point of the round before; to keep a point of it \
+            ));
+        }
+        if !open.is_empty() {
+            return Err(
+                "an approve resolves every point of the round before; to keep a point of it \
                      open with --open, block"
-                        .into(),
-                );
-            }
+                    .into(),
+            );
         }
-        let i = self.issues.get(issue);
-        let checks = i
-            .and_then(|i| i.plan.as_ref())
-            .map_or(0, |p| p.checks.len());
-        if let Some(n) = failed.iter().find(|n| **n == 0 || **n > checks) {
-            return Err(match checks {
-                0 => format!("{issue}'s plan has no checks, so --failed {n} names none"),
-                1 => format!("{issue}'s plan has 1 check, numbered 1, not {n}"),
-                _ => format!("{issue}'s plan has checks 1 to {checks}, not {n}"),
-            });
-        }
-        let before = i.and_then(|i| i.reviews.get(i.previous_review_for(stage, round)?));
-        let kept = match (open.first(), before) {
-            (None, _) => Vec::new(),
-            (Some(_), _) if round <= 1 => {
-                return Err(format!(
-                    "review round 1 of {issue} has no round before it, so --open names no point; \
+    }
+    let i = world.issues.get(issue);
+    let checks = i
+        .and_then(|i| i.plan.as_ref())
+        .map_or(0, |p| p.checks.len());
+    if let Some(n) = failed.iter().find(|n| **n == 0 || **n > checks) {
+        return Err(match checks {
+            0 => format!("{issue}'s plan has no checks, so --failed {n} names none"),
+            1 => format!("{issue}'s plan has 1 check, numbered 1, not {n}"),
+            _ => format!("{issue}'s plan has checks 1 to {checks}, not {n}"),
+        });
+    }
+    let before = i.and_then(|i| i.reviews.get(i.previous_review_for(stage, round)?));
+    let kept = match (open.first(), before) {
+        (None, _) => Vec::new(),
+        (Some(_), _) if round <= 1 => {
+            return Err(format!(
+                "review round 1 of {issue} has no round before it, so --open names no point; \
                      put what is wrong in the block's points"
-                ));
-            }
-            (Some(n), None) => {
-                return Err(format!(
-                    "review round {round} of {issue} has no round before it on record, so --open \
+            ));
+        }
+        (Some(n), None) => {
+            return Err(format!(
+                "review round {round} of {issue} has no round before it on record, so --open \
                      {n} names no point"
-                ));
-            }
-            (Some(_), Some(before)) => {
-                let count = before.points.len();
-                if let Some(n) = open.iter().find(|n| **n == 0 || **n > count) {
-                    return Err(match count {
-                        0 => format!(
-                            "review round {} of {issue} raised no points, so --open {n} names none",
-                            before.round
-                        ),
-                        1 => format!(
-                            "review round {} of {issue} has 1 point, numbered 1, not {n}",
-                            before.round
-                        ),
-                        _ => format!(
-                            "review round {} of {issue} has points 1 to {count}, not {n}",
-                            before.round
-                        ),
-                    });
-                }
-                open.iter().map(|n| before.points[n - 1].clone()).collect()
-            }
-        };
-        Ok(Judged { failed, open, kept })
-    }
-
-    /// A new review point on `issue` as its author is to hear it. On an issue that changes several
-    /// repositories, a point that starts `api: ...` names it as the list of pull requests does
-    /// (`api (group/api): ...`); any other point is kept as written.
-    fn point_repo(&self, issue: &IssueId, point: String) -> String {
-        let Some(i) = self.issues.get(issue).filter(|i| self.changes_several(i)) else {
-            return point;
-        };
-        let Some((head, rest)) = point.split_once(':') else {
-            return point;
-        };
-        let repos = self.repos_of(i);
-        let Some(repo) = repos.iter().find(|r| r.0 == head.trim()) else {
-            return point;
-        };
-        let rest = rest.trim_start();
-        match self.projects.get(repo).map(|p| p.repo.as_str()) {
-            Some(name) if !name.is_empty() => format!("{repo} ({name}): {rest}"),
-            _ => format!("{repo}: {rest}"),
+            ));
         }
-    }
+        (Some(_), Some(before)) => {
+            let count = before.points.len();
+            if let Some(n) = open.iter().find(|n| **n == 0 || **n > count) {
+                return Err(match count {
+                    0 => format!(
+                        "review round {} of {issue} raised no points, so --open {n} names none",
+                        before.round
+                    ),
+                    1 => format!(
+                        "review round {} of {issue} has 1 point, numbered 1, not {n}",
+                        before.round
+                    ),
+                    _ => format!(
+                        "review round {} of {issue} has points 1 to {count}, not {n}",
+                        before.round
+                    ),
+                });
+            }
+            open.iter().map(|n| before.points[n - 1].clone()).collect()
+        }
+    };
+    Ok(Judged { failed, open, kept })
+}
 
-    /// Why `by` may not run a step command of `role` on `issue`. An agent must
-    /// have that role and work on that issue; a person may only rule.
-    pub(crate) fn may_step(
-        &self,
-        by: Option<&AgentId>,
-        step: &str,
-        role: Role,
-        issue: &IssueId,
-    ) -> Result<(), String> {
-        let owner = role.name();
-        let Some(by) = by else {
-            return if role == Role::Arbiter {
-                Ok(())
-            } else {
-                Err(format!(
-                    "{step} for {issue} is the {owner}'s: a person may not run it; \
+/// A new review point on `issue` as its author is to hear it. On an issue that changes several
+/// repositories, a point that starts `api: ...` names it as the list of pull requests does
+/// (`api (group/api): ...`); any other point is kept as written.
+fn point_repo(world: &World, issue: &IssueId, point: String) -> String {
+    let Some(i) = world.issues.get(issue).filter(|i| world.changes_several(i)) else {
+        return point;
+    };
+    let Some((head, rest)) = point.split_once(':') else {
+        return point;
+    };
+    let repos = world.repos_of(i);
+    let Some(repo) = repos.iter().find(|r| r.0 == head.trim()) else {
+        return point;
+    };
+    let rest = rest.trim_start();
+    match world.projects.get(repo).map(|p| p.repo.as_str()) {
+        Some(name) if !name.is_empty() => format!("{repo} ({name}): {rest}"),
+        _ => format!("{repo}: {rest}"),
+    }
+}
+
+/// Why `by` may not run a step command of `role` on `issue`. An agent must
+/// have that role and work on that issue; a person may only rule.
+pub(crate) fn may_step(
+    world: &World,
+    by: Option<&AgentId>,
+    step: &str,
+    role: Role,
+    issue: &IssueId,
+) -> Result<(), String> {
+    let owner = role.name();
+    let Some(by) = by else {
+        return if role == Role::Arbiter {
+            Ok(())
+        } else {
+            Err(format!(
+                "{step} for {issue} is the {owner}'s: a person may not run it; \
                      a person may rule, or set and unset settings"
-                ))
-            };
+            ))
         };
-        let Some(agent) = self.agents.get(by) else {
-            return Err(format!(
-                "{step} for {issue} is the {owner}'s: {by} is not an agent this daemon started"
-            ));
-        };
-        if agent.role == role && agent.works_on(issue) {
-            if let Some(why) = self.moved_past(agent, step) {
-                return Err(why);
-            }
-            if let Some(i) = self.issues.get(issue)
-                && !self.agent_is_active_for_stage(agent, i)
-            {
-                return Err(format!(
-                    "{step} for {issue} is no longer {}'s: {issue} moved to another stage \
-                     execution",
-                    agent.id
-                ));
-            }
-            if self.escalated_past(agent) {
-                return Err(format!(
-                    "{step} for {issue} is no longer {}'s: the issue went back to be fixed \
-                     again, and a fresh author takes it at a higher effort or as another agent",
-                    agent.id
-                ));
-            }
-            if self.renewed_past(agent) {
-                return Err(format!(
-                    "{step} for {issue} is no longer {}'s: a review round sent the issue back \
-                     while your context was large, and a fresh author takes it from a short brief",
-                    agent.id
-                ));
-            }
-            return Ok(());
-        }
-        if let Some(why) = Self::taken_off(agent, issue) {
-            return Err(format!(
-                "{step} for {issue} is no longer {}'s: {why}",
-                agent.id
-            ));
-        }
-        let working = self
-            .agents
-            .values()
-            .find(|a| a.role == role && a.issue.as_ref() == Some(issue) && !a.unassigned)
-            .map_or_else(
-                || format!("no {owner} is working on it"),
-                |a| format!("{} is working on it", a.id),
-            );
-        Err(format!(
-            "{step} for {issue} is the {owner}'s: {working}; you are {}",
-            agent.id
-        ))
-    }
-
-    /// Why `agent` no longer works on `issue`, when a person took it off: it was
-    /// unassigned from it, or moved from it to another issue.
-    pub(crate) fn taken_off(agent: &crate::model::Agent, issue: &IssueId) -> Option<String> {
-        if agent.unassigned && agent.issue.as_ref() == Some(issue) {
-            return Some(format!(
-                "a person unassigned {} from it, and its session is being stopped",
-                agent.id
-            ));
-        }
-        match (&agent.moved_from, &agent.issue) {
-            (Some(from), Some(to)) if from == issue => Some(format!(
-                "a person moved {} from it to {to}; work on {to}",
-                agent.id
-            )),
-            _ => None,
-        }
-    }
-
-    /// The decision a `choose` from `by` records, or why it is refused. Only an agent this daemon
-    /// started may record a choice, on the issue it works on; a person is refused. The question,
-    /// the options and the option taken are each kept on one line.
-    fn choice(&self, by: Option<&AgentId>, command: &Command) -> Result<Decision, String> {
-        let Command::Choose {
-            issue,
-            question,
-            options,
-            took,
-            why,
-            cost,
-        } = command
-        else {
-            return Err(format!("{} is not choose", command.name()));
-        };
-        let Some(by) = by else {
-            return Err(format!(
-                "choose for {issue} is an agent's: a person decides through settings and \
-                 overturns, and a choice recorded as yours would have you overturn yourself"
-            ));
-        };
-        let Some(agent) = self.agents.get(by) else {
-            return Err(format!(
-                "choose for {issue} is an agent's that works on it: {by} is not an agent this \
-                 daemon started"
-            ));
-        };
-        if let Some(why) = Self::taken_off(agent, issue) {
-            return Err(format!(
-                "choose for {issue} is for the agents that work on it: {why}"
-            ));
-        }
-        if agent.issue.as_ref() != Some(issue) {
-            let holds = agent.issue.as_ref().map_or_else(
-                || "works on no issue".to_string(),
-                |i| format!("works on {i}"),
-            );
-            return Err(format!(
-                "choose for {issue} is for the agents that work on it: {by} {holds}; record a \
-                 choice on the issue you work on"
-            ));
-        }
-        if !self.issues.contains_key(issue) {
-            return Err(format!("there is no issue {issue}"));
-        }
-        if let Some(why) = self.moved_past(agent, "choose") {
+    };
+    let Some(agent) = world.agents.get(by) else {
+        return Err(format!(
+            "{step} for {issue} is the {owner}'s: {by} is not an agent this daemon started"
+        ));
+    };
+    if agent.role == role && agent.works_on(issue) {
+        if let Some(why) = crate::moves::moved_past(world, agent, step) {
             return Err(why);
         }
-        let one_line = |text: &str| clean(text).split_whitespace().collect::<Vec<_>>().join(" ");
-        let question = one_line(question);
-        if question.is_empty() {
-            return Err("a choice needs its question: what you decided, in a line".into());
-        }
-        let options: Vec<String> = options.iter().map(|o| one_line(o)).collect();
-        if options.len() < 2 {
+        if let Some(i) = world.issues.get(issue)
+            && !world.agent_is_active_for_stage(agent, i)
+        {
             return Err(format!(
-                "a choice needs at least two options, since overturning it takes another; this \
-                 one has {}",
-                options.len()
+                "{step} for {issue} is no longer {}'s: {issue} moved to another stage \
+                     execution",
+                agent.id
             ));
         }
-        for (n, option) in options.iter().enumerate() {
-            if option.is_empty() {
-                return Err(format!(
-                    "option {} is empty; give each option its text",
-                    n + 1
-                ));
-            }
-            if let Some(first) = options[..n].iter().position(|o| o == option) {
-                return Err(format!(
-                    "option {} repeats option {} ({option}); give each option once",
-                    n + 1,
-                    first + 1
-                ));
-            }
-        }
-        let took = one_line(took);
-        let Some(chosen) = options.iter().position(|o| *o == took) else {
-            let listed: Vec<String> = options
-                .iter()
-                .enumerate()
-                .map(|(n, o)| format!("{}={o}", n + 1))
-                .collect();
+        if world.escalated_past(agent) {
             return Err(format!(
-                "the option taken, \"{took}\", is not among the options ({}); give the one you \
-                 took as written there",
-                listed.join(", ")
+                "{step} for {issue} is no longer {}'s: the issue went back to be fixed \
+                     again, and a fresh author takes it at a higher effort or as another agent",
+                agent.id
             ));
-        };
-        let reason = clean(why).trim().to_string();
-        if reason.is_empty() {
-            return Err("a choice needs its reason: why you took that option".into());
         }
-        let given = cost.as_deref().map(str::trim);
-        let cost = match given.map(str::to_ascii_lowercase).as_deref() {
-            Some("low") => Cost::Low,
-            Some("medium") => Cost::Medium,
-            Some("high") => Cost::High,
-            None | Some("") => {
-                return Err(
-                    "a choice needs its cost to undo: low, medium or high, so that every \
-                     decision a person reads can be ordered by what overturning it costs"
-                        .into(),
-                );
-            }
-            Some(_) => {
-                return Err(format!(
-                    "{} is not a cost to undo; give low, medium or high",
-                    given.unwrap_or_default()
-                ));
-            }
-        };
-        let id = self.next_decision();
-        Ok(Decision {
-            id: DecisionId(id),
-            issue: issue.clone(),
-            by: by.clone(),
-            kind: DecisionKind::Choice,
-            question,
-            options,
-            chosen,
-            reason,
-            overturned_to: None,
-            overturn_reason: String::new(),
-            outcome: None,
-            ran_as: None,
-            cost: Some(cost),
-            point: Some(Point::Merge),
-        })
+        if world.renewed_past(agent) {
+            return Err(format!(
+                "{step} for {issue} is no longer {}'s: a review round sent the issue back \
+                     while your context was large, and a fresh author takes it from a short brief",
+                agent.id
+            ));
+        }
+        return Ok(());
     }
+    if let Some(why) = taken_off(agent, issue) {
+        return Err(format!(
+            "{step} for {issue} is no longer {}'s: {why}",
+            agent.id
+        ));
+    }
+    let working = world
+        .agents
+        .values()
+        .find(|a| a.role == role && a.issue.as_ref() == Some(issue) && !a.unassigned)
+        .map_or_else(
+            || format!("no {owner} is working on it"),
+            |a| format!("{} is working on it", a.id),
+        );
+    Err(format!(
+        "{step} for {issue} is the {owner}'s: {working}; you are {}",
+        agent.id
+    ))
+}
 
-    /// The investigator `by` names, with its group, when it runs its group's
-    /// investigation; why `step` is not `by`'s otherwise.
-    fn investigator(
-        &self,
-        by: Option<&AgentId>,
-        step: &str,
-    ) -> Result<&crate::model::Group, String> {
-        let Some(by) = by else {
+/// Why `agent` no longer works on `issue`, when a person took it off: it was
+/// unassigned from it, or moved from it to another issue.
+pub(crate) fn taken_off(agent: &crate::model::Agent, issue: &IssueId) -> Option<String> {
+    if agent.unassigned && agent.issue.as_ref() == Some(issue) {
+        return Some(format!(
+            "a person unassigned {} from it, and its session is being stopped",
+            agent.id
+        ));
+    }
+    match (&agent.moved_from, &agent.issue) {
+        (Some(from), Some(to)) if from == issue => Some(format!(
+            "a person moved {} from it to {to}; work on {to}",
+            agent.id
+        )),
+        _ => None,
+    }
+}
+
+/// The decision a `choose` from `by` records, or why it is refused. Only an agent this daemon
+/// started may record a choice, on the issue it works on; a person is refused. The question,
+/// the options and the option taken are each kept on one line.
+fn choice(world: &World, by: Option<&AgentId>, command: &Command) -> Result<Decision, String> {
+    let Command::Choose {
+        issue,
+        question,
+        options,
+        took,
+        why,
+        cost,
+    } = command
+    else {
+        return Err(format!("{} is not choose", command.name()));
+    };
+    let Some(by) = by else {
+        return Err(format!(
+            "choose for {issue} is an agent's: a person decides through settings and \
+                 overturns, and a choice recorded as yours would have you overturn yourself"
+        ));
+    };
+    let Some(agent) = world.agents.get(by) else {
+        return Err(format!(
+            "choose for {issue} is an agent's that works on it: {by} is not an agent this \
+                 daemon started"
+        ));
+    };
+    if let Some(why) = taken_off(agent, issue) {
+        return Err(format!(
+            "choose for {issue} is for the agents that work on it: {why}"
+        ));
+    }
+    if agent.issue.as_ref() != Some(issue) {
+        let holds = agent.issue.as_ref().map_or_else(
+            || "works on no issue".to_string(),
+            |i| format!("works on {i}"),
+        );
+        return Err(format!(
+            "choose for {issue} is for the agents that work on it: {by} {holds}; record a \
+                 choice on the issue you work on"
+        ));
+    }
+    if !world.issues.contains_key(issue) {
+        return Err(format!("there is no issue {issue}"));
+    }
+    if let Some(why) = crate::moves::moved_past(world, agent, "choose") {
+        return Err(why);
+    }
+    let one_line = |text: &str| clean(text).split_whitespace().collect::<Vec<_>>().join(" ");
+    let question = one_line(question);
+    if question.is_empty() {
+        return Err("a choice needs its question: what you decided, in a line".into());
+    }
+    let options: Vec<String> = options.iter().map(|o| one_line(o)).collect();
+    if options.len() < 2 {
+        return Err(format!(
+            "a choice needs at least two options, since overturning it takes another; this \
+                 one has {}",
+            options.len()
+        ));
+    }
+    for (n, option) in options.iter().enumerate() {
+        if option.is_empty() {
             return Err(format!(
-                "{step} is a group's investigator's: a person may not run it"
+                "option {} is empty; give each option its text",
+                n + 1
             ));
-        };
-        let agent = self.agents.get(by).ok_or_else(|| {
-            format!("{step} is an investigator's: {by} is not an agent this daemon started")
-        })?;
-        if agent.role != Role::Investigator {
+        }
+        if let Some(first) = options[..n].iter().position(|o| o == option) {
             return Err(format!(
-                "{step} is an investigator's: {by} is the {} of {}",
+                "option {} repeats option {} ({option}); give each option once",
+                n + 1,
+                first + 1
+            ));
+        }
+    }
+    let took = one_line(took);
+    let Some(chosen) = options.iter().position(|o| *o == took) else {
+        let listed: Vec<String> = options
+            .iter()
+            .enumerate()
+            .map(|(n, o)| format!("{}={o}", n + 1))
+            .collect();
+        return Err(format!(
+            "the option taken, \"{took}\", is not among the options ({}); give the one you \
+                 took as written there",
+            listed.join(", ")
+        ));
+    };
+    let reason = clean(why).trim().to_string();
+    if reason.is_empty() {
+        return Err("a choice needs its reason: why you took that option".into());
+    }
+    let given = cost.as_deref().map(str::trim);
+    let cost = match given.map(str::to_ascii_lowercase).as_deref() {
+        Some("low") => Cost::Low,
+        Some("medium") => Cost::Medium,
+        Some("high") => Cost::High,
+        None | Some("") => {
+            return Err(
+                "a choice needs its cost to undo: low, medium or high, so that every \
+                     decision a person reads can be ordered by what overturning it costs"
+                    .into(),
+            );
+        }
+        Some(_) => {
+            return Err(format!(
+                "{} is not a cost to undo; give low, medium or high",
+                given.unwrap_or_default()
+            ));
+        }
+    };
+    let id = crate::world::next_decision(world);
+    Ok(Decision {
+        id: DecisionId(id),
+        issue: issue.clone(),
+        by: by.clone(),
+        kind: DecisionKind::Choice,
+        question,
+        options,
+        chosen,
+        reason,
+        overturned_to: None,
+        overturn_reason: String::new(),
+        outcome: None,
+        ran_as: None,
+        cost: Some(cost),
+        point: Some(Point::Merge),
+    })
+}
+
+/// The investigator `by` names, with its group, when it runs its group's
+/// investigation; why `step` is not `by`'s otherwise.
+fn investigator<'w>(
+    world: &'w World,
+    by: Option<&AgentId>,
+    step: &str,
+) -> Result<&'w crate::model::Group, String> {
+    let Some(by) = by else {
+        return Err(format!(
+            "{step} is a group's investigator's: a person may not run it"
+        ));
+    };
+    let agent = world.agents.get(by).ok_or_else(|| {
+        format!("{step} is an investigator's: {by} is not an agent this daemon started")
+    })?;
+    if agent.role != Role::Investigator {
+        return Err(format!(
+            "{step} is an investigator's: {by} is the {} of {}",
+            agent.role.name(),
+            agent
+                .issue
+                .as_ref()
+                .map_or_else(|| agent.group.to_string(), ToString::to_string)
+        ));
+    }
+    match world.investigating(&agent.group) {
+        Some(i) if i.agent == *by && !i.done => world
+            .groups
+            .get(&agent.group)
+            .ok_or_else(|| format!("there is no group {}", agent.group)),
+        _ => Err(format!(
+            "{step} is the running investigator's: {by}'s investigation of {} is over",
+            agent.group
+        )),
+    }
+}
+
+/// The filing requested by a person, investigator or refiner.
+/// A piece stays in its parent's project and group.
+pub fn filing(world: &World, by: Option<&AgentId>, command: &Command) -> Result<Effect, String> {
+    let Command::File {
+        project,
+        title,
+        body,
+        milestone,
+        labels,
+        depends_on,
+        part_of,
+    } = command
+    else {
+        return Err(format!("{} is not file", command.name()));
+    };
+    let parent = if let Some(id) = part_of {
+        if by.is_none() {
+            return Err("file --part-of is the issue's refiner's".into());
+        }
+        may_step(world, by, "file --part-of", Role::Refiner, id)?;
+        let parent = world
+            .issues
+            .get(id)
+            .ok_or_else(|| format!("there is no issue {id}"))?;
+        if parent.stage != Stage::Refining {
+            return Err(format!("{id} is not refining; its pieces cannot be filed"));
+        }
+        if &id.project != project {
+            return Err(format!("a piece of {id} must be filed in {}", id.project));
+        }
+        Some(parent)
+    } else {
+        None
+    };
+    let group = if by.is_none() {
+        if !world.projects.contains_key(project) && !world.areas.contains_key(project) {
+            return Err(format!("{project} is no configured project or area"));
+        }
+        None
+    } else if let Some(parent) = parent {
+        Some(
+            parent
+                .group
+                .as_ref()
+                .and_then(|id| world.groups.get(id))
+                .ok_or_else(|| format!("{} has no group", parent.id))?,
+        )
+    } else {
+        if by
+            .and_then(|id| world.agents.get(id))
+            .is_some_and(|a| a.role == Role::Refiner)
+        {
+            return Err("a refiner files pieces with --part-of ISSUE".into());
+        }
+        Some(investigator(world, by, "file")?)
+    };
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("an issue needs a title".into());
+    }
+    if let Some(group) = group
+        && let sources = world.group_sources(group)
+        && !sources.contains(project)
+    {
+        let list: Vec<String> = sources.iter().map(ToString::to_string).collect();
+        return Err(format!(
+            "{} takes no issues from {project}; it files in: {}",
+            group.id,
+            if list.is_empty() {
+                "none".into()
+            } else {
+                list.join(", ")
+            }
+        ));
+    }
+    let milestone = milestone
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(MilestoneId::new)
+        .or_else(|| match parent {
+            Some(issue) => issue.milestone.clone(),
+            None => group.and_then(|g| world.filing_milestone(g)),
+        });
+    if group.is_none()
+        && let Some(m) = &milestone
+        && !world
+            .milestones
+            .get(project)
+            .is_some_and(|open| open.contains_key(m))
+        && !world
+            .issues
+            .values()
+            .any(|i| &i.id.project == project && i.milestone.as_ref() == Some(m))
+    {
+        return Err(format!("{project} has no milestone {m}"));
+    }
+    if let Some(group) = group
+        && !group.milestones.is_empty()
+        && milestone
+            .as_ref()
+            .is_none_or(|m| !group.milestones.contains(m))
+    {
+        let list: Vec<String> = group.milestones.iter().map(ToString::to_string).collect();
+        let reason = match milestone {
+            Some(m) => format!("does not take milestone {m}"),
+            None => "requires a milestone".into(),
+        };
+        return Err(format!(
+            "{} {reason}; it takes: {}",
+            group.id,
+            list.join(", ")
+        ));
+    }
+    let same = |t: &str| t.trim().eq_ignore_ascii_case(title);
+    let titled = || {
+        world
+            .issues
+            .values()
+            .filter(|i| &i.id.project == project && same(&i.title))
+    };
+    if let Some(open) = titled().find(|i| i.stage != Stage::Done) {
+        return Err(format!(
+            "{} is open with the title \"{}\" already; file an issue no open one covers",
+            open.id, open.title
+        ));
+    }
+    if let Some(closed) = titled().find(|i| i.closed_by_a_person()) {
+        return Err(format!(
+            "{} was closed by a person with the title \"{}\"; do not file it again: a person \
+                 who wants it built reopens it",
+            closed.id, closed.title
+        ));
+    }
+    for on in depends_on {
+        may_wait_for(world, on)?;
+    }
+    let mut depends: Vec<IssueId> = Vec::with_capacity(depends_on.len());
+    for on in depends_on {
+        if !depends.contains(on) {
+            depends.push(on.clone());
+        }
+    }
+    Ok(Effect::File {
+        labels: labels.clone(),
+        group: group.map_or_else(|| GroupId::new(""), |g| g.id.clone()),
+        agent: by.cloned().unwrap_or_else(|| AgentId::new(PERSON)),
+        source: project.clone(),
+        title: title.to_string(),
+        body: world.issue_format(project).issue_body(
+            body,
+            by.and_then(|id| world.agents.get(id)?.session_id.as_deref()),
+        )?,
+        milestone,
+        depends_on: depends,
+        part_of: part_of.clone(),
+    })
+}
+
+/// Why an issue may not be linked as waiting for `on`: its project or area
+/// is not configured, so no tracker can name it.
+fn may_wait_for(world: &World, on: &IssueId) -> Result<(), String> {
+    if world.projects.contains_key(&on.project) || world.areas.contains_key(&on.project) {
+        return Ok(());
+    }
+    Err(format!(
+        "{on} is in {}, which is no configured project or area",
+        on.project
+    ))
+}
+
+/// The links a `depend` command becomes, one per issue not yet waited for, or why it is refused.
+/// A person may link any open issue; an agent its own issue as refiner or author, or as
+/// investigator one its investigation filed. Never an issue to itself or an unconfigured project.
+pub fn depending(
+    world: &World,
+    by: Option<&AgentId>,
+    command: &Command,
+) -> Result<Vec<Effect>, String> {
+    let Command::Depend { issue, on } = command else {
+        return Err(format!("{} is not depend", command.name()));
+    };
+    if let Some(by) = by {
+        let whose = format!(
+            "depend on {issue} is a person's, its refiner's or author's, or the running \
+                 investigator's that filed it"
+        );
+        let agent = world
+            .agents
+            .get(by)
+            .ok_or_else(|| format!("{whose}: {by} is not an agent this daemon started"))?;
+        let filed = agent.role == Role::Investigator
+            && world
+                .investigating(&agent.group)
+                .is_some_and(|i| i.agent == *by && !i.done && i.filed.contains(issue));
+        let works = (matches!(agent.role, Role::Refiner | Role::Author)
+            && agent.works_on(issue)
+            && taken_off(agent, issue).is_none())
+            || filed;
+        if !works {
+            return Err(format!(
+                "{whose}: {by} is the {} of {}",
                 agent.role.name(),
                 agent
                     .issue
@@ -920,1595 +1109,1433 @@ impl World {
                     .map_or_else(|| agent.group.to_string(), ToString::to_string)
             ));
         }
-        match self.investigating(&agent.group) {
-            Some(i) if i.agent == *by && !i.done => self
-                .groups
-                .get(&agent.group)
-                .ok_or_else(|| format!("there is no group {}", agent.group)),
-            _ => Err(format!(
-                "{step} is the running investigator's: {by}'s investigation of {} is over",
-                agent.group
-            )),
+    }
+    let i = world
+        .issues
+        .get(issue)
+        .ok_or_else(|| format!("there is no issue {issue}"))?;
+    if i.stage == Stage::Done {
+        return Err(format!("{issue} is done; it waits for nothing"));
+    }
+    if on.is_empty() {
+        return Err(format!("depend names no issue for {issue} to wait for"));
+    }
+    let mut effects = Vec::new();
+    for o in on {
+        if o == issue {
+            return Err(format!("{issue} cannot wait for itself"));
+        }
+        may_wait_for(world, o)?;
+        let new = Effect::BlockedBy {
+            issue: issue.clone(),
+            on: o.clone(),
+        };
+        if !i.depends_on.contains(o) && !effects.contains(&new) {
+            effects.push(new);
         }
     }
+    Ok(effects)
+}
 
-    /// The filing requested by a person, investigator or refiner.
-    /// A piece stays in its parent's project and group.
-    pub fn filing(&self, by: Option<&AgentId>, command: &Command) -> Result<Effect, String> {
-        let Command::File {
-            project,
-            title,
-            body,
-            milestone,
-            labels,
-            depends_on,
-            part_of,
-        } = command
-        else {
-            return Err(format!("{} is not file", command.name()));
-        };
-        let parent = if let Some(id) = part_of {
-            if by.is_none() {
-                return Err("file --part-of is the issue's refiner's".into());
-            }
-            self.may_step(by, "file --part-of", Role::Refiner, id)?;
-            let parent = self
-                .issues
-                .get(id)
-                .ok_or_else(|| format!("there is no issue {id}"))?;
-            if parent.stage != Stage::Refining {
-                return Err(format!("{id} is not refining; its pieces cannot be filed"));
-            }
-            if &id.project != project {
-                return Err(format!("a piece of {id} must be filed in {}", id.project));
-            }
-            Some(parent)
-        } else {
-            None
-        };
-        let group = if by.is_none() {
-            if !self.projects.contains_key(project) && !self.areas.contains_key(project) {
-                return Err(format!("{project} is no configured project or area"));
-            }
-            None
-        } else if let Some(parent) = parent {
-            Some(
-                parent
-                    .group
-                    .as_ref()
-                    .and_then(|id| self.groups.get(id))
-                    .ok_or_else(|| format!("{} has no group", parent.id))?,
-            )
-        } else {
-            if by
-                .and_then(|id| self.agents.get(id))
-                .is_some_and(|a| a.role == Role::Refiner)
-            {
-                return Err("a refiner files pieces with --part-of ISSUE".into());
-            }
-            Some(self.investigator(by, "file")?)
-        };
-        let title = title.trim();
-        if title.is_empty() {
-            return Err("an issue needs a title".into());
-        }
-        if let Some(group) = group
-            && let sources = self.group_sources(group)
-            && !sources.contains(project)
-        {
-            let list: Vec<String> = sources.iter().map(ToString::to_string).collect();
-            return Err(format!(
-                "{} takes no issues from {project}; it files in: {}",
-                group.id,
-                if list.is_empty() {
-                    "none".into()
-                } else {
-                    list.join(", ")
-                }
-            ));
-        }
-        let milestone = milestone
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(MilestoneId::new)
-            .or_else(|| match parent {
-                Some(issue) => issue.milestone.clone(),
-                None => group.and_then(|g| self.filing_milestone(g)),
-            });
-        if group.is_none()
-            && let Some(m) = &milestone
-            && !self
-                .milestones
-                .get(project)
-                .is_some_and(|open| open.contains_key(m))
-            && !self
-                .issues
-                .values()
-                .any(|i| &i.id.project == project && i.milestone.as_ref() == Some(m))
-        {
-            return Err(format!("{project} has no milestone {m}"));
-        }
-        if let Some(group) = group
-            && !group.milestones.is_empty()
-            && milestone
-                .as_ref()
-                .is_none_or(|m| !group.milestones.contains(m))
-        {
-            let list: Vec<String> = group.milestones.iter().map(ToString::to_string).collect();
-            let reason = match milestone {
-                Some(m) => format!("does not take milestone {m}"),
-                None => "requires a milestone".into(),
-            };
-            return Err(format!(
-                "{} {reason}; it takes: {}",
-                group.id,
-                list.join(", ")
-            ));
-        }
-        let same = |t: &str| t.trim().eq_ignore_ascii_case(title);
-        let titled = || {
-            self.issues
-                .values()
-                .filter(|i| &i.id.project == project && same(&i.title))
-        };
-        if let Some(open) = titled().find(|i| i.stage != Stage::Done) {
-            return Err(format!(
-                "{} is open with the title \"{}\" already; file an issue no open one covers",
-                open.id, open.title
-            ));
-        }
-        if let Some(closed) = titled().find(|i| i.closed_by_a_person()) {
-            return Err(format!(
-                "{} was closed by a person with the title \"{}\"; do not file it again: a person \
-                 who wants it built reopens it",
-                closed.id, closed.title
-            ));
-        }
-        for on in depends_on {
-            self.may_wait_for(on)?;
-        }
-        let mut depends: Vec<IssueId> = Vec::with_capacity(depends_on.len());
-        for on in depends_on {
-            if !depends.contains(on) {
-                depends.push(on.clone());
-            }
-        }
-        Ok(Effect::File {
-            labels: labels.clone(),
-            group: group.map_or_else(|| GroupId::new(""), |g| g.id.clone()),
-            agent: by.cloned().unwrap_or_else(|| AgentId::new(PERSON)),
-            source: project.clone(),
-            title: title.to_string(),
-            body: self.issue_format(project).issue_body(
-                body,
-                by.and_then(|id| self.agents.get(id)?.session_id.as_deref()),
-            )?,
-            milestone,
-            depends_on: depends,
-            part_of: part_of.clone(),
-        })
-    }
-
-    /// Why an issue may not be linked as waiting for `on`: its project or area
-    /// is not configured, so no tracker can name it.
-    fn may_wait_for(&self, on: &IssueId) -> Result<(), String> {
-        if self.projects.contains_key(&on.project) || self.areas.contains_key(&on.project) {
-            return Ok(());
-        }
-        Err(format!(
-            "{on} is in {}, which is no configured project or area",
-            on.project
-        ))
-    }
-
-    /// The links a `depend` command becomes, one per issue not yet waited for, or why it is refused.
-    /// A person may link any open issue; an agent its own issue as refiner or author, or as
-    /// investigator one its investigation filed. Never an issue to itself or an unconfigured project.
-    pub fn depending(
-        &self,
-        by: Option<&AgentId>,
-        command: &Command,
-    ) -> Result<Vec<Effect>, String> {
-        let Command::Depend { issue, on } = command else {
-            return Err(format!("{} is not depend", command.name()));
-        };
-        if let Some(by) = by {
-            let whose = format!(
-                "depend on {issue} is a person's, its refiner's or author's, or the running \
-                 investigator's that filed it"
-            );
-            let agent = self
-                .agents
-                .get(by)
-                .ok_or_else(|| format!("{whose}: {by} is not an agent this daemon started"))?;
-            let filed = agent.role == Role::Investigator
-                && self
-                    .investigating(&agent.group)
-                    .is_some_and(|i| i.agent == *by && !i.done && i.filed.contains(issue));
-            let works = (matches!(agent.role, Role::Refiner | Role::Author)
-                && agent.works_on(issue)
-                && Self::taken_off(agent, issue).is_none())
-                || filed;
-            if !works {
-                return Err(format!(
-                    "{whose}: {by} is the {} of {}",
-                    agent.role.name(),
-                    agent
-                        .issue
-                        .as_ref()
-                        .map_or_else(|| agent.group.to_string(), ToString::to_string)
-                ));
-            }
-        }
-        let i = self
+fn check_after_version(
+    world: &World,
+    by: Option<&AgentId>,
+    command: &Command,
+) -> Result<Option<Event>, String> {
+    let at = |issue: &IssueId| {
+        world
             .issues
             .get(issue)
-            .ok_or_else(|| format!("there is no issue {issue}"))?;
-        if i.stage == Stage::Done {
-            return Err(format!("{issue} is done; it waits for nothing"));
-        }
-        if on.is_empty() {
-            return Err(format!("depend names no issue for {issue} to wait for"));
-        }
-        let mut effects = Vec::new();
-        for o in on {
-            if o == issue {
-                return Err(format!("{issue} cannot wait for itself"));
-            }
-            self.may_wait_for(o)?;
-            let new = Effect::BlockedBy {
-                issue: issue.clone(),
-                on: o.clone(),
-            };
-            if !i.depends_on.contains(o) && !effects.contains(&new) {
-                effects.push(new);
-            }
-        }
-        Ok(effects)
-    }
-
-    /// The event a command becomes, or why the loop refuses it. A command that
-    /// only reads, such as `Status`, becomes no event.
-    pub fn check(&self, by: Option<&AgentId>, command: &Command) -> Result<Option<Event>, String> {
-        if matches!(command, Command::PlanStages { .. }) {
-            return Ok(self.events(by, command)?.pop());
-        }
-        self.check_version(by, command)
-            .map_err(|refusal| refusal.why)?;
-        self.check_after_version(by, command)
-    }
-
-    fn check_after_version(
-        &self,
-        by: Option<&AgentId>,
-        command: &Command,
-    ) -> Result<Option<Event>, String> {
-        let at = |issue: &IssueId| {
-            self.issues
-                .get(issue)
-                .map(|i| i.stage)
-                .ok_or_else(|| format!("there is no issue {issue}"))
-        };
-        let refuse = |issue: &IssueId, now: Stage, wanted: &str| {
-            Err(format!("{issue} is {}, not {wanted}", stage(now)))
-        };
-        if let Some(by) = by
-            && (command.changes() || matches!(command, Command::Hear))
-            && self.person_stops.contains_key(by)
-        {
-            return Err(format!(
-                "{by} was stopped by a person, so it takes no further step; its session is \
+            .map(|i| i.stage)
+            .ok_or_else(|| format!("there is no issue {issue}"))
+    };
+    let refuse = |issue: &IssueId, now: Stage, wanted: &str| {
+        Err(format!("{issue} is {}, not {wanted}", stage(now)))
+    };
+    if let Some(by) = by
+        && (command.changes() || matches!(command, Command::Hear))
+        && world.person_stops.contains_key(by)
+    {
+        return Err(format!(
+            "{by} was stopped by a person, so it takes no further step; its session is \
                  being stopped"
-            ));
+        ));
+    }
+    let event = match command {
+        Command::Schedule { project, verb } => {
+            return crate::schedule::schedule_event(world, by, project, verb);
         }
-        let event = match command {
-            Command::Schedule { project, verb } => return self.schedule_event(by, project, verb),
-            Command::Changes { project, after, .. } => {
-                self.configured(project)?;
-                if after
-                    .as_ref()
-                    .is_some_and(|a| a.is_empty() || a.len() > 512)
-                {
-                    return Err("invalid change cursor".into());
-                }
-                return Ok(None);
+        Command::Changes { project, after, .. } => {
+            world.configured(project)?;
+            if after
+                .as_ref()
+                .is_some_and(|a| a.is_empty() || a.len() > 512)
+            {
+                return Err("invalid change cursor".into());
             }
-            Command::Emit { project, detail } => {
-                if by.is_some() {
-                    return Err("only a person can emit a change".into());
-                }
-                self.emit(project, detail)?
+            return Ok(None);
+        }
+        Command::Emit { project, detail } => {
+            if by.is_some() {
+                return Err("only a person can emit a change".into());
             }
-            Command::ReadRepo { .. } => return Ok(None),
-            Command::Refusal => {
-                let a = by
-                    .and_then(|id| self.agents.get(id))
-                    .filter(|a| {
-                        a.state != crate::model::AgentState::Ended
-                            && a.secret_digest.is_some()
-                            && a.issue.is_some()
-                    })
-                    .ok_or("a refusal needs a signed-in live agent on an issue")?;
-                Event::AgentRefusal {
-                    agent: a.id.clone(),
-                }
+            crate::repository_change::emit(world, project, detail)?
+        }
+        Command::ReadRepo { .. } => return Ok(None),
+        Command::Refusal => {
+            let a = by
+                .and_then(|id| world.agents.get(id))
+                .filter(|a| {
+                    a.state != crate::model::AgentState::Ended
+                        && a.secret_digest.is_some()
+                        && a.issue.is_some()
+                })
+                .ok_or("a refusal needs a signed-in live agent on an issue")?;
+            Event::AgentRefusal {
+                agent: a.id.clone(),
             }
-            Command::Hear | Command::Heard { .. } => {
-                return match by {
-                    Some(_) => Ok(None),
-                    None => Err(
-                        "hear is for the agents that work on an issue: a person reads \
+        }
+        Command::Hear | Command::Heard { .. } => {
+            return match by {
+                Some(_) => Ok(None),
+                None => Err(
+                    "hear is for the agents that work on an issue: a person reads \
                                  messages with temet-work thread"
-                            .into(),
-                    ),
-                };
-            }
-            Command::AddProject { .. } => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "adding a project is a person's: {by} is an agent, and the machine file \
-                         says what this machine runs"
-                    ));
-                }
-                return Ok(None);
-            }
-            Command::Machine { change } => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "{} is a person's: {by} is an agent, and the machine file says what \
-                         this machine runs",
-                        change.name()
-                    ));
-                }
-                return match self.machine_refusal(change) {
-                    Some(why) => Err(why),
-                    None => Ok(None),
-                };
-            }
-            Command::Status
-            | Command::View
-            | Command::Watch
-            | Command::WatchSummary
-            | Command::Follow { .. }
-            | Command::Unfollow { .. }
-            | Command::Health
-            | Command::ReportProblem { .. }
-            | Command::Screen { .. } => {
-                return Ok(None);
-            }
-            Command::List { project } => {
-                if !self.projects.contains_key(project) {
-                    return Err(format!("there is no project {project}"));
-                }
-                return Ok(None);
-            }
-            Command::Repo { repo } => {
-                if let Some(why) = crate::write::repo_refusal(repo) {
-                    return Err(why);
-                }
-                return Ok(None);
-            }
-            Command::Pull { repo, sha, .. } => {
-                if let Some(why) =
-                    crate::write::repo_refusal(repo).or_else(|| crate::write::sha_refusal(sha))
-                {
-                    return Err(why);
-                }
-                return Ok(None);
-            }
-            Command::Write {
-                repo, id, write, ..
-            } => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "a write is an outside client's or a person's: {by} is an agent, and \
-                         its issue's own commands change the tracker and the code host"
-                    ));
-                }
-                if let Some(why) = crate::write::id_refusal(id)
-                    .or_else(|| crate::write::repo_refusal(repo))
-                    .or_else(|| write.refusal())
-                {
-                    return Err(why);
-                }
-                if let Some(known) = self.writes.get(id) {
-                    if crate::version::same_repository(&known.repo, repo) && known.write == *write {
-                        return Ok(None);
-                    }
-                    return Err(format!(
-                        "write {id} was sent before with another write; an id names one write"
-                    ));
-                }
-                if let crate::write::Write::Issue { body, workflow, .. } = write {
-                    let project = self.issue_target(repo)?;
-                    if let Some(project) = &project {
-                        self.issue_format(project).issue_body(body, None)?;
-                    }
-                    if let Some(initial) = workflow {
-                        let project = project.ok_or_else(|| {
-                            format!("a workflow needs an active project tracking {repo}")
-                        })?;
-                        self.validate_initial_workflow(
-                            &initial.command(IssueId::new(project.0, ""), self.clock.now_ms),
-                        )?;
-                    }
-                }
-                if matches!(write, crate::write::Write::Image { .. }) {
-                    self.image_branch_for(repo)?;
-                }
-                Event::WriteAsked {
-                    id: id.clone(),
-                    repo: repo.clone(),
-                    write: write.clone(),
-                }
-            }
-            Command::Closed { group } => {
-                if !self.groups.contains_key(group) {
-                    return Err(format!("there is no group {group}"));
-                }
-                return Ok(None);
-            }
-            Command::ClosedMilestone {
-                project,
-                milestone,
-                days,
-            } => {
-                crate::closed::cutoff_ms(self.clock.now_ms, *milestone, *days)?;
-                self.tracker_repo(project)?;
-                return Ok(None);
-            }
-            Command::File { .. } => {
-                self.filing(by, command)?;
-                return Ok(None);
-            }
-            Command::Depend { .. } => {
-                self.depending(by, command)?;
-                return Ok(None);
-            }
-            Command::Investigated { group } => {
-                let g = self.investigator(by, "investigated")?;
-                if &g.id != group {
-                    return Err(format!(
-                        "investigated {group}: you investigate for {}, not {group}",
-                        g.id
-                    ));
-                }
-                Event::Investigated {
-                    group: group.clone(),
-                    agent: by.cloned().unwrap_or_else(|| AgentId::new(PERSON)),
-                }
-            }
-            Command::Analysed { group } => {
-                let a = self.analyst(by, "analysed")?;
-                if &a.group != group {
-                    return Err(format!(
-                        "analysed {group}: you analyse for {}, not {group}",
-                        a.group
-                    ));
-                }
-                Event::Analysed {
-                    group: group.clone(),
-                    agent: a.agent.clone(),
-                }
-            }
-            Command::Offer { offer } => {
-                self.offer_offering(by, offer, self.activity.as_of_ms().unwrap_or(0))?
-            }
-            Command::Offerings | Command::Preview { .. } | Command::BriefParts { .. } => {
-                return Ok(None);
-            }
-            Command::OverturnOffering { id, gate, reason } => self.overturn_offering(
-                by,
-                *id,
-                *gate,
-                reason,
-                self.activity.as_of_ms().unwrap_or(0),
-            )?,
-            Command::Questions {
-                before: Some(0), ..
-            } => return Err("before must be a positive question number".into()),
-            Command::Questions { issue, .. }
-            | Command::Functions { issue }
-            | Command::Issue { issue, .. }
-            | Command::Change { issue, .. }
-            | Command::Ci { issue, .. }
-            | Command::Timeline { issue, .. }
-            | Command::Runs { issue }
-            | Command::Decisions { issue, .. } => {
-                at(issue)?;
-                return Ok(None);
-            }
-            Command::Merged { project, .. } => {
-                if !self.projects.contains_key(project) && !self.areas.contains_key(project) {
-                    return Err(format!("unknown project {project}"));
-                }
-                return Ok(None);
-            }
-            Command::Scores { since, .. } => {
-                if let Some(date) = since {
-                    crate::scores::since_ms(date, 0)?;
-                }
-                return Ok(None);
-            }
-            Command::Experiments | Command::Notices { .. } => return Ok(None),
-            Command::DismissNotice { id, .. } => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "{} is a person's: {by} is an agent",
-                        command.name()
-                    ));
-                }
-                self.notice_dismissed(id)?
-            }
-            Command::Cases { project, .. } => {
-                self.case_project(project)?;
-                return Ok(None);
-            }
-            Command::BuildCases { project } => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "cases build is a person's: {by} is an agent, and no agent builds eval \
-                         cases"
-                    ));
-                }
-                self.case_project(project)?;
-                Event::CasesAsked {
-                    project: project.clone(),
-                }
-            }
-            Command::NotesAsRead { issue, .. } => {
-                at(issue)?;
-                return Ok(None);
-            }
-            Command::Notes {
-                issue,
-                kind,
-                search,
-                project,
-                ..
-            } => {
-                if let Some(kind) = kind {
-                    crate::model::NoteKind::parse(kind)?;
-                }
-                match (issue, search) {
-                    (Some(issue), None) => {
-                        at(issue)?;
-                    }
-                    (None, Some(words)) if !words.trim().is_empty() => {}
-                    (Some(_), Some(_)) => {
-                        return Err("notes takes an issue or --search, not both".into());
-                    }
-                    _ => return Err("notes needs an issue, or --search and its words".into()),
-                }
-                if let Some(p) = project
-                    && !self.projects.contains_key(p)
-                {
-                    return Err(format!("there is no project {p}"));
-                }
-                return Ok(None);
-            }
-            Command::RunNote { .. } => return Err("use note --run for a scheduled session".into()),
-            Command::Note { .. } => match self.note(by, command)? {
-                Some(note) => Event::NoteWritten { note },
-                None => return Ok(None),
-            },
-            Command::PreviewWorkflow { .. } | Command::ApplyWorkflow { .. } => {
-                return Err("workflow controls require a batch".into());
-            }
-            Command::SetWorkflow { issue, .. } => {
-                at(issue)?;
-                self.checked_workflow(command)?
-            }
-            Command::Workflow { issue, project } => {
-                crate::workflow::read_refusal(issue.as_ref(), project.as_ref())?;
-                return Ok(None);
-            }
-            Command::StartStep { .. } => Event::StepStarted {
-                step: self.start_step(by, command)?,
-            },
-            Command::ChangeStep { .. } => match self.change_step(by, command)? {
-                crate::steps::Changed::Kept(step) => Event::StepChanged { step },
-                crate::steps::Changed::Same(_) => return Ok(None),
-            },
-            Command::EndStep { .. } => match self.end_step(by, command)? {
-                crate::steps::Changed::Kept(step) => Event::StepEnded { step },
-                crate::steps::Changed::Same(_) => return Ok(None),
-            },
-            Command::RenewSteps { .. } => {
-                crate::steps::writer_refusal(by, command)?;
-                return Ok(None);
-            }
-            Command::Called { step } | Command::Points { step } => {
-                step.validate()?;
-                return Ok(None);
-            }
-            Command::Steps { issue, project, .. } => {
-                crate::steps::read_refusal(issue.as_ref(), project.as_ref())?;
-                return Ok(None);
-            }
-            Command::Order { .. }
-            | Command::SetRecord { .. }
-            | Command::RemoveRecord { .. }
-            | Command::KeepText { .. } => {
+                        .into(),
+                ),
+            };
+        }
+        Command::AddProject { .. } => {
+            if let Some(by) = by {
                 return Err(format!(
-                    "{} is kept by the daemon's host, which holds what it writes: send it to \
-                     the daemon",
+                    "adding a project is a person's: {by} is an agent, and the machine file \
+                         says what this machine runs"
+                ));
+            }
+            return Ok(None);
+        }
+        Command::Machine { change } => {
+            if let Some(by) = by {
+                return Err(format!(
+                    "{} is a person's: {by} is an agent, and the machine file says what \
+                         this machine runs",
+                    change.name()
+                ));
+            }
+            return match crate::machine::machine_refusal(world, change) {
+                Some(why) => Err(why),
+                None => Ok(None),
+            };
+        }
+        Command::Status
+        | Command::View
+        | Command::Watch
+        | Command::WatchSummary
+        | Command::Follow { .. }
+        | Command::Unfollow { .. }
+        | Command::Health
+        | Command::ReportProblem { .. }
+        | Command::Screen { .. } => {
+            return Ok(None);
+        }
+        Command::List { project } => {
+            if !world.projects.contains_key(project) {
+                return Err(format!("there is no project {project}"));
+            }
+            return Ok(None);
+        }
+        Command::Repo { repo } => {
+            if let Some(why) = crate::write::repo_refusal(repo) {
+                return Err(why);
+            }
+            return Ok(None);
+        }
+        Command::Pull { repo, sha, .. } => {
+            if let Some(why) =
+                crate::write::repo_refusal(repo).or_else(|| crate::write::sha_refusal(sha))
+            {
+                return Err(why);
+            }
+            return Ok(None);
+        }
+        Command::Write {
+            repo, id, write, ..
+        } => {
+            if let Some(by) = by {
+                return Err(format!(
+                    "a write is an outside client's or a person's: {by} is an agent, and \
+                         its issue's own commands change the tracker and the code host"
+                ));
+            }
+            if let Some(why) = crate::write::id_refusal(id)
+                .or_else(|| crate::write::repo_refusal(repo))
+                .or_else(|| write.refusal())
+            {
+                return Err(why);
+            }
+            if let Some(known) = world.writes.get(id) {
+                if crate::version::same_repository(&known.repo, repo) && known.write == *write {
+                    return Ok(None);
+                }
+                return Err(format!(
+                    "write {id} was sent before with another write; an id names one write"
+                ));
+            }
+            if let crate::write::Write::Issue { body, workflow, .. } = write {
+                let project = world.issue_target(repo)?;
+                if let Some(project) = &project {
+                    world.issue_format(project).issue_body(body, None)?;
+                }
+                if let Some(initial) = workflow {
+                    let project = project.ok_or_else(|| {
+                        format!("a workflow needs an active project tracking {repo}")
+                    })?;
+                    crate::workflow::validate_initial_workflow(
+                        world,
+                        &initial.command(IssueId::new(project.0, ""), world.clock.now_ms),
+                    )?;
+                }
+            }
+            if matches!(write, crate::write::Write::Image { .. }) {
+                world.image_branch_for(repo)?;
+            }
+            Event::WriteAsked {
+                id: id.clone(),
+                repo: repo.clone(),
+                write: write.clone(),
+            }
+        }
+        Command::Closed { group } => {
+            if !world.groups.contains_key(group) {
+                return Err(format!("there is no group {group}"));
+            }
+            return Ok(None);
+        }
+        Command::ClosedMilestone {
+            project,
+            milestone,
+            days,
+        } => {
+            crate::closed::cutoff_ms(world.clock.now_ms, *milestone, *days)?;
+            world.tracker_repo(project)?;
+            return Ok(None);
+        }
+        Command::File { .. } => {
+            filing(world, by, command)?;
+            return Ok(None);
+        }
+        Command::Depend { .. } => {
+            depending(world, by, command)?;
+            return Ok(None);
+        }
+        Command::Investigated { group } => {
+            let g = investigator(world, by, "investigated")?;
+            if &g.id != group {
+                return Err(format!(
+                    "investigated {group}: you investigate for {}, not {group}",
+                    g.id
+                ));
+            }
+            Event::Investigated {
+                group: group.clone(),
+                agent: by.cloned().unwrap_or_else(|| AgentId::new(PERSON)),
+            }
+        }
+        Command::Analysed { group } => {
+            let a = crate::offering::analyst(world, by, "analysed")?;
+            if &a.group != group {
+                return Err(format!(
+                    "analysed {group}: you analyse for {}, not {group}",
+                    a.group
+                ));
+            }
+            Event::Analysed {
+                group: group.clone(),
+                agent: a.agent.clone(),
+            }
+        }
+        Command::Offer { offer } => crate::offering::offer_offering(
+            world,
+            by,
+            offer,
+            world.activity.as_of_ms().unwrap_or(0),
+        )?,
+        Command::Offerings | Command::Preview { .. } | Command::BriefParts { .. } => {
+            return Ok(None);
+        }
+        Command::OverturnOffering { id, gate, reason } => crate::offering::overturn_offering(
+            world,
+            by,
+            *id,
+            *gate,
+            reason,
+            world.activity.as_of_ms().unwrap_or(0),
+        )?,
+        Command::Questions {
+            before: Some(0), ..
+        } => return Err("before must be a positive question number".into()),
+        Command::Questions { issue, .. }
+        | Command::Functions { issue }
+        | Command::Issue { issue, .. }
+        | Command::Change { issue, .. }
+        | Command::Ci { issue, .. }
+        | Command::Timeline { issue, .. }
+        | Command::Runs { issue }
+        | Command::Decisions { issue, .. } => {
+            at(issue)?;
+            return Ok(None);
+        }
+        Command::Merged { project, .. } => {
+            if !world.projects.contains_key(project) && !world.areas.contains_key(project) {
+                return Err(format!("unknown project {project}"));
+            }
+            return Ok(None);
+        }
+        Command::Scores { since, .. } => {
+            if let Some(date) = since {
+                crate::scores::since_ms(date, 0)?;
+            }
+            return Ok(None);
+        }
+        Command::Experiments | Command::Notices { .. } => return Ok(None),
+        Command::DismissNotice { id, .. } => {
+            if let Some(by) = by {
+                return Err(format!(
+                    "{} is a person's: {by} is an agent",
                     command.name()
                 ));
             }
-            Command::Records { .. } | Command::Text { .. } => {
-                crate::records::read_refusal(command)?;
-                return Ok(None);
+            crate::notice::notice_dismissed(world, id)?
+        }
+        Command::Cases { project, .. } => {
+            case_project(world, project)?;
+            return Ok(None);
+        }
+        Command::BuildCases { project } => {
+            if let Some(by) = by {
+                return Err(format!(
+                    "cases build is a person's: {by} is an agent, and no agent builds eval \
+                         cases"
+                ));
             }
-            Command::ImportSteps { issue, .. } => match self.import_steps(by, command)? {
-                Some(steps) => Event::StepsImported {
-                    issue: issue.clone(),
-                    steps,
-                },
-                None => return Ok(None),
-            },
-            Command::TakeLease { .. } => match self.take_lease(by, command)? {
-                crate::leases::Took::New(lease) => Event::LeaseTaken { lease },
-                crate::leases::Took::Again(_) => return Ok(None),
-            },
-            Command::RenewLease { .. } => {
-                self.renew_lease(by, command)?;
-                return Ok(None);
+            case_project(world, project)?;
+            Event::CasesAsked {
+                project: project.clone(),
             }
-            Command::GiveLease { .. } => match self.give_lease(by, command)? {
-                Some(lease) => Event::LeaseGiven { lease },
-                None => return Ok(None),
-            },
-            Command::Leases { .. } => return Ok(None),
-            Command::ProjectOf { machine, path } => {
-                if machine.0.trim().is_empty() || machine.0.chars().any(char::is_control) {
-                    return Err("project-of needs a machine".into());
-                }
-                if !std::path::Path::new(path).is_absolute() || path.contains('\0') {
-                    return Err("project-of needs an absolute path".into());
-                }
-                return Ok(None);
+        }
+        Command::NotesAsRead { issue, .. } => {
+            at(issue)?;
+            return Ok(None);
+        }
+        Command::Notes {
+            issue,
+            kind,
+            search,
+            project,
+            ..
+        } => {
+            if let Some(kind) = kind {
+                crate::model::NoteKind::parse(kind)?;
             }
-            Command::SearchIssues { words, .. } => {
-                if words.trim().is_empty() {
-                    return Err("issue search needs at least one word".into());
-                }
-                return Ok(None);
-            }
-            Command::Pulls { project }
-            | Command::Docs { project }
-            | Command::Sessions { project }
-            | Command::Show { project, .. }
-            | Command::Offers { project, .. }
-            | Command::Search { project, .. }
-            | Command::Code { project, .. } => {
-                if !self.projects.contains_key(project) {
-                    let mut known: Vec<String> =
-                        self.projects.keys().map(ToString::to_string).collect();
-                    known.sort();
-                    return Err(format!(
-                        "there is no project {project}; the projects are: {}",
-                        if known.is_empty() {
-                            "none".to_string()
-                        } else {
-                            known.join(", ")
-                        }
-                    ));
-                }
-                if let Command::Show {
-                    on: Some(machine),
-                    at,
-                    path,
-                    ..
-                } = command
-                {
-                    if at.is_some() {
-                        return Err("show takes either --on or --at".into());
-                    }
-                    if machine.0.trim().is_empty() || path.is_empty() {
-                        return Err("show --on needs a machine and a path".into());
-                    }
-                }
-                if let Command::Show {
-                    at: Some(At::Issue(issue)),
-                    ..
-                }
-                | Command::Search {
-                    at: Some(At::Issue(issue)),
-                    ..
-                } = command
-                {
+            match (issue, search) {
+                (Some(issue), None) => {
                     at(issue)?;
                 }
-                return Ok(None);
+                (None, Some(words)) if !words.trim().is_empty() => {}
+                (Some(_), Some(_)) => {
+                    return Err("notes takes an issue or --search, not both".into());
+                }
+                _ => return Err("notes needs an issue, or --search and its words".into()),
             }
-            Command::Plan { issue, plan } | Command::PlanStages { issue, plan, .. } => {
-                self.may_step(by, "plan", Role::Refiner, issue)?;
-                let now = at(issue)?;
-                if now != Stage::Refining {
-                    return refuse(issue, now, "refining");
-                }
-                if plan.checks.is_empty() {
-                    return Err("a plan needs at least one check".into());
-                }
-                let task = Scope::Task(issue.clone());
-                let who = by.map_or_else(|| PERSON.to_string(), |a| a.0.clone());
-                let mut bound: std::collections::BTreeMap<String, &str> = Default::default();
-                for (key, value) in &plan.settings {
-                    let role = settings::recorded_role(None, key, &who);
-                    let at = self
-                        .may_set(by, &task, None, key)
-                        .and_then(|()| settings::check_level(key, task.level()))
-                        .and_then(|()| settings::check_value(key, value))
-                        .and_then(|()| self.check_choice(key, value))
-                        .and_then(|()| self.model_key(&task, role, key))
-                        .and_then(|at| self.check_task_value(issue, role, &at, value).map(|()| at))
-                        .map_err(|e| format!("the plan's settings: {e}"))?;
-                    if let Some(other) = bound.insert(at.clone(), key) {
-                        return Err(format!(
-                            "the plan's settings: {other} and {key} are both {at}; give one"
-                        ));
+            if let Some(p) = project
+                && !world.projects.contains_key(p)
+            {
+                return Err(format!("there is no project {p}"));
+            }
+            return Ok(None);
+        }
+        Command::RunNote { .. } => return Err("use note --run for a scheduled session".into()),
+        Command::Note { .. } => match crate::notes::note(world, by, command)? {
+            Some(note) => Event::NoteWritten { note },
+            None => return Ok(None),
+        },
+        Command::PreviewWorkflow { .. } | Command::ApplyWorkflow { .. } => {
+            return Err("workflow controls require a batch".into());
+        }
+        Command::SetWorkflow { issue, .. } => {
+            at(issue)?;
+            crate::workflow::checked_workflow(world, command)?
+        }
+        Command::Workflow { issue, project } => {
+            crate::workflow::read_refusal(issue.as_ref(), project.as_ref())?;
+            return Ok(None);
+        }
+        Command::StartStep { .. } => Event::StepStarted {
+            step: crate::steps::start_step(world, by, command)?,
+        },
+        Command::ChangeStep { .. } => match crate::steps::change_step(world, by, command)? {
+            crate::steps::Changed::Kept(step) => Event::StepChanged { step },
+            crate::steps::Changed::Same(_) => return Ok(None),
+        },
+        Command::EndStep { .. } => match crate::steps::end_step(world, by, command)? {
+            crate::steps::Changed::Kept(step) => Event::StepEnded { step },
+            crate::steps::Changed::Same(_) => return Ok(None),
+        },
+        Command::RenewSteps { .. } => {
+            crate::steps::writer_refusal(by, command)?;
+            return Ok(None);
+        }
+        Command::Called { step } | Command::Points { step } => {
+            step.validate()?;
+            return Ok(None);
+        }
+        Command::Steps { issue, project, .. } => {
+            crate::steps::read_refusal(issue.as_ref(), project.as_ref())?;
+            return Ok(None);
+        }
+        Command::Order { .. }
+        | Command::SetRecord { .. }
+        | Command::RemoveRecord { .. }
+        | Command::KeepText { .. } => {
+            return Err(format!(
+                "{} is kept by the daemon's host, which holds what it writes: send it to \
+                     the daemon",
+                command.name()
+            ));
+        }
+        Command::Records { .. } | Command::Text { .. } => {
+            crate::records::read_refusal(command)?;
+            return Ok(None);
+        }
+        Command::ImportSteps { issue, .. } => match crate::steps::import_steps(world, by, command)?
+        {
+            Some(steps) => Event::StepsImported {
+                issue: issue.clone(),
+                steps,
+            },
+            None => return Ok(None),
+        },
+        Command::TakeLease { .. } => match crate::leases::take_lease(world, by, command)? {
+            crate::leases::Took::New(lease) => Event::LeaseTaken { lease },
+            crate::leases::Took::Again(_) => return Ok(None),
+        },
+        Command::RenewLease { .. } => {
+            crate::leases::renew_lease(world, by, command)?;
+            return Ok(None);
+        }
+        Command::GiveLease { .. } => match crate::leases::give_lease(world, by, command)? {
+            Some(lease) => Event::LeaseGiven { lease },
+            None => return Ok(None),
+        },
+        Command::Leases { .. } => return Ok(None),
+        Command::ProjectOf { machine, path } => {
+            if machine.0.trim().is_empty() || machine.0.chars().any(char::is_control) {
+                return Err("project-of needs a machine".into());
+            }
+            if !std::path::Path::new(path).is_absolute() || path.contains('\0') {
+                return Err("project-of needs an absolute path".into());
+            }
+            return Ok(None);
+        }
+        Command::SearchIssues { words, .. } => {
+            if words.trim().is_empty() {
+                return Err("issue search needs at least one word".into());
+            }
+            return Ok(None);
+        }
+        Command::Pulls { project }
+        | Command::Docs { project }
+        | Command::Sessions { project }
+        | Command::Show { project, .. }
+        | Command::Offers { project, .. }
+        | Command::Search { project, .. }
+        | Command::Code { project, .. } => {
+            if !world.projects.contains_key(project) {
+                let mut known: Vec<String> =
+                    world.projects.keys().map(ToString::to_string).collect();
+                known.sort();
+                return Err(format!(
+                    "there is no project {project}; the projects are: {}",
+                    if known.is_empty() {
+                        "none".to_string()
+                    } else {
+                        known.join(", ")
                     }
+                ));
+            }
+            if let Command::Show {
+                on: Some(machine),
+                at,
+                path,
+                ..
+            } = command
+            {
+                if at.is_some() {
+                    return Err("show takes either --on or --at".into());
                 }
-                let mut plan = plan.clone();
-                for names in [&mut plan.labels, &mut plan.functions] {
-                    for name in names.iter_mut() {
-                        if name.trim().is_empty()
-                            || name.contains(char::is_control)
-                            || name.contains(['\u{2028}', '\u{2029}'])
-                        {
-                            return Err("a label or function needs a single nonempty name".into());
-                        }
-                        *name = name.trim().to_owned();
-                    }
-                    names.sort();
-                    names.dedup();
+                if machine.0.trim().is_empty() || path.is_empty() {
+                    return Err("show --on needs a machine and a path".into());
                 }
-                for on in &mut plan.depends_on {
-                    if on.project.0.is_empty() {
-                        on.project = issue.project.clone();
-                    }
-                    if on == issue {
-                        return Err(format!("{issue} cannot wait for itself"));
-                    }
-                    if on.key.is_empty()
-                        || on.key.parse::<u64>() == Ok(0)
-                        || !on.key.starts_with(|c: char| c.is_ascii_alphanumeric())
-                        || !on
-                            .key
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                        || on.project.0.contains('#')
-                        || on.project.0.contains(char::is_whitespace)
-                    {
-                        return Err(format!("invalid dependency {on}"));
-                    }
-                    self.may_wait_for(on)?;
-                }
-                plan.depends_on.sort();
-                plan.depends_on.dedup();
-                for c in &mut plan.checks {
-                    c.done_when = clean(&c.done_when);
-                    c.proven_by = clean(&c.proven_by);
-                }
-                if let Some(c) = plan
-                    .checks
-                    .iter()
-                    .find(|c| c.done_when.trim().is_empty() || c.proven_by.trim().is_empty())
-                {
+            }
+            if let Command::Show {
+                at: Some(At::Issue(issue)),
+                ..
+            }
+            | Command::Search {
+                at: Some(At::Issue(issue)),
+                ..
+            } = command
+            {
+                at(issue)?;
+            }
+            return Ok(None);
+        }
+        Command::Plan { issue, plan } | Command::PlanStages { issue, plan, .. } => {
+            may_step(world, by, "plan", Role::Refiner, issue)?;
+            let now = at(issue)?;
+            if now != Stage::Refining {
+                return refuse(issue, now, "refining");
+            }
+            if plan.checks.is_empty() {
+                return Err("a plan needs at least one check".into());
+            }
+            let task = Scope::Task(issue.clone());
+            let who = by.map_or_else(|| PERSON.to_string(), |a| a.0.clone());
+            let mut bound: std::collections::BTreeMap<String, &str> = Default::default();
+            for (key, value) in &plan.settings {
+                let role = settings::recorded_role(None, key, &who);
+                let at = may_set(world, by, &task, None, key)
+                    .and_then(|()| settings::check_level(key, task.level()))
+                    .and_then(|()| settings::check_value(key, value))
+                    .and_then(|()| crate::settings::check_choice(world, key, value))
+                    .and_then(|()| crate::settings::model_key(world, &task, role, key))
+                    .and_then(|at| {
+                        crate::settings::check_task_value(world, issue, role, &at, value)
+                            .map(|()| at)
+                    })
+                    .map_err(|e| format!("the plan's settings: {e}"))?;
+                if let Some(other) = bound.insert(at.clone(), key) {
                     return Err(format!(
-                        "every check needs done_when and proven_by; one has done_when {:?} and proven_by {:?}",
-                        c.done_when, c.proven_by
+                        "the plan's settings: {other} and {key} are both {at}; give one"
                     ));
                 }
-                if let Some(command) = plan.bug_test.as_mut() {
-                    *command = clean(command).trim().to_string();
-                    if command.is_empty() {
-                        return Err("the plan's bug_test is empty; give the shell command that \
+            }
+            let mut plan = plan.clone();
+            for names in [&mut plan.labels, &mut plan.functions] {
+                for name in names.iter_mut() {
+                    if name.trim().is_empty()
+                        || name.contains(char::is_control)
+                        || name.contains(['\u{2028}', '\u{2029}'])
+                    {
+                        return Err("a label or function needs a single nonempty name".into());
+                    }
+                    *name = name.trim().to_owned();
+                }
+                names.sort();
+                names.dedup();
+            }
+            for on in &mut plan.depends_on {
+                if on.project.0.is_empty() {
+                    on.project = issue.project.clone();
+                }
+                if on == issue {
+                    return Err(format!("{issue} cannot wait for itself"));
+                }
+                if on.key.is_empty()
+                    || on.key.parse::<u64>() == Ok(0)
+                    || !on.key.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    || !on
+                        .key
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                    || on.project.0.contains('#')
+                    || on.project.0.contains(char::is_whitespace)
+                {
+                    return Err(format!("invalid dependency {on}"));
+                }
+                may_wait_for(world, on)?;
+            }
+            plan.depends_on.sort();
+            plan.depends_on.dedup();
+            for c in &mut plan.checks {
+                c.done_when = clean(&c.done_when);
+                c.proven_by = clean(&c.proven_by);
+            }
+            if let Some(c) = plan
+                .checks
+                .iter()
+                .find(|c| c.done_when.trim().is_empty() || c.proven_by.trim().is_empty())
+            {
+                return Err(format!(
+                    "every check needs done_when and proven_by; one has done_when {:?} and proven_by {:?}",
+                    c.done_when, c.proven_by
+                ));
+            }
+            if let Some(command) = plan.bug_test.as_mut() {
+                *command = clean(command).trim().to_string();
+                if command.is_empty() {
+                    return Err("the plan's bug_test is empty; give the shell command that \
                                     runs only the test that shows the bug, or leave it out"
-                            .into());
-                    }
-                }
-                self.check_finding(issue, &mut plan, || match command {
-                    Command::PlanStages { stages, .. } => self.planned_flow(issue, stages),
-                    _ => Ok(self.selected_flow(issue)),
-                })?;
-                for c in &mut plan.checks {
-                    c.state = Some(CheckState::Waiting);
-                }
-                Event::PlanWritten {
-                    issue: issue.clone(),
-                    plan,
+                        .into());
                 }
             }
-            Command::Ready {
-                issue,
-                pull,
-                pulls,
-                replies,
-            } => {
-                self.may_step(by, "ready", Role::Author, issue)?;
-                if self
-                    .issues
-                    .get(issue)
-                    .is_some_and(|i| i.preparation.pending())
-                {
-                    return Err(format!("{issue} is already being prepared for review"));
+            crate::finding::check_finding(world, issue, &mut plan, || match command {
+                Command::PlanStages { stages, .. } => {
+                    crate::workflow::planned_flow(world, issue, stages)
                 }
-                match at(issue)? {
-                    Stage::Working | Stage::Fixing { .. } => {
-                        let replies = self.replies(issue, replies)?;
-                        let (repos, known) = self.issues.get(issue).map_or_else(
-                            || (Vec::new(), Vec::new()),
-                            |i| (self.repos_of(i), i.pulls.keys().cloned().collect()),
-                        );
-                        let list: Vec<String> = repos.iter().map(ToString::to_string).collect();
-                        let mut named = pulls.clone();
-                        if let Some(n) = pull {
-                            let [only] = repos.as_slice() else {
-                                return Err(format!(
-                                    "{issue} changes several repositories ({}); say which: \
-                                     repo=number for each, as in temet-work ready {issue} {}",
-                                    list.join(", "),
-                                    list.iter()
-                                        .map(|r| format!("{r}=<number>"))
-                                        .collect::<Vec<_>>()
-                                        .join(" ")
-                                ));
-                            };
-                            named.insert(only.clone(), n.clone());
-                        }
-                        if let Some(r) = named.keys().find(|r| !repos.contains(r)) {
+                _ => Ok(crate::selection::selected_flow(world, issue)),
+            })?;
+            for c in &mut plan.checks {
+                c.state = Some(CheckState::Waiting);
+            }
+            Event::PlanWritten {
+                issue: issue.clone(),
+                plan,
+            }
+        }
+        Command::Ready {
+            issue,
+            pull,
+            pulls,
+            replies,
+        } => {
+            may_step(world, by, "ready", Role::Author, issue)?;
+            if world
+                .issues
+                .get(issue)
+                .is_some_and(|i| i.preparation.pending())
+            {
+                return Err(format!("{issue} is already being prepared for review"));
+            }
+            match at(issue)? {
+                Stage::Working | Stage::Fixing { .. } => {
+                    let replies = self::replies(world, issue, replies)?;
+                    let (repos, known) = world.issues.get(issue).map_or_else(
+                        || (Vec::new(), Vec::new()),
+                        |i| (world.repos_of(i), i.pulls.keys().cloned().collect()),
+                    );
+                    let list: Vec<String> = repos.iter().map(ToString::to_string).collect();
+                    let mut named = pulls.clone();
+                    if let Some(n) = pull {
+                        let [only] = repos.as_slice() else {
                             return Err(format!(
-                                "{r} is not a repository {issue} changes; they are {}",
-                                list.join(", ")
+                                "{issue} changes several repositories ({}); say which: \
+                                     repo=number for each, as in temet-work ready {issue} {}",
+                                list.join(", "),
+                                list.iter()
+                                    .map(|r| format!("{r}=<number>"))
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
                             ));
-                        }
-                        let lacking: Vec<&ProjectId> = repos
-                            .iter()
-                            .filter(|r| !named.contains_key(*r) && !known.contains(*r))
-                            .collect();
-                        if !lacking.is_empty() {
-                            return Err(if repos.len() > 1 {
-                                format!(
-                                    "say which pull request in each repository: temet-work ready {issue} {}",
-                                    lacking
-                                        .iter()
-                                        .map(|r| format!("{r}=<number>"))
-                                        .collect::<Vec<_>>()
-                                        .join(" ")
-                                )
-                            } else {
-                                format!("say which pull request: temet-work ready {issue} <number>")
-                            });
-                        }
-                        Event::PullRequestReady {
-                            issue: issue.clone(),
-                            pull: None,
-                            pulls: named,
-                            replies,
-                            tests: self.before_review(issue, false),
-                        }
+                        };
+                        named.insert(only.clone(), n.clone());
                     }
-                    now @ Stage::InReview { .. } => {
+                    if let Some(r) = named.keys().find(|r| !repos.contains(r)) {
                         return Err(format!(
-                            "{issue} is {}, not being worked on: push the fix to the pull \
-                             request and tell the reviewer what changed (temet-work tell \
-                             {issue} reviewer -); it judges the new commit in this review",
-                            stage(now)
+                            "{r} is not a repository {issue} changes; they are {}",
+                            list.join(", ")
                         ));
                     }
-                    now => return refuse(issue, now, "being worked on"),
-                }
-            }
-            Command::Review {
-                issue,
-                verdict,
-                failed,
-                open,
-            } => {
-                self.may_step(by, "review", Role::Reviewer, issue)?;
-                let stage = by.and_then(|id| self.agents.get(id)?.stage.as_deref());
-                let current = at(issue)?;
-                let item = &self.issues[issue];
-                let review = item.review_for(stage);
-                if item.preparing().is_some() && review.is_none_or(|r| !r.pre_worktree) {
-                    return Err(format!("{issue} is still being prepared for review"));
-                }
-                let round = match (current, review) {
-                    (_, Some(r))
-                        if item.accepts_reviews() && (!item.in_session() || r.pre_worktree) =>
-                    {
-                        r.round
-                    }
-                    (Stage::InReview { round }, None) => round,
-                    (other, _) => return refuse(issue, other, "in review"),
-                };
-                if let Some(a) = by
-                    .and_then(|by| self.agents.get(by))
-                    .filter(|a| a.awaits_brief())
-                {
-                    return Err(format!(
-                        "a person moved {} to {issue}, and its brief for {issue} has not reached \
-                         it yet; review the whole change once it has",
-                        a.id
-                    ));
-                }
-                let seat = if let Some(rev) = review {
-                    if self.issues[issue].review_ok || rev.arbitrating {
-                        return Err(format!("{} of {issue} already has a verdict", rev.stage));
-                    }
-                    let seat = match by {
-                        Some(agent_id) => self
-                            .agents
-                            .get(agent_id)
-                            .and_then(|a| a.seat.clone())
-                            .filter(|s| rev.seats.contains(s))
-                            .ok_or_else(|| {
-                                format!(
-                                    "{agent_id} is not assigned to an active reviewer seat for {} \
-                                     of {issue}",
-                                    rev.stage
-                                )
-                            })?,
-                        None => rev
-                            .seats
-                            .iter()
-                            .find(|s| !rev.seat_done(s))
-                            .cloned()
-                            .ok_or_else(|| {
-                                format!("{} of {issue} has no undecided reviewer seat", rev.stage)
-                            })?,
-                    };
-                    if rev.seat_done(&seat) {
-                        return Err(format!(
-                            "reviewer seat {seat} already submitted a verdict for {} round {} of \
-                             {issue}",
-                            rev.stage, rev.round
-                        ));
-                    }
-                    if by.is_some() && !rev.seat_told(&seat) {
-                        return Err(format!(
-                            "{} round {} of {issue} has not reached seat {seat} yet",
-                            rev.stage, rev.round
-                        ));
-                    }
-                    Some(seat)
-                } else {
-                    let heard = self
-                        .issues
-                        .get(issue)
-                        .is_some_and(|i| i.told && i.to_tell() == Some(Role::Reviewer));
-                    let revised = self
-                        .issues
-                        .get(issue)
-                        .filter(|i| !i.revised_from.is_empty());
-                    if by.is_some() && !heard {
-                        return Err(match revised {
-                            Some(i) if i.fixing_in_review() => format!(
-                                "CI failed on the commit pushed to {issue} during review round \
-                                 {round}, and its author is fixing it; you are told of the next \
-                                 commit, and judge that one"
-                            ),
-                            Some(_) => format!(
-                                "a commit was pushed to {issue} during review round {round}, after \
-                                 you were last told of its head; its message is on its way to \
-                                 you, and you judge what changed once it reaches you"
-                            ),
-                            None => format!(
-                                "review round {round} of {issue} started after your review began; \
-                                 review the whole change again once its message reaches you"
-                            ),
+                    let lacking: Vec<&ProjectId> = repos
+                        .iter()
+                        .filter(|r| !named.contains_key(*r) && !known.contains(*r))
+                        .collect();
+                    if !lacking.is_empty() {
+                        return Err(if repos.len() > 1 {
+                            format!(
+                                "say which pull request in each repository: temet-work ready {issue} {}",
+                                lacking
+                                    .iter()
+                                    .map(|r| format!("{r}=<number>"))
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            )
+                        } else {
+                            format!("say which pull request: temet-work ready {issue} <number>")
                         });
                     }
-                    None
+                    Event::PullRequestReady {
+                        issue: issue.clone(),
+                        pull: None,
+                        pulls: named,
+                        replies,
+                        tests: world.before_review(issue, false),
+                    }
+                }
+                now @ Stage::InReview { .. } => {
+                    return Err(format!(
+                        "{issue} is {}, not being worked on: push the fix to the pull \
+                             request and tell the reviewer what changed (temet-work tell \
+                             {issue} reviewer -); it judges the new commit in this review",
+                        stage(now)
+                    ));
+                }
+                now => return refuse(issue, now, "being worked on"),
+            }
+        }
+        Command::Review {
+            issue,
+            verdict,
+            failed,
+            open,
+        } => {
+            may_step(world, by, "review", Role::Reviewer, issue)?;
+            let stage = by.and_then(|id| world.agents.get(id)?.stage.as_deref());
+            let current = at(issue)?;
+            let item = &world.issues[issue];
+            let review = item.review_for(stage);
+            if item.preparing().is_some() && review.is_none_or(|r| !r.pre_worktree) {
+                return Err(format!("{issue} is still being prepared for review"));
+            }
+            let round = match (current, review) {
+                (_, Some(r))
+                    if item.accepts_reviews() && (!item.in_session() || r.pre_worktree) =>
+                {
+                    r.round
+                }
+                (Stage::InReview { round }, None) => round,
+                (other, _) => return refuse(issue, other, "in review"),
+            };
+            if let Some(a) = by
+                .and_then(|by| world.agents.get(by))
+                .filter(|a| a.awaits_brief())
+            {
+                return Err(format!(
+                    "a person moved {} to {issue}, and its brief for {issue} has not reached \
+                         it yet; review the whole change once it has",
+                    a.id
+                ));
+            }
+            let seat = if let Some(rev) = review {
+                if world.issues[issue].review_ok || rev.arbitrating {
+                    return Err(format!("{} of {issue} already has a verdict", rev.stage));
+                }
+                let seat = match by {
+                    Some(agent_id) => world
+                        .agents
+                        .get(agent_id)
+                        .and_then(|a| a.seat.clone())
+                        .filter(|s| rev.seats.contains(s))
+                        .ok_or_else(|| {
+                            format!(
+                                "{agent_id} is not assigned to an active reviewer seat for {} \
+                                     of {issue}",
+                                rev.stage
+                            )
+                        })?,
+                    None => rev
+                        .seats
+                        .iter()
+                        .find(|s| !rev.seat_done(s))
+                        .cloned()
+                        .ok_or_else(|| {
+                            format!("{} of {issue} has no undecided reviewer seat", rev.stage)
+                        })?,
                 };
-                let Judged { failed, open, kept } =
-                    self.judged(issue, stage, round, verdict, failed, open)?;
-                let verdict = match verdict {
-                    Verdict::Approve => Verdict::Approve,
-                    Verdict::Block { points } => {
-                        let mut points: Vec<String> = points
-                            .iter()
-                            .map(|p| clean(p))
-                            .filter(|p| !p.trim().is_empty())
-                            .map(|p| self.point_repo(issue, p))
-                            .collect();
-                        let new = points.len();
-                        points.extend(kept);
-                        if points.is_empty() {
-                            return Err(
-                                "a block needs at least one point to fix, or a point of the \
+                if rev.seat_done(&seat) {
+                    return Err(format!(
+                        "reviewer seat {seat} already submitted a verdict for {} round {} of \
+                             {issue}",
+                        rev.stage, rev.round
+                    ));
+                }
+                if by.is_some() && !rev.seat_told(&seat) {
+                    return Err(format!(
+                        "{} round {} of {issue} has not reached seat {seat} yet",
+                        rev.stage, rev.round
+                    ));
+                }
+                Some(seat)
+            } else {
+                let heard = world
+                    .issues
+                    .get(issue)
+                    .is_some_and(|i| i.told && i.to_tell() == Some(Role::Reviewer));
+                let revised = world
+                    .issues
+                    .get(issue)
+                    .filter(|i| !i.revised_from.is_empty());
+                if by.is_some() && !heard {
+                    return Err(match revised {
+                        Some(i) if i.fixing_in_review() => format!(
+                            "CI failed on the commit pushed to {issue} during review round \
+                                 {round}, and its author is fixing it; you are told of the next \
+                                 commit, and judge that one"
+                        ),
+                        Some(_) => format!(
+                            "a commit was pushed to {issue} during review round {round}, after \
+                                 you were last told of its head; its message is on its way to \
+                                 you, and you judge what changed once it reaches you"
+                        ),
+                        None => format!(
+                            "review round {round} of {issue} started after your review began; \
+                                 review the whole change again once its message reaches you"
+                        ),
+                    });
+                }
+                None
+            };
+            let Judged { failed, open, kept } =
+                judged(world, issue, stage, round, verdict, failed, open)?;
+            let verdict = match verdict {
+                Verdict::Approve => Verdict::Approve,
+                Verdict::Block { points } => {
+                    let mut points: Vec<String> = points
+                        .iter()
+                        .map(|p| clean(p))
+                        .filter(|p| !p.trim().is_empty())
+                        .map(|p| point_repo(world, issue, p))
+                        .collect();
+                    let new = points.len();
+                    points.extend(kept);
+                    if points.is_empty() {
+                        return Err(
+                            "a block needs at least one point to fix, or a point of the \
                                      round before kept open with --open"
-                                    .into(),
-                            );
-                        }
-                        if points.len() > MOST_POINTS {
-                            return Err(format!(
-                                "a block takes at most {MOST_POINTS} points, new and kept open \
+                                .into(),
+                        );
+                    }
+                    if points.len() > MOST_POINTS {
+                        return Err(format!(
+                            "a block takes at most {MOST_POINTS} points, new and kept open \
                                      together, so that the author's brief can list one reply for \
                                      each; this one has {} ({new} new, {} kept open): put related \
                                      points together in one",
-                                points.len(),
-                                points.len() - new
-                            ));
-                        }
-                        Verdict::Block { points }
+                            points.len(),
+                            points.len() - new
+                        ));
                     }
-                };
-                let size = self.issues[issue]
-                    .tests
-                    .as_ref()
-                    .filter(|t| t.round == round)
-                    .and_then(|t| t.size.clone());
-                if let (Some(rev), Some(seat)) = (review, seat) {
-                    Event::SeatReviewRecorded {
-                        issue: issue.clone(),
-                        stage: rev.stage.clone(),
-                        generation: rev.generation,
-                        round: rev.round,
-                        seat,
-                        agent: by.cloned(),
-                        verdict,
-                        failed,
-                        open,
-                        dispute: rev.disputed,
-                        report: (!rev.pre_worktree && rev.seats.len() == 1).then_some(
-                            crate::event::ReviewReport {
-                                size,
-                                opened: None,
-                                took_ms: None,
-                            },
-                        ),
-                    }
-                } else {
-                    Event::ReviewFinished {
-                        issue: issue.clone(),
-                        round,
-                        verdict,
-                        failed: Some(failed),
-                        open: Some(open),
-                        size,
-                        opened: None,
-                        took_ms: None,
-                    }
+                    Verdict::Block { points }
                 }
-            }
-            Command::Version { target } => {
-                self.version(by, target)?;
-                return Ok(None);
-            }
-            Command::Settings { target, .. } => {
-                self.scope_of(target)?;
-                return Ok(None);
-            }
-            Command::Set {
-                target,
-                role,
-                key,
-                value,
-                ..
-            } => {
-                let scope = self.scope_of(target)?;
-                if role.is_some() {
-                    settings::check_role(key, "--role")?;
-                }
-                self.may_set(by, &scope, *role, key)?;
-                self.agents_only(&scope, key)?;
-                settings::check_level(key, scope.level())?;
-                let value = settings::parse_value(key, value)?;
-                self.check_choice(key, &value)?;
-                let by = by.map_or_else(|| PERSON.to_string(), |a| a.0.clone());
-                let role = settings::recorded_role(*role, key, &by);
-                let key = self.model_key(&scope, role, key)?;
-                if let Scope::Task(issue) = &scope {
-                    self.check_task_value(issue, role, &key, &value)?;
-                }
-                Event::SettingSet {
-                    key,
-                    scope,
-                    role,
-                    value,
-                    by,
-                }
-            }
-            Command::Unset {
-                target, role, key, ..
-            } => {
-                let scope = self.scope_of(target)?;
-                if role.is_some() {
-                    settings::check_role(key, "--role")?;
-                }
-                self.may_set(by, &scope, *role, key)?;
-                settings::spec(key)?;
-                let who = by.map_or_else(|| PERSON.to_string(), |a| a.0.clone());
-                let at = settings::recorded_role(*role, key, &who);
-                let bound = self.setting_binding(&scope, at, key);
-                let whose = match &scope {
-                    Scope::Task(issue) if key == "model" => format!(
-                        "for the runtime the {} of {issue} runs",
-                        at.map_or("author", Role::name)
+            };
+            let size = world.issues[issue]
+                .tests
+                .as_ref()
+                .filter(|t| t.round == round)
+                .and_then(|t| t.size.clone());
+            if let (Some(rev), Some(seat)) = (review, seat) {
+                Event::SeatReviewRecorded {
+                    issue: issue.clone(),
+                    stage: rev.stage.clone(),
+                    generation: rev.generation,
+                    round: rev.round,
+                    seat,
+                    agent: by.cloned(),
+                    verdict,
+                    failed,
+                    open,
+                    dispute: rev.disputed,
+                    report: (!rev.pre_worktree && rev.seats.len() == 1).then_some(
+                        crate::event::ReviewReport {
+                            size,
+                            opened: None,
+                            took_ms: None,
+                        },
                     ),
-                    _ => "the global runtime's".to_string(),
-                };
-                let held = |key: &str| {
-                    self.settings
-                        .contains_key(&(scope.clone(), at, key.to_string()))
-                        || (by.is_none() && at.is_none() && self.agents_author_value(&scope, key))
-                };
-                if !held(&bound) {
-                    self.check_model_runtime(key)?;
-                    let for_role = at.map_or_else(String::new, |r| format!(" for {}", r.name()));
-                    let other = (bound != *key)
-                        .then(|| {
-                            self.settings
-                                .keys()
-                                .map(|(_, _, k)| k)
-                                .filter(|k| k.starts_with("model.") && **k != bound)
-                                .find(|k| held(k))
-                        })
-                        .flatten();
-                    return Err(match other {
-                        Some(other) => format!(
-                            "a plain {key} is {bound} now, {whose}, and {bound} is not set at \
+                }
+            } else {
+                Event::ReviewFinished {
+                    issue: issue.clone(),
+                    round,
+                    verdict,
+                    failed: Some(failed),
+                    open: Some(open),
+                    size,
+                    opened: None,
+                    took_ms: None,
+                }
+            }
+        }
+        Command::Version { target } => {
+            crate::version::version(world, by, target)?;
+            return Ok(None);
+        }
+        Command::Settings { target, .. } => {
+            crate::settings::scope_of(world, target)?;
+            return Ok(None);
+        }
+        Command::Set {
+            target,
+            role,
+            key,
+            value,
+            ..
+        } => {
+            let scope = crate::settings::scope_of(world, target)?;
+            if role.is_some() {
+                settings::check_role(key, "--role")?;
+            }
+            may_set(world, by, &scope, *role, key)?;
+            agents_only(world, &scope, key)?;
+            settings::check_level(key, scope.level())?;
+            let value = settings::parse_value(key, value)?;
+            crate::settings::check_choice(world, key, &value)?;
+            let by = by.map_or_else(|| PERSON.to_string(), |a| a.0.clone());
+            let role = settings::recorded_role(*role, key, &by);
+            let key = crate::settings::model_key(world, &scope, role, key)?;
+            if let Scope::Task(issue) = &scope {
+                crate::settings::check_task_value(world, issue, role, &key, &value)?;
+            }
+            Event::SettingSet {
+                key,
+                scope,
+                role,
+                value,
+                by,
+            }
+        }
+        Command::Unset {
+            target, role, key, ..
+        } => {
+            let scope = crate::settings::scope_of(world, target)?;
+            if role.is_some() {
+                settings::check_role(key, "--role")?;
+            }
+            may_set(world, by, &scope, *role, key)?;
+            settings::spec(key)?;
+            let who = by.map_or_else(|| PERSON.to_string(), |a| a.0.clone());
+            let at = settings::recorded_role(*role, key, &who);
+            let bound = world.setting_binding(&scope, at, key);
+            let whose = match &scope {
+                Scope::Task(issue) if key == "model" => format!(
+                    "for the runtime the {} of {issue} runs",
+                    at.map_or("author", Role::name)
+                ),
+                _ => "the global runtime's".to_string(),
+            };
+            let held = |key: &str| {
+                world
+                    .settings
+                    .contains_key(&(scope.clone(), at, key.to_string()))
+                    || (by.is_none() && at.is_none() && world.agents_author_value(&scope, key))
+            };
+            if !held(&bound) {
+                crate::settings::check_model_runtime(world, key)?;
+                let for_role = at.map_or_else(String::new, |r| format!(" for {}", r.name()));
+                let other = (bound != *key)
+                    .then(|| {
+                        world
+                            .settings
+                            .keys()
+                            .map(|(_, _, k)| k)
+                            .filter(|k| k.starts_with("model.") && **k != bound)
+                            .find(|k| held(k))
+                    })
+                    .flatten();
+                return Err(match other {
+                    Some(other) => format!(
+                        "a plain {key} is {bound} now, {whose}, and {bound} is not set at \
                              {target}{for_role}; {other} is: unset {other} to take it away"
-                        ),
-                        None if bound != *key => format!(
-                            "a plain {key} is {bound} now, {whose}, and {bound} is not set at \
+                    ),
+                    None if bound != *key => format!(
+                        "a plain {key} is {bound} now, {whose}, and {bound} is not set at \
                              {target}{for_role}; nothing to unset"
-                        ),
-                        None => format!("{key} is not set at {target}{for_role}; nothing to unset"),
-                    });
-                }
-                Event::SettingUnset {
-                    scope,
-                    role: at,
-                    key: bound,
-                    by: who,
-                }
+                    ),
+                    None => format!("{key} is not set at {target}{for_role}; nothing to unset"),
+                });
             }
-            Command::Tidy { project, dry_run } => {
-                if let Some(by) = by {
-                    return Err(format!("tidy is a person's: {by} is an agent"));
-                }
-                self.allow_tidy(project, *dry_run)?;
-                return Ok(None);
+            Event::SettingUnset {
+                scope,
+                role: at,
+                key: bound,
+                by: who,
             }
-            Command::ReadTracker { project } => {
-                if let Some(by) = by {
-                    return Err(format!("read-tracker is a person's: {by} is an agent"));
-                }
-                let p = self
-                    .projects
-                    .get(project)
-                    .filter(|p| !p.leaving)
-                    .ok_or_else(|| format!("unknown project {project}"))?;
-                if p.tracker.is_empty() {
-                    return Err(format!("{project} has no tracker"));
-                }
-                Event::TrackerReadAsked {
-                    project: project.clone(),
-                }
+        }
+        Command::Tidy { project, dry_run } => {
+            if let Some(by) = by {
+                return Err(format!("tidy is a person's: {by} is an agent"));
             }
-            Command::Hold => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "hold is a person's: {by} is an agent; an agent finishes its step, and a \
+            world.allow_tidy(project, *dry_run)?;
+            return Ok(None);
+        }
+        Command::ReadTracker { project } => {
+            if let Some(by) = by {
+                return Err(format!("read-tracker is a person's: {by} is an agent"));
+            }
+            let p = world
+                .projects
+                .get(project)
+                .filter(|p| !p.leaving)
+                .ok_or_else(|| format!("unknown project {project}"))?;
+            if p.tracker.is_empty() {
+                return Err(format!("{project} has no tracker"));
+            }
+            Event::TrackerReadAsked {
+                project: project.clone(),
+            }
+        }
+        Command::Hold => {
+            if let Some(by) = by {
+                return Err(format!(
+                    "hold is a person's: {by} is an agent; an agent finishes its step, and a \
                          person holds the daemon from a shell outside any agent's terminal"
-                    ));
-                }
-                if self.held {
-                    return Err(format!(
-                        "the daemon is already held{}; temet-work resume lifts the hold",
-                        self.held_since
-                            .map(|at| format!(", since {}", crate::investigation::utc(at)))
-                            .unwrap_or_default()
-                    ));
-                }
-                Event::Held
+                ));
             }
-            Command::Move { issue, stage, .. } => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "move is a person's: {by} is an agent; an agent finishes its step, and a \
+            if world.held {
+                return Err(format!(
+                    "the daemon is already held{}; temet-work resume lifts the hold",
+                    world
+                        .held_since
+                        .map(|at| format!(", since {}", crate::investigation::utc(at)))
+                        .unwrap_or_default()
+                ));
+            }
+            Event::Held
+        }
+        Command::Move { issue, stage, .. } => {
+            if let Some(by) = by {
+                return Err(format!(
+                    "move is a person's: {by} is an agent; an agent finishes its step, and a \
                          person moves an issue from a shell outside any agent's terminal"
-                    ));
-                }
-                let i = self
-                    .issues
-                    .get(issue)
-                    .ok_or_else(|| format!("there is no issue {issue}"))?;
-                Event::StageMoved {
-                    issue: issue.clone(),
-                    change: Box::new(self.stage_move(i, stage)?),
-                }
+                ));
             }
-            Command::Resume => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "resume is a person's: {by} is an agent, and only a person lifts a hold"
-                    ));
-                }
-                if !self.held {
-                    return Err("the daemon is not held; temet-work hold holds it".into());
-                }
-                Event::Resumed
+            let i = world
+                .issues
+                .get(issue)
+                .ok_or_else(|| format!("there is no issue {issue}"))?;
+            Event::StageMoved {
+                issue: issue.clone(),
+                change: Box::new(crate::moves::stage_move(world, i, stage)?),
             }
-            Command::RunMilestone { .. }
-            | Command::PauseMilestone { .. }
-            | Command::ResumeMilestone { .. }
-            | Command::StopMilestone { .. }
-            | Command::CancelMilestoneAt { .. } => self.check_milestone_run(by, command)?,
-            Command::ResumeAgent { agent, at } => {
-                if by.is_some() {
-                    return Err("resume_agent is a person's command".into());
-                }
-                self.launch_resume(agent)?;
-                if let Some(point) = at {
-                    self.point_source(agent, point)?;
-                }
-                Event::AgentResumeAsked {
-                    at: at.clone(),
-                    agent: agent.clone(),
-                }
+        }
+        Command::Resume => {
+            if let Some(by) = by {
+                return Err(format!(
+                    "resume is a person's: {by} is an agent, and only a person lifts a hold"
+                ));
             }
-            Command::Stop { agent } => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "stop is a person's: {by} is an agent; an agent finishes its step, and a \
+            if !world.held {
+                return Err("the daemon is not held; temet-work hold holds it".into());
+            }
+            Event::Resumed
+        }
+        Command::RunMilestone { .. }
+        | Command::PauseMilestone { .. }
+        | Command::ResumeMilestone { .. }
+        | Command::StopMilestone { .. }
+        | Command::CancelMilestoneAt { .. } => {
+            crate::milestone_run::check_milestone_run(world, by, command)?
+        }
+        Command::ResumeAgent { agent, at } => {
+            if by.is_some() {
+                return Err("resume_agent is a person's command".into());
+            }
+            world.launch_resume(agent)?;
+            if let Some(point) = at {
+                world.point_source(agent, point)?;
+            }
+            Event::AgentResumeAsked {
+                at: at.clone(),
+                agent: agent.clone(),
+            }
+        }
+        Command::Stop { agent } => {
+            if let Some(by) = by {
+                return Err(format!(
+                    "stop is a person's: {by} is an agent; an agent finishes its step, and a \
                          person stops agents from a shell outside any agent's terminal"
-                    ));
-                }
-                let Some(a) = self.agents.get(agent) else {
-                    return Err(format!("{agent} is not an agent this daemon started"));
+                ));
+            }
+            let Some(a) = world.agents.get(agent) else {
+                return Err(format!("{agent} is not an agent this daemon started"));
+            };
+            if let Some(at) = world.person_stops.get(agent) {
+                let since = at
+                    .map(|at| format!(" at {}", crate::investigation::utc(at)))
+                    .unwrap_or_default();
+                let then = match &a.issue {
+                    Some(issue) if world.stopped_issues.contains_key(issue) => {
+                        format!("; temet-work start {issue} lets agents start on {issue} again")
+                    }
+                    _ => String::new(),
                 };
-                if let Some(at) = self.person_stops.get(agent) {
-                    let since = at
-                        .map(|at| format!(" at {}", crate::investigation::utc(at)))
-                        .unwrap_or_default();
-                    let then = match &a.issue {
-                        Some(issue) if self.stopped_issues.contains_key(issue) => {
-                            format!("; temet-work start {issue} lets agents start on {issue} again")
-                        }
-                        _ => String::new(),
-                    };
-                    return Err(format!(
-                        "{agent} is already stopped by a person{since}{then}"
-                    ));
-                }
-                if a.state == crate::model::AgentState::Ended {
-                    return Err(format!(
-                        "{agent} has ended: its session is over, so there is nothing to stop"
-                    ));
-                }
-                Event::AgentStoppedByPerson {
-                    agent: agent.clone(),
-                }
+                return Err(format!(
+                    "{agent} is already stopped by a person{since}{then}"
+                ));
             }
-            Command::Warm { project, stage, .. } => {
-                if by.is_some() {
-                    return Err("warming a stage is a person's command".into());
-                }
-                self.warm_events(project, stage)?
+            if a.state == crate::model::AgentState::Ended {
+                return Err(format!(
+                    "{agent} has ended: its session is over, so there is nothing to stop"
+                ));
             }
-            Command::StartStage { issue, stage, .. } => {
-                if by.is_some() {
-                    return Err("only a person can start a named stage".into());
-                }
-                let item = self
-                    .issues
-                    .get(issue)
-                    .ok_or_else(|| format!("there is no issue {issue}"))?;
-                let flow = self.issue_flow(issue);
-                let extra = self.repository_stages(item, &flow);
-                let target = flow
-                    .stage_by_name(stage)
-                    .or_else(|| extra.iter().find(|s| &s.name == stage))
-                    .ok_or("unknown workflow stage")?;
-                Event::StageStartRequested {
-                    issue: issue.clone(),
-                    request: self.stage_start(item, &flow, target)?,
-                }
+            Event::AgentStoppedByPerson {
+                agent: agent.clone(),
             }
-            Command::Start { issue } => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "start is a person's: {by} is an agent, and only a person lets agents \
+        }
+        Command::Warm { project, stage, .. } => {
+            if by.is_some() {
+                return Err("warming a stage is a person's command".into());
+            }
+            crate::warm::warm_events(world, project, stage)?
+        }
+        Command::StartStage { issue, stage, .. } => {
+            if by.is_some() {
+                return Err("only a person can start a named stage".into());
+            }
+            let item = world
+                .issues
+                .get(issue)
+                .ok_or_else(|| format!("there is no issue {issue}"))?;
+            let flow = world.issue_flow(issue);
+            let extra = world.repository_stages(item, &flow);
+            let target = flow
+                .stage_by_name(stage)
+                .or_else(|| extra.iter().find(|s| &s.name == stage))
+                .ok_or("unknown workflow stage")?;
+            Event::StageStartRequested {
+                issue: issue.clone(),
+                request: world.stage_start(item, &flow, target)?,
+            }
+        }
+        Command::Start { issue } => {
+            if let Some(by) = by {
+                return Err(format!(
+                    "start is a person's: {by} is an agent, and only a person lets agents \
                          start again on an issue a person stopped"
-                    ));
-                }
-                at(issue)?;
-                if !self.stopped_issues.contains_key(issue) {
-                    return Err(format!(
-                        "{issue} is not stopped: no person has stopped an agent of it since it \
+                ));
+            }
+            at(issue)?;
+            if !world.stopped_issues.contains_key(issue) {
+                return Err(format!(
+                    "{issue} is not stopped: no person has stopped an agent of it since it \
                          last started, so nothing holds its agents back; temet-work stop AGENT \
                          stops one"
-                    ));
-                }
-                Event::IssueStartedByPerson {
-                    issue: issue.clone(),
-                }
+                ));
             }
-            Command::Refine { .. } => match self.refined(by, command)? {
-                Some(event) => event,
-                None => return Ok(None),
-            },
-            Command::Assign { issue, agent } => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "assign is a person's: {by} is an agent, and only a person assigns an \
-                         agent to an issue or unassigns one"
-                    ));
-                }
-                Event::Assigned {
-                    from: self.assignment(issue, agent)?,
-                    issue: issue.clone(),
-                    agent: agent.clone(),
-                }
-            }
-            Command::Unassign { issue, agent } => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "unassign is a person's: {by} is an agent, and only a person assigns an \
-                         agent to an issue or unassigns one"
-                    ));
-                }
-                self.unassignment(issue, agent)?;
-                Event::Unassigned {
-                    issue: issue.clone(),
-                    agent: agent.clone(),
-                }
-            }
-            Command::Choose { .. } => Event::DecisionMade {
-                decision: self.choice(by, command)?,
-            },
-            Command::Tell { .. } | Command::Ask { .. } | Command::Answer { .. } => {
-                Event::MessageSent {
-                    message: self.tell(by, command)?,
-                }
-            }
-            Command::Arbitrate { issue, .. } => Event::QuestionAsked {
+            Event::IssueStartedByPerson {
                 issue: issue.clone(),
-                question: self.asking(by, command)?,
-            },
-            Command::Overturn {
-                decision,
-                option,
-                reason,
-            } => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "overturn is a person's: agents are the ones overturned, and {by} is an agent"
-                    ));
-                }
-                let d = self
-                    .decisions
-                    .get(decision)
-                    .ok_or_else(|| format!("there is no decision {}", decision.0))?;
-                if *option == 0 || *option > d.options.len() {
-                    return Err(format!(
-                        "decision {} has options 1 to {}, not {option}",
-                        decision.0,
-                        d.options.len()
-                    ));
-                }
-                let to = option - 1;
-                if to == d.chosen {
-                    return Err(format!(
-                        "option {option} ({}) is the one already chosen for decision {}",
-                        d.options[to], decision.0
-                    ));
-                }
-                if d.overturned_to == Some(to) {
-                    return Err(format!(
-                        "decision {} is already overturned to option {option}",
-                        decision.0
-                    ));
-                }
-                let reason = clean(reason);
-                if reason.trim().is_empty() {
-                    return Err("an overturn needs a reason".into());
-                }
-                Event::DecisionOverturned {
-                    decision: *decision,
-                    to,
-                    reason: reason.trim().to_string(),
-                    by: PERSON.to_string(),
-                }
             }
-            Command::Proposal { rule, keep } => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "proposal is a person's: {by} is an agent; kept rules reach its brief only through a person"
-                    ));
-                }
-                let r = self
-                    .rules
-                    .get(rule)
-                    .ok_or_else(|| format!("there is no rule {}", rule.0))?;
-                if !r.open_to_person() {
-                    return Err(format!(
-                        "rule {} is {}, not proposed; only a proposed rule, or one put on trial \
-                         that no person has kept or dropped since, can be kept or dropped",
-                        rule.0,
-                        r.state.name()
-                    ));
-                }
-                Event::RuleAnswered {
-                    rule: *rule,
-                    keep: *keep,
-                }
-            }
-            Command::Trial { rule } => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "trial is a person's: {by} is an agent; a rule reaches its brief only \
-                         through a person"
-                    ));
-                }
-                self.trial_start(*rule)?
-            }
-            Command::ExperimentStart { start } => {
-                if let Some(by) = by {
-                    return Err(format!(
-                        "experiment start is a person's: {by} is an agent; a change reaches \
-                         other issues only through a person"
-                    ));
-                }
-                self.experiment_start(start)?
-            }
-            Command::Rule {
-                issue,
-                question: Some(n),
-                reason,
-                ..
-            } => {
-                self.may_step(by, "rule", Role::Arbiter, issue)?;
-                Event::DecisionMade {
-                    decision: self.question_ruling(by, issue, *n, reason)?,
-                }
-            }
-            Command::Rule {
-                issue,
-                approve,
-                reason,
-                question: None,
-            } => {
-                self.may_step(by, "rule", Role::Arbiter, issue)?;
-                let active_rev = self.ruling_review(issue, by);
-                let round = match (at(issue)?, active_rev) {
-                    (_, Some(rev)) if self.issues[issue].accepts_reviews() => rev.round,
-                    (Stage::Arbitration { round }, None) => round,
-                    (other, _) => return refuse(issue, other, "with the arbiter"),
-                };
-                let reason = clean(reason);
-                if reason.trim().is_empty() {
-                    return Err("a ruling needs a reason".into());
-                }
-                if self.issues[issue].active_review().is_some() && active_rev.is_none() {
-                    return Err(format!("no active arbitration for this stage of {issue}"));
-                }
-                let waive_rules = self.one_round() || active_rev.is_some();
-                let rulings = crate::model::point_rulings(&reason);
-                let approve = &if waive_rules && !rulings.is_empty() {
-                    self.check_rulings(issue, active_rev, &rulings)?;
-                    !rulings.iter().any(|r| r.upheld)
-                } else {
-                    *approve
-                };
-                let id = self.next_decision();
-                let (cost, point) = Decision::ruling_cost(*approve);
-                let (question, options) = match active_rev.filter(|r| r.pre_worktree) {
-                    Some(rev) => (
-                        format!(
-                            "Does {issue}'s {} pass after {round} review rounds?",
-                            rev.stage
-                        ),
-                        vec!["pass".into(), "fix first".into()],
-                    ),
-                    None => (
-                        format!("Does {issue} merge after {round} review rounds?"),
-                        vec!["merge".into(), "fix first".into()],
-                    ),
-                };
-                Event::DecisionMade {
-                    decision: Decision {
-                        id: DecisionId(id),
-                        issue: issue.clone(),
-                        by: by.cloned().unwrap_or_else(|| AgentId::new(PERSON)),
-                        kind: DecisionKind::Ruling { approve: *approve },
-                        question,
-                        options,
-                        chosen: usize::from(!approve),
-                        reason,
-                        overturned_to: None,
-                        overturn_reason: String::new(),
-                        outcome: None,
-                        ran_as: None,
-                        cost: Some(cost),
-                        point: Some(point),
-                    },
-                }
-            }
-        };
-        Ok(Some(event))
-    }
-
-    /// Refuses `cases` and `cases build` for a project the daemon does not
-    /// work.
-    fn case_project(&self, project: &ProjectId) -> Result<(), String> {
-        if self.projects.contains_key(project) {
-            Ok(())
-        } else {
-            Err(format!(
-                "{project} is not a project this daemon works; its eval cases cannot be built"
-            ))
         }
+        Command::Refine { .. } => match crate::refine::refined(world, by, command)? {
+            Some(event) => event,
+            None => return Ok(None),
+        },
+        Command::Assign { issue, agent } => {
+            if let Some(by) = by {
+                return Err(format!(
+                    "assign is a person's: {by} is an agent, and only a person assigns an \
+                         agent to an issue or unassigns one"
+                ));
+            }
+            Event::Assigned {
+                from: world.assignment(issue, agent)?,
+                issue: issue.clone(),
+                agent: agent.clone(),
+            }
+        }
+        Command::Unassign { issue, agent } => {
+            if let Some(by) = by {
+                return Err(format!(
+                    "unassign is a person's: {by} is an agent, and only a person assigns an \
+                         agent to an issue or unassigns one"
+                ));
+            }
+            crate::assign::unassignment(world, issue, agent)?;
+            Event::Unassigned {
+                issue: issue.clone(),
+                agent: agent.clone(),
+            }
+        }
+        Command::Choose { .. } => Event::DecisionMade {
+            decision: choice(world, by, command)?,
+        },
+        Command::Tell { .. } | Command::Ask { .. } | Command::Answer { .. } => Event::MessageSent {
+            message: crate::tell::tell(world, by, command)?,
+        },
+        Command::Arbitrate { issue, .. } => Event::QuestionAsked {
+            issue: issue.clone(),
+            question: crate::question::asking(world, by, command)?,
+        },
+        Command::Overturn {
+            decision,
+            option,
+            reason,
+        } => {
+            if let Some(by) = by {
+                return Err(format!(
+                    "overturn is a person's: agents are the ones overturned, and {by} is an agent"
+                ));
+            }
+            let d = world
+                .decisions
+                .get(decision)
+                .ok_or_else(|| format!("there is no decision {}", decision.0))?;
+            if *option == 0 || *option > d.options.len() {
+                return Err(format!(
+                    "decision {} has options 1 to {}, not {option}",
+                    decision.0,
+                    d.options.len()
+                ));
+            }
+            let to = option - 1;
+            if to == d.chosen {
+                return Err(format!(
+                    "option {option} ({}) is the one already chosen for decision {}",
+                    d.options[to], decision.0
+                ));
+            }
+            if d.overturned_to == Some(to) {
+                return Err(format!(
+                    "decision {} is already overturned to option {option}",
+                    decision.0
+                ));
+            }
+            let reason = clean(reason);
+            if reason.trim().is_empty() {
+                return Err("an overturn needs a reason".into());
+            }
+            Event::DecisionOverturned {
+                decision: *decision,
+                to,
+                reason: reason.trim().to_string(),
+                by: PERSON.to_string(),
+            }
+        }
+        Command::Proposal { rule, keep } => {
+            if let Some(by) = by {
+                return Err(format!(
+                    "proposal is a person's: {by} is an agent; kept rules reach its brief only through a person"
+                ));
+            }
+            let r = world
+                .rules
+                .get(rule)
+                .ok_or_else(|| format!("there is no rule {}", rule.0))?;
+            if !r.open_to_person() {
+                return Err(format!(
+                    "rule {} is {}, not proposed; only a proposed rule, or one put on trial \
+                         that no person has kept or dropped since, can be kept or dropped",
+                    rule.0,
+                    r.state.name()
+                ));
+            }
+            Event::RuleAnswered {
+                rule: *rule,
+                keep: *keep,
+            }
+        }
+        Command::Trial { rule } => {
+            if let Some(by) = by {
+                return Err(format!(
+                    "trial is a person's: {by} is an agent; a rule reaches its brief only \
+                         through a person"
+                ));
+            }
+            crate::trial::trial_start(world, *rule)?
+        }
+        Command::ExperimentStart { start } => {
+            if let Some(by) = by {
+                return Err(format!(
+                    "experiment start is a person's: {by} is an agent; a change reaches \
+                         other issues only through a person"
+                ));
+            }
+            crate::experiment::experiment_start(world, start)?
+        }
+        Command::Rule {
+            issue,
+            question: Some(n),
+            reason,
+            ..
+        } => {
+            may_step(world, by, "rule", Role::Arbiter, issue)?;
+            Event::DecisionMade {
+                decision: crate::question::question_ruling(world, by, issue, *n, reason)?,
+            }
+        }
+        Command::Rule {
+            issue,
+            approve,
+            reason,
+            question: None,
+        } => {
+            may_step(world, by, "rule", Role::Arbiter, issue)?;
+            let active_rev = world.ruling_review(issue, by);
+            let round = match (at(issue)?, active_rev) {
+                (_, Some(rev)) if world.issues[issue].accepts_reviews() => rev.round,
+                (Stage::Arbitration { round }, None) => round,
+                (other, _) => return refuse(issue, other, "with the arbiter"),
+            };
+            let reason = clean(reason);
+            if reason.trim().is_empty() {
+                return Err("a ruling needs a reason".into());
+            }
+            if world.issues[issue].active_review().is_some() && active_rev.is_none() {
+                return Err(format!("no active arbitration for this stage of {issue}"));
+            }
+            let waive_rules = world.one_round() || active_rev.is_some();
+            let rulings = crate::model::point_rulings(&reason);
+            let approve = &if waive_rules && !rulings.is_empty() {
+                check_rulings(world, issue, active_rev, &rulings)?;
+                !rulings.iter().any(|r| r.upheld)
+            } else {
+                *approve
+            };
+            let id = crate::world::next_decision(world);
+            let (cost, point) = Decision::ruling_cost(*approve);
+            let (question, options) = match active_rev.filter(|r| r.pre_worktree) {
+                Some(rev) => (
+                    format!(
+                        "Does {issue}'s {} pass after {round} review rounds?",
+                        rev.stage
+                    ),
+                    vec!["pass".into(), "fix first".into()],
+                ),
+                None => (
+                    format!("Does {issue} merge after {round} review rounds?"),
+                    vec!["merge".into(), "fix first".into()],
+                ),
+            };
+            Event::DecisionMade {
+                decision: Decision {
+                    id: DecisionId(id),
+                    issue: issue.clone(),
+                    by: by.cloned().unwrap_or_else(|| AgentId::new(PERSON)),
+                    kind: DecisionKind::Ruling { approve: *approve },
+                    question,
+                    options,
+                    chosen: usize::from(!approve),
+                    reason,
+                    overturned_to: None,
+                    overturn_reason: String::new(),
+                    outcome: None,
+                    ran_as: None,
+                    cost: Some(cost),
+                    point: Some(point),
+                },
+            }
+        }
+    };
+    Ok(Some(event))
+}
+
+/// Refuses `cases` and `cases build` for a project the daemon does not
+/// work.
+fn case_project(world: &World, project: &ProjectId) -> Result<(), String> {
+    if world.projects.contains_key(project) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{project} is not a project this daemon works; its eval cases cannot be built"
+        ))
     }
 }
 
-impl World {
-    /// Refuses a runtime, model or effort anywhere but one issue (decision
-    /// 125): the machine file's agents, which each group's roles name, say
-    /// which run there, and the refusal names them.
-    fn agents_only(&self, scope: &Scope, key: &str) -> Result<(), String> {
-        let name = key.split('.').next().unwrap_or(key);
-        if !matches!(name, "runtime" | "model" | "effort") || matches!(scope, Scope::Task(_)) {
-            return Ok(());
-        }
-        let covers = |g: &crate::model::Group| match scope {
-            Scope::Global => true,
-            Scope::Project(p) | Scope::Milestone { of: p, .. } => {
-                g.projects.contains(p)
-                    || g.areas.contains(p)
-                    || g.areas
-                        .iter()
-                        .filter_map(|a| self.areas.get(a))
-                        .any(|a| a.projects.contains(p))
-            }
-            Scope::Area(a) => g.areas.contains(a),
-            Scope::Task(_) => false,
-        };
-        let named: Vec<String> = self
-            .groups
-            .values()
-            .filter(|g| !g.leaving && covers(g))
-            .map(|g| {
-                let agents: Vec<String> = g
-                    .agents
-                    .iter()
-                    .map(|(role, a)| {
-                        let effort = a
-                            .effort
-                            .as_ref()
-                            .map_or_else(String::new, |e| format!(" {e}"));
-                        format!(
-                            "{} {} ({} {}{effort})",
-                            role.name(),
-                            a.id,
-                            a.runtime,
-                            a.model
-                        )
-                    })
-                    .collect();
-                if agents.is_empty() {
-                    format!("group {} names no agents", g.id)
-                } else {
-                    format!("group {}: {}", g.id, agents.join(", "))
-                }
-            })
-            .collect();
-        let there = if named.is_empty() {
-            "no group works there".to_string()
-        } else {
-            named.join("; ")
-        };
-        Err(format!(
-            "{name} is set by the machine file's [[agent]]s, which a group's agent or agents \
-             name, and for one issue only; at {scope}: {there}"
-        ))
+/// What a command does in a world, asked before any of it happens.
+pub trait Commands {
+    /// The events a command becomes, in the order they are applied: a plan's
+    /// settings come before the plan, so they hold when its author starts.
+    fn events(&self, by: Option<&AgentId>, command: &Command) -> Result<Vec<Event>, String>;
+
+    /// The events a command becomes, with conflict information for the reply.
+    fn versioned_events(
+        &self,
+        by: Option<&AgentId>,
+        command: &Command,
+    ) -> Result<Vec<Event>, crate::version::Refusal>;
+
+    /// The event a command becomes, or why the loop refuses it. A command that
+    /// only reads, such as `Status`, becomes no event.
+    fn check(&self, by: Option<&AgentId>, command: &Command) -> Result<Option<Event>, String>;
+}
+
+impl Commands for World {
+    fn events(&self, by: Option<&AgentId>, command: &Command) -> Result<Vec<Event>, String> {
+        self.versioned_events(by, command)
+            .map_err(|refusal| refusal.why)
     }
+
+    fn versioned_events(
+        &self,
+        by: Option<&AgentId>,
+        command: &Command,
+    ) -> Result<Vec<Event>, crate::version::Refusal> {
+        if matches!(
+            command,
+            Command::PreviewWorkflow { .. } | Command::ApplyWorkflow { .. }
+        ) {
+            return Ok(crate::workflow::workflow_plan(self, by, command)?.events);
+        }
+        crate::version::check_version(self, by, command)?;
+        let events = events_before_workflow(self, by, command)?;
+        if matches!(command, Command::PlanStages { .. }) {
+            return crate::workflow::with_plan(
+                events,
+                crate::workflow::checked_workflow(self, command)?,
+            )
+            .map_err(Into::into);
+        }
+        Ok(events)
+    }
+
+    fn check(&self, by: Option<&AgentId>, command: &Command) -> Result<Option<Event>, String> {
+        if matches!(command, Command::PlanStages { .. }) {
+            return Ok(self.events(by, command)?.pop());
+        }
+        crate::version::check_version(self, by, command).map_err(|refusal| refusal.why)?;
+        check_after_version(self, by, command)
+    }
+}
+
+/// Refuses a runtime, model or effort anywhere but one issue (decision
+/// 125): the machine file's agents, which each group's roles name, say
+/// which run there, and the refusal names them.
+fn agents_only(world: &World, scope: &Scope, key: &str) -> Result<(), String> {
+    let name = key.split('.').next().unwrap_or(key);
+    if !matches!(name, "runtime" | "model" | "effort") || matches!(scope, Scope::Task(_)) {
+        return Ok(());
+    }
+    let covers = |g: &crate::model::Group| match scope {
+        Scope::Global => true,
+        Scope::Project(p) | Scope::Milestone { of: p, .. } => {
+            g.projects.contains(p)
+                || g.areas.contains(p)
+                || g.areas
+                    .iter()
+                    .filter_map(|a| world.areas.get(a))
+                    .any(|a| a.projects.contains(p))
+        }
+        Scope::Area(a) => g.areas.contains(a),
+        Scope::Task(_) => false,
+    };
+    let named: Vec<String> = world
+        .groups
+        .values()
+        .filter(|g| !g.leaving && covers(g))
+        .map(|g| {
+            let agents: Vec<String> = g
+                .agents
+                .iter()
+                .map(|(role, a)| {
+                    let effort = a
+                        .effort
+                        .as_ref()
+                        .map_or_else(String::new, |e| format!(" {e}"));
+                    format!(
+                        "{} {} ({} {}{effort})",
+                        role.name(),
+                        a.id,
+                        a.runtime,
+                        a.model
+                    )
+                })
+                .collect();
+            if agents.is_empty() {
+                format!("group {} names no agents", g.id)
+            } else {
+                format!("group {}: {}", g.id, agents.join(", "))
+            }
+        })
+        .collect();
+    let there = if named.is_empty() {
+        "no group works there".to_string()
+    } else {
+        named.join("; ")
+    };
+    Err(format!(
+        "{name} is set by the machine file's [[agent]]s, which a group's agent or agents \
+             name, and for one issue only; at {scope}: {there}"
+    ))
 }
 
 #[cfg(test)]
@@ -2670,39 +2697,41 @@ mod tests {
                 on: IssueId::new("ankh", k),
             };
             assert_eq!(
-                w.depending(None, &depend(&["2", "3", "3", "4"])),
+                crate::command::depending(&w, None, &depend(&["2", "3", "3", "4"])),
                 Ok(vec![blocked_by("3"), blocked_by("4")])
             );
-            assert_eq!(w.depending(None, &depend(&["2"])), Ok(vec![]));
+            assert_eq!(
+                crate::command::depending(&w, None, &depend(&["2"])),
+                Ok(vec![])
+            );
             assert_eq!(w.events(None, &depend(&["3"])), Ok(vec![]));
         }
         {
             let w = depending_world();
             for by in ["refiner-1", "author-1"] {
                 assert!(
-                    w.depending(Some(&AgentId::new(by)), &depend(&["3"]))
-                        .is_ok(),
+                    crate::command::depending(&w, Some(&AgentId::new(by)), &depend(&["3"])).is_ok(),
                     "{by}"
                 );
             }
-            let reviewer = w
-                .depending(Some(&AgentId::new("reviewer-1")), &depend(&["3"]))
-                .expect_err("a reviewer");
+            let reviewer =
+                crate::command::depending(&w, Some(&AgentId::new("reviewer-1")), &depend(&["3"]))
+                    .expect_err("a reviewer");
             assert_eq!(
                 reviewer,
                 "depend on ankh#1 is a person's, its refiner's or author's, or the running \
              investigator's that filed it: reviewer-1 is the reviewer of ankh#1"
             );
-            let other = w
-                .depending(Some(&AgentId::new("author-2")), &depend(&["3"]))
-                .expect_err("another issue's author");
+            let other =
+                crate::command::depending(&w, Some(&AgentId::new("author-2")), &depend(&["3"]))
+                    .expect_err("another issue's author");
             assert!(
                 other.contains("author-2 is the author of ankh#2"),
                 "{other}"
             );
-            let stranger = w
-                .depending(Some(&AgentId::new("author-9")), &depend(&["3"]))
-                .expect_err("not started");
+            let stranger =
+                crate::command::depending(&w, Some(&AgentId::new("author-9")), &depend(&["3"]))
+                    .expect_err("not started");
             assert!(
                 stranger.contains("not an agent this daemon started"),
                 "{stranger}"
@@ -2711,11 +2740,11 @@ mod tests {
         {
             let w = depending_world();
             assert_eq!(
-                w.depending(None, &depend(&["1"])),
+                crate::command::depending(&w, None, &depend(&["1"])),
                 Err("ankh#1 cannot wait for itself".into())
             );
             assert_eq!(
-                w.depending(None, &depend(&[])),
+                crate::command::depending(&w, None, &depend(&[])),
                 Err("depend names no issue for ankh#1 to wait for".into())
             );
             let elsewhere = Command::Depend {
@@ -2723,7 +2752,7 @@ mod tests {
                 on: vec![IssueId::new("klatch", "4")],
             };
             assert_eq!(
-                w.depending(None, &elsewhere),
+                crate::command::depending(&w, None, &elsewhere),
                 Err("klatch#4 is in klatch, which is no configured project or area".into())
             );
             let unknown = Command::Depend {
@@ -2731,7 +2760,7 @@ mod tests {
                 on: vec![issue()],
             };
             assert_eq!(
-                w.depending(None, &unknown),
+                crate::command::depending(&w, None, &unknown),
                 Err("there is no issue ankh#9".into())
             );
         }
@@ -4231,30 +4260,29 @@ mod plan_settings {
             Some(0),
             vec![serde_json::json!({"name":"plan","agent":"vimes"})],
         );
-        assert!(w.workflow_read_for(None, &command).is_err());
-        let read = w
-            .workflow_read_for(Some(&sender), &command)
+        assert!(crate::workflow::workflow_read_for(&w, None, &command).is_err());
+        let read = crate::workflow::workflow_read_for(&w, Some(&sender), &command)
             .unwrap()
             .unwrap();
         assert_eq!(read.files["vimes"].path, "roles/vimes.md");
         let roles = || [("vimes".into(), "Read the ledger".into())].into();
-        assert!(w.finish_role_read(&read, Default::default()).is_err());
+        assert!(crate::workflow::finish_role_read(&w, &read, Default::default()).is_err());
         let mut follower = w.clone();
         follower.claims = Some(Default::default());
-        assert!(follower.finish_role_read(&read, roles()).is_err());
+        assert!(crate::workflow::finish_role_read(&follower, &read, roles()).is_err());
         let mut stopped = w.clone();
         stopped.agents.remove(&sender);
-        assert!(stopped.finish_role_read(&read, roles()).is_err());
+        assert!(crate::workflow::finish_role_read(&stopped, &read, roles()).is_err());
         let mut changed = w.clone();
         changed.project_files.get_mut(&id.project).unwrap().commit = "faded".into();
-        assert!(changed.finish_role_read(&read, roles()).is_err());
-        let batch = w.finish_role_read(&read, roles()).unwrap();
+        assert!(crate::workflow::finish_role_read(&changed, &read, roles()).is_err());
+        let batch = crate::workflow::finish_role_read(&w, &read, roles()).unwrap();
         assert!(matches!(batch.as_slice(), [
             Event::SettingSet { .. }, Event::WorkflowSet { workflow }, Event::PlanWritten { .. }
         ] if workflow.planned && workflow.agents["vimes"] == "Read the ledger"));
         let replayed = w.replay_onto(&batch).0;
         assert_eq!(replayed.workflows[&id].agents["vimes"], "Read the ledger");
-        assert!(replayed.finish_role_read(&read, roles()).is_err());
+        assert!(crate::workflow::finish_role_read(&replayed, &read, roles()).is_err());
     }
 
     fn a_refused_staged_plan_returns_no_partial_batch() {

@@ -2,6 +2,8 @@
 //! commit pushed during the review keeps the round and the reviewer is told of
 //! it while CI runs; CI failing on it goes to the author.
 
+use crate::command::Commands as _;
+
 use super::*;
 use crate::command::Command;
 use crate::event::Verdict;

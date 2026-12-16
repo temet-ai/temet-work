@@ -170,6 +170,8 @@ impl World {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::command::Commands as _;
+
     use super::*;
     use crate::flow::tests::saved;
     use crate::model::{NoteKind, Step};
@@ -899,7 +901,7 @@ pub(crate) mod tests {
         assert!(w.apply(&ran(&id, "c0", 1, 0, true)).is_empty());
         for stage in ["implement", "land"] {
             let mut back = w.clone();
-            let to = back.stage_move(&back.issues[&id], "implement").unwrap();
+            let to = crate::moves::stage_move(&back, &back.issues[&id], "implement").unwrap();
             let change = |change| Event::StageMoved {
                 issue: id.clone(),
                 change: Box::new(change),
@@ -912,7 +914,7 @@ pub(crate) mod tests {
                 submit(&mut back, &id);
                 back.apply(&head(&id, "feed"));
                 back.apply(&readiness(&id, "feed"));
-                let to = back.stage_move(&back.issues[&id], "land").unwrap();
+                let to = crate::moves::stage_move(&back, &back.issues[&id], "land").unwrap();
                 back.apply(&change(to));
                 compare_start(&back, &id, "land", "has not approved");
             }

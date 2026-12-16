@@ -2,6 +2,8 @@
 //! worse than as many the group merged before, else reverted. A person's keep or
 //! drop wins over either.
 
+use crate::command::Commands as _;
+
 use super::*;
 use crate::command::Command;
 use crate::effect::Effect;

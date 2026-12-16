@@ -10,27 +10,27 @@ use crate::objects::{Object, ObjectKey};
 use crate::records::{self, Text};
 use crate::world::World;
 
-impl World {
-    /// The commit the work of `issue` starts from, as the daemon knows it: the
-    /// head of its pull request, else the commit the folder was prepared at,
-    /// else the head of the default branch the code host last gave.
-    pub fn base_of(&self, issue: &IssueId, folder: Option<&FolderId>) -> Option<String> {
-        let folder = folder.and_then(|f| self.folders.get(f));
-        let project = folder.map_or(&issue.project, |f| &f.project);
-        let heads = &self.issues.get(issue)?.heads;
-        let head = match folder {
-            Some(_) => heads.get(project),
-            None => heads.get(&issue.project).or_else(|| heads.values().next()),
-        };
-        head.cloned()
-            .or_else(|| {
-                folder
-                    .filter(|f| f.prepared.as_ref() == Some(issue))
-                    .and_then(|f| f.prepared_commit.clone())
-            })
-            .or_else(|| self.project_files.get(project).map(|f| f.commit.clone()))
-    }
+/// The commit the work of `issue` starts from, as the daemon knows it: the
+/// head of its pull request, else the commit the folder was prepared at,
+/// else the head of the default branch the code host last gave.
+pub fn base_of(world: &World, issue: &IssueId, folder: Option<&FolderId>) -> Option<String> {
+    let folder = folder.and_then(|f| world.folders.get(f));
+    let project = folder.map_or(&issue.project, |f| &f.project);
+    let heads = &world.issues.get(issue)?.heads;
+    let head = match folder {
+        Some(_) => heads.get(project),
+        None => heads.get(&issue.project).or_else(|| heads.values().next()),
+    };
+    head.cloned()
+        .or_else(|| {
+            folder
+                .filter(|f| f.prepared.as_ref() == Some(issue))
+                .and_then(|f| f.prepared_commit.clone())
+        })
+        .or_else(|| world.project_files.get(project).map(|f| f.commit.clone()))
+}
 
+impl World {
     /// The project an agent's or a step's texts are kept under, and its issue.
     pub fn subject_issue(&self, subject: &crate::corpus::Subject) -> Option<IssueId> {
         match subject {
@@ -84,7 +84,7 @@ impl World {
 
 impl crate::Host {
     pub fn keep_run_note(&mut self, run: &str, text: &str, now: u64) -> Result<(), String> {
-        let e = self.world().live_result(run)?;
+        let e = crate::schedule_run::live_result(self.world(), run)?;
         let p = e.window.project.clone();
         let key = e.report_key();
         self.put_text(&p, key, crate::redact::text(text).into_owned(), now);
@@ -207,7 +207,7 @@ impl crate::Host {
                 });
             }
             texts.push((key, task));
-            *base = self.world().base_of(issue, launch.folder.as_ref());
+            *base = base_of(self.world(), issue, launch.folder.as_ref());
             if let Some((key, text)) = self.issue_text_kept(issue) {
                 *issue_text = Some(key.clone());
                 texts.push((key, text));

@@ -1,6 +1,8 @@
 //! `ankh-morpork/watch#12`, refined by vimes, worked by carrot, reviewed by angua
 //! (REVISE in round 1, PASS in round 2), fixed between and merged.
 
+use crate::command::Commands as _;
+
 use super::*;
 use crate::event::{Event, Verdict};
 use crate::ids::{FolderId, GroupId, MachineId};

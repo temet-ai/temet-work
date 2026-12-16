@@ -141,7 +141,8 @@ check() {
         if [ ${#scope[@]} -eq 0 ]; then
             say "pre-commit: refused, branch $branch names no folders yet. Name the folders its work"
             say "is in, once: scripts/scope crates/parts/runner [crates/services/herdr ...]. docs/ and .md files"
-            say "are always open. The root Cargo.toml, crates/core, src/ and tests/ rebuild the whole workspace:"
+            say "are always open. The root Cargo.toml and src/ and tests/ bring the root package's checks, and the"
+            say "crates [workspace.metadata.core] in Cargo.toml lists bring every crate that builds with them:"
             say "name them only when this branch's work changes them."
             exit 1
         fi

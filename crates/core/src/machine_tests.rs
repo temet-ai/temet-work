@@ -1,6 +1,8 @@
 //! The commands that change the machine's projects, groups and agents: how their words
 //! parse, who may send them, and what the world alone refuses.
 
+use crate::command::Commands as _;
+
 use super::*;
 use crate::command::{Command, Request};
 use crate::event::Event;

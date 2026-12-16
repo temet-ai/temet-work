@@ -5292,7 +5292,9 @@ impl Part for CodeHosts {
         let note = match note.downcast::<WorkflowRead>() {
             Ok(result) => {
                 let WorkflowRead(read, found) = *result;
-                return match found.and_then(|texts| world.finish_role_read(&read, texts)) {
+                return match found.and_then(|texts| {
+                    temet_work_core::workflow::finish_role_read(world, &read, texts)
+                }) {
                     Ok(events) => Outcome::Done {
                         events,
                         effects: vec![],
@@ -5665,6 +5667,8 @@ mod merge_fixture;
 
 #[cfg(test)]
 mod tests {
+    use temet_work_core::Commands as _;
+
     use super::merge_fixture::carry_out_here;
     use super::*;
     use temet_work_core::host::due_here;

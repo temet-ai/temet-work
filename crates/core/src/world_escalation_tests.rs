@@ -2,6 +2,8 @@
 //! steps its author's effort up, then switches it to the agent its agent
 //! escalates to, and never before the second send-back.
 
+use crate::command::Commands as _;
+
 use super::*;
 use crate::command::Command;
 use crate::event::{Event, Verdict};

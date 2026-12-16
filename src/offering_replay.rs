@@ -138,7 +138,7 @@ impl Part for Replays {
         };
         let mut args = args(&project.to_string(), stage, set, *budget_cents, id);
         if change.changes_brief() {
-            let control = match world.agent_control(project, *role) {
+            let control = match temet_work_core::offering::agent_control(world, project, *role) {
                 Ok(c) => c,
                 Err(why) => return lost(format!("the replay started no agent: {why}")),
             };

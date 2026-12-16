@@ -1,4 +1,5 @@
 use super::*;
+use crate::command::Commands as _;
 use crate::effect::Effect;
 use crate::event::Event;
 use crate::ids::{AgentId, FolderId, GroupId, MachineId, MilestoneId};
@@ -1751,7 +1752,7 @@ fn settings_read_reports_values_defaults_and_sources() {
         });
     };
     let row = |w: &World, target: &Target, role: Option<Role>, key: &str| {
-        w.settings_read(target, role)
+        crate::settings::settings_read(w, target, role)
             .expect("known target")
             .into_iter()
             .find(|r| r.key == key)
@@ -1908,7 +1909,7 @@ fn settings_read_reports_values_defaults_and_sources() {
         assert_eq!(fallback.value, defaults.worktrees.clone().map(Value::Text));
         assert_eq!(fallback.value, fallback.default);
         assert_eq!(fallback.source.unwrap().level, "built_in");
-        let facts = w.settings_read(at, None).unwrap();
+        let facts = crate::settings::settings_read(&w, at, None).unwrap();
         assert!(facts.iter().rev().take(7).map(|r| r.key).eq([
             "setup",
             "check",
@@ -1936,8 +1937,7 @@ fn settings_read_reports_values_defaults_and_sources() {
     let optional = row(&blank, &project, None, "setup");
     assert!(optional.value.is_none() && optional.default.is_none() && optional.source.is_none());
     assert!(
-        !blank
-            .settings_read(&Target::Global, None)
+        !crate::settings::settings_read(&blank, &Target::Global, None)
             .unwrap()
             .iter()
             .any(|r| r.key == "branch")
@@ -2455,14 +2455,16 @@ pub(crate) fn edited_round() {
                 work: own(),
                 ..Default::default()
             };
-            let preview = case.stage_plan(&ankh(), Some(&id)).unwrap().build(&files);
+            let preview = crate::stagetext::stage_plan(case, &ankh(), Some(&id))
+                .unwrap()
+                .build(&files);
             assert!(
                 preview
                     .iter()
                     .any(|s| s.stage == "inspect" && s.text().contains("Hear the bell."))
             );
             assert!(
-                case.stage_plan(&ankh(), None)
+                crate::stagetext::stage_plan(case, &ankh(), None)
                     .unwrap()
                     .build(&files)
                     .iter()

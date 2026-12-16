@@ -2,6 +2,8 @@
 //! own file, and the check of what `ready` names, against a bare repository
 //! each test makes on disk as the code host's origin.
 
+use temet_work_core::Commands as _;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -3169,7 +3171,9 @@ fn workflow_reads_only_distinct_uncached_roles_at_the_applied_commit() {
         force: true,
     };
     let command = set("vimes");
-    let read = w.workflow_read(&command).unwrap().unwrap();
+    let read = temet_work_core::workflow::workflow_read(&w, &command)
+        .unwrap()
+        .unwrap();
     assert_eq!(read.files.len(), 2);
     let Outcome::Later { events, work } =
         part.carry_out(&Effect::CheckWorkflow(Box::new(read)), &w, 1)
@@ -3185,7 +3189,11 @@ fn workflow_reads_only_distinct_uncached_roles_at_the_applied_commit() {
     w.apply(&events[0]);
     assert_eq!(w.workflows[&watch_12()].agents["vimes"], "Old rota");
     assert_eq!(w.workflows[&watch_12()].agents["angua"], "Night watch");
-    assert!(w.workflow_read(&command).unwrap().is_none());
+    assert!(
+        temet_work_core::workflow::workflow_read(&w, &command)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(count(&part, "fetch"), 0);
     let copies = part.copies_kept().unwrap();
     let ran = copies.ran.lock().unwrap();
@@ -3203,7 +3211,9 @@ fn workflow_reads_only_distinct_uncached_roles_at_the_applied_commit() {
     );
     assert_eq!(ran.iter().filter(|a| a[0] == "cat-file").count(), 4);
     drop(ran);
-    let missing = w.workflow_read(&set("vetinari")).unwrap().unwrap();
+    let missing = temet_work_core::workflow::workflow_read(&w, &set("vetinari"))
+        .unwrap()
+        .unwrap();
     let outcome = carry_out_here(&mut part, &Effect::CheckWorkflow(Box::new(missing)), &w, 1);
     assert!(
         matches!(outcome,Outcome::Failed(ref why) if why.contains("vetinari") && why.contains("plan")),

@@ -442,46 +442,6 @@ impl Inputs {
         }
     }
 
-    /// Pairs a temporary creation with its own client id even when other edits also mark it.
-    pub fn followed(
-        self,
-        project: &ProjectId,
-        rows: OpenRows,
-        history: &mut Reconciliation,
-        repo: &str,
-        revisions: &BTreeMap<MirrorObject, u64>,
-    ) -> Result<crate::follow::Snapshot, String> {
-        use crate::follow::{Item, Snapshot};
-        let temporary: Vec<_> = self
-            .creations
-            .iter()
-            .filter(|c| c.number.is_none())
-            .map(|c| c.id.clone())
-            .collect();
-        let mut ids = temporary.into_iter();
-        let listing = self.project(rows, history, repo, revisions)?;
-        let mut held = Snapshot::default();
-        let mut put = |id, row| {
-            let item = Item::List(Box::new(Entry {
-                project: project.clone(),
-                id,
-                row,
-            }));
-            held.items.insert(item.key(), item);
-        };
-        for m in listing.milestones {
-            put(RowId::Milestone(m.number), Row::Milestone(m));
-        }
-        for i in listing.issues {
-            let id = match i.number {
-                Some(n) => RowId::Issue(n),
-                None => RowId::Creating(ids.next().ok_or("a creation has no client id")?),
-            };
-            put(id, Row::Issue(i));
-        }
-        Ok(held)
-    }
-
     /// Projects one compact generation using the matching source marks and revisions.
     pub fn project(
         mut self,
@@ -659,6 +619,46 @@ impl Inputs {
     }
 }
 
+/// Pairs a temporary creation with its own client id even when other edits also mark it.
+pub fn followed(
+    inputs: Inputs,
+    project: &ProjectId,
+    rows: OpenRows,
+    history: &mut Reconciliation,
+    repo: &str,
+    revisions: &BTreeMap<MirrorObject, u64>,
+) -> Result<crate::follow::Snapshot, String> {
+    use crate::follow::{Item, Snapshot};
+    let temporary: Vec<_> = inputs
+        .creations
+        .iter()
+        .filter(|c| c.number.is_none())
+        .map(|c| c.id.clone())
+        .collect();
+    let mut ids = temporary.into_iter();
+    let listing = inputs.project(rows, history, repo, revisions)?;
+    let mut held = Snapshot::default();
+    let mut put = |id, row| {
+        let item = Item::List(Box::new(Entry {
+            project: project.clone(),
+            id,
+            row,
+        }));
+        held.items.insert(item.key(), item);
+    };
+    for m in listing.milestones {
+        put(RowId::Milestone(m.number), Row::Milestone(m));
+    }
+    for i in listing.issues {
+        let id = match i.number {
+            Some(n) => RowId::Issue(n),
+            None => RowId::Creating(ids.next().ok_or("a creation has no client id")?),
+        };
+        put(id, Row::Issue(i));
+    }
+    Ok(held)
+}
+
 fn named_labels(names: Vec<String>, colors: &BTreeMap<String, String>) -> Vec<RowLabel> {
     names
         .into_iter()
@@ -674,6 +674,8 @@ fn named_labels(names: Vec<String>, colors: &BTreeMap<String, String>) -> Vec<Ro
 
 #[cfg(test)]
 mod tests {
+    use crate::command::Commands as _;
+
     use super::*;
     use crate::Event;
     use serde_json::{Value, json};
@@ -870,7 +872,7 @@ mod tests {
             world.apply_at(11, &event);
         }
         assert_eq!(read(&world, &rows, 11)["issues"][0]["stage"], "plan");
-        assert!(world.check_version(None, &back).is_err());
+        assert!(crate::version::check_version(&world, None, &back).is_err());
         done(
             &mut world,
             "z",

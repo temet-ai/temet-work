@@ -1369,7 +1369,7 @@ pub struct Agent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
     /// The commit its work started from: its folder's, or the pull request's
-    /// head ([`crate::World::base_of`]).
+    /// head ([`setup::base_of`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
     /// The key of its issue's text at the start, kept whole in `texts`.
@@ -2772,7 +2772,7 @@ pub struct IssueStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     /// The commit its work folder started from, as the client gave it, else as
-    /// the daemon knew it ([`crate::World::base_of`]).
+    /// the daemon knew it ([`setup::base_of`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
     /// Whether the client gave `base`.

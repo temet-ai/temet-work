@@ -8,6 +8,7 @@ pub use temet_work_model::records::{
 };
 
 mod order;
+pub(crate) use order::order_version;
 
 use crate::command::Command;
 use crate::event::Event;
@@ -83,40 +84,40 @@ fn text_named(project: &ProjectId, key: &str) -> String {
     }
 }
 
-impl World {
-    /// Why a write of a record or text of `project` from `by` is refused: an
-    /// agent sent it, the project is unknown, or this daemon does not write
-    /// its stream.
-    fn record_write_refusal(
-        &self,
-        name: &str,
-        by: Option<&AgentId>,
-        project: &ProjectId,
-    ) -> Result<(), String> {
-        if let Some(by) = by {
-            return Err(format!(
-                "{name} is a person's or an outside client's: {by} is an agent"
-            ));
-        }
-        if !project.0.is_empty() && !self.projects.contains_key(project) {
-            return Err(format!("there is no project {project}"));
-        }
-        let on = stream_of(project);
-        if self.writes(&on) {
-            return Ok(());
-        }
-        let holder = self.claims.as_ref().and_then(|c| c.others.get(&on));
-        Err(match holder {
-            Some(holder) => format!(
-                "{on} is written by {holder}, which holds its claim: send this to that daemon"
-            ),
-            None => format!(
-                "this daemon does not hold the claim on {on}, so it keeps none of its records: \
-                 send this to the daemon that holds it"
-            ),
-        })
+/// Why a write of a record or text of `project` from `by` is refused: an
+/// agent sent it, the project is unknown, or this daemon does not write
+/// its stream.
+fn record_write_refusal(
+    world: &World,
+    name: &str,
+    by: Option<&AgentId>,
+    project: &ProjectId,
+) -> Result<(), String> {
+    if let Some(by) = by {
+        return Err(format!(
+            "{name} is a person's or an outside client's: {by} is an agent"
+        ));
     }
+    if !project.0.is_empty() && !world.projects.contains_key(project) {
+        return Err(format!("there is no project {project}"));
+    }
+    let on = stream_of(project);
+    if world.writes(&on) {
+        return Ok(());
+    }
+    let holder = world.claims.as_ref().and_then(|c| c.others.get(&on));
+    Err(match holder {
+        Some(holder) => {
+            format!("{on} is written by {holder}, which holds its claim: send this to that daemon")
+        }
+        None => format!(
+            "this daemon does not hold the claim on {on}, so it keeps none of its records: \
+                 send this to the daemon that holds it"
+        ),
+    })
+}
 
+impl World {
     /// The version `version` must be, or why the write is refused: it is
     /// missing, or another than `kept`, the version kept (0 for none).
     fn version_refusal(
@@ -141,168 +142,182 @@ impl World {
     pub fn record_top(&self, project: &ProjectId) -> u64 {
         self.record_tops.get(project).copied().unwrap_or(0)
     }
+}
 
-    /// The record kept under `project`, `kind` and `key`, without its body.
-    pub fn record(&self, project: &ProjectId, kind: &str, key: &str) -> Option<&Record> {
-        self.records
-            .get(&(project.clone(), kind.to_string(), key.to_string()))
-    }
+/// The record kept under `project`, `kind` and `key`, without its body.
+pub fn record<'w>(
+    world: &'w World,
+    project: &ProjectId,
+    kind: &str,
+    key: &str,
+) -> Option<&'w Record> {
+    world
+        .records
+        .get(&(project.clone(), kind.to_string(), key.to_string()))
+}
 
+impl World {
     /// The text kept under `project` and `key`, without its text.
     pub fn text_mark(&self, project: &ProjectId, key: &str) -> Option<&Text> {
         self.texts.get(&(project.clone(), key.to_string()))
     }
+}
 
-    /// The event for a record or text write. A set's record carries its body.
-    pub fn record_event(&self, by: Option<&AgentId>, command: &Command) -> Result<Event, String> {
-        self.record_change(by, command)
-            .map_err(|refusal| refusal.why)
-    }
+/// The event for a record or text write. A set's record carries its body.
+pub fn record_event(
+    world: &World,
+    by: Option<&AgentId>,
+    command: &Command,
+) -> Result<Event, String> {
+    record_change(world, by, command).map_err(|refusal| refusal.why)
+}
 
-    fn record_change(
-        &self,
-        by: Option<&AgentId>,
-        command: &Command,
-    ) -> Result<Event, crate::version::Refusal> {
-        if let Command::Order {
-            project,
-            edit,
-            expect,
-        } = command
-        {
-            self.check_version(by, command)?;
-            let key = edit.key();
-            let saved = match self.record(project, ORDER_KIND, &key) {
-                None => None,
-                Some(kept) => {
-                    let (_, body) = self
-                        .order_bodies
-                        .get(&(project.clone(), key.clone()))
-                        .filter(|(version, _)| *version == kept.version)
-                        .ok_or("the saved list body is unavailable")?;
-                    Some(body)
-                }
-            };
-            return Ok(self.record_write(
-                by,
-                &Command::SetRecord {
-                    project: project.clone(),
-                    kind: ORDER_KIND.to_owned(),
-                    key,
-                    body: edit.body(saved)?,
-                    version: *expect,
-                },
-            )?);
-        }
-        Ok(self.record_write(by, command)?)
-    }
-
-    fn record_write(&self, by: Option<&AgentId>, command: &Command) -> Result<Event, String> {
-        let at_ms = self.clock.now_ms;
-        match command {
-            Command::SetRecord {
-                project,
-                kind,
-                key,
-                body,
-                version,
-            } => {
-                self.record_write_refusal("set_record", by, project)?;
-                if let Some(why) = name_refusal("kind", kind).or_else(|| name_refusal("key", key)) {
-                    return Err(why);
-                }
-                if body.is_null() {
-                    return Err(format!(
-                        "set_record needs a body: {} would be null; remove_record removes it",
-                        named(project, kind, key)
-                    ));
-                }
-                let bytes = serde_json::to_string(body).map_or(0, |s| s.len());
-                if bytes > RECORD_BYTES {
-                    return Err(format!(
-                        "a record's body takes at most {RECORD_BYTES} bytes as JSON, and this \
-                         one takes {bytes}"
-                    ));
-                }
-                let kept = self.record(project, kind, key).map_or(0, |r| r.version);
-                Self::version_refusal("set_record", || named(project, kind, key), kept, *version)?;
-                Ok(Event::RecordSet {
-                    record: Record {
-                        project: project.clone(),
-                        kind: kind.clone(),
-                        key: key.clone(),
-                        version: self.record_top(project) + 1,
-                        at_ms,
-                        body: Some(body.clone()),
-                    },
-                })
+fn record_change(
+    world: &World,
+    by: Option<&AgentId>,
+    command: &Command,
+) -> Result<Event, crate::version::Refusal> {
+    if let Command::Order {
+        project,
+        edit,
+        expect,
+    } = command
+    {
+        crate::version::check_version(world, by, command)?;
+        let key = edit.key();
+        let saved = match record(world, project, ORDER_KIND, &key) {
+            None => None,
+            Some(kept) => {
+                let (_, body) = world
+                    .order_bodies
+                    .get(&(project.clone(), key.clone()))
+                    .filter(|(version, _)| *version == kept.version)
+                    .ok_or("the saved list body is unavailable")?;
+                Some(body)
             }
-            Command::RemoveRecord {
-                project,
-                kind,
+        };
+        return Ok(record_write(
+            world,
+            by,
+            &Command::SetRecord {
+                project: project.clone(),
+                kind: ORDER_KIND.to_owned(),
                 key,
-                version,
-            } => {
-                self.record_write_refusal("remove_record", by, project)?;
-                let kept = self.record(project, kind, key).map_or(0, |r| r.version);
-                Self::version_refusal(
-                    "remove_record",
-                    || named(project, kind, key),
-                    kept,
-                    *version,
-                )?;
-                if kept == 0 {
-                    return Err(format!(
-                        "{} is not kept, so there is nothing to remove",
-                        named(project, kind, key)
-                    ));
-                }
-                Ok(Event::RecordRemoved {
+                body: edit.body(saved)?,
+                version: *expect,
+            },
+        )?);
+    }
+    Ok(record_write(world, by, command)?)
+}
+
+fn record_write(world: &World, by: Option<&AgentId>, command: &Command) -> Result<Event, String> {
+    let at_ms = world.clock.now_ms;
+    match command {
+        Command::SetRecord {
+            project,
+            kind,
+            key,
+            body,
+            version,
+        } => {
+            record_write_refusal(world, "set_record", by, project)?;
+            if let Some(why) = name_refusal("kind", kind).or_else(|| name_refusal("key", key)) {
+                return Err(why);
+            }
+            if body.is_null() {
+                return Err(format!(
+                    "set_record needs a body: {} would be null; remove_record removes it",
+                    named(project, kind, key)
+                ));
+            }
+            let bytes = serde_json::to_string(body).map_or(0, |s| s.len());
+            if bytes > RECORD_BYTES {
+                return Err(format!(
+                    "a record's body takes at most {RECORD_BYTES} bytes as JSON, and this \
+                         one takes {bytes}"
+                ));
+            }
+            let kept = self::record(world, project, kind, key).map_or(0, |r| r.version);
+            World::version_refusal("set_record", || named(project, kind, key), kept, *version)?;
+            Ok(Event::RecordSet {
+                record: Record {
                     project: project.clone(),
                     kind: kind.clone(),
                     key: key.clone(),
-                    version: kept,
+                    version: world.record_top(project) + 1,
                     at_ms,
-                })
-            }
-            Command::KeepText {
-                project,
-                key,
-                text,
-                version,
-            } => {
-                self.record_write_refusal("keep_text", by, project)?;
-                if let Some(why) = name_refusal("key", key) {
-                    return Err(why);
-                }
-                if key.starts_with("schedule/") {
-                    return Err("schedule texts belong to the daemon".into());
-                }
-                if key.starts_with(CONTENT_PREFIX) {
-                    return Err(format!(
-                        "keys that start with {CONTENT_PREFIX} are the daemon's own texts, kept by \
-                         their content"
-                    ));
-                }
-                if text.len() > TEXT_BYTES {
-                    return Err(format!(
-                        "a text takes at most {TEXT_BYTES} bytes, and this one takes {}",
-                        text.len()
-                    ));
-                }
-                let kept = self.text_mark(project, key).map_or(0, |t| t.version);
-                Self::version_refusal("keep_text", || text_named(project, key), kept, *version)?;
-                Ok(Event::TextKept {
-                    project: project.clone(),
-                    key: key.clone(),
-                    version: kept + 1,
-                    at_ms,
-                })
-            }
-            _ => Err(format!("{} writes no record", command.name())),
+                    body: Some(body.clone()),
+                },
+            })
         }
+        Command::RemoveRecord {
+            project,
+            kind,
+            key,
+            version,
+        } => {
+            record_write_refusal(world, "remove_record", by, project)?;
+            let kept = self::record(world, project, kind, key).map_or(0, |r| r.version);
+            World::version_refusal(
+                "remove_record",
+                || named(project, kind, key),
+                kept,
+                *version,
+            )?;
+            if kept == 0 {
+                return Err(format!(
+                    "{} is not kept, so there is nothing to remove",
+                    named(project, kind, key)
+                ));
+            }
+            Ok(Event::RecordRemoved {
+                project: project.clone(),
+                kind: kind.clone(),
+                key: key.clone(),
+                version: kept,
+                at_ms,
+            })
+        }
+        Command::KeepText {
+            project,
+            key,
+            text,
+            version,
+        } => {
+            record_write_refusal(world, "keep_text", by, project)?;
+            if let Some(why) = name_refusal("key", key) {
+                return Err(why);
+            }
+            if key.starts_with("schedule/") {
+                return Err("schedule texts belong to the daemon".into());
+            }
+            if key.starts_with(CONTENT_PREFIX) {
+                return Err(format!(
+                    "keys that start with {CONTENT_PREFIX} are the daemon's own texts, kept by \
+                         their content"
+                ));
+            }
+            if text.len() > TEXT_BYTES {
+                return Err(format!(
+                    "a text takes at most {TEXT_BYTES} bytes, and this one takes {}",
+                    text.len()
+                ));
+            }
+            let kept = world.text_mark(project, key).map_or(0, |t| t.version);
+            World::version_refusal("keep_text", || text_named(project, key), kept, *version)?;
+            Ok(Event::TextKept {
+                project: project.clone(),
+                key: key.clone(),
+                version: kept + 1,
+                at_ms,
+            })
+        }
+        _ => Err(format!("{} writes no record", command.name())),
     }
+}
 
+impl World {
     /// Keeps a record set, without its body, unless a newer one of its key
     /// is kept; the project's counter rises to its version.
     pub(crate) fn keep_record(&mut self, record: &Record) {
@@ -472,7 +487,7 @@ impl crate::Host {
         ) {
             return None;
         }
-        let event = match self.world().record_change(by, command) {
+        let event = match record_change(self.world(), by, command) {
             Ok(event) => event,
             Err(refusal) => return Some(Ok(Reply::version_refused(refusal))),
         };
@@ -486,7 +501,7 @@ impl crate::Host {
                 record.kind.clone(),
                 record.key.clone(),
             );
-            if let Some(kept) = self.world().record(&at.0, &at.1, &at.2)
+            if let Some(kept) = self::record(self.world(), &at.0, &at.1, &at.2)
                 && self.record_bodies.get(&at) == Some(&(kept.version, digest))
             {
                 return Some(Ok(Reply::Records {

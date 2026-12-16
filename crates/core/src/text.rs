@@ -47,14 +47,14 @@ pub fn functions(world: &World, by: Option<&crate::ids::AgentId>, id: &IssueId) 
         ),
         None => return String::new(),
     };
-    let analyst = world.is_analyst(by);
+    let analyst = crate::offering::is_analyst(world, by);
     let mut lines = Vec::new();
     for name in functions.iter().collect::<std::collections::BTreeSet<_>>() {
         let peers = matches
             .get(name.as_str())
             .into_iter()
             .flat_map(|ids| ids.iter())
-            .filter(|peer| !analyst || !world.holdout_issue(peer))
+            .filter(|peer| !analyst || !crate::offering::holdout_issue(world, peer))
             .map(ToString::to_string)
             .collect::<Vec<_>>();
         lines.push(if peers.is_empty() {
@@ -1031,7 +1031,7 @@ pub fn settings(
     target: &crate::settings::Target,
     role: Option<crate::model::Role>,
 ) -> Result<String, String> {
-    let scope = world.scope_of(target)?;
+    let scope = crate::settings::scope_of(world, target)?;
     let head = role.map_or_else(|| target.to_string(), |r| format!("{target}, {}", r.name()));
     let mut text = format!("{head}\n{}", lines(world, &scope, role));
     text.push_str("Local versions\n");
@@ -1753,6 +1753,8 @@ fn own_text(out: &mut String, read: &Result<IssueText, String>) {
 
 #[cfg(test)]
 mod settings {
+    use crate::command::Commands as _;
+
     use super::*;
     use crate::event::Event;
     use crate::ids::{IssueId, ProjectId};
@@ -2563,6 +2565,8 @@ Problems
 
 #[cfg(test)]
 mod closed_issues {
+    use crate::command::Commands as _;
+
     use super::*;
     use crate::event::Event;
     use crate::ids::{AgentId, IssueId, ProjectId};

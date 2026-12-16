@@ -1,3 +1,4 @@
+use crate::command::Commands as _;
 use serde_json::{Map, Value, json};
 
 use crate::claims::Claims;
@@ -272,16 +273,16 @@ fn a_step_not_renewed_for_three_minutes_ends_as_lost() {
         }],
     };
     assert_eq!(run(&mut w, &renew).expect("taken"), None, "no event");
-    let text = w
-        .renew_steps(
-            T0 + 120_000,
-            &machine("morpork"),
-            &[StepRef {
-                issue: six.clone(),
-                step: kept.step,
-            }],
-        )
-        .expect("renewed");
+    let text = crate::steps::renew_steps(
+        &mut w,
+        T0 + 120_000,
+        &machine("morpork"),
+        &[StepRef {
+            issue: six.clone(),
+            step: kept.step,
+        }],
+    )
+    .expect("renewed");
     assert!(text.contains("ankh#6 step 1"), "{text}");
     assert_eq!(w.steps[&(six.clone(), kept.step)], kept);
     assert_eq!(
@@ -316,38 +317,37 @@ fn a_renewal_from_another_machine_or_of_an_ended_step_renews_nothing() {
         issue: six.clone(),
         step: one.step,
     }];
-    let why = w
-        .renew_steps(T0 + 60_000, &machine("pseudopolis"), &r)
+    let why = crate::steps::renew_steps(&mut w, T0 + 60_000, &machine("pseudopolis"), &r)
         .expect_err("refused");
     assert!(why.contains("runs on morpork"), "{why}");
     assert_eq!(
         w.steps_of(Some(&six), None, false)[0].until_ms,
         one.until_ms
     );
-    let why = w
-        .renew_steps(
-            T0,
-            &machine("morpork"),
-            &[StepRef {
-                issue: six.clone(),
-                step: 9,
-            }],
-        )
-        .expect_err("refused");
+    let why = crate::steps::renew_steps(
+        &mut w,
+        T0,
+        &machine("morpork"),
+        &[StepRef {
+            issue: six.clone(),
+            step: 9,
+        }],
+    )
+    .expect_err("refused");
     assert!(why.contains("there is no step 9"), "{why}");
-    let text = w
-        .renew_steps(
-            T0 + 60_000,
-            &machine("morpork"),
-            &[
-                r[0].clone(),
-                StepRef {
-                    issue: six,
-                    step: 9,
-                },
-            ],
-        )
-        .expect("renewed");
+    let text = crate::steps::renew_steps(
+        &mut w,
+        T0 + 60_000,
+        &machine("morpork"),
+        &[
+            r[0].clone(),
+            StepRef {
+                issue: six,
+                step: 9,
+            },
+        ],
+    )
+    .expect("renewed");
     assert!(text.contains("there is no step 9"), "{text}");
 }
 
@@ -475,17 +475,14 @@ fn an_agents_start_is_refused_and_so_is_an_issue_not_held_or_a_body_over_its_cap
         proof: None,
         peer: Peer::NONE,
     };
-    assert!(
-        w.admit(&unproven, &start(&six, "plan", "morpork", false))
-            .is_err()
-    );
+    assert!(crate::sender::admit(&w, &unproven, &start(&six, "plan", "morpork", false)).is_err());
     let read = Command::Steps {
         before: None,
         issue: Some(six.clone()),
         project: None,
         open: false,
     };
-    assert_eq!(w.admit(&unproven, &read), Ok(()));
+    assert_eq!(crate::sender::admit(&w, &unproven, &read), Ok(()));
     assert!(!read.changes());
 
     let missing = start(&issue("ankh", "99"), "plan", "morpork", false);
@@ -911,7 +908,8 @@ fn a_change_or_an_end_is_refused_unless_the_step_is_at_the_version_the_client_re
     };
     assert_eq!(step.version, 3);
     let two = started(&mut w, &start(&six, "review", "morpork", false));
-    w.renew_steps(
+    crate::steps::renew_steps(
+        &mut w,
         T0 + 60_000,
         &machine("morpork"),
         &[StepRef {
@@ -1358,7 +1356,8 @@ fn an_import_after_a_live_start_is_put_after_it_and_numbers_nothing_again() {
     want.push((4, "review".to_string(), was("quirm", 3)));
     want.push((5, "merge".to_string(), was("quirm", 4)));
     assert_eq!(numbered(&w), want);
-    w.renew_steps(
+    crate::steps::renew_steps(
+        &mut w,
         T0 + 60_000,
         &machine("pseudopolis"),
         &[StepRef {

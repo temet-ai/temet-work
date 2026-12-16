@@ -522,7 +522,7 @@ impl Host {
     }
 
     /// Renews the lease of each of `steps` that `machine` runs
-    /// ([`World::renew_steps`]), in memory: it logs no event and writes no
+    /// ([`crate::steps::renew_steps`]), in memory: it logs no event and writes no
     /// row.
     pub fn renew_steps(
         &mut self,
@@ -530,7 +530,7 @@ impl Host {
         machine: &crate::ids::MachineId,
         steps: &[crate::model::StepRef],
     ) -> Result<String, String> {
-        self.world.renew_steps(now_ms, machine, steps)
+        crate::steps::renew_steps(&mut self.world, now_ms, machine, steps)
     }
 
     /// Whether events on `issue` wait for its rows to be read
@@ -1649,9 +1649,13 @@ impl Host {
         }
         let mut due = self.world.investigation_events(now_ms, start);
         let run_ms = *self.run_ms.get_or_insert(now_ms);
-        due.extend(self.world.analysis_events(now_ms, start));
-        due.extend(self.world.offering_events(now_ms, run_ms));
-        due.extend(self.world.experiment_events());
+        due.extend(crate::offering::analysis_events(&self.world, now_ms, start));
+        due.extend(crate::offering::offering_events(
+            &self.world,
+            now_ms,
+            run_ms,
+        ));
+        due.extend(crate::experiment::experiment_events(&self.world));
         if !due.is_empty() {
             self.run(now_ms, due.into_iter().rev().map(Step::Event).collect())?;
         }
@@ -1893,10 +1897,11 @@ impl Host {
         now_ms: u64,
         request: &crate::Request,
     ) -> Result<crate::Reply, String> {
-        let plan = match self
-            .world
-            .workflow_plan(request.by.as_ref(), &request.command)
-        {
+        let plan = match crate::workflow::workflow_plan(
+            &self.world,
+            request.by.as_ref(),
+            &request.command,
+        ) {
             Ok(plan) => plan,
             Err(refusal) => return Ok(crate::Reply::version_refused(refusal)),
         };
@@ -2179,7 +2184,13 @@ impl Host {
                     if let Effect::RunSchedule { project, run } = &effect
                         && let crate::schedule::Action::Milestone(work) = &run.work.action
                     {
-                        let events = self.world.hand_over(project, run, work, now_ms);
+                        let events = crate::schedule_milestone::hand_over(
+                            &self.world,
+                            project,
+                            run,
+                            work,
+                            now_ms,
+                        );
                         stack.extend(events.into_iter().rev().map(Step::Event));
                         continue;
                     }
@@ -2699,7 +2710,7 @@ impl Host {
                 continue;
             };
             let command = initial.command(issue, now_ms);
-            let result = match self.world.workflow_read_for(None, &command) {
+            let result = match crate::workflow::workflow_read_for(&self.world, None, &command) {
                 Ok(Some(read)) => {
                     match self.perform(now_ms, &Effect::CheckWorkflow(Box::new(read)))? {
                         Performed::Later(ticket) => {
@@ -2709,7 +2720,7 @@ impl Host {
                         Performed::Now(result) => result.map(|_| ()),
                     }
                 }
-                Ok(None) => match self.world.checked_workflow(&command) {
+                Ok(None) => match crate::workflow::checked_workflow(&self.world, &command) {
                     Ok(event) => self.handle(now_ms, event),
                     Err(why) => Err(why),
                 },

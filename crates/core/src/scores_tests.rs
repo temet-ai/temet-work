@@ -2,6 +2,8 @@
 //! logged as the loop and a client log them. `alpha` stands in for a runtime
 //! whose efforts run from low to max.
 
+use crate::command::Commands as _;
+
 use std::collections::BTreeMap;
 
 use super::*;

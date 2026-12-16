@@ -1,4 +1,5 @@
 use crate::claims::Claims;
+use crate::command::Commands as _;
 use crate::command::{Command, Request};
 use crate::event::Event;
 use crate::host::Host;
@@ -310,10 +311,10 @@ fn a_stale_epoch_an_agent_bad_names_and_terms_are_refused_and_anyone_may_read() 
         proof: None,
         peer: Peer::NONE,
     };
-    assert!(w.admit(&unproven, &take("morpork", 1, TERM)).is_err());
+    assert!(crate::sender::admit(&w, &unproven, &take("morpork", 1, TERM)).is_err());
     let read = Command::Leases { project: ankh() };
     assert!(!read.changes());
-    assert_eq!(w.admit(&unproven, &read), Ok(()));
+    assert_eq!(crate::sender::admit(&w, &unproven, &read), Ok(()));
     assert_eq!(w.check(Some(&agent), &read), Ok(None));
 
     let named = |kind: &str, key: &str| Command::TakeLease {
@@ -486,11 +487,12 @@ fn the_wire_forms_are_the_contracts_and_a_project_being_removed_takes_no_lease()
 
     let mut w = world();
     for name in ["omit", "dawids-macbook-pro-2"] {
-        assert!(w.take_lease(None, &take(name, 1, TERM)).is_ok(), "{name}");
+        assert!(
+            crate::leases::take_lease(&w, None, &take(name, 1, TERM)).is_ok(),
+            "{name}"
+        );
     }
     w.projects.get_mut(&ankh()).expect("ankh").leaving = true;
-    let why = w
-        .take_lease(None, &take("morpork", 1, TERM))
-        .expect_err("refused");
+    let why = crate::leases::take_lease(&w, None, &take("morpork", 1, TERM)).expect_err("refused");
     assert!(why.contains("ankh is being removed"), "{why}");
 }

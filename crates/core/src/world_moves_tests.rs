@@ -1,5 +1,7 @@
 //! Moving through an effective flow and replaying previous moves.
 
+use crate::command::Commands as _;
+
 use super::*;
 use crate::command::Command;
 use crate::event::{Event, Verdict};
@@ -854,7 +856,7 @@ fn world_moves_tests_the_view_lists_exactly_the_moves_the_command_takes() {
             };
             let result = w.events(None, &named(name));
             assert_eq!(
-                w.may_move(i, name).is_ok(),
+                crate::moves::may_move(w, i, name).is_ok(),
                 accepted,
                 "{name} for {wanted:?}"
             );
@@ -940,7 +942,7 @@ fn world_moves_tests_skips_and_rounds_survive_replay_and_reload() {
     let i = &merge.w.issues[&twelve()];
     assert_eq!(i.move_wait(), Some("waiting for a pull request"));
     assert!(merge.w.merge_action(i).is_none());
-    assert!(merge.w.may_move(i, "plan").is_ok());
+    assert!(crate::moves::may_move(&merge.w, i, "plan").is_ok());
     assert_loaded(&merge);
     l.apply(ended("refiner-1"));
     assert_eq!(l.person(&named("plan")), [refiner_of(twelve())]);

@@ -198,7 +198,7 @@ fn closes_after_every_approval(names: [&str; 5]) {
         Err("the finding is not approved".into())
     );
     for stage in [build, audit, land] {
-        let why = c.w.may_move(c.issue(), stage).unwrap_err();
+        let why = crate::moves::may_move(&c.w, c.issue(), stage).unwrap_err();
         assert!(
             why.contains(if stage == land { look } else { plan }),
             "{why}"
@@ -230,7 +230,7 @@ fn closes_after_every_approval(names: [&str; 5]) {
     assert_eq!(owed(&reloaded), [close()]);
 
     assert!(c.progress(Comment::Sent, None).is_empty());
-    assert!(c.w.may_move(c.issue(), plan).is_err());
+    assert!(crate::moves::may_move(&c.w, c.issue(), plan).is_err());
     assert_eq!(c.progress(Comment::Posted, None), [close()]);
     assert!(c.progress(Comment::Due, Some("late")).is_empty());
     assert_eq!(

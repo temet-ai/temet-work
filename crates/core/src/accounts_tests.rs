@@ -386,15 +386,21 @@ fn only_accounts_the_machine_file_declares_may_be_listed_and_the_project_file_re
     let mut events = world();
     events.push((AT_1640, declared("vetinari", "omnian", LOCAL)));
     let w = replayed(&events);
-    assert_eq!(w.check_accounts(ACCOUNT, "work,home"), Ok(()));
-    let undeclared = w.check_accounts(ACCOUNT, "work, rincewind").unwrap_err();
+    assert_eq!(
+        crate::accounts::check_accounts(&w, ACCOUNT, "work,home"),
+        Ok(())
+    );
+    let undeclared = crate::accounts::check_accounts(&w, ACCOUNT, "work, rincewind").unwrap_err();
     assert!(
         undeclared.contains("rincewind, which the machine file does not declare"),
         "{undeclared}"
     );
-    let other = w.check_accounts("account.hex", "vetinari").unwrap_err();
+    let other = crate::accounts::check_accounts(&w, "account.hex", "vetinari").unwrap_err();
     assert!(other.contains("an account of omnian, not hex"), "{other}");
-    assert_eq!(w.check_accounts("model", "rincewind"), Ok(()));
+    assert_eq!(
+        crate::accounts::check_accounts(&w, "model", "rincewind"),
+        Ok(())
+    );
 
     let table = crate::files::parse_project(
         "[[account]]\nid = \"work\"\nruntime = \"hex\"\nfolder = \"/home/vimes/.hex-work\"\n",

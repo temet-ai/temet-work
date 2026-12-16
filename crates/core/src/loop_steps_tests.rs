@@ -229,11 +229,11 @@ fn loop_steps_share_the_issue_history_with_clients() {
         base: None,
     };
     assert!(
-        w.start_step(None, &client(3))
+        crate::steps::start_step(&w, None, &client(3))
             .unwrap_err()
             .contains("is 5, not 3")
     );
-    let step = w.start_step(None, &client(5)).expect("the next step");
+    let step = crate::steps::start_step(&w, None, &client(5)).expect("the next step");
     assert_eq!(step.step, 7);
     for command in [
         Command::ChangeStep {

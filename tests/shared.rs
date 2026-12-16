@@ -8,6 +8,8 @@ mod each;
 mod machines;
 #[cfg(feature = "tracker")]
 mod reports;
+use temet_work_core::Commands as _;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -1161,7 +1163,7 @@ fn a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_hol
         "{why}"
     );
     let target = request.command.version_target().unwrap();
-    let initial = carrot.host.world().version(None, &target).unwrap();
+    let initial = temet_work_core::version::version(carrot.host.world(), None, &target).unwrap();
     let followed = carrot.shared.from();
     let settings = |w: &World| w.settings.len();
     let loaded = World::from_loaded(block_on(fake.load()).unwrap(), Default::default());
@@ -1179,10 +1181,10 @@ fn a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_hol
     let loaded = World::from_loaded(block_on(fake.load()).unwrap(), Default::default());
     assert_eq!(settings(&loaded), 1);
     carrot.follow(followed);
-    let current = loaded.version(None, &target).unwrap();
+    let current = temet_work_core::version::version(&loaded, None, &target).unwrap();
     assert_ne!(current, initial);
     assert_eq!(
-        carrot.host.world().version(None, &target),
+        temet_work_core::version::version(carrot.host.world(), None, &target),
         Ok(current.clone())
     );
 
@@ -1709,7 +1711,9 @@ fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts
         .commit()
         .expect("carrot's first commit says where its reader stands");
     let target = Target::Issue { issue: issue("2") };
-    let version = |daemon: &Daemon| daemon.host.world().version(None, &target).unwrap();
+    let version = |daemon: &Daemon| {
+        temet_work_core::version::version(daemon.host.world(), None, &target).unwrap()
+    };
     let old = version(&carrot);
     let original = carrot.host.world().issues[&issue("2")].title.clone();
     vimes.turn();
@@ -1740,7 +1744,7 @@ fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts
     drop(carrot);
     let stale = World::from_loaded(block_on(fake.load()).expect("a load"), Default::default());
     assert_eq!(
-        stale.version(None, &target).unwrap(),
+        temet_work_core::version::version(&stale, None, &target).unwrap(),
         old,
         "the row kept its old version"
     );
@@ -1774,7 +1778,10 @@ fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts
     );
     carrot.commit().expect("carrot writes the row");
     let after = World::from_loaded(block_on(fake.load()).expect("a load"), Default::default());
-    assert_eq!(after.version(None, &target).unwrap(), continuous);
+    assert_eq!(
+        temet_work_core::version::version(&after, None, &target).unwrap(),
+        continuous
+    );
 }
 
 /// A warm session that is ready, as the events of its start and end leave it.

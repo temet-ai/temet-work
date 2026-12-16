@@ -2068,6 +2068,8 @@ pub fn fork(runtime: &dyn Harness, warm: &dyn Warm, effect: &mut Effect) {
 
 #[cfg(test)]
 mod tests {
+    use temet_work_core::Commands as _;
+
     use super::*;
 
     /// A runtime that reads its input box: an empty box is all it knows.

@@ -284,16 +284,18 @@ impl World {
         }
         self.schedule_runs.insert(e.key(), e.clone());
     }
-    pub fn live_result(&self, id: &str) -> Result<&Execution, String> {
-        self.schedule_runs
-            .values()
-            .find(|e| {
-                e.id == id
-                    && e.session()
-                    && e.result.is_none()
-                    && matches!(e.phase, Phase::Launching | Phase::Running)
-                    && self.decides(&e.slot.owner)
-            })
-            .ok_or_else(|| "no live session accepts this result".into())
-    }
+}
+
+pub fn live_result<'w>(world: &'w World, id: &str) -> Result<&'w Execution, String> {
+    world
+        .schedule_runs
+        .values()
+        .find(|e| {
+            e.id == id
+                && e.session()
+                && e.result.is_none()
+                && matches!(e.phase, Phase::Launching | Phase::Running)
+                && world.decides(&e.slot.owner)
+        })
+        .ok_or_else(|| "no live session accepts this result".into())
 }

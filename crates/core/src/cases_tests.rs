@@ -1,6 +1,8 @@
 //! Eval cases: the split, the canaries, the versions, a new merge, the build
 //! slot and who may read them.
 
+use crate::command::Commands as _;
+
 pub(crate) use temet_work_model::fixture::cases::{HOLDOUT, WORKING, ankh, run};
 
 use super::*;
@@ -503,10 +505,10 @@ fn cases_are_carried_out_under_the_projects_claim_reach_no_watch_client_and_only
         peer: Peer::Person,
     };
     for c in &reads {
-        assert!(w.admit(&agent, c).is_err(), "{c:?}");
-        assert!(w.admit(&secret_only, c).is_err(), "{c:?}");
-        assert!(w.admit(&nobody, c).is_err(), "{c:?}");
-        assert_eq!(w.admit(&person, c), Ok(()), "{c:?}");
+        assert!(crate::sender::admit(&w, &agent, c).is_err(), "{c:?}");
+        assert!(crate::sender::admit(&w, &secret_only, c).is_err(), "{c:?}");
+        assert!(crate::sender::admit(&w, &nobody, c).is_err(), "{c:?}");
+        assert_eq!(crate::sender::admit(&w, &person, c), Ok(()), "{c:?}");
     }
     assert_eq!(
         w.check(None, &Command::BuildCases { project: ankh() }),

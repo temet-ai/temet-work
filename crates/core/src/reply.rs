@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::follow::{CommandProgress, CommandState};
 use crate::version::Version;
 use crate::view::View;
 
@@ -172,6 +173,27 @@ pub enum Reply {
 }
 
 impl Reply {
+    /// Closes a command after its result is committed.
+    pub fn finished(&self, id: String) -> Option<CommandProgress> {
+        let state = match self {
+            Self::Refused { conflict, .. } => CommandState::Refused {
+                why: if conflict.is_some() {
+                    "the record changed since it was read"
+                } else {
+                    "the command was refused"
+                }
+                .into(),
+                conflict: conflict.clone(),
+            },
+            Self::Write {
+                progress: crate::write::Progress::Pending,
+                ..
+            } => return None,
+            _ => CommandState::Done,
+        };
+        Some(CommandProgress { id, state })
+    }
+
     /// The refusal of a versioned edit.
     pub fn version_refused(refusal: crate::version::Refusal) -> Self {
         Self::Refused {

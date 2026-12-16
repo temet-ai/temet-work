@@ -1,5 +1,7 @@
 //! The event log on disk, in cargo's own folder for test files.
 
+use store::core::Commands as _;
+
 use std::io::Write;
 use std::path::PathBuf;
 

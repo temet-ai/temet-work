@@ -578,7 +578,7 @@ fn issues_start_in_the_kept_order_and_a_time_set_for_an_action_takes_effect_once
         milestone: hog(),
     };
     assert_eq!(
-        w.version(None, &target),
+        crate::version::version(&w, None, &target),
         Ok(crate::version::Version::Revision(read))
     );
     assert!(w.milestone_actions_due(4_999).is_empty());
@@ -597,7 +597,10 @@ fn issues_start_in_the_kept_order_and_a_time_set_for_an_action_takes_effect_once
         Some(crate::version::Version::Revision(read + 1))
     );
     let loaded = World::from_loaded(w.objects(), Default::default());
-    assert_eq!(loaded.version(None, &target), w.version(None, &target));
+    assert_eq!(
+        crate::version::version(&loaded, None, &target),
+        crate::version::version(&w, None, &target)
+    );
 
     assert_eq!(run_of(&w).state, RunState::Paused);
     assert_eq!(run_of(&w).since_ms, Some(5_000));
@@ -714,7 +717,7 @@ fn numbered_order_selects_the_first_ready_issue_without_moving_a_dependency() {
             },
             expect: Some(0),
         };
-        let event = w.record_event(None, &cmd).unwrap();
+        let event = crate::records::record_event(&w, None, &cmd).unwrap();
         assert!(w.apply(&event).is_empty());
         assert_eq!(
             w.order_bodies[&(pid(), "issues/2".into())].1,
@@ -730,7 +733,7 @@ fn numbered_order_selects_the_first_ready_issue_without_moving_a_dependency() {
             },
             expect: Some(0),
         };
-        w.apply(&w.record_event(None, &milestones).unwrap());
+        w.apply(&crate::records::record_event(&w, None, &milestones).unwrap());
         assert_eq!(w.kept_place(&w.issues[&wi("12")]), 0);
         assert_eq!(
             w.apply(&ran(Action::Resume, None)),
@@ -756,7 +759,7 @@ fn numbered_order_selects_the_first_ready_issue_without_moving_a_dependency() {
         },
         expect: Some(0),
     };
-    w.apply(&w.record_event(None, &saved).unwrap());
+    w.apply(&crate::records::record_event(&w, None, &saved).unwrap());
     assert_eq!(w.kept_place(&w.issues[&wi("9")]), usize::MAX);
     assert_eq!(w.apply(&Event::Resumed), vec![wrefiner("12")]);
 }

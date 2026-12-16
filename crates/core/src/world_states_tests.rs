@@ -2,6 +2,8 @@
 //! learns them: from the plan, the author's ready, the reviewer's verdict and a
 //! change that goes back to its author before it was judged.
 
+use crate::command::Commands as _;
+
 use std::collections::BTreeMap;
 
 use super::*;

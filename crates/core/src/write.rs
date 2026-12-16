@@ -110,6 +110,8 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    use crate::command::Commands as _;
+
     use super::*;
     use crate::command::Command;
     use crate::event::Event;

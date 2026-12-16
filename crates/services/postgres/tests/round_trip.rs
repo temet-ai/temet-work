@@ -3,6 +3,8 @@
 //! alone leaves its plan and review rounds as they were.
 
 mod common;
+use store::core::Commands as _;
+
 use store::core as schedule_core;
 #[path = "../../../../tests/common/scheduled.rs"]
 mod scheduled;
@@ -852,7 +854,7 @@ fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_q
         (IssueId::new("quirm", "2"), &malformed),
         (IssueId::new("quirm", "3"), &broken),
     ] {
-        let read = &kept.workflows_of(Some(&issue), None)[0];
+        let read = &store::core::workflow::workflows_of(&kept, Some(&issue), None)[0];
         assert_eq!(read.stages.as_ref().unwrap().legacy(), Some(raw), "{issue}");
         let change = |stages| Command::SetWorkflow {
             issue: issue.clone(),
@@ -883,7 +885,7 @@ fn workflows_set_before_a_restart_are_read_after_it_and_a_projects_come_in_one_q
             );
         }
     }
-    let ankh = kept.workflows_of(None, Some(&ProjectId::new("ankh")));
+    let ankh = store::core::workflow::workflows_of(&kept, None, Some(&ProjectId::new("ankh")));
     assert_eq!(
         ankh.iter()
             .map(|w| (w.issue.to_string(), w.runs, w.at_ms))
@@ -2034,7 +2036,7 @@ fn saved_orders_remain_editable_after_load(db: &Db) {
     let mut w = loaded(&db.store("vimes")).unwrap();
     assert_eq!(w.order_lists.len(), 2);
     assert!(
-        w.record(&project, "view", "milestones")
+        store::core::records::record(&w, &project, "view", "milestones")
             .unwrap()
             .body
             .is_none()
@@ -2060,15 +2062,18 @@ fn saved_orders_remain_editable_after_load(db: &Db) {
             json!(["none", 8, "Hogswatch", 3, 2]),
         ),
     ] {
-        let event = w.record_event(None, &command).unwrap();
+        let event = store::core::records::record_event(&w, None, &command).unwrap();
         let Event::RecordSet { record } = &event else {
             panic!()
         };
         assert_eq!(record.body.as_ref(), Some(&expected));
         w.apply(&event);
     }
-    let why = w
-        .record_event(None, &change(3, Some(7), Position::End, vec![7], 3))
-        .unwrap_err();
+    let why = store::core::records::record_event(
+        &w,
+        None,
+        &change(3, Some(7), Position::End, vec![7], 3),
+    )
+    .unwrap_err();
     assert!(why.contains("malformed"), "{why}");
 }

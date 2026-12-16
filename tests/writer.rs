@@ -8,6 +8,8 @@ mod each;
 #[cfg(feature = "tracker")]
 mod reports;
 mod rota;
+use temet_work_core::Commands as _;
+
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

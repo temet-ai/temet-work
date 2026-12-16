@@ -24,21 +24,23 @@ impl World {
                 },
             )
     }
+}
 
-    /// Why this daemon decides no schedule of `project`, naming the daemon that does.
-    pub fn schedule_holder_refusal(&self, project: &ProjectId) -> Option<String> {
-        if self.decides(&Stream::Project(project.clone())) {
-            return None;
-        }
-        Some(match self.claims.as_ref()?.project_holder(project) {
-            (_, Some(why)) => format!("work on {project} is paused: {why}"),
-            (Some(holder), None) => format!(
-                "{project} is worked by {holder}, which holds its claim: send this to that daemon"
-            ),
-            (None, None) => format!("no daemon holds the claim for {project} yet"),
-        })
+/// Why this daemon decides no schedule of `project`, naming the daemon that does.
+pub fn schedule_holder_refusal(world: &World, project: &ProjectId) -> Option<String> {
+    if world.decides(&Stream::Project(project.clone())) {
+        return None;
     }
+    Some(match world.claims.as_ref()?.project_holder(project) {
+        (_, Some(why)) => format!("work on {project} is paused: {why}"),
+        (Some(holder), None) => format!(
+            "{project} is worked by {holder}, which holds its claim: send this to that daemon"
+        ),
+        (None, None) => format!("no daemon holds the claim for {project} yet"),
+    })
+}
 
+impl World {
     fn schedule_decider(&self, project: &ProjectId) -> (Option<&str>, Option<&str>) {
         self.claims
             .as_ref()
@@ -239,24 +241,26 @@ impl World {
         }
         out
     }
+}
 
-    /// One run of a schedule, by the number `schedule PROJECT` shows.
-    pub fn schedule_run_of(
-        &self,
-        project: &ProjectId,
-        name: &str,
-        run: u64,
-    ) -> Result<&Execution, String> {
-        match self.schedule_runs.get(&(project.clone(), run)) {
-            Some(e) if e.run.name == name => Ok(e),
-            Some(e) => Err(format!(
-                "run {run} of {project} belongs to {}, not {name}",
-                e.run.name
-            )),
-            None => Err(format!("{project} keeps no run {run} of {name}")),
-        }
+/// One run of a schedule, by the number `schedule PROJECT` shows.
+pub fn schedule_run_of<'w>(
+    world: &'w World,
+    project: &ProjectId,
+    name: &str,
+    run: u64,
+) -> Result<&'w Execution, String> {
+    match world.schedule_runs.get(&(project.clone(), run)) {
+        Some(e) if e.run.name == name => Ok(e),
+        Some(e) => Err(format!(
+            "run {run} of {project} belongs to {}, not {name}",
+            e.run.name
+        )),
+        None => Err(format!("{project} keeps no run {run} of {name}")),
     }
+}
 
+impl World {
     /// What is known of one run, without its log.
     pub(super) fn schedule_report(&self, e: &Execution) -> String {
         use super::Cause;

@@ -462,7 +462,7 @@ pub enum Event {
         /// none for an agent on no issue, and in older logs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         brief: Option<String>,
-        /// The commit its work started from ([`crate::World::base_of`]).
+        /// The commit its work started from ([`setup::base_of`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<String>,
         /// The key of its issue's text at the start, kept whole in `texts`.

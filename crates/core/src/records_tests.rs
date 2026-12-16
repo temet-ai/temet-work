@@ -1,3 +1,4 @@
+use crate::command::Commands as _;
 use serde_json::json;
 
 use super::{RECORD_BYTES, Record, TEXT_BYTES, Text};
@@ -64,7 +65,7 @@ fn keep(key: &str, text: &str, version: Option<u64>) -> Command {
 
 /// Runs `command` from a person on `w`, applying the event it makes.
 fn run(w: &mut World, command: &Command) -> Result<Event, String> {
-    let event = w.record_event(None, command)?;
+    let event = crate::records::record_event(w, None, command)?;
     w.apply(&event);
     Ok(event)
 }
@@ -93,30 +94,26 @@ fn a_write_at_a_stale_or_missing_version_over_its_cap_or_with_a_bad_key_or_body_
     )
     .expect("set");
     assert_eq!(version(&second), 2);
-    let why = w
-        .record_event(None, &set("milestones", json!({"m": []}), Some(1)))
+    let why = crate::records::record_event(&w, None, &set("milestones", json!({"m": []}), Some(1)))
         .expect_err("stale");
     assert_eq!(
         why,
         "the record order/milestones of ankh is at version 2, not 1"
     );
-    let why = w
-        .record_event(None, &set("milestones", json!({"m": []}), Some(0)))
+    let why = crate::records::record_event(&w, None, &set("milestones", json!({"m": []}), Some(0)))
         .expect_err("stale");
     assert_eq!(
         why,
         "the record order/milestones of ankh is at version 2, not 0"
     );
-    let why = w
-        .record_event(None, &remove("milestones", Some(1)))
-        .expect_err("stale");
+    let why =
+        crate::records::record_event(&w, None, &remove("milestones", Some(1))).expect_err("stale");
     assert_eq!(
         why,
         "the record order/milestones of ankh is at version 2, not 1"
     );
     run(&mut w, &keep("step/6/1/gathered", "the bell rang", Some(0))).expect("kept");
-    let why = w
-        .record_event(None, &keep("step/6/1/gathered", "again", Some(0)))
+    let why = crate::records::record_event(&w, None, &keep("step/6/1/gathered", "again", Some(0)))
         .expect_err("stale");
     assert_eq!(
         why,
@@ -124,24 +121,21 @@ fn a_write_at_a_stale_or_missing_version_over_its_cap_or_with_a_bad_key_or_body_
     );
 
     let mut w = world();
-    let why = w
-        .record_event(None, &set("milestones", json!({"m": []}), None))
+    let why = crate::records::record_event(&w, None, &set("milestones", json!({"m": []}), None))
         .expect_err("no version");
     assert!(
         why.starts_with("set_record needs the version it read"),
         "{why}"
     );
     run(&mut w, &set("milestones", json!({"m": []}), Some(0))).expect("set");
-    let why = w
-        .record_event(None, &remove("milestones", None))
+    let why = crate::records::record_event(&w, None, &remove("milestones", None))
         .expect_err("no version");
     assert!(
         why.starts_with("remove_record needs the version it read"),
         "{why}"
     );
     assert!(why.ends_with("is at version 1"), "{why}");
-    let why = w
-        .record_event(None, &keep("notes", "Sam Vimes", None))
+    let why = crate::records::record_event(&w, None, &keep("notes", "Sam Vimes", None))
         .expect_err("no version");
     assert!(
         why.starts_with("keep_text needs the version it read"),
@@ -150,13 +144,9 @@ fn a_write_at_a_stale_or_missing_version_over_its_cap_or_with_a_bad_key_or_body_
 
     let w = world();
     let at_cap = "x".repeat(RECORD_BYTES - 2);
-    assert!(
-        w.record_event(None, &set("big", json!(at_cap), Some(0)))
-            .is_ok()
-    );
+    assert!(crate::records::record_event(&w, None, &set("big", json!(at_cap), Some(0))).is_ok());
     let over = "x".repeat(RECORD_BYTES - 1);
-    let why = w
-        .record_event(None, &set("big", json!(over), Some(0)))
+    let why = crate::records::record_event(&w, None, &set("big", json!(over), Some(0)))
         .expect_err("over");
     assert_eq!(
         why,
@@ -166,9 +156,8 @@ fn a_write_at_a_stale_or_missing_version_over_its_cap_or_with_a_bad_key_or_body_
         )
     );
     let long = "x".repeat(TEXT_BYTES + 1);
-    let why = w
-        .record_event(None, &keep("long", &long, Some(0)))
-        .expect_err("over");
+    let why =
+        crate::records::record_event(&w, None, &keep("long", &long, Some(0))).expect_err("over");
     assert_eq!(
         why,
         format!(
@@ -176,10 +165,7 @@ fn a_write_at_a_stale_or_missing_version_over_its_cap_or_with_a_bad_key_or_body_
             TEXT_BYTES + 1
         )
     );
-    assert!(
-        w.record_event(None, &keep("long", &long[1..], Some(0)))
-            .is_ok()
-    );
+    assert!(crate::records::record_event(&w, None, &keep("long", &long[1..], Some(0))).is_ok());
 
     let w = world();
     for (key, ok) in [
@@ -189,23 +175,20 @@ fn a_write_at_a_stale_or_missing_version_over_its_cap_or_with_a_bad_key_or_body_
         ("ünicode", false),
     ] {
         assert_eq!(
-            w.record_event(None, &set(key, json!({}), Some(0))).is_ok(),
+            crate::records::record_event(&w, None, &set(key, json!({}), Some(0))).is_ok(),
             ok,
             "{key:?}"
         );
     }
     let long = "k".repeat(101);
-    assert!(
-        w.record_event(None, &set(&long, json!({}), Some(0)))
-            .is_err()
-    );
-    assert!(
-        w.record_event(None, &set(&long[1..], json!({}), Some(0)))
-            .is_ok()
-    );
-    let why = w
-        .record_event(None, &set("milestones", serde_json::Value::Null, Some(0)))
-        .expect_err("null");
+    assert!(crate::records::record_event(&w, None, &set(&long, json!({}), Some(0))).is_err());
+    assert!(crate::records::record_event(&w, None, &set(&long[1..], json!({}), Some(0))).is_ok());
+    let why = crate::records::record_event(
+        &w,
+        None,
+        &set("milestones", serde_json::Value::Null, Some(0)),
+    )
+    .expect_err("null");
     assert!(why.starts_with("set_record needs a body"), "{why}");
     let lancre = Command::SetRecord {
         project: ProjectId::new("lancre"),
@@ -215,7 +198,7 @@ fn a_write_at_a_stale_or_missing_version_over_its_cap_or_with_a_bad_key_or_body_
         version: Some(0),
     };
     assert_eq!(
-        w.record_event(None, &lancre).expect_err("unknown"),
+        crate::records::record_event(&w, None, &lancre).expect_err("unknown"),
         "there is no project lancre"
     );
     let own = Command::SetRecord {
@@ -225,7 +208,7 @@ fn a_write_at_a_stale_or_missing_version_over_its_cap_or_with_a_bad_key_or_body_
         body: json!({"open": 3}),
         version: Some(0),
     };
-    let event = w.record_event(None, &own).expect("the machine's own");
+    let event = crate::records::record_event(&w, None, &own).expect("the machine's own");
     assert_eq!(w.stream(&event), Stream::Global);
 
     let w = world();
@@ -240,17 +223,18 @@ fn a_write_at_a_stale_or_missing_version_over_its_cap_or_with_a_bad_key_or_body_
 
     let w = world();
     let key = crate::records::text_key("Sam Vimes");
-    let why = w
-        .record_event(None, &keep(&key, "Another text under its hash", Some(0)))
-        .expect_err("refused");
+    let why = crate::records::record_event(
+        &w,
+        None,
+        &keep(&key, "Another text under its hash", Some(0)),
+    )
+    .expect_err("refused");
     assert!(
         why.contains("sha256:") && why.contains("the daemon's own"),
         "{why}"
     );
-    w.record_event(None, &keep("sha256", "ok", Some(0)))
-        .expect("kept");
-    w.record_event(None, &keep("not-sha256:abc", "ok", Some(0)))
-        .expect("kept");
+    crate::records::record_event(&w, None, &keep("sha256", "ok", Some(0))).expect("kept");
+    crate::records::record_event(&w, None, &keep("not-sha256:abc", "ok", Some(0))).expect("kept");
 }
 
 #[test]
@@ -263,9 +247,7 @@ fn an_agents_write_and_one_to_a_stream_another_daemon_holds_are_refused_and_an_a
         remove("milestones", Some(1)),
         keep("notes", "", Some(0)),
     ] {
-        let why = w
-            .record_event(Some(&carrot), &command)
-            .expect_err("an agent");
+        let why = crate::records::record_event(&w, Some(&carrot), &command).expect_err("an agent");
         assert!(
             why.ends_with("is a person's or an outside client's: author-1 is an agent"),
             "{why}"
@@ -293,8 +275,7 @@ fn an_agents_write_and_one_to_a_stream_another_daemon_holds_are_refused_and_an_a
         others: [(Stream::Project(ankh()), "vimes".to_string())].into(),
         ..Claims::default()
     });
-    let why = w
-        .record_event(None, &set("milestones", json!({}), Some(0)))
+    let why = crate::records::record_event(&w, None, &set("milestones", json!({}), Some(0)))
         .expect_err("not ours");
     assert!(
         why.ends_with("is written by vimes, which holds its claim: send this to that daemon"),
@@ -305,17 +286,14 @@ fn an_agents_write_and_one_to_a_stream_another_daemon_holds_are_refused_and_an_a
         projects: [ankh()].into(),
         ..Claims::default()
     });
-    assert!(
-        w.record_event(None, &set("milestones", json!({}), Some(0)))
-            .is_ok()
-    );
+    assert!(crate::records::record_event(&w, None, &set("milestones", json!({}), Some(0))).is_ok());
     let own = Command::KeepText {
         project: ProjectId::new(""),
         key: "tabs".into(),
         text: String::new(),
         version: Some(0),
     };
-    assert!(w.record_event(None, &own).is_err());
+    assert!(crate::records::record_event(&w, None, &own).is_err());
 }
 
 #[test]
@@ -327,10 +305,9 @@ fn a_key_set_again_after_its_removal_takes_a_higher_version_and_a_loaded_world_k
     assert_eq!(version(&second), 3);
     let removed = run(&mut w, &remove("milestones", Some(3))).expect("removed");
     assert_eq!(version(&removed), 3);
-    assert!(w.record(&ankh(), "order", "milestones").is_none());
-    let why = w
-        .record_event(None, &remove("milestones", Some(0)))
-        .expect_err("gone");
+    assert!(crate::records::record(&w, &ankh(), "order", "milestones").is_none());
+    let why =
+        crate::records::record_event(&w, None, &remove("milestones", Some(0))).expect_err("gone");
     assert_eq!(
         why,
         "the record order/milestones of ankh is not kept, so there is nothing to remove"
@@ -378,7 +355,7 @@ fn a_key_set_again_after_its_removal_takes_a_higher_version_and_a_loaded_world_k
     assert_eq!(kept.objects.get(&key), Some(&Object::Record(full.clone())));
     let w = World::from_loaded(kept, Default::default());
     assert_eq!(
-        w.record(&ankh(), "order", "milestones"),
+        crate::records::record(&w, &ankh(), "order", "milestones"),
         Some(&Record { body: None, ..full })
     );
 }
@@ -472,8 +449,7 @@ fn the_batch_carries_a_writes_body_and_text_and_the_world_keeps_neither() {
         .expect("answered");
     assert!(matches!(refused, Reply::Refused { .. }), "{refused:?}");
     assert!(
-        host.world()
-            .record(&ankh(), "order", "milestones")
+        crate::records::record(host.world(), &ankh(), "order", "milestones")
             .unwrap()
             .body
             .is_none()
@@ -738,7 +714,7 @@ fn order_checks_the_read_before_the_digest_and_leaves_no_write_on_refusal() {
     let target = first.version_target().unwrap();
     for _ in 0..2 {
         assert_eq!(
-            host.world().version(None, &target),
+            crate::version::version(host.world(), None, &target),
             Ok(Version::Order {
                 revision: 0,
                 repo: "fake:city/ankh".into()
@@ -801,7 +777,7 @@ fn order_checks_the_read_before_the_digest_and_leaves_no_write_on_refusal() {
         let mut w = world();
         run(&mut w, &set("issues/2", body.clone(), Some(0))).unwrap();
         assert!(
-            w.record_event(None, &move_item(End, Some(1)))
+            crate::records::record_event(&w, None, &move_item(End, Some(1)))
                 .unwrap_err()
                 .contains("malformed")
         );
@@ -810,7 +786,7 @@ fn order_checks_the_read_before_the_digest_and_leaves_no_write_on_refusal() {
     let mut w = world();
     let too_many: Vec<u64> = (1..20000).collect();
     assert!(
-        w.record_event(None, &ordering(2, None, End, &too_many, Some(0)))
+        crate::records::record_event(&w, None, &ordering(2, None, End, &too_many, Some(0)))
             .unwrap_err()
             .contains("bytes")
     );
@@ -819,9 +795,13 @@ fn order_checks_the_read_before_the_digest_and_leaves_no_write_on_refusal() {
         others: [(Stream::Project(ankh()), "vimes".into())].into(),
         ..Claims::default()
     });
-    assert!(w.record_event(None, &first).unwrap_err().contains("vimes"));
     assert!(
-        w.record_event(Some(&AgentId::new("carrot")), &first)
+        crate::records::record_event(&w, None, &first)
+            .unwrap_err()
+            .contains("vimes")
+    );
+    assert!(
+        crate::records::record_event(&w, Some(&AgentId::new("carrot")), &first)
             .unwrap_err()
             .contains("agent")
     );

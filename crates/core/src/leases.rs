@@ -22,219 +22,219 @@ impl World {
     pub fn keeps_leases(&self, project: &ProjectId) -> bool {
         self.writes(&Stream::Project(project.clone())) && self.works_on(project)
     }
+}
 
-    /// Why this daemon keeps no lease of `project`, and who does when it
-    /// knows; none when it keeps them, or there is no such project.
-    fn lease_refusal(&self, project: &ProjectId) -> Result<(), String> {
-        if !self.projects.contains_key(project) && !self.areas.contains_key(project) {
-            return Err(format!("there is no project {project}"));
-        }
-        if self.keeps_leases(project) {
-            return Ok(());
-        }
-        let Some(claims) = self.claims.as_ref() else {
-            return Ok(());
-        };
-        Err(if let Some(why) = &claims.paused {
-            format!("this daemon decides nothing now ({why}), so it keeps no lease of {project}")
-        } else if let Some(why) = claims.paused_projects.get(project) {
-            format!(
-                "this daemon has paused {project}'s work ({why}), so it keeps none of its leases"
-            )
-        } else if let Some(holder) = claims.others.get(&Stream::Project(project.clone())) {
-            format!(
-                "{project}'s leases are kept by {holder}, which holds its claim: send this to \
+/// Why this daemon keeps no lease of `project`, and who does when it
+/// knows; none when it keeps them, or there is no such project.
+fn lease_refusal(world: &World, project: &ProjectId) -> Result<(), String> {
+    if !world.projects.contains_key(project) && !world.areas.contains_key(project) {
+        return Err(format!("there is no project {project}"));
+    }
+    if world.keeps_leases(project) {
+        return Ok(());
+    }
+    let Some(claims) = world.claims.as_ref() else {
+        return Ok(());
+    };
+    Err(if let Some(why) = &claims.paused {
+        format!("this daemon decides nothing now ({why}), so it keeps no lease of {project}")
+    } else if let Some(why) = claims.paused_projects.get(project) {
+        format!("this daemon has paused {project}'s work ({why}), so it keeps none of its leases")
+    } else if let Some(holder) = claims.others.get(&Stream::Project(project.clone())) {
+        format!(
+            "{project}'s leases are kept by {holder}, which holds its claim: send this to \
                  that daemon"
-            )
-        } else {
-            format!(
-                "this daemon does not hold the claim on {project}, so it keeps none of its \
+        )
+    } else {
+        format!(
+            "this daemon does not hold the claim on {project}, so it keeps none of its \
                  leases: send this to the daemon that holds it"
-            )
-        })
-    }
+        )
+    })
+}
 
-    /// When `lease` lapses: the term this daemon holds of it in memory, or
-    /// its record's.
-    fn term_of(&self, lease: &ClientLease) -> u64 {
-        let key = (lease.project.clone(), lease.kind.clone(), lease.key.clone());
-        self.lease_terms.of(&key).unwrap_or(lease.until_ms)
-    }
+/// When `lease` lapses: the term this daemon holds of it in memory, or
+/// its record's.
+fn term_of(world: &World, lease: &ClientLease) -> u64 {
+    let key = (lease.project.clone(), lease.kind.clone(), lease.key.clone());
+    world.lease_terms.of(&key).unwrap_or(lease.until_ms)
+}
 
-    /// Whether `lease` has a holder whose term has not passed at `now_ms`.
-    fn lease_holds(&self, lease: &ClientLease, now_ms: u64) -> bool {
-        lease.holder.is_some() && self.term_of(lease) > now_ms
-    }
+/// Whether `lease` has a holder whose term has not passed at `now_ms`.
+fn lease_holds(world: &World, lease: &ClientLease, now_ms: u64) -> bool {
+    lease.holder.is_some() && term_of(world, lease) > now_ms
+}
 
-    /// What a `take_lease` from `by` does, or why it is refused.
-    pub fn take_lease(&self, by: Option<&AgentId>, command: &Command) -> Result<Took, String> {
-        let Command::TakeLease {
-            project,
-            kind,
-            key,
-            holder,
-            for_ms,
-        } = command
-        else {
-            return Err(format!("{} is not take_lease", command.name()));
-        };
-        writer_refusal(by, command)?;
-        names_refusal(kind, key)?;
-        term_refusal(*for_ms)?;
-        if holder.machine.0.is_empty() {
-            return Err("a lease's holder names its machine".into());
-        }
-        chars_refusal("holder's machine", &holder.machine.0)?;
-        if self.projects.get(project).is_some_and(|p| p.leaving) {
-            return Err(format!(
-                "{project} is being removed from the configuration, so it takes no lease"
-            ));
-        }
-        self.lease_refusal(project)?;
-        let now_ms = self.clock.now_ms;
-        let until_ms = now_ms + for_ms;
-        let last = self
-            .client_leases
-            .get(&(project.clone(), kind.clone(), key.clone()));
-        match last {
-            Some(l) if self.lease_holds(l, now_ms) => match &l.holder {
-                Some(h) if h == holder => Ok(Took::Again(ClientLease {
-                    until_ms,
-                    ..l.clone()
-                })),
-                Some(h) => Err(format!(
-                    "the lease {} of {project} is held by {} pid {} until {}",
-                    l.named(),
-                    h.machine,
-                    h.pid,
-                    self.term_of(l)
-                )),
-                None => unreachable!("a lease that holds has a holder"),
-            },
-            _ => Ok(Took::New(ClientLease {
-                project: project.clone(),
-                kind: kind.clone(),
-                key: key.clone(),
-                holder: Some(holder.clone()),
-                epoch: last.map_or(0, |l| l.epoch) + 1,
+/// What a `take_lease` from `by` does, or why it is refused.
+pub fn take_lease(world: &World, by: Option<&AgentId>, command: &Command) -> Result<Took, String> {
+    let Command::TakeLease {
+        project,
+        kind,
+        key,
+        holder,
+        for_ms,
+    } = command
+    else {
+        return Err(format!("{} is not take_lease", command.name()));
+    };
+    writer_refusal(by, command)?;
+    names_refusal(kind, key)?;
+    term_refusal(*for_ms)?;
+    if holder.machine.0.is_empty() {
+        return Err("a lease's holder names its machine".into());
+    }
+    chars_refusal("holder's machine", &holder.machine.0)?;
+    if world.projects.get(project).is_some_and(|p| p.leaving) {
+        return Err(format!(
+            "{project} is being removed from the configuration, so it takes no lease"
+        ));
+    }
+    lease_refusal(world, project)?;
+    let now_ms = world.clock.now_ms;
+    let until_ms = now_ms + for_ms;
+    let last = world
+        .client_leases
+        .get(&(project.clone(), kind.clone(), key.clone()));
+    match last {
+        Some(l) if lease_holds(world, l, now_ms) => match &l.holder {
+            Some(h) if h == holder => Ok(Took::Again(ClientLease {
                 until_ms,
-            })),
-        }
-    }
-
-    /// The lease `project`, `kind` and `key` name, at `epoch`, or why a
-    /// renewal or give of it is refused: there is none, or it is at another.
-    fn lease_at(
-        &self,
-        project: &ProjectId,
-        kind: &str,
-        key: &str,
-        epoch: u64,
-    ) -> Result<&ClientLease, String> {
-        let lease = self
-            .client_leases
-            .get(&(project.clone(), kind.to_string(), key.to_string()))
-            .ok_or_else(|| format!("there is no lease {} of {project}", named(kind, key)))?;
-        if lease.epoch != epoch {
-            return Err(format!(
-                "the lease {} of {project} is at epoch {}, not {epoch}",
-                named(kind, key),
-                lease.epoch
-            ));
-        }
-        Ok(lease)
-    }
-
-    /// The lease a `renew_lease` from `by` keeps, with its new term, or why
-    /// it is refused.
-    pub fn renew_lease(
-        &self,
-        by: Option<&AgentId>,
-        command: &Command,
-    ) -> Result<ClientLease, String> {
-        let Command::RenewLease {
-            project,
-            kind,
-            key,
-            epoch,
-            for_ms,
-        } = command
-        else {
-            return Err(format!("{} is not renew_lease", command.name()));
-        };
-        writer_refusal(by, command)?;
-        names_refusal(kind, key)?;
-        term_refusal(*for_ms)?;
-        self.lease_refusal(project)?;
-        let lease = self.lease_at(project, kind, key, *epoch)?;
-        let now_ms = self.clock.now_ms;
-        if lease.holder.is_none() {
-            return Err(format!(
-                "the lease {} of {project} was given or lapsed at {}: take it again",
-                named(kind, key),
-                lease.until_ms
-            ));
-        }
-        if !self.lease_holds(lease, now_ms) {
-            return Err(format!(
-                "the lease {} of {project} lapsed at {}: take it again",
-                named(kind, key),
-                self.term_of(lease)
-            ));
-        }
-        Ok(ClientLease {
-            until_ms: now_ms + for_ms,
-            ..lease.clone()
-        })
-    }
-
-    /// The lease a `give_lease` from `by` gives, with no holder, or none when
-    /// it was given or lapsed already; or why it is refused.
-    pub fn give_lease(
-        &self,
-        by: Option<&AgentId>,
-        command: &Command,
-    ) -> Result<Option<ClientLease>, String> {
-        let Command::GiveLease {
-            project,
-            kind,
-            key,
-            epoch,
-        } = command
-        else {
-            return Err(format!("{} is not give_lease", command.name()));
-        };
-        writer_refusal(by, command)?;
-        names_refusal(kind, key)?;
-        self.lease_refusal(project)?;
-        let lease = self.lease_at(project, kind, key, *epoch)?;
-        Ok(lease.holder.is_some().then(|| ClientLease {
-            holder: None,
-            until_ms: self.clock.now_ms,
-            ..lease.clone()
-        }))
-    }
-
-    /// `project`'s held leases, by kind and key, each with the term this
-    /// daemon holds of it; or why it is refused: this daemon does not keep
-    /// them, so the terms are in another's memory.
-    pub fn leases_of(&self, project: &ProjectId) -> Result<Vec<ClientLease>, String> {
-        self.lease_refusal(project)?;
-        let now_ms = self.clock.now_ms;
-        let from = (project.clone(), String::new(), String::new());
-        Ok(self
-            .client_leases
-            .range(from..)
-            .take_while(|((p, _, _), _)| p == project)
-            .map(|(_, l)| l)
-            .filter(|l| self.lease_holds(l, now_ms))
-            .map(|l| ClientLease {
-                until_ms: self.term_of(l),
                 ..l.clone()
-            })
-            .collect())
+            })),
+            Some(h) => Err(format!(
+                "the lease {} of {project} is held by {} pid {} until {}",
+                l.named(),
+                h.machine,
+                h.pid,
+                term_of(world, l)
+            )),
+            None => unreachable!("a lease that holds has a holder"),
+        },
+        _ => Ok(Took::New(ClientLease {
+            project: project.clone(),
+            kind: kind.clone(),
+            key: key.clone(),
+            holder: Some(holder.clone()),
+            epoch: last.map_or(0, |l| l.epoch) + 1,
+            until_ms,
+        })),
     }
+}
 
+/// The lease `project`, `kind` and `key` name, at `epoch`, or why a
+/// renewal or give of it is refused: there is none, or it is at another.
+fn lease_at<'w>(
+    world: &'w World,
+    project: &ProjectId,
+    kind: &str,
+    key: &str,
+    epoch: u64,
+) -> Result<&'w ClientLease, String> {
+    let lease = world
+        .client_leases
+        .get(&(project.clone(), kind.to_string(), key.to_string()))
+        .ok_or_else(|| format!("there is no lease {} of {project}", named(kind, key)))?;
+    if lease.epoch != epoch {
+        return Err(format!(
+            "the lease {} of {project} is at epoch {}, not {epoch}",
+            named(kind, key),
+            lease.epoch
+        ));
+    }
+    Ok(lease)
+}
+
+/// The lease a `renew_lease` from `by` keeps, with its new term, or why
+/// it is refused.
+pub fn renew_lease(
+    world: &World,
+    by: Option<&AgentId>,
+    command: &Command,
+) -> Result<ClientLease, String> {
+    let Command::RenewLease {
+        project,
+        kind,
+        key,
+        epoch,
+        for_ms,
+    } = command
+    else {
+        return Err(format!("{} is not renew_lease", command.name()));
+    };
+    writer_refusal(by, command)?;
+    names_refusal(kind, key)?;
+    term_refusal(*for_ms)?;
+    lease_refusal(world, project)?;
+    let lease = lease_at(world, project, kind, key, *epoch)?;
+    let now_ms = world.clock.now_ms;
+    if lease.holder.is_none() {
+        return Err(format!(
+            "the lease {} of {project} was given or lapsed at {}: take it again",
+            named(kind, key),
+            lease.until_ms
+        ));
+    }
+    if !lease_holds(world, lease, now_ms) {
+        return Err(format!(
+            "the lease {} of {project} lapsed at {}: take it again",
+            named(kind, key),
+            term_of(world, lease)
+        ));
+    }
+    Ok(ClientLease {
+        until_ms: now_ms + for_ms,
+        ..lease.clone()
+    })
+}
+
+/// The lease a `give_lease` from `by` gives, with no holder, or none when
+/// it was given or lapsed already; or why it is refused.
+pub fn give_lease(
+    world: &World,
+    by: Option<&AgentId>,
+    command: &Command,
+) -> Result<Option<ClientLease>, String> {
+    let Command::GiveLease {
+        project,
+        kind,
+        key,
+        epoch,
+    } = command
+    else {
+        return Err(format!("{} is not give_lease", command.name()));
+    };
+    writer_refusal(by, command)?;
+    names_refusal(kind, key)?;
+    lease_refusal(world, project)?;
+    let lease = lease_at(world, project, kind, key, *epoch)?;
+    Ok(lease.holder.is_some().then(|| ClientLease {
+        holder: None,
+        until_ms: world.clock.now_ms,
+        ..lease.clone()
+    }))
+}
+
+/// `project`'s held leases, by kind and key, each with the term this
+/// daemon holds of it; or why it is refused: this daemon does not keep
+/// them, so the terms are in another's memory.
+pub fn leases_of(world: &World, project: &ProjectId) -> Result<Vec<ClientLease>, String> {
+    lease_refusal(world, project)?;
+    let now_ms = world.clock.now_ms;
+    let from = (project.clone(), String::new(), String::new());
+    Ok(world
+        .client_leases
+        .range(from..)
+        .take_while(|((p, _, _), _)| p == project)
+        .map(|(_, l)| l)
+        .filter(|l| lease_holds(world, l, now_ms))
+        .map(|l| ClientLease {
+            until_ms: term_of(world, l),
+            ..l.clone()
+        })
+        .collect())
+}
+
+impl World {
     /// Moves the term of `lease`, which its holder took again or renewed, to
     /// its `until_ms`, in memory only.
     pub fn set_lease_term(&mut self, lease: &ClientLease) {
@@ -354,11 +354,11 @@ impl crate::Host {
             }))
         };
         Some(Ok(match command {
-            Command::Leases { project } => match self.world().leases_of(project) {
+            Command::Leases { project } => match leases_of(self.world(), project) {
                 Ok(leases) => Reply::Leases { leases },
                 Err(why) => return refused(why),
             },
-            Command::TakeLease { .. } => match self.world().take_lease(by, command) {
+            Command::TakeLease { .. } => match take_lease(self.world(), by, command) {
                 Err(why) => return refused(why),
                 Ok(Took::Again(lease)) => {
                     self.world_mut().set_lease_term(&lease);
@@ -376,7 +376,7 @@ impl crate::Host {
                     one(lease)
                 }
             },
-            Command::RenewLease { .. } => match self.world().renew_lease(by, command) {
+            Command::RenewLease { .. } => match renew_lease(self.world(), by, command) {
                 Err(why) => return refused(why),
                 Ok(lease) => {
                     self.world_mut().set_lease_term(&lease);
@@ -385,7 +385,7 @@ impl crate::Host {
             },
             Command::GiveLease {
                 project, kind, key, ..
-            } => match self.world().give_lease(by, command) {
+            } => match give_lease(self.world(), by, command) {
                 Err(why) => return refused(why),
                 Ok(None) => Reply::Done {
                     text: format!(
