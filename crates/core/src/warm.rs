@@ -235,13 +235,15 @@ impl World {
     /// Whether `project` keeps warm sessions.
     pub fn warms(&self, project: &ProjectId) -> bool {
         let at = Scope::Project(project.clone());
-        self.resolve(&at, None, WARM)
+        self.resolve(&at, None, "warm")
             .is_some_and(|r| r.value == Value::Flag(true))
     }
 
     fn warm_until(&self, s: &Session) -> u64 {
         let at = Scope::Project(s.spec.project.clone());
-        let life = self.number_at(&at, None, WARM_LIFE).saturating_mul(60_000);
+        let life = self
+            .number_at(&at, None, "warm_life")
+            .saturating_mul(60_000);
         s.started_ms.saturating_add(life)
     }
 
