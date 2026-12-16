@@ -1,0 +1,164 @@
+//! Plumbing: what the key of a problem is about, read from the exact forms in which the daemon
+//! writes its keys. A key in no known form is the machine's, whatever ids its words look like.
+
+/// What a problem's key names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subject<'a> {
+    /// An issue, as `project#key`.
+    Issue(&'a str),
+    /// A project or an area, by its id.
+    Project(&'a str),
+    Agent(&'a str),
+    /// A pull request of the repository `repo` at the code host `host`.
+    Pull {
+        host: &'a str,
+        repo: &'a str,
+    },
+    /// One thing whose project the key does not say, such as a worktree or a group.
+    Other,
+    /// The daemon, a machine or an account, or a key in no known form.
+    Machine,
+}
+
+/// The forms, the first that fits deciding. `{issue}`, `{project}`, `{agent}`, `{host}`,
+/// `{pull}` and `{word}` each stand for one word and `{any}` for any text; a form that names
+/// none of the first five is of [`Subject::Other`].
+const FORMS: &[&str] = &[
+    "summary {issue}",
+    "change for {issue}",
+    "steps of {issue}",
+    "finding of {issue}",
+    "run stage {word} of {issue}",
+    "gave up: {issue}: {any}",
+    "errored: {agent}",
+    "blocked: {agent}",
+    "launch {issue} {any}",
+    "launch {any}",
+    "session {issue} .temet/flow.toml stage {any}",
+    "session {project} .temet/flow.toml stage {any}",
+    "{project}'s .temet-work/config.toml at {any}",
+    "{project}'s .temet/flow.toml at {any}",
+    "schedules of {project}, {any}",
+    "schedules of {project}'s .temet/flow.toml at {any}",
+    "after merge of {project}",
+    "after merge of {project} ({word})",
+    "client: {project} {any}",
+    "health: work {issue} {any}",
+    "health: work {project} {any}",
+    "health: change requests {any} of {project}",
+    "health: refused requests {any} of {project}",
+    "health: record writes {any} of {project}",
+    "health: unchanged record writes {any} of {project}",
+    "health: lease takes {any} of {project}",
+    "health: lease lapsed {any} of {project}",
+    "unheld pull {host} {pull}",
+    "unheld worktree {any}",
+    "analyst of {any} not started",
+    "summarize {issue}",
+    "run schedule {word} for {project}",
+    "start a {word} on {issue}",
+    "start an investigator for {any}",
+    "start an analyst for {any}",
+    "replay offering {any}",
+    "check offering {any}",
+    "send offering {any}",
+    "delete offering {any}",
+    "file \"{any}\" in {project}",
+    "retitle {issue} in its tracker",
+    "compare plan {word} of {issue}",
+    "publish the plan of {issue}",
+    "link {issue} as blocked by {word} in its tracker",
+    "ask {word} for a verdict on {issue} in round {word}",
+    "keep prompt for {agent}",
+    "send the fixes for {issue} to its author",
+    "start review round {word} of {issue}",
+    "run command step {word} of {issue}",
+    "run the bug test of {issue}",
+    "read what {word} left on the pull requests of {issue}",
+    "merge {issue}",
+    "prepare {issue} for review in {any}",
+    "check {issue} before merging in {any}",
+    "tidy {project}",
+    "preview tidy {project}",
+    "run after merge of {project}",
+    "reopen {issue} in its tracker",
+    "close {issue} in its tracker",
+    "close {issue} with its finding",
+    "read {issue} from its tracker",
+    "release folder {any}",
+    "discuss {issue} at {any}",
+    "run {agent}",
+    "resume {agent}",
+    "stop {agent}",
+    "send {word} its brief for {issue}",
+    "send {word} message {word} of {issue}",
+    "read branches of {issue} in {word}",
+    "prepare {any} for {issue}",
+    "switch {any} back to its default branch",
+    "remove the worktree {any}",
+    "list the merged issues of {project}",
+    "read case {word} of {project}",
+    "read the text of case {word} of {project}",
+    "run the tests of case {word} of {project}",
+    "keep case {word} of {project}",
+    "read the files {issue}'s reviewer opened",
+    "read workflow agents for {issue}",
+    "check {issue} is ready",
+];
+
+/// What the problem listed under `key` is about.
+pub fn subject(key: &str) -> Subject<'_> {
+    FORMS
+        .iter()
+        .find_map(|form| {
+            let mut named = Subject::Other;
+            fit(form, key, &mut named).then_some(named)
+        })
+        .unwrap_or(Subject::Machine)
+}
+
+/// The id of the project or area of the issue `id`, as `project#key`.
+pub fn project_of(id: &str) -> Option<&str> {
+    let (project, key) = id.split_once('#')?;
+    (!project.is_empty() && !key.is_empty()).then_some(project)
+}
+
+/// Whether the whole of `key` is written as `form`, keeping what it names in `named`.
+fn fit<'a>(form: &str, key: &'a str, named: &mut Subject<'a>) -> bool {
+    let Some((before, after)) = form.split_once('{') else {
+        return form == key;
+    };
+    let (Some(key), Some((hole, form))) = (key.strip_prefix(before), after.split_once('}')) else {
+        return false;
+    };
+    let next = form.split('{').next().unwrap_or_default();
+    let end = match (next, hole) {
+        ("", _) => Some(key.len()),
+        (_, "any") => key.rfind(next),
+        _ => key.find(next),
+    };
+    let Some((value, rest)) = end.map(|end| key.split_at(end)) else {
+        return false;
+    };
+    if value.is_empty() || (hole != "any" && value.contains(char::is_whitespace)) {
+        return false;
+    }
+    match hole {
+        "issue" if project_of(value).is_some() => *named = Subject::Issue(value),
+        "project" if !value.contains('#') => *named = Subject::Project(value),
+        "agent" => *named = Subject::Agent(value),
+        "host" => {
+            *named = Subject::Pull {
+                host: value,
+                repo: "",
+            }
+        }
+        "pull" => match (*named, project_of(value)) {
+            (Subject::Pull { host, .. }, Some(repo)) => *named = Subject::Pull { host, repo },
+            _ => return false,
+        },
+        "word" | "any" => {}
+        _ => return false,
+    }
+    fit(form, rest, named)
+}

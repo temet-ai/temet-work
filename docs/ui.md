@@ -80,7 +80,8 @@ to follow a project when the window shows it and an issue while its pane is open
 `unfollow` when the window stops showing it, again after each reconnect), and sends the person's
 commands, such as RefineDialog's `refine`, over the same socket; `app/src/view_map.rs` maps what it
 holds into the Project page's props; `app/src/diagnosis.rs` says what is wrong with the connection
-and which action comes first, which ConnectionNotice draws; `app/src/setup.rs` checks a local
+and which action comes first, which ConnectionNotice draws; `app/src/problem_key.rs` reads what a
+problem is about from the exact forms of the daemon's keys; `app/src/setup.rs` checks a local
 daemon's setup. The page is split into parts that are entities of their own, each holding the
 facts it draws, and a change from the daemon notifies only the parts whose facts changed: a change
 to one issue's agent redraws that issue's card and the agent's row in SideNav, not the other cards

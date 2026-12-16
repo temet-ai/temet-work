@@ -50,6 +50,7 @@ use crate::list_state::{IssueStatus, StatusFacts, status_of};
 use crate::pages::project::{
     AllView, DaemonView, FactValue, IssueDetail, IssueFact, Milestone, Notice, Project, ProjectView,
 };
+use crate::problem_key::{self, Subject};
 use crate::theme::values::Rgba;
 
 fn s(text: impl Into<String>) -> SharedString {
@@ -117,67 +118,39 @@ fn project_of(id: &str) -> &str {
     id.split_once('#').map_or("", |(project, _)| project)
 }
 
-/// What the problem `key` of `view` is about, by the issue, the pull request, the agent or the
-/// project it names. A key that names one thing of no known project is [`Scope::Unplaced`], and
-/// one that names none of them is the machine's.
+/// Whose pages list the problem `key` of `view`: the one listed project or area that what it
+/// names belongs to, else [`Scope::Unplaced`].
 pub fn problem_scope(view: &View, key: &str) -> Scope {
-    const UNPLACED: [&str; 8] = [
-        "unheld worktree ",
-        "remove the worktree ",
-        "switch ",
-        "release folder ",
-        "errored: ",
-        "blocked: ",
-        "start an ",
-        "analyst of ",
-    ];
-    const BEFORE_A_PROJECT: [&str; 6] = ["of", "for", "in", "tidy", "work", "session"];
-    let key = key.strip_prefix("gave up: ").unwrap_or(key);
-    let key = key.rsplit_once('"').map_or(key, |(_, rest)| rest);
-    let words: Vec<&str> = key
-        .split_whitespace()
-        .map(|word| word.trim_end_matches([',', ':']))
-        .collect();
-    let listed = |id: &str| {
-        view.projects
+    let named = match problem_key::subject(key) {
+        Subject::Machine => return Scope::Machine,
+        Subject::Other => None,
+        Subject::Issue(id) => problem_key::project_of(id),
+        Subject::Project(id) => Some(id),
+        Subject::Agent(id) => view
+            .agents
             .iter()
-            .any(|p| p.id.0 == id || p.area.as_ref().is_some_and(|a| a.id.0 == id))
-            .then(|| Scope::Project(s(id)))
+            .find(|a| a.id.0 == id)
+            .and_then(|a| problem_key::project_of(a.issue.as_deref()?)),
+        Subject::Pull { host, repo } => {
+            let at = format!("{host}/{repo}");
+            let mut on = view
+                .projects
+                .iter()
+                .filter(|p| p.code_url.as_deref().is_some_and(|url| address(url) == at));
+            match (on.next(), on.next()) {
+                (Some(p), None) => Some(p.id.0.as_str()),
+                _ => None,
+            }
+        }
     };
-    if let ["unheld", "pull", host, pull, ..] = words[..] {
-        let at = format!("{host}/{}", project_of(pull));
-        let mut on = view
-            .projects
-            .iter()
-            .filter(|p| p.code_url.as_deref().is_some_and(|url| address(url) == at));
-        return match (on.next(), on.next()) {
-            (Some(p), None) => Scope::Project(s(p.id.0.clone())),
-            _ => Scope::Unplaced,
-        };
-    }
-    let agent = view
-        .agents
-        .iter()
-        .find(|a| words.contains(&a.id.0.as_str()));
-    let unplaced = agent.is_some()
-        || words.iter().any(|word| !project_of(word).is_empty())
-        || UNPLACED.iter().any(|start| key.starts_with(start));
-    words
-        .iter()
-        .find_map(|word| listed(project_of(word)))
-        .or_else(|| listed(project_of(agent?.issue.as_deref()?)))
-        .or_else(|| listed(words.first()?.strip_suffix("'s")?))
-        .or_else(|| {
-            words
-                .windows(2)
-                .filter(|pair| !unplaced && BEFORE_A_PROJECT.contains(&pair[0]))
-                .find_map(|pair| listed(pair[1].strip_suffix("'s").unwrap_or(pair[1])))
+    named
+        .filter(|id| {
+            let is = |p: &ProjectId| p.0 == *id;
+            view.projects
+                .iter()
+                .any(|p| is(&p.id) || p.area.as_ref().is_some_and(|a| is(&a.id)))
         })
-        .unwrap_or(if unplaced {
-            Scope::Unplaced
-        } else {
-            Scope::Machine
-        })
+        .map_or(Scope::Unplaced, |id| Scope::Project(s(id)))
 }
 
 /// "2026-12-12" as "12 Dec"; a date in another form is kept as it is.

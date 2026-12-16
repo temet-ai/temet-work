@@ -3846,6 +3846,7 @@ fn pane_reads_are_once_per_version_throttled_and_retry_and_labels_are_local() {
 mod all_pages {
     use super::*;
     use temet_work_app::components::motion::clock::Clock;
+    use temet_work_app::composites::navigation::side_nav::SideNavPlace;
     use temet_work_app::pages::part::Counts;
     use temet_work_app::pages::project::Screen;
     use temet_work_core::View;
@@ -4233,9 +4234,62 @@ mod all_pages {
             click(w.vcx, "problems-count");
             assert!(drawn(w.vcx, "problems-list"), "agents {agents}");
         }
-        w.told(&sample::world(), sample::NOW_MS);
-        assert!(!drawn(w.vcx, "problems-list") && !drawn(w.vcx, "problems-count"));
-        w.told(&world, sample::NOW_MS);
-        assert_eq!(listed(&mut w), (96, false), "new problems open no list");
+    }
+
+    #[test]
+    fn a_list_left_with_no_problem_closes_and_a_later_one_is_only_counted() {
+        let mut w = Every::open();
+        let listed = |w: &mut Every| {
+            w.vcx
+                .read_entity(&w.page, |p, _| (p.problems().count(), p.problems_open()))
+        };
+        let tell = |w: &mut Every, names: &[&str]| {
+            let mut world = sample::world();
+            for name in names {
+                world.problems.insert((*name).into(), "no oil".into());
+            }
+            w.told(&world, sample::NOW_MS);
+        };
+        let gone =
+            |w: &mut Every| !drawn(w.vcx, "problems-list") && !w.counts().contains_key("problems");
+
+        click(w.vcx, "project-ankh-morpork/guild");
+        for (shown, unrelated, later) in [
+            (
+                "summary ankh-morpork/guild#1",
+                "summary lancre/coven#7",
+                "tracker",
+            ),
+            (
+                "tracker",
+                "unheld worktree lamps-2 on ankh",
+                "merge ankh-morpork/guild#3",
+            ),
+        ] {
+            tell(&mut w, &[shown]);
+            assert_eq!(listed(&mut w), (1, false), "{shown}");
+            click(w.vcx, "problems-count");
+            assert!(drawn(w.vcx, "problems-list"), "{shown}");
+            tell(&mut w, &[unrelated]);
+            assert_eq!(listed(&mut w), (0, false), "{shown} went");
+            assert!(gone(&mut w) && !drawn(w.vcx, "problems-count"), "{shown}");
+            tell(&mut w, &[unrelated, later]);
+            assert_eq!(listed(&mut w), (1, false), "{later} opens no list");
+            assert!(gone(&mut w) && drawn(w.vcx, "problems-count"), "{later}");
+        }
+
+        tell(&mut w, &["summary ankh-morpork/guild#1"]);
+        w.page.update(w.vcx, |p, cx| {
+            p.show_projects(Some("ankh-morpork".into()));
+            p.set_problems_open(true);
+            p.move_nav_project(&"ankh-morpork/guild".into(), &SideNavPlace::default());
+            p.changed(cx);
+        });
+        draw(w.vcx);
+        assert_eq!(listed(&mut w), (0, false), "its project left the area");
+        assert!(gone(&mut w));
+        tell(&mut w, &["summary ankh-morpork/guild#1", "tracker"]);
+        assert_eq!(listed(&mut w), (1, false));
+        assert!(gone(&mut w));
     }
 }

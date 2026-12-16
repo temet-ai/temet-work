@@ -11,6 +11,7 @@ pub mod install;
 pub mod launch;
 pub mod list_state;
 pub mod pages;
+pub mod problem_key;
 pub mod repo_state;
 pub mod runs;
 pub mod sample;

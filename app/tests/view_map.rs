@@ -830,59 +830,220 @@ fn the_daemons_problems_are_listed() {
         problems,
         [("tracker".to_string(), "the clacks are down".to_string())]
     );
+}
 
+#[test]
+fn a_problem_belongs_to_what_its_key_names_in_the_daemons_own_forms() {
+    use temet_work_app::problem_key::{Subject, subject};
+    use temet_work_core::effect::Effect;
+    use temet_work_core::files::File;
+    use temet_work_core::ids::{AgentId, FolderId, GroupId};
+    use temet_work_core::{flow, health, work_health};
+    const WATCH: &str = "ankh-morpork/watch";
+    const GUILD: &str = "ankh-morpork/guild";
     let mut world = sample::world();
-    let on = |id: &str| Scope::Project(id.to_string().into());
-    let (watch, guild) = (|| on("ankh-morpork/watch"), || on("ankh-morpork/guild"));
     world.projects[2].code_url = Some("https://git.example.com/witches/broom".into());
     world.agents[0].issue = Some("ankh-morpork/guild#3".into());
-    let author = world.agents[0].id.to_string();
+    let author = world.agents[0].id.clone();
     world.agents[1].issue = None;
-    let idle = world.agents[1].id.to_string();
-    for (key, scope) in [
-        ("summary ankh-morpork/watch#12", watch()),
-        ("start a reviewer on ankh-morpork/watch#12", watch()),
-        ("gave up: ankh-morpork/watch#12: no author", watch()),
-        ("launch ankh-morpork/guild#3 author", guild()),
-        ("prepare /src/lamps for ankh-morpork/guild#3", guild()),
-        ("after merge of ankh-morpork/watch (2)", watch()),
-        ("ankh-morpork/watch's temet-work.toml at 5eed", watch()),
-        ("schedules of ankh-morpork/watch, nightly, waiting", watch()),
+    let idle = world.agents[1].id.clone();
+    let (flow, config, work) = (flow::FILE, File::Project.path(), work_health::KEY);
+    let client = health::CLIENT_KEY;
+    let issue = IssueId::new(WATCH, "12");
+    let project = ProjectId::new(GUILD);
+    let stranger = IssueId::new("zz-unknown/nope", "1");
+    let on = |id: &str| Scope::Project(id.to_string().into());
+    let (unplaced, machine) = (Scope::Unplaced, Scope::Machine);
+
+    let mut cases: Vec<(String, Scope)> = [
         (
-            "schedules of ankh-morpork/watch's flow.toml at 5eed, entry 1",
-            watch(),
+            Effect::Merge {
+                issue: issue.clone(),
+            },
+            on(WATCH),
         ),
-        ("run schedule nightly for ankh-morpork/guild", guild()),
-        ("health: work ankh-morpork/guild rounds", guild()),
-        ("session ankh-morpork/guild flow.toml stage sweep", guild()),
-        ("summary ankh-morpork#4", on("ankh-morpork")),
+        (Effect::Merge { issue: stranger }, Scope::Unplaced),
         (
-            "file \"As ankh-morpork/watch#1\" in ankh-morpork/guild",
-            guild(),
+            Effect::Brief {
+                agent: author.clone(),
+                issue: issue.clone(),
+            },
+            on(WATCH),
         ),
         (
-            "unheld pull git.example.com witches/broom#7",
-            on("lancre/coven"),
+            Effect::Tell {
+                agent: author.clone(),
+                issue: issue.clone(),
+                message: 3,
+            },
+            on(WATCH),
         ),
-        ("unheld pull git.example.com witches/hat#7", Scope::Unplaced),
-        (&format!("errored: {author}"), guild()),
-        (&format!("errored: {idle}"), Scope::Unplaced),
-        ("blocked: investigator-9", Scope::Unplaced),
-        ("summary quirm/post#4", Scope::Unplaced),
-        ("unheld worktree lamps-2 on ankh", Scope::Unplaced),
         (
-            "remove the worktree /src/ankh-morpork/watch",
+            Effect::ReadIssueBranches {
+                issue: issue.clone(),
+                project: project.clone(),
+            },
+            on(WATCH),
+        ),
+        (
+            Effect::PrepareReview {
+                issue: issue.clone(),
+                repo: project.clone(),
+                sequence: 1,
+            },
+            on(WATCH),
+        ),
+        (
+            Effect::Prepare {
+                issue: issue.clone(),
+                folder: FolderId::new(GUILD),
+            },
+            on(WATCH),
+        ),
+        (
+            Effect::BlockedBy {
+                issue,
+                on: IssueId::new(GUILD, "3"),
+            },
+            on(WATCH),
+        ),
+        (
+            Effect::RunAfterMerge {
+                project: project.clone(),
+            },
+            on(GUILD),
+        ),
+        (
+            Effect::Tidy {
+                project: Some(project),
+                dry_run: true,
+            },
+            on(GUILD),
+        ),
+        (
+            Effect::Tidy {
+                project: None,
+                dry_run: false,
+            },
+            Scope::Machine,
+        ),
+        (
+            Effect::StopAgent {
+                agent: author.clone(),
+            },
+            on(GUILD),
+        ),
+        (
+            Effect::StopAgent {
+                agent: idle.clone(),
+            },
             Scope::Unplaced,
         ),
-        ("analyst of ankh-morpork/watch not started", Scope::Unplaced),
-        ("tracker", Scope::Machine),
-        ("disk on ankh", Scope::Machine),
-        ("quota claude account default", Scope::Machine),
-        ("failing account hex on ankh", Scope::Machine),
-        ("issue summaries", Scope::Machine),
+        (
+            Effect::StopAgent {
+                agent: AgentId::new("author-404"),
+            },
+            Scope::Unplaced,
+        ),
+        (
+            Effect::Investigate {
+                group: GroupId::new(WATCH),
+            },
+            Scope::Unplaced,
+        ),
+        (
+            Effect::ReleaseFolder {
+                folder: FolderId::new(WATCH),
+            },
+            Scope::Unplaced,
+        ),
+    ]
+    .map(|(effect, scope)| (effect.describe(), scope))
+    .into();
+    for (scope, keys) in [
+        (
+            on(WATCH),
+            vec![
+                format!("summary {WATCH}#12"),
+                format!("summary {WATCH}#nowhere#5"),
+                format!("start a reviewer on {WATCH}#12"),
+                format!("gave up: {WATCH}#12: 3 authors ended before it moved on"),
+                format!("launch {WATCH}#12 reviewer (code/first)"),
+                format!("after merge of {WATCH} (2)"),
+                format!("{WATCH}'s {config} at 5eed, a key no longer read"),
+                format!("schedules of {WATCH}, nightly, waiting"),
+                format!("schedules of {WATCH}'s {flow} at 5eed, entry 1"),
+                format!("session {WATCH}#12 {flow} stage sweep runtime hex"),
+                format!("{work}{WATCH}#12 worktree ankh guild-2"),
+                format!("health: record writes view/{GUILD} of lamps of {WATCH}"),
+                format!("health: lease lapsed drive/mac of {WATCH}"),
+            ],
+        ),
+        (
+            on(GUILD),
+            vec![
+                format!("errored: {author}"),
+                format!("file \"Lamps in {WATCH}, as \"{WATCH}#1\" in spring\" in {GUILD}"),
+                format!("run schedule nightly for {GUILD}"),
+                format!("{work}{GUILD} review_rounds"),
+                format!("session {GUILD} {flow} stage sweep"),
+                format!("{client}{GUILD} lamps in {WATCH}"),
+            ],
+        ),
+        (on("ankh-morpork"), vec!["summary ankh-morpork#4".into()]),
+        (
+            on("lancre/coven"),
+            vec!["unheld pull git.example.com witches/broom#7".into()],
+        ),
+        (
+            unplaced,
+            vec![
+                format!("unheld pull git.example.com {WATCH}-old#7"),
+                format!("errored: {idle}"),
+                "blocked: investigator-9".into(),
+                format!("{work}zz-unknown/nope rounds"),
+                format!("{work}zz-unknown/nope#4 reviews code"),
+                "health: lease takes drive/mac of zz-unknown/nope".into(),
+                "schedules of zz-unknown/nope, nightly, waiting".into(),
+                format!("zz-unknown/nope's {flow} at 5eed"),
+                format!("{client}zz-unknown/nope lamps in {WATCH}"),
+                format!("file \"Lamps\" in zz-unknown/nope"),
+                format!("launch {WATCH} analyst"),
+                "unheld worktree lamps-2 on ankh".into(),
+                format!("remove the worktree /src/{WATCH}"),
+                format!("analyst of {WATCH} not started"),
+            ],
+        ),
+        (
+            machine,
+            vec![
+                format!("disk full in {WATCH}"),
+                format!("disk on {WATCH}"),
+                format!("failing account {author} on ankh"),
+                format!("quota claude account {WATCH}"),
+                format!("no lamp oil for {WATCH}#12"),
+                format!("tell of {WATCH}#12"),
+                format!("clacks of {author}"),
+                "health: loop busy".into(),
+                "health: change requests merge".into(),
+                "tracker".into(),
+                "runner: work".into(),
+                "issue summaries".into(),
+            ],
+        ),
     ] {
-        assert_eq!(view_map::problem_scope(&world, key), scope, "{key}");
+        cases.extend(keys.into_iter().map(|key| (key, scope.clone())));
     }
+    for (key, scope) in cases {
+        assert_eq!(view_map::problem_scope(&world, &key), scope, "{key}");
+    }
+    world.projects[0].code_url = world.projects[2].code_url.clone();
+    let shared = "unheld pull git.example.com witches/broom#7";
+    assert_eq!(view_map::problem_scope(&world, shared), Scope::Unplaced);
+    assert_eq!(
+        subject("summary zz-unknown/nope#4"),
+        Subject::Issue("zz-unknown/nope#4")
+    );
 }
 
 #[test]

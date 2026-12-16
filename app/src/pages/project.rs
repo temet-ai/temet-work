@@ -2300,6 +2300,7 @@ impl Project {
     /// Gives every part on show its facts from what the page holds, as [`keep`] does, and
     /// makes or drops parts to match.
     fn sync_parts(&mut self, drawing: bool, cx: &mut Context<Self>) {
+        self.set_problems_open(self.problems_open);
         self.dirty = false;
         let page = cx.entity().downgrade();
         let focus = self.actions_focus(cx);

@@ -48,7 +48,8 @@ impl Project {
         self.problems_open
     }
 
-    /// Shows or hides the list of problems.
+    /// Shows or hides the list of problems. With none to list it is closed, so a later problem
+    /// is a count until the person asks again.
     pub fn set_problems_open(&mut self, open: bool) {
         self.problems_open = open && self.problems().next().is_some();
         self.dirty = true;
