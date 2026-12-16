@@ -74,6 +74,13 @@ pub(super) struct RunUi {
     fields: BTreeMap<(SharedString, Action), TimeField>,
 }
 
+impl RunUi {
+    /// Whether a time is typed that no command took.
+    pub(super) fn typing(&self) -> bool {
+        self.fields.values().any(|f| !f.text.is_empty())
+    }
+}
+
 fn verb_of(action: Action) -> &'static str {
     match action {
         Action::Run => "Runs",

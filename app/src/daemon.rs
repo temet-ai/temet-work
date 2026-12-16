@@ -189,7 +189,7 @@ enum Feed {
 
 /// How one connection ended.
 enum Ended {
-    /// It failed before a board arrived.
+    /// It failed before a board arrived, or sent a line that is none.
     Failed,
     /// It brought a board and then closed.
     Closed,
@@ -297,7 +297,7 @@ impl Daemon {
         cx: &mut AsyncApp,
     ) -> Ended {
         let executor = cx.background_executor().clone();
-        let mut fail = |problem: Problem, ended: Ended| match this
+        let fail = |problem: Problem, ended: Ended, cx: &mut AsyncApp| match this
             .update(cx, |d, cx| d.take(Err(problem), false, cx))
         {
             Ok(()) => ended,
@@ -306,7 +306,7 @@ impl Daemon {
         let (following, mut views, lines) =
             match follow(socket, feed, partial.clone(), FIRST_VIEW_DEADLINE) {
                 Ok(followed) => followed,
-                Err(problem) => return fail(problem, Ended::Failed),
+                Err(problem) => return fail(problem, Ended::Failed, cx),
             };
         let first = match next(&mut views)
             .with_timeout(FIRST_VIEW_DEADLINE, &executor)
@@ -323,7 +323,7 @@ impl Daemon {
         let first = match first {
             Ok(first) => first,
             Err(Trouble::Mismatch(mismatch)) => return Ended::Mismatch(mismatch),
-            Err(Trouble::Problem(problem)) => return fail(problem, Ended::Failed),
+            Err(Trouble::Problem(problem)) => return fail(problem, Ended::Failed, cx),
         };
         let begun = this.update(cx, |d, cx| {
             d.lines = lines;
@@ -336,10 +336,10 @@ impl Daemon {
         }
         while let Some(answer) = next(&mut views).await {
             let problem = match answer {
-                Err(Trouble::Mismatch(mismatch)) if feed == Feed::Summary => {
-                    return Ended::Mismatch(mismatch);
+                Err(Trouble::Mismatch(mismatch)) => return Ended::Mismatch(mismatch),
+                Err(Trouble::Problem(problem @ Problem::Unreadable { .. })) => {
+                    return fail(problem, Ended::Failed, cx);
                 }
-                Err(Trouble::Mismatch(mismatch)) => Err(Problem::AppTooOld { why: mismatch.why }),
                 Err(Trouble::Problem(problem)) => Err(problem),
                 Ok(heard) => Ok(heard),
             };
@@ -803,7 +803,7 @@ fn read_views(
         if was_first {
             let _ = stream.set_read_timeout(None);
         }
-        let answer = match decode::line(&line) {
+        let answer = match decode::line(&line, feed == Feed::Full) {
             Line::Reply(reply, left_out) => {
                 note_partial(partial, &line, &reply);
                 match heard(*reply, left_out, feed, was_first, &mut board) {
@@ -1015,7 +1015,7 @@ fn exchange(
             why: "the socket closed without a reply".into(),
         });
     }
-    match decode::line(&text) {
+    match decode::line(&text, false) {
         Line::Reply(reply, _) => {
             note_partial(partial, &text, &reply);
             Ok(*reply)

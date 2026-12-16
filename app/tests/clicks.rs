@@ -141,13 +141,14 @@ fn a_connection_notice_fits_the_window_and_each_button_does_its_one_thing() {
     });
     let command = "temet-work database start";
     let setup = Setup {
-        checking: false,
+        service: true,
         steps: vec![Step {
             name: "Database",
             state: State::Missing,
             found: "No database is chosen.".into(),
             command: Some(command.into()),
         }],
+        ..Setup::default()
     };
     for width in [1440., 600., 400.] {
         vcx.simulate_resize(gpui::size(px(width), px(700.)));

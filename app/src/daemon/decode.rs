@@ -40,7 +40,9 @@ impl Mismatch {
     }
 }
 
-pub(super) fn line(text: &str) -> Line {
+/// Reads `text`. In `news`, changes that add to a board sent whole, an item of a known kind that
+/// can't be read is left out too.
+pub(super) fn line(text: &str, news: bool) -> Line {
     let error = match serde_json::from_str::<Reply>(text) {
         Ok(reply) => return Line::Reply(Box::new(reply), BTreeSet::new()),
         Err(error) => error,
@@ -53,12 +55,13 @@ pub(super) fn line(text: &str) -> Line {
     if kind == "changed"
         && let Some(Value::Array(changes)) = raw.get_mut("changes")
     {
-        changes.retain(|change| match unknown_kind(change) {
-            Some(kind) => {
-                left_out.insert(kind.to_string());
-                false
-            }
-            None => true,
+        changes.retain(|change| {
+            let left = item_kind(change).filter(|kind| {
+                !item_kinds().contains(kind)
+                    || (news && serde_json::from_value::<Change>(change.clone()).is_err())
+            });
+            left_out.extend(left.map(String::from));
+            left.is_none()
         });
     }
     let error = if left_out.is_empty() {
@@ -75,15 +78,14 @@ pub(super) fn line(text: &str) -> Line {
     }
 }
 
-/// The kind of item `change` puts or removes, when this build has no such kind.
-fn unknown_kind(change: &Value) -> Option<&str> {
+/// The kind of item `change` puts or removes.
+fn item_kind(change: &Value) -> Option<&str> {
     let change = change.as_object().filter(|c| c.len() == 1)?;
-    let kind = match change.get("put").or_else(|| change.get("gone"))? {
-        Value::String(kind) => kind,
-        Value::Object(item) if item.len() == 1 => item.keys().next()?,
-        _ => return None,
-    };
-    (!item_kinds().contains(&kind.as_str())).then_some(kind)
+    match change.get("put").or_else(|| change.get("gone"))? {
+        Value::String(kind) => Some(kind),
+        Value::Object(item) if item.len() == 1 => item.keys().next().map(String::as_str),
+        _ => None,
+    }
 }
 
 /// The kinds of item this build has, as the wire names them.
@@ -198,7 +200,7 @@ mod tests {
 
     /// What a line came to, in a word and what was left out.
     fn read(text: &str) -> (&'static str, Vec<String>) {
-        match line(text) {
+        match line(text, false) {
             Line::Reply(reply, left_out) => (
                 match *reply {
                     Reply::Changed { ref changes, .. } if changes.len() == 1 => "one change",
@@ -269,6 +271,12 @@ mod tests {
             let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
             assert_eq!((came_to, kinds), want, "{name}");
         }
+        let news = changed(r#",{"put":{"notice":{"id":4}}}"#);
+        let Line::Reply(reply, left_out) = line(&news, true) else {
+            panic!("news is read without its unreadable item")
+        };
+        assert!(matches!(*reply, Reply::Changed { changes, .. } if changes.len() == 1));
+        assert_eq!(left_out, ["notice".to_string()].into());
         for kind in ["list", "notice", "detail"] {
             assert!(item_kinds().contains(&kind), "{kind} is known");
         }
@@ -290,9 +298,15 @@ mod tests {
         more["workflows"][0]["lantern"] = json!("lit");
         for (name, text, lost) in [
             ("whole", whole.clone(), false),
+            ("stages by name", reply(r#""patrol","parade""#), false),
+            (
+                "stages of an old form",
+                reply(r#"{"name":"patrol","lantern":"lit"}"#),
+                false,
+            ),
             ("a field more", more.to_string(), true),
         ] {
-            let Line::Reply(read, _) = line(&text) else {
+            let Line::Reply(read, _) = line(&text, false) else {
                 panic!("{name}: no reply")
             };
             assert_eq!(

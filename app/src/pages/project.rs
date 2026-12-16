@@ -1036,7 +1036,8 @@ impl Project {
     pub fn unsent(&self) -> bool {
         self.adding.is_some()
             || self.refining.is_some()
-            || self.creation.open()
+            || self.creation.unsent()
+            || self.run.typing()
             || self.cards.values().any(|card| card.edits.unsent())
     }
 

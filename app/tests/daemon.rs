@@ -813,6 +813,24 @@ fn a_board_from_another_build_is_read_whole_or_without_what_this_app_does_not_kn
             left_out(full.clone()),
         ),
         (
+            "a notice in a new shape after the whole view",
+            vec![
+                held(&[and(&board, NEW_SHAPE)]),
+                held(&[
+                    whole(&first),
+                    and(
+                        r#"{"reply":"changed","version":1,"changes":[]}"#,
+                        r#"{"put":{"notice":{"id":4}}}"#,
+                    ),
+                ]),
+            ],
+            vec![Command::WatchSummary, Command::Watch],
+            Limits {
+                left_out: ["notice".to_string()].into(),
+                ..full.clone()
+            },
+        ),
+        (
             "a new shape in a later change",
             vec![
                 held(&[
@@ -913,6 +931,66 @@ fn a_daemon_neither_board_can_be_read_from_is_tried_again_and_heals_the_window(
         wait(cx, TICK);
         until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&sent));
         assert_eq!(state(cx, &daemon), (Some(sent.clone()), None, false));
+    }
+}
+
+#[gpui::test]
+fn a_later_board_that_cannot_be_read_stays_stale_until_a_new_connection_brings_one(
+    cx: &mut TestAppContext,
+) {
+    let first = view("the clacks are down");
+    let second = view("the clacks are back");
+    let build = line(&Reply::Done {
+        text: "parade".into(),
+    });
+    let held = |view: &View| Answer::Follow(vec![whole(view)]);
+    let old = || unknown("watch_summary");
+    let news = and(r#"{"reply":"changed","version":1,"changes":[]}"#, NEW_KIND);
+    for (name, answers, bad, asks) in [
+        (
+            "a whole view without what this app needs",
+            vec![
+                old(),
+                held(&first),
+                build,
+                old(),
+                held(&first),
+                old(),
+                held(&second),
+            ],
+            r#"{"reply":"view","view":{}}"#,
+            [3, 5, 7],
+        ),
+        (
+            "a line that is no reply",
+            vec![follow(&[&first]), follow(&[&first]), follow(&[&second])],
+            "fog",
+            [1, 2, 3],
+        ),
+    ] {
+        let socket = Socket::serve(answers);
+        let daemon = start(cx, socket.path.clone());
+        for (n, secs) in [(0, 1), (1, 2)] {
+            until(cx, |cx| {
+                state(cx, &daemon) == (Some(first.clone()), None, false) && socket.asks() == asks[n]
+            });
+            socket.say(bad);
+            socket.say(&news);
+            until(cx, |cx| state(cx, &daemon).2 && socket.ended() == n + 1);
+            match state(cx, &daemon).1.expect(name) {
+                Problem::DaemonTooOld => assert_eq!(asks[0], 3, "{name}"),
+                Problem::Unreadable { .. } => assert_eq!(asks[0], 1, "{name}"),
+                other => panic!("{name}: {other}"),
+            }
+            wait(cx, Duration::from_secs(secs) - TICK);
+            assert!(state(cx, &daemon).2, "{name}: news does not heal it");
+            assert_eq!(socket.asks(), asks[n], "{name}: not before {secs} s");
+            wait(cx, TICK);
+        }
+        until(cx, |cx| {
+            state(cx, &daemon) == (Some(second.clone()), None, false)
+        });
+        assert_eq!(socket.asks(), asks[2], "{name}");
     }
 }
 

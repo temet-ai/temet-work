@@ -135,6 +135,9 @@ fn failed(problem: &Problem, r: &Recovery) -> Notice {
             "The daemon is not running",
             vec![
                 match r.place {
+                    Place::Local if r.setup.is_some() => {
+                        "Setup has the command that starts it here."
+                    }
                     Place::Local => "Check setup gives the command that starts it here.",
                     Place::Custom => {
                         "This window reads the socket it was given. It connects when that daemon \
@@ -247,6 +250,8 @@ fn limited(r: &Recovery) -> Notice {
             lines.push("The installed app matches the daemon.".into());
         }
     } else if !older && r.opening == Opening::No {
+        lines
+            .push("Run scripts/install-app in a checkout of temet-work to update this app.".into());
         actions.push(action(
             Action::Copy(INSTALL_APP.into()),
             "Copy install command",

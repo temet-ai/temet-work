@@ -21,6 +21,8 @@ const ANSWER: Duration = Duration::from_secs(5);
 pub struct Setup {
     /// Whether a check is under way.
     pub checking: bool,
+    /// Whether the daemon's service is installed, for the app to start.
+    pub service: bool,
     pub steps: Vec<Step>,
 }
 
@@ -133,15 +135,23 @@ fn is_program(path: &Path) -> bool {
 /// Checks the setup of the local daemon at `socket`.
 pub fn check(socket: &Path) -> Setup {
     let ground = Ground::here(|name| std::env::var_os(name));
+    let steps = steps(&ground, socket, &|program, args| {
+        let mut command = Command::new(program);
+        command.args(args);
+        install::answer_of(command, ANSWER)
+    });
     Setup {
         checking: false,
-        steps: steps(&ground, socket, &|program, args| {
-            let mut command = Command::new(program);
-            command.args(args);
-            install::answer_of(command, ANSWER)
-        }),
+        service: steps.iter().any(|s| s.name == SERVICE),
+        steps,
     }
 }
+
+/// The row of the installed service.
+const SERVICE: &str = "Service";
+
+/// The guide's command that starts the daemon where no service does.
+const START: &str = r#"hc run --bg --name temet-workd --outlive-parent sh -c '. "$HOME/.config/temet-work/env.sh"; exec "$(command -v temet-workd)" --hold'"#;
 
 type Run<'a> = &'a dyn Fn(&Path, &[&str]) -> Result<String, String>;
 
@@ -184,17 +194,20 @@ fn steps(ground: &Ground, socket: &Path, run: Run) -> Vec<Step> {
     }
     steps.push(machine_file(ground));
     steps.push(database(ground));
-    if ground.linux {
-        steps.push(service(ground, socket, daemon.as_deref(), run));
+    let installed = ground
+        .linux
+        .then(|| service(ground, socket, daemon.as_deref(), run))
+        .flatten();
+    if let Some(service) = installed {
+        steps.push(service);
     } else if daemon.is_some() {
         steps.push(Step {
             name: "Start",
             state: State::Told,
-            found: "This app can’t start the daemon on this system. Run this in a terminal.".into(),
-            command: Some(
-                r#"hc run --bg --name temet-workd --outlive-parent sh -c '. "$HOME/.config/temet-work/env.sh"; exec "$(command -v temet-workd)" --hold'"#
-                    .into(),
-            ),
+            found: "No service here for this app to start. Run this in a terminal: it starts the \
+                    daemon held."
+                .into(),
+            command: Some(START.into()),
         });
     }
     if let Some(Mark::Failed { why, .. }) = ground.records.as_deref().and_then(last_mark) {
@@ -255,8 +268,9 @@ fn database(ground: &Ground) -> Step {
     }
 }
 
-fn service(ground: &Ground, socket: &Path, daemon: Option<&Path>, run: Run) -> Step {
-    let name = "Service";
+/// The installed service; none when its units are not on this machine.
+fn service(ground: &Ground, socket: &Path, daemon: Option<&Path>, run: Run) -> Option<Step> {
+    let name = SERVICE;
     let mut args = vec![
         "--user",
         "--no-ask-password",
@@ -264,12 +278,7 @@ fn service(ground: &Ground, socket: &Path, daemon: Option<&Path>, run: Run) -> S
         "--property=LoadState,ActiveState,Listen,ExecStart",
     ];
     args.extend(UNITS);
-    let text = match run(Path::new("systemctl"), &args) {
-        Ok(text) => text,
-        Err(why) => {
-            return Step::missing(name, format!("systemd does not answer: {why}"), "");
-        }
-    };
+    let text = run(Path::new("systemctl"), &args).ok()?;
     let all = |key: &str| -> Vec<&str> {
         text.lines()
             .filter_map(|l| l.strip_prefix(key))
@@ -281,8 +290,11 @@ fn service(ground: &Ground, socket: &Path, daemon: Option<&Path>, run: Run) -> S
         .iter()
         .find_map(|l| l.split("path=").nth(1)?.split(" ;").next())
         .map(PathBuf::from);
+    if loaded.iter().all(|s| *s == "not-found") {
+        return None;
+    }
     let units = UNITS.join(" ");
-    if loaded.contains(&"masked") {
+    Some(if loaded.contains(&"masked") {
         Step::missing(
             name,
             "The service is turned off for this user.",
@@ -291,7 +303,7 @@ fn service(ground: &Ground, socket: &Path, daemon: Option<&Path>, run: Run) -> S
     } else if loaded != ["loaded", "loaded"] {
         Step::missing(
             name,
-            "The service is not installed. Run this in a checkout of temet-work.",
+            "Only part of the service is installed. Run this in a checkout of temet-work.",
             "scripts/install-daemon",
         )
     } else if !all("Listen=").contains(&format!("{} (Stream)", socket.display()).as_str()) {
@@ -321,7 +333,7 @@ fn service(ground: &Ground, socket: &Path, daemon: Option<&Path>, run: Run) -> S
     } else {
         let found = program_of(ground, &text);
         Step::ready(name, format!("Installed{found}"))
-    }
+    })
 }
 
 /// The program the service runs, as the end of a sentence.
@@ -417,7 +429,6 @@ mod tests {
             ("Command line", "cargo install"),
             ("Projects", "temet-work add ."),
             ("Database", "temet-work database start"),
-            ("Service", "scripts/install-daemon"),
         ] {
             let step = of(&empty, name);
             assert_eq!(step.state, State::Missing, "{name}");
@@ -435,12 +446,20 @@ mod tests {
         std::fs::write(ground.config.join("config.toml"), "[store]\n").expect("write");
         let counted = |steps| {
             Setup {
-                checking: false,
                 steps,
+                ..Setup::default()
             }
             .ready()
         };
-        assert_eq!(counted(empty), (0, 5));
+        assert!(
+            empty.iter().all(|s| s.name != SERVICE),
+            "no service is no gap"
+        );
+        assert_eq!(counted(empty), (0, 4));
+        let none = "LoadState=not-found\n\nLoadState=not-found\n";
+        let start = of(&look(none, "1 (patrol)"), "Start");
+        assert_eq!(start.state, State::Told);
+        assert!(start.command.expect("the guide's").starts_with("hc run "));
         let whole = units("loaded", "inactive", SOCKET, &daemon);
         let ready = look(&whole, "1 (patrol)");
         assert!(

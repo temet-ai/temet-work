@@ -11,7 +11,8 @@ use gpui::{App, Context, FutureExt, Task};
 use temet_work_core::command::{COMMAND_DEADLINE, FIRST_VIEW_DEADLINE};
 use temet_work_core::launch::{AGENT_VAR, SECRET_VAR};
 
-use super::{Backoff, Daemon, DaemonEvent, Problem, build_of, start};
+use super::start::{self, NotStarted};
+use super::{Backoff, Daemon, DaemonEvent, Problem, build_of};
 use crate::install::{self, Opened};
 use crate::setup::{self, Setup};
 
@@ -142,7 +143,7 @@ type Hand<I, O> = Rc<dyn Fn(I, &mut App) -> Task<O>>;
 /// What the window does outside itself, which a test replaces.
 #[derive(Clone)]
 struct Hands {
-    start: Hand<PathBuf, Result<(), String>>,
+    start: Hand<PathBuf, Result<(), NotStarted>>,
     /// Waits for the start records to name a failure since a moment.
     failure: Hand<SystemTime, String>,
     setup: Hand<PathBuf, Setup>,
@@ -173,6 +174,7 @@ impl Hands {
 /// The window's side of the recovery.
 pub(super) struct Local {
     place: Place,
+    /// Whether the service may be installed here.
     service: bool,
     hands: Hands,
     starting: Option<Task<()>>,
@@ -317,30 +319,36 @@ impl Daemon {
         self.local.starting = Some(cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let attempt = async {
-                if let Err(why) = started.await {
-                    return why;
+                match started.await {
+                    Ok(()) => {}
+                    Err(NotStarted::Because(why)) => return Some(why),
+                    Err(NotStarted::NotInstalled) => return None,
                 }
                 let told = this.update(cx, |d, cx| {
                     d.reconnect(Backoff::steady(), cx);
                     (hands.failure)(since, cx)
                 });
                 match told {
-                    Ok(failure) => failure.await,
-                    Err(_) => String::new(),
+                    Ok(failure) => Some(failure.await),
+                    Err(_) => None,
                 }
             };
             let why = attempt
                 .with_timeout(FIRST_VIEW_DEADLINE, &executor)
                 .await
                 .unwrap_or_else(|_| {
-                    format!(
+                    Some(format!(
                         "The service started and sent no board within {} s.",
                         FIRST_VIEW_DEADLINE.as_secs()
-                    )
+                    ))
                 });
             let _ = this.update(cx, |d, cx| {
                 d.local.starting = None;
-                d.local.failure = Some(why);
+                if why.is_none() {
+                    d.local.service = false;
+                    d.check_setup(cx);
+                }
+                d.local.failure = why;
                 d.reconnect(Backoff::new(), cx);
                 cx.notify();
             });
@@ -351,12 +359,14 @@ impl Daemon {
         let steps = self.local.setup.take().map(|s| s.steps).unwrap_or_default();
         self.local.setup = Some(Setup {
             checking: true,
+            service: self.local.service,
             steps,
         });
         let checked = (self.local.hands.setup.clone())(self.path.clone(), cx);
         self.local.checking = Some(cx.spawn(async move |this, cx| {
             let setup = checked.await;
             let _ = this.update(cx, |d, cx| {
+                d.local.service = setup.service;
                 d.local.setup = Some(setup);
                 d.local.checking = None;
                 cx.notify();
@@ -460,7 +470,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct Did {
         calls: Rc<RefCell<Vec<&'static str>>>,
-        start: Rc<RefCell<Option<String>>>,
+        start: Rc<RefCell<Option<NotStarted>>>,
         reason: Rc<RefCell<Option<String>>>,
         opened: Rc<RefCell<Option<Result<Opened, String>>>>,
     }
@@ -578,10 +588,21 @@ mod tests {
         assert_eq!(shown.start, Start::Ready);
         assert!(did.took().is_empty(), "nothing starts without a click");
 
-        *did.start.borrow_mut() = Some("the unit is masked".into());
+        *did.start.borrow_mut() = Some(NotStarted::Because("the unit is masked".into()));
         let shown = press(cx, &daemon, Action::Start);
         assert_eq!(shown.failure.as_deref(), Some("the unit is masked"));
         assert_eq!(did.took(), ["start"]);
+
+        *did.start.borrow_mut() = Some(NotStarted::NotInstalled);
+        let shown = press(cx, &daemon, Action::Start);
+        assert_eq!(did.took(), ["start", "setup"], "setup has the command");
+        assert_eq!((shown.start, shown.failure), (Start::Unavailable, None));
+        assert!(shown.setup.is_some());
+        daemon.update(cx, |d, _| {
+            d.local.service = true;
+            d._follows = Task::ready(());
+        });
+        fail(cx, &daemon, none());
 
         *did.start.borrow_mut() = None;
         *did.reason.borrow_mut() = Some("no database answers".into());

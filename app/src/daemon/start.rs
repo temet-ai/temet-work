@@ -12,33 +12,44 @@ use temet_work_core::starts::Mark;
 use crate::install;
 use crate::setup::{self, UNITS};
 
+/// Why the service was not started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum NotStarted {
+    /// Its units are not on this machine.
+    NotInstalled,
+    Because(String),
+}
+
 /// Starts the units when both are installed and the socket unit listens at `socket`.
-pub(super) fn service(socket: &Path) -> Result<(), String> {
-    check_socket(socket)?;
+pub(super) fn service(socket: &Path) -> Result<(), NotStarted> {
+    check_socket(socket).map_err(NotStarted::Because)?;
     service_with(socket, setup::systemctl)
 }
 
 fn service_with(
     socket: &Path,
     run: impl Fn(&[&str]) -> Result<String, String>,
-) -> Result<(), String> {
+) -> Result<(), NotStarted> {
+    let run = |args: &[&str]| run(args).map_err(NotStarted::Because);
     let units = run(&["show", "--property=LoadState,Listen", UNITS[0], UNITS[1]])?;
     let states: Vec<&str> = units
         .lines()
         .filter_map(|l| l.strip_prefix("LoadState="))
         .collect();
     if states.iter().all(|s| *s == "not-found") {
-        return Err("The daemon’s service is not installed.".into());
+        return Err(NotStarted::NotInstalled);
     }
     if states != ["loaded", "loaded"] {
-        return Err(format!(
+        return Err(NotStarted::Because(format!(
             "The daemon’s service can’t be started: its units are {}.",
             states.join(" and ")
-        ));
+        )));
     }
     let listens = format!("Listen={} (Stream)", socket.display());
     if !units.lines().any(|line| line == listens) {
-        return Err("The installed service listens at another socket.".into());
+        return Err(NotStarted::Because(
+            "The installed service listens at another socket.".into(),
+        ));
     }
     run(&["start", UNITS[0], UNITS[1]]).map(drop)
 }
@@ -120,7 +131,7 @@ mod tests {
                 "not installed",
                 "LoadState=not-found\n\nLoadState=not-found",
                 Ok(""),
-                Err("The daemon’s service is not installed."),
+                Err(""),
             ),
             (
                 "masked",
@@ -143,7 +154,11 @@ mod tests {
                     _ => start.map(String::from).map_err(String::from),
                 }
             });
-            assert_eq!(got, want.map_err(String::from), "{name}");
+            let want = want.map_err(|why| match why {
+                "" => NotStarted::NotInstalled,
+                why => NotStarted::Because(why.into()),
+            });
+            assert_eq!(got, want, "{name}");
             let starts = calls.borrow().iter().filter(|c| *c == "start").count();
             assert_eq!(starts, usize::from(units == here), "{name}");
         }

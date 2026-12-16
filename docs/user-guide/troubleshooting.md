@@ -79,7 +79,7 @@ The window says what is wrong and puts the action to take first. It also keeps t
 - **Check setup** lists what this machine has: both programs, your projects, the database, the service, and why the last start failed. Each missing part has its command to copy. The check installs and changes nothing.
 - **Open the installed app** appears when another version of the app is installed, and the window says when that one matches the daemon. This window closes once the new one shows a board, and stays open when you have typed something that is not sent.
 
-**Start daemon** needs the systemd units from [Run the daemon](install.md#run-the-daemon). On a Mac, or without systemd, **Check setup** gives the command that starts the daemon. A window on a socket from `TEMET_WORK_SOCKET` offers **Try again** only.
+**Start daemon** needs the systemd units from [Run the daemon](install.md#run-the-daemon). Without them, as on a Mac, **Check setup** gives the command that starts the daemon. A window on a socket from `TEMET_WORK_SOCKET` offers **Try again** only.
 
 ### The daemon and the app are different builds
 

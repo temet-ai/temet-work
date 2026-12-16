@@ -1044,8 +1044,9 @@ fn recovery(state: &str) -> (Option<View>, Option<Problem>, Recovery) {
             let recovery = Recovery {
                 failure: Some(why()),
                 setup: Some(Setup {
-                    checking: false,
+                    service: true,
                     steps,
+                    ..Setup::default()
                 }),
                 ..ready
             };
@@ -1058,6 +1059,7 @@ fn recovery(state: &str) -> (Option<View>, Option<Problem>, Recovery) {
             None,
             Some(too_old),
             Recovery {
+                daemon_build: installed().map(|app| app.build),
                 newer_app: installed(),
                 ..local
             },
