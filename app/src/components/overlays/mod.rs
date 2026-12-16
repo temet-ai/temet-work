@@ -6,6 +6,7 @@ pub mod menu;
 pub mod menu_divider;
 pub mod menu_item;
 pub mod popover;
+pub mod stack;
 pub mod tooltip;
 
 pub use alert::Alert;

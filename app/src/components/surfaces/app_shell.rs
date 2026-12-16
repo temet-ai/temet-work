@@ -1,21 +1,23 @@
 //! AppShell: temet-work's frame, a left column, the main column, an optional right pane and an
-//! optional status row, each column scrolling on its own. `on_nav_width_change` lets the left
-//! column be dragged or folded to the rail, and `side_over` lays the pane over the main column.
+//! optional status row, each column scrolling on its own. A person drags the left column's edge
+//! and the pane's, and `side_over` lays the pane over the main column.
 
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, AppContext, CursorStyle, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, RenderOnce,
-    StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, Div, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, Stateful, StatefulInteractiveElement, Styled, Window, div,
 };
 
 use crate::components::look::{box_of, type_of};
-use crate::components::surfaces::edge_drag::EdgeDrag;
-use crate::theme::look::{self, State};
-use crate::theme::{colour, size, space, text};
+use crate::components::motion::{self, Clip};
+use crate::components::surfaces::edge_drag::{EdgeDrag, Grows};
+use crate::theme::look::{self, Look, State};
+use crate::theme::{size, space, text};
 
 type OnWidth = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
+type OnSide = Rc<dyn Fn(Option<Pixels>, &mut Window, &mut App)>;
 type OnCollapsed = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 /// What the right column holds and how it holds it.
@@ -34,6 +36,14 @@ enum Child {
     Wide(AnyElement),
 }
 
+/// A pane the person closed, on its way back to its edge: how wide it was drawn and since when
+/// it goes.
+pub struct Leaving {
+    pub pane: AnyElement,
+    pub width: Pixels,
+    pub since: Instant,
+}
+
 #[derive(IntoElement)]
 pub struct AppShell {
     nav: AnyElement,
@@ -45,6 +55,10 @@ pub struct AppShell {
     side: Option<Side>,
     side_over: bool,
     side_editor: bool,
+    side_width: Option<Pixels>,
+    side_focus: Option<FocusHandle>,
+    side_leaving: Option<Leaving>,
+    on_side_width_change: Option<OnSide>,
     status: Option<AnyElement>,
     children: Vec<Child>,
 }
@@ -62,6 +76,10 @@ impl AppShell {
             side: None,
             side_over: false,
             side_editor: false,
+            side_width: None,
+            side_focus: None,
+            side_leaving: None,
+            on_side_width_change: None,
             status: None,
             children: Vec::new(),
         }
@@ -132,6 +150,36 @@ impl AppShell {
         self
     }
 
+    /// The pane's width as the person dragged it, drawn as [`side_place`] fits it in the window.
+    /// Without it the pane takes the theme's width for the window's width.
+    pub fn side_width(mut self, width: Option<Pixels>) -> Self {
+        self.side_width = width;
+        self
+    }
+
+    /// The focus the pane holds while the person is in it and in none of its controls.
+    pub fn side_focus(mut self, focus: &FocusHandle) -> Self {
+        self.side_focus = Some(focus.clone());
+        self
+    }
+
+    /// The pane that was closed, drawn over the main column's right until it is gone, while the
+    /// column under it has its whole width and takes every press. Not drawn beside a new pane.
+    pub fn side_leaving(mut self, leaving: Option<Leaving>) -> Self {
+        self.side_leaving = leaving;
+        self
+    }
+
+    /// Called with the width as the person drags the pane's edge or moves it with the arrow
+    /// keys, and with none by a double click on it. Without it the edge does not move.
+    pub fn on_side_width_change(
+        mut self,
+        handler: impl Fn(Option<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_side_width_change = Some(Rc::new(handler));
+        self
+    }
+
     /// Lays the pane over the right of the main column instead of giving it a column.
     pub fn side_over(mut self, over: bool) -> Self {
         self.side_over = over;
@@ -152,9 +200,43 @@ impl ParentElement for AppShell {
     }
 }
 
-/// The width from which a pane lying over the main column leaves the other children the width
-/// left of it: 1100 px.
-const ROOM_BESIDE_PANE: f32 = 1100.;
+/// Under this width the pane takes the whole window.
+const NARROW: f32 = 600.;
+
+/// The left column's width in a window this wide: the rail, or the width the person `wanted`.
+pub fn nav_place(wanted: Option<Pixels>, collapsed: bool, window: Pixels, cx: &App) -> Pixels {
+    if collapsed {
+        size::col_rail(cx)
+    } else {
+        wanted.unwrap_or_else(|| size::col_left(cx, window))
+    }
+}
+
+/// The pane's width for the width the person `wanted` in a window this wide, `left` of it the
+/// left column's, and whether the pane covers the main column: it does where the two do not fit
+/// side by side, and leaves the main column its least width otherwise.
+pub fn side_place(
+    wanted: Option<Pixels>,
+    editor: bool,
+    window: Pixels,
+    left: Pixels,
+    cx: &App,
+) -> (Pixels, bool) {
+    if window < gpui::px(NARROW) {
+        return (window, true);
+    }
+    let (least, beside) = size::col_right_least(cx);
+    let room = window - left;
+    if room < least + beside {
+        return (room, true);
+    }
+    let width = match wanted {
+        None if editor => size::stage_editor_width(cx).min(room),
+        None => size::col_right(cx, window).min(room - beside),
+        Some(wanted) => wanted.round().clamp(least, room - beside),
+    };
+    (width, false)
+}
 
 /// Where the left column goes for the width the person `wanted`: `None`, the rail, under the
 /// point between the rail and the narrowest width; else the width kept between the narrowest and
@@ -165,13 +247,6 @@ pub fn place(wanted: Pixels, rail: Pixels, min: Pixels, max: Pixels) -> Option<P
     } else {
         Some(wanted.round().clamp(min, max))
     }
-}
-
-/// Where a press on the edge started: the pointer's x and the column's width then.
-#[derive(Clone, Copy, Default)]
-struct EdgePress {
-    x: Pixels,
-    width: Pixels,
 }
 
 /// Puts the column where the person wants it, as [`place`] says, telling the page what changed.
@@ -214,6 +289,45 @@ impl Placer {
     }
 }
 
+/// The pane's column, holding `focus`.
+fn focusable<E: InteractiveElement>(column: E, focus: &Option<FocusHandle>) -> E {
+    match focus {
+        Some(focus) => column.track_focus(focus),
+        None => column,
+    }
+}
+
+/// The pane's column, coming in from its edge when it `came` since the window opened.
+fn arrive(
+    came: Option<Instant>,
+    column: impl IntoElement + Styled,
+    window: &Window,
+    cx: &App,
+) -> Option<AnyElement> {
+    match came {
+        Some(since) => Clip::pane(false, since, column, window, cx),
+        None => Some(column.into_any_element()),
+    }
+}
+
+/// A column of `width` that ends where `el` ends, no taller than the window, with an edge under it.
+fn fitted(column: Stateful<Div>, width: Pixels, pane: &Look, el: AnyElement) -> Stateful<Div> {
+    let mut column = column
+        .flex_none()
+        .w(width)
+        .p(Pixels::ZERO)
+        .max_h_full()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .border_b(pane.border.left)
+        .child(div().flex().flex_col().min_h_0().child(el));
+    if let Some(edge) = pane.border_colour {
+        column = column.border_color(edge);
+    }
+    column
+}
+
 impl RenderOnce for AppShell {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let rest = State::Rest;
@@ -236,8 +350,15 @@ impl RenderOnce for AppShell {
             "tm-shell tm-shell-col tm-shell-pane tm-shell-side",
             rest,
         );
+        let has_side = self.side.is_some();
+        let came = window.use_keyed_state("side-came", cx, |_, _| (has_side, None));
+        if came.read(cx).0 != has_side {
+            let since = has_side.then(|| motion::now(cx));
+            came.update(cx, |came, _| *came = (has_side, since));
+        }
+        let came = came.read(cx).1;
         let width = window.viewport_size().width;
-        let narrow = width < gpui::px(600.);
+        let narrow = width < gpui::px(NARROW);
         if narrow && let Some(side) = self.side.take() {
             let body = match side {
                 Side::Plain(el) => div()
@@ -253,6 +374,16 @@ impl RenderOnce for AppShell {
                     .child(el)
                     .into_any_element(),
             };
+            let column = focusable(box_of(div(), &pane), &self.side_focus)
+                .debug_selector(|| "side".into())
+                .p(Pixels::ZERO)
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(body);
             return type_of(div(), &shell)
                 .size_full()
                 .flex()
@@ -260,38 +391,20 @@ impl RenderOnce for AppShell {
                 .bg(shell.background)
                 .font_family(text::family(cx))
                 .line_height(text::line_height(cx))
-                .child(
-                    box_of(div(), &pane)
-                        .debug_selector(|| "side".into())
-                        .p(Pixels::ZERO)
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .overflow_hidden()
-                        .child(body),
-                )
+                .children(arrive(came, column, window, cx))
                 .children(self.status);
         }
 
         let nav_hidden = narrow && self.main_when_narrow;
         let left = if nav_hidden {
             Pixels::ZERO
-        } else if self.nav_collapsed {
-            size::col_rail(cx)
         } else {
-            self.nav_width.unwrap_or_else(|| size::col_left(cx, width))
+            nav_place(self.nav_width, self.nav_collapsed, width, cx)
         };
-        let right = if self.side_editor {
-            size::stage_editor_width(cx).min(width)
-        } else {
-            size::col_right(cx, width)
-        };
-        let over = self.side_over && self.side.is_some();
+        let (right, covers) = side_place(self.side_width, self.side_editor, width, left, cx);
+        let over = (self.side_over || covers) && self.side.is_some();
         let content = width - left - main.padding.left - main.padding.right;
-        let beside: Option<Pixels> =
-            (over && width >= gpui::px(ROOM_BESIDE_PANE)).then(|| content - right);
+        let beside: Option<Pixels> = (over && !covers).then(|| (content - right).max(Pixels::ZERO));
         let children = self
             .children
             .into_iter()
@@ -300,7 +413,7 @@ impl RenderOnce for AppShell {
                 (Child::Narrow(el) | Child::Wide(el), _) => el,
             });
         let side = self.side.map(|side| {
-            let column = box_of(div().id("side"), &pane)
+            let column = focusable(box_of(div().id("side"), &pane), &self.side_focus)
                 .debug_selector(|| "side".to_string())
                 .flex_none()
                 .w(right);
@@ -309,27 +422,26 @@ impl RenderOnce for AppShell {
                     .h_full()
                     .overflow_y_scroll()
                     .child(div().flex().flex_col().gap(space::s5(cx)).child(el)),
-                Side::Fit(el) => {
-                    let mut column = column
-                        .p(Pixels::ZERO)
-                        .max_h_full()
-                        .flex()
-                        .flex_col()
-                        .overflow_hidden()
-                        .border_b(pane.border.left)
-                        .child(div().flex().flex_col().min_h_0().child(el));
-                    if let Some(edge) = pane.border_colour {
-                        column = column.border_color(edge);
-                    }
-                    column
-                }
+                Side::Fit(el) => fitted(column, right, &pane, el),
             }
         });
-        let (over_main, beside_main) = if over {
-            (side.map(|column| column.absolute().top_0().right_0()), None)
-        } else {
-            (None, side)
-        };
+        let leaving = self.side_leaving.filter(|_| !has_side).and_then(|left| {
+            let column = box_of(div().id("side"), &pane).debug_selector(|| "side-leaving".into());
+            let column = fitted(column, left.width, &pane, left.pane)
+                .absolute()
+                .top_0()
+                .right_0();
+            Clip::pane(true, left.since, column, window, cx)
+        });
+        let side = side.and_then(|column| {
+            let column = if over {
+                column.absolute().top_0().right_0().occlude()
+            } else {
+                column
+            };
+            arrive(came, column, window, cx)
+        });
+        let (over_main, beside_main) = if over { (side, None) } else { (None, side) };
         let main_column = box_of(div().id("main"), &main)
             .debug_selector(|| "main".to_string())
             .flex_1()
@@ -354,61 +466,28 @@ impl RenderOnce for AppShell {
             on_width: self.on_nav_width_change,
             on_collapsed: self.on_nav_collapsed_change,
         };
-        let press = window.use_keyed_state("shell-edge-press", cx, |_, _| EdgePress::default());
-        let edge = (resizable && !nav_hidden).then(|| {
-            let focus: FocusHandle = window
-                .use_keyed_state("shell-edge-focus", cx, |_, cx| {
-                    cx.focus_handle().tab_stop(true)
-                })
-                .read(cx)
-                .clone();
-            let grip = size::edge_grip(cx);
-            let line = space::s1(cx);
-            let step = space::s6(cx);
-            let focus_colour = colour::focus(cx);
-            let mut mark = div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left((grip - line) / 2.)
-                .w(line)
-                .group_hover("shell-edge", move |style| style.bg(focus_colour));
-            if focus.is_focused(window) {
-                mark = mark.bg(focus_colour);
-            }
-            let pressed = press.clone();
+        let step = space::s6(cx);
+        let nav_edge = (resizable && !nav_hidden).then(|| {
             let keys = placer.clone();
-            div()
-                .id("shell-edge")
-                .debug_selector(|| "shell-edge".to_string())
-                .group("shell-edge")
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(left - grip / 2.)
-                .w(grip)
-                .cursor(CursorStyle::ResizeLeftRight)
-                .track_focus(&focus)
-                .child(mark)
-                .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| {
-                    pressed.update(cx, |p, _| {
-                        *p = EdgePress {
-                            x: e.position.x,
-                            width: left,
-                        }
-                    });
-                })
-                .on_drag(EdgeDrag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                .on_key_down(move |e: &KeyDownEvent, window, cx| {
-                    let right = match e.keystroke.key.as_str() {
-                        "right" => true,
-                        "left" => false,
-                        _ => return,
-                    };
-                    cx.stop_propagation();
-                    keys.key(right, left, step, window, cx);
-                })
+            EdgeDrag::new("shell-edge", Grows::Right, left, move || left)
+                .on_drag(move |wanted, window, cx| placer.to(wanted, window, cx))
+                .on_step(move |more, window, cx| keys.key(more, left, step, window, cx))
         });
+        let side_edge = self
+            .on_side_width_change
+            .filter(|_| has_side && !covers)
+            .map(|change| {
+                let (drag, reset, editor) = (change.clone(), change.clone(), self.side_editor);
+                let fit =
+                    move |wanted, cx: &App| side_place(Some(wanted), editor, width, left, cx).0;
+                EdgeDrag::new("side-edge", Grows::Left, width - right, move || right)
+                    .on_drag(move |wanted, window, cx| drag(Some(fit(wanted, cx)), window, cx))
+                    .on_step(move |more, window, cx| {
+                        let wanted = if more { right + step } else { right - step };
+                        change(Some(fit(wanted, cx)), window, cx);
+                    })
+                    .on_reset(move |window, cx| reset(None, window, cx))
+            });
         let columns = div()
             .relative()
             .flex()
@@ -416,10 +495,6 @@ impl RenderOnce for AppShell {
             .flex_1()
             .min_h_0()
             .w_full()
-            .on_drag_move::<EdgeDrag>(move |e, window, cx| {
-                let from = *press.read(cx);
-                placer.to(from.width + e.event.position.x - from.x, window, cx);
-            })
             .children((!nav_hidden).then(|| {
                 box_of(div().id("nav"), &nav)
                     .flex_none()
@@ -441,7 +516,9 @@ impl RenderOnce for AppShell {
                 main_column.into_any_element()
             })
             .children(beside_main)
-            .children(edge);
+            .children(leaving)
+            .children(nav_edge)
+            .children(side_edge);
         type_of(div(), &shell)
             .size_full()
             .flex()
@@ -458,7 +535,7 @@ impl RenderOnce for AppShell {
 mod tests {
     use gpui::TestAppContext;
 
-    use super::place;
+    use super::{place, side_place};
     use crate::theme::{self, size};
 
     /// The rail and the range are the theme's, as the edge's own are.
@@ -492,6 +569,21 @@ mod tests {
                     None,
                     "{name}: under it, the rail"
                 );
+                let (least, beside) = size::col_right_least(cx);
+                let window = gpui::px(1440.);
+                let usual = size::col_right(cx, window);
+                let most = window - min - beside;
+                let pane = |wanted| side_place(wanted, false, window, min, cx);
+                assert_eq!(pane(None), (usual, false), "{name}: the theme's width");
+                assert_eq!(pane(Some(window)), (most, false), "{name}: the widest");
+                assert_eq!(pane(Some(rail)), (least, false), "{name}: the narrowest");
+                for (short, want) in [
+                    (min + least + beside, (least, false)),
+                    (min + least + beside - rail, (least + beside - rail, true)),
+                ] {
+                    let placed = side_place(Some(most), false, short, min, cx);
+                    assert_eq!(placed, want, "{name}: a window {short:?} wide");
+                }
             }
         });
     }

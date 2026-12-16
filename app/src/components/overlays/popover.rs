@@ -1,14 +1,15 @@
 //! Popover: content, such as a menu, floating beside its target with no arrow, above everything
 //! but the window. The page holds whether it is open; a click on the target asks to open or close
-//! it, and a press outside it asks to close it.
+//! it, and a press outside it or Escape asks to close it.
 
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Point,
-    RenderOnce, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
 };
 
+use crate::components::overlays::stack::{self, Layer};
 use crate::theme::size;
 
 type OnInteraction = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -67,7 +68,7 @@ impl Popover {
     }
 
     /// Called with the state the person asks for: true from a click on the closed target, false
-    /// from a click on the open target or a press outside the content.
+    /// from a click on the open target, a press outside the content or Escape.
     pub fn on_interaction(
         mut self,
         handler: impl Fn(bool, &mut Window, &mut App) + 'static,
@@ -80,6 +81,7 @@ impl Popover {
 impl RenderOnce for Popover {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let open = self.is_open;
+        let name = SharedString::from(self.id.to_string());
         let mut target = div().id(self.id).relative().flex().flex_none();
         if let Some(handler) = self.on_interaction.clone() {
             target = target.on_click(move |_, window, cx| handler(!open, window, cx));
@@ -88,6 +90,10 @@ impl RenderOnce for Popover {
         let Some(content) = self.content.filter(|_| open) else {
             return target;
         };
+        let close = self.on_interaction.clone().map(|handler| {
+            Rc::new(move |window: &mut Window, cx: &mut App| handler(false, window, cx)) as Rc<_>
+        });
+        stack::hold(name, Layer::Menu, close, window, cx);
         let gap = size::menu_pad(cx);
         let screen = window.viewport_size();
         let mut outside = div().occlude().w(screen.width).h(screen.height);

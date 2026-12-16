@@ -1,7 +1,8 @@
-//! MilestonePage: what the right-hand column shows for a milestone: links, the run button and the
-//! title, its figures, the Run card with its queue and the times set for Run, Pause and Stop, and
-//! the Issues card with the open issues and the closed ones.
+//! MilestonePage: what the right-hand column shows for a milestone: a fixed head with its links
+//! and close, and under it, scrolling, the run button and the title, its figures, the Run card
+//! with its queue and times, and the Issues card with the open issues and the closed ones.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::{
@@ -11,6 +12,7 @@ use gpui::{
 use temet_work_view::milestone_run::{Action, RunState};
 
 use crate::components::controls::button::{Button, Size, Variant};
+use crate::components::controls::fold_toggle::{FoldBody, FoldToggle};
 use crate::components::controls::input_group::InputGroup;
 use crate::components::controls::run_button::{RunButton, RunLook, RunSize};
 use crate::components::feedback::progress_bar::ProgressBar;
@@ -19,6 +21,8 @@ use crate::components::labels::icon::IconName;
 use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::issue_line::IssueLine;
 use crate::components::surfaces::cut_panel::CutPanel;
+use crate::components::surfaces::head_row::{HeadRow, HeadRowKind};
+use crate::components::surfaces::pane_close::PaneClose;
 use crate::components::surfaces::section::{Section, SectionCard};
 use crate::composites::issues::issue_table::IssueSummary;
 use crate::list_state::number_of;
@@ -57,6 +61,8 @@ pub struct MilestoneFacts {
     /// How many of its issues are closed, and those the repository closed this week.
     pub closed_count: usize,
     pub closed: Vec<IssueSummary>,
+    /// The titles of the cards folded to their heads.
+    pub folded: BTreeSet<SharedString>,
 }
 
 type OnPlain = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -78,6 +84,7 @@ pub struct MilestonePage {
     on_cancel: Option<OnAction>,
     on_url: Option<OnUrl>,
     on_open: Option<OnOpen>,
+    on_fold: Option<OnOpen>,
 }
 
 impl MilestonePage {
@@ -94,6 +101,7 @@ impl MilestonePage {
             on_cancel: None,
             on_url: None,
             on_open: None,
+            on_fold: None,
         }
     }
 
@@ -150,6 +158,15 @@ impl MilestonePage {
 
     pub fn on_url(mut self, handler: impl Fn(&SharedString, &mut App) + 'static) -> Self {
         self.on_url = Some(Rc::new(handler));
+        self
+    }
+
+    /// Called with the title of a card the person folds to its head or opens again.
+    pub fn on_fold(
+        mut self,
+        handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_fold = Some(Rc::new(handler));
         self
     }
 
@@ -266,20 +283,22 @@ impl RenderOnce for MilestonePage {
             }
             links = links.child(stop);
         }
-        let mut close = Button::new("milestone-close")
-            .variant(Variant::Minimal)
-            .size(Size::Small)
-            .icon(IconName::X)
-            .tooltip("Close");
-        if let Some(handler) = self.on_close.clone() {
-            close = close.on_click(move |_, window, cx| handler(window, cx));
-        }
+        let close = self.on_close.clone().map(|handler| {
+            PaneClose::new("milestone-close", move |window, cx| handler(window, cx))
+        });
+        let fold = |title: &'static str| {
+            let handler = self.on_fold.clone()?;
+            let folded = f.folded.contains(title);
+            Some(FoldToggle::new(title, folded, move |window, cx| {
+                handler(&title.into(), window, cx)
+            }))
+        };
         let links = div()
             .flex()
             .items_start()
             .justify_between()
             .child(links)
-            .child(div().flex_none().child(close));
+            .child(div().flex_none().children(close));
 
         let mut run =
             RunButton::new(name.clone(), look(f.state), RunSize::Page).tooltip(f.tip.clone());
@@ -319,8 +338,15 @@ impl RenderOnce for MilestonePage {
         }
         let run_card = CutPanel::new()
             .padded(true)
-            .child(Heading::new("Run".to_string()).size(HeadingSize::Section))
-            .child(run_card);
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(Heading::new("Run".to_string()).size(HeadingSize::Section))
+                    .children(fold("Run")),
+            )
+            .child(FoldBody::new("Run", f.folded.contains("Run"), run_card));
 
         let open = self.on_open.clone();
         let line = |issue: &IssueSummary, done: bool| {
@@ -351,28 +377,37 @@ impl RenderOnce for MilestonePage {
             );
             rows.extend(f.closed.iter().map(|i| line(i, true)));
         }
-        let issues = CutPanel::new().child(
-            Section::new()
-                .compact(true)
-                .heading_level(2)
-                .title("Issues")
-                .child(SectionCard::new().padded(false).children(rows)),
-        );
+        let mut section = Section::new()
+            .compact(true)
+            .heading_level(2)
+            .title("Issues");
+        if let Some(fold) = fold("Issues") {
+            section = section.right_element(fold);
+        }
+        let rows = FoldBody::new("Issues", f.folded.contains("Issues"), div().children(rows));
+        section = section.child(SectionCard::new().padded(false).child(rows));
+        let issues = CutPanel::new().child(section);
 
         div()
-            .id(ElementId::Name("milestone-page-scroll".into()))
             .debug_selector(|| "milestone-page".to_string())
             .flex()
             .flex_col()
             .min_h_0()
-            .gap(px(14.))
-            .px(px(24.))
-            .py(px(20.))
-            .overflow_y_scroll()
-            .child(links)
-            .child(title)
-            .child(meta)
-            .child(run_card)
-            .child(issues)
+            .child(HeadRow::new(HeadRowKind::Pane).flex_none().child(links))
+            .child(
+                div()
+                    .id(ElementId::Name("milestone-page-scroll".into()))
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .gap(px(14.))
+                    .px(px(24.))
+                    .py(px(20.))
+                    .overflow_y_scroll()
+                    .child(title)
+                    .child(meta)
+                    .child(run_card)
+                    .child(issues),
+            )
     }
 }

@@ -463,6 +463,19 @@ fn on_the_board_the_pane_lies_over_it_and_on_the_list_it_takes_a_column() {
         .size
         .width;
     assert_eq!(main, main_alone, "the pane lies over the main column");
+    let side = vcx.debug_bounds("side").expect("the pane");
+    let mut under = 0;
+    for n in 205..230 {
+        let card = vcx.debug_bounds(named(format!("card-clacks#{n}")));
+        if let Some(card) = card.filter(|card| side.contains(&card.center())) {
+            vcx.simulate_click(card.center(), Modifiers::none());
+            draw(vcx);
+            let selected = vcx.read_entity(&page, |p, _| p.selected().cloned());
+            assert_eq!(selected.as_deref(), Some("clacks#219"), "#{n} is covered");
+            under += 1;
+        }
+    }
+    assert!(under > 0, "a card lies under the pane");
     vcx.simulate_resize(gpui::size(px(360.), px(800.)));
     draw(vcx);
     let side = vcx.debug_bounds("side").expect("the narrow pane");
@@ -790,6 +803,9 @@ fn refine_edits_the_title_and_checks_and_hands_them_back() {
     click(vcx, "refine-title");
     vcx.simulate_keystrokes("escape");
     draw(vcx);
+    assert_eq!(refined.borrow().closes, 0, "Escape drops no edit");
+    assert!(vcx.debug_bounds("dialog-unsaved").is_some(), "and says so");
+    click(vcx, "refine-cancel");
     assert_eq!(refined.borrow().closes, 1);
     assert_eq!(refined.borrow().saves.len(), 2);
     assert!(vcx.debug_bounds("refine-title").is_none());
@@ -1164,11 +1180,11 @@ fn save_sends_refine_with_the_edited_title_and_checks() {
     let opened = opened_checks(vcx, &page);
     assert!(!opened.is_empty(), "it opens with the plan's checks");
 
-    type_in(vcx, "refine-title", "Mend the Quirm tower's shutters");
+    type_in(vcx, "refine-title", "Mend Quirm");
     click(vcx, "refine-add");
     let n = opened.len();
     let field: &'static str = format!("refine-check-{n}-done-when").leak();
-    type_in(vcx, field, "The shutters close in a gale");
+    type_in(vcx, field, "They close");
     click(vcx, "refine-save");
 
     assert_eq!(refine_sending(vcx, &page), Some(Sending::Save));
@@ -1177,12 +1193,12 @@ fn save_sends_refine_with_the_edited_title_and_checks() {
         .iter()
         .map(|c| Check::new(c.done_when.trim(), c.proven_by.trim()))
         .collect();
-    checks.push(Check::new("The shutters close in a gale", ""));
+    checks.push(Check::new("They close", ""));
     assert_eq!(
         sent,
         Command::Refine {
             issue: IssueId::new("clacks", "212"),
-            title: Some("Mend the Quirm tower's shutters".into()),
+            title: Some("Mend Quirm".into()),
             checks: Some(checks),
             send: false,
         }
@@ -1200,14 +1216,14 @@ fn save_and_send_adds_send_and_a_title_alone_keeps_the_checks() {
     let (page, vcx) = acting();
     let held = holding(&page, vcx);
     open_refine(vcx);
-    type_in(vcx, "refine-title", "Mend the Quirm tower's shutters");
+    type_in(vcx, "refine-title", "Mend Quirm");
     click(vcx, "refine-send");
     assert_eq!(refine_sending(vcx, &page), Some(Sending::SaveAndSend));
     assert_eq!(
         answer(vcx, &held, Ok("sent clacks#212 to a refiner")),
         Command::Refine {
             issue: IssueId::new("clacks", "212"),
-            title: Some("Mend the Quirm tower's shutters".into()),
+            title: Some("Mend Quirm".into()),
             checks: None,
             send: true,
         },
@@ -1235,7 +1251,7 @@ fn a_refusal_shows_its_reason_and_keeps_the_draft() {
     let (page, vcx) = acting();
     let held = holding(&page, vcx);
     open_refine(vcx);
-    type_in(vcx, "refine-title", "Mend the Quirm tower's shutters");
+    type_in(vcx, "refine-title", "Mend Quirm");
     click(vcx, "refine-send");
     answer(vcx, &held, Err(why));
 
@@ -1252,7 +1268,7 @@ fn a_refusal_shows_its_reason_and_keeps_the_draft() {
     click(vcx, "refine-send");
     let again = answer(vcx, &held, Ok("sent"));
     assert!(
-        matches!(&again, Command::Refine { title: Some(t), .. } if t == "Mend the Quirm tower's shutters"),
+        matches!(&again, Command::Refine { title: Some(t), .. } if t == "Mend Quirm"),
         "{again:?}"
     );
 }
@@ -1509,6 +1525,44 @@ fn a_cards_menu_opens_from_its_button_and_an_item_closes_it() {
         !drawn(vcx, "issue-actions-refine"),
         "an item that did its work closes the menu"
     );
+}
+
+/// Drags the edge drawn as `selector` by `by`, along and down.
+fn pull(vcx: &mut VisualTestContext, selector: &'static str, by: (f32, f32)) {
+    let start = vcx.debug_bounds(selector).expect(selector).center();
+    let (button, none) = (gpui::MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_down(start, button, none);
+    for share in [0.5, 1.] {
+        let at = point(start.x + px(by.0 * share), start.y + px(by.1 * share));
+        vcx.simulate_mouse_move(at, button, none);
+        draw(vcx);
+    }
+    let end = point(start.x + px(by.0), start.y + px(by.1));
+    vcx.simulate_mouse_up(end, button, none);
+    draw(vcx);
+}
+
+/// Presses and lets go of `key`.
+fn press_key(vcx: &mut VisualTestContext, key: &'static str) {
+    vcx.simulate_keystrokes(key);
+    vcx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse(key).expect("a key"),
+    });
+    draw(vcx);
+}
+
+/// The width of what is drawn as `selector`; none when it is not.
+fn width_of(vcx: &mut VisualTestContext, selector: &'static str) -> Option<f32> {
+    let bounds = vcx.debug_bounds(selector)?;
+    Some(f32::from(bounds.size.width))
+}
+
+/// Whether all of `selector` is in the window, left of the pane when one lies beside the work.
+fn in_reach(vcx: &mut VisualTestContext, selector: &'static str) -> bool {
+    let window = vcx.update(|w, _| w.viewport_size());
+    let edge = vcx.debug_bounds("side").map_or(window.width, |b| b.left());
+    vcx.debug_bounds(selector)
+        .is_some_and(|b| b.left() >= px(0.) && b.right() <= edge && b.top() < window.height)
 }
 
 /// Presses at the middle of `from`, moves past the drag threshold and on to the middle of `to`,
@@ -1902,6 +1956,10 @@ fn add_project_asks_the_cores_questions_in_its_order_and_sends_what_add_runs() {
         &page,
         AddEvent::Source("github:ankh-morpork/rota".into()),
     );
+    vcx.simulate_keystrokes("escape");
+    draw(vcx);
+    assert!(drawn(vcx, "dialog-unsaved"), "Escape keeps what was typed");
+    assert!(vcx.read_entity(&page, |p, _| p.adding().is_some()));
     click(vcx, "add-read");
     assert_eq!(
         sent.borrow().last(),
@@ -2408,6 +2466,9 @@ mod milestone_list {
         draw(vcx);
         click(vcx, "pick-label");
         click(vcx, "label-boots");
+        vcx.simulate_keystrokes("escape");
+        draw(vcx);
+        assert!(!drawn(vcx, "label-boots") && drawn(vcx, "new-title"));
         vcx.simulate_keystrokes("escape");
         draw(vcx);
         assert!(!drawn(vcx, "new-title"));
@@ -3002,6 +3063,136 @@ mod milestone_list {
     }
 
     #[test]
+    fn the_panes_are_sized_by_drag_and_keys_fit_a_small_window_and_reset() {
+        let (page, vcx, sent, _) = list(running(view(false)), Daemon::default());
+        commands(&sent);
+        let resize = |vcx: &mut VisualTestContext, width: f32| {
+            vcx.simulate_resize(gpui::size(px(width), px(900.)));
+            draw(vcx);
+            draw(vcx);
+        };
+        resize(vcx, 1440.);
+        let nav = width_of(vcx, "shell-edge").map(|_| 260.).expect("the edge");
+        let issue = "issue-ankh-morpork/watch#11";
+        for (open, close) in [
+            ("milestone-Hogswatch", "milestone-close"),
+            (issue, "pane-close-ankh-morpork/watch#11"),
+        ] {
+            click(vcx, open);
+            assert!(drawn(vcx, close), "{open}");
+            assert!(!drawn(vcx, "sizes-reset"), "{open}: the usual sizes");
+            assert_eq!(width_of(vcx, "side"), Some(440.), "{open}");
+            pull(vcx, "side-edge", (-100., 30.));
+            assert_eq!(width_of(vcx, "side"), Some(540.), "{open}: dragged");
+            press_key(vcx, "right");
+            assert_eq!(width_of(vcx, "side"), Some(524.), "{open}: a key narrows");
+            press_key(vcx, "left");
+            assert_eq!(width_of(vcx, "side"), Some(540.), "{open}: a key widens");
+            pull(vcx, "side-edge", (-2000., 0.));
+            assert_eq!(width_of(vcx, "main"), Some(320.), "{open}: the work stays");
+            assert!(in_reach(vcx, "option-board") && in_reach(vcx, "sizes-reset"));
+            resize(vcx, 1000.);
+            assert_eq!(
+                width_of(vcx, "main"),
+                Some(320.),
+                "{open}: in a small window"
+            );
+            assert!(
+                in_reach(vcx, "option-board"),
+                "{open}: beside a small window's pane"
+            );
+            for small in [800., 500.] {
+                resize(vcx, small);
+                assert!(!drawn(vcx, "side-edge"), "{open} {small}: no room to give");
+                let close = vcx.debug_bounds(close).expect(close);
+                assert!(close.right() <= px(small) && close.top() >= px(0.));
+            }
+            click(vcx, close);
+            assert!(!drawn(vcx, "side"));
+            assert!(drawn(vcx, open) && in_reach(vcx, "pane-reopen"));
+            resize(vcx, 1440.);
+            click(vcx, "pane-reopen");
+            assert!(drawn(vcx, close), "{open}: open again");
+            assert_eq!(width_of(vcx, "main"), Some(320.), "{open}: as dragged");
+            pull(vcx, "shell-edge", (40., 0.));
+            click(vcx, "sizes-reset");
+            assert_eq!(width_of(vcx, "side"), Some(440.), "{open}: reset");
+            assert_eq!(width_of(vcx, "main"), Some(1440. - nav - 440.));
+            vcx.simulate_keystrokes("q");
+            draw(vcx);
+            assert!(!drawn(vcx, "side"), "{open}: q");
+        }
+        page.update(vcx, |p, cx| {
+            p.set_mode(ViewMode::Board);
+            p.changed(cx);
+        });
+        draw(vcx);
+        click(vcx, "pane-reopen");
+        pull(vcx, "side-edge", (-160., 0.));
+        assert_eq!(width_of(vcx, "side"), Some(600.));
+        assert_eq!(commands(&sent), [], "sizes and closing ask for nothing");
+    }
+
+    #[test]
+    fn escape_takes_the_top_message_or_menu_alone_and_no_shortcut_loses_what_is_typed() {
+        let (page, vcx, sent, _) = list(running(view(false)), Daemon::default());
+        commands(&sent);
+        click(vcx, "milestone-Hogswatch");
+        type_in(vcx, "at-stop", "19");
+        press_key(vcx, "q");
+        assert!(drawn(vcx, "milestone-page"), "q is text in a field");
+        page.update(vcx, |p, cx| {
+            p.sent(Err("the Watch House is shut".into()));
+            p.changed(cx);
+        });
+        draw(vcx);
+        let typed = |vcx: &mut VisualTestContext| {
+            vcx.read_entity(&page, |p, _| p.time_field("Hogswatch", Action::Stop).0)
+        };
+        let before = typed(vcx);
+        assert!(drawn(vcx, "toast-close") && before.contains('q'));
+        press_key(vcx, "escape");
+        assert!(!drawn(vcx, "toast-close"), "Escape takes the message");
+        assert_eq!(typed(vcx), before, "and leaves what is typed");
+        click(vcx, "fold-Run");
+        click(vcx, "fold-Run");
+        assert_eq!(typed(vcx), before, "folding the card keeps it too");
+
+        page.update(vcx, |p, cx| {
+            p.sent(Ok("all is well".into()));
+            p.changed(cx);
+        });
+        draw(vcx);
+        click(vcx, "status-filter");
+        let panel = |vcx: &mut VisualTestContext| drawn(vcx, "check-needs_you");
+        assert!(panel(vcx));
+        press_key(vcx, "q");
+        assert!(drawn(vcx, "milestone-page"), "no key reaches under a menu");
+        press_key(vcx, "escape");
+        assert!(!panel(vcx) && drawn(vcx, "toast-close"), "the menu first");
+        press_key(vcx, "escape");
+        assert!(!drawn(vcx, "toast-close"), "then the message");
+        press_key(vcx, "escape");
+        assert!(drawn(vcx, "milestone-page"), "Escape closes no pane");
+
+        click(vcx, "milestone-new-issue");
+        type_into(vcx, "new-title", "Ring the bell");
+        page.update(vcx, |p, cx| {
+            p.sent(Ok("all is well".into()));
+            p.changed(cx);
+        });
+        draw(vcx);
+        press_key(vcx, "escape");
+        assert!(!drawn(vcx, "toast-close") && drawn(vcx, "new-title"));
+        click(vcx, "close-issue");
+        assert!(!drawn(vcx, "new-title"));
+        click(vcx, "new-issue-Hogswatch");
+        let draft = vcx.read_entity(&page, |p, _| p.issue_draft().map(|d| d.title.clone()));
+        assert_eq!(draft.as_deref(), Some("Ring the bell"), "the draft is kept");
+        assert_eq!(commands(&sent), []);
+    }
+
+    #[test]
     fn enter_in_pause_at_sends_the_time() {
         let now = 1_795_879_800_000;
         let (page, vcx, sent, _) = list(running(view(false)), Daemon::default());
@@ -3133,6 +3324,11 @@ fn stages_card_reads_once_on_open_draws_a_row_per_stage_and_opening_rows_reads_n
     assert_eq!(open(vcx).as_deref(), Some("plan"));
     click(vcx, "stage-row-plan");
     assert_eq!(open(vcx), None, "a second click shuts it");
+    let read = reads.names();
+    click(vcx, "fold-Stages");
+    assert!(!drawn(vcx, "stage-row-plan"), "folded to its head");
+    click(vcx, "fold-Stages");
+    assert!(drawn(vcx, "stage-row-plan") && reads.names() == read);
     click(vcx, "issue-watch#12");
     settle(vcx);
     assert_eq!(
@@ -3691,6 +3887,306 @@ fn issue_agents_read_only_the_open_active_screen_and_resume_with_a_toast() {
 }
 
 #[test]
+fn a_long_issue_folds_section_by_section_and_its_pane_closes_and_opens_again() {
+    const ISSUE: &str = "ankh-morpork/watch#12";
+    const CLOSE: &str = "pane-close-ankh-morpork/watch#12";
+    let (page, vcx) = page();
+    let sent = Rc::new(RefCell::new(Vec::<Command>::new()));
+    let into = sent.clone();
+    vcx.update(|_, cx| cx.set_reduce_motion(true));
+    page.update(vcx, |p, cx| {
+        p.set_view(Some(sample::pane_project_view()));
+        p.select(&ISSUE.into());
+        p.set_sender(move |command, _| {
+            into.borrow_mut().push(command.clone());
+            gpui::Task::ready(sample::pane_answer(&command))
+        });
+        p.changed(cx);
+    });
+    vcx.simulate_resize(gpui::size(px(1440.), px(500.)));
+    settle(vcx);
+    let height = |vcx: &mut VisualTestContext, selector: &'static str| {
+        let bounds = vcx.debug_bounds(selector).expect(selector);
+        f32::from(bounds.size.height)
+    };
+    let folded = |vcx: &mut VisualTestContext| {
+        vcx.read_entity(&page, |p, _| {
+            let all: Vec<String> = p.folded().iter().map(ToString::to_string).collect();
+            all
+        })
+    };
+    let scroll = vcx.debug_bounds("pane-scroll").expect("the pane").center();
+    vcx.simulate_event(ScrollEvent {
+        position: scroll,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-100_000.))),
+        ..Default::default()
+    });
+    draw(vcx);
+    let head = vcx.debug_bounds("pane-head").expect("the head");
+    let first = vcx.debug_bounds("fold-Agents").expect("a card's head");
+    assert!(
+        first.bottom() <= head.bottom(),
+        "the first card is scrolled away: {:?} under {:?}",
+        first.bottom(),
+        head.bottom()
+    );
+    let close = vcx.debug_bounds(CLOSE).expect("the close button");
+    assert!(
+        close.top() >= px(0.) && close.bottom() < px(100.),
+        "in sight"
+    );
+
+    vcx.simulate_resize(gpui::size(px(1440.), px(2600.)));
+    draw(vcx);
+    const PLAN: &str = "pane-card-Plan";
+    const FILES: &str = "pane-card-Changed files";
+    let (plan, files) = (height(vcx, PLAN), height(vcx, FILES));
+    click(vcx, "fold-Changed files");
+    let head = height(vcx, FILES);
+    assert!(head < files && height(vcx, PLAN) == plan, "one alone");
+    click(vcx, "fold-Plan");
+    assert_eq!(height(vcx, PLAN), head, "only its head is left");
+    press_key(vcx, "enter");
+    assert_eq!(height(vcx, PLAN), plan, "Enter on it opens it");
+    for section in ["Agents", "Description"] {
+        click(vcx, named(format!("fold-{section}")));
+    }
+    assert_eq!(folded(vcx), ["Agents", "Changed files", "Description"]);
+    page.update(vcx, |p, cx| {
+        let mut view = p.view().clone();
+        let detail = view.details.get_mut(ISSUE).expect("the issue");
+        detail.updated_ms = Some(1);
+        detail.notes.clear();
+        detail.messages.clear();
+        p.set_view(Some(view));
+        p.changed(cx);
+    });
+    draw(vcx);
+    assert!(vcx.debug_bounds("pane-card-Notes and messages").is_none());
+    assert_eq!((folded(vcx).len(), height(vcx, FILES)), (3, head));
+    assert_eq!(height(vcx, PLAN), plan, "news folds and opens nothing");
+    let selected = |vcx: &mut VisualTestContext| {
+        vcx.read_entity(&page, |p, _| p.selected().map(ToString::to_string))
+    };
+    assert_eq!(selected(vcx).as_deref(), Some(ISSUE));
+
+    press_key(vcx, "q");
+    assert_eq!(selected(vcx), None);
+    press_key(vcx, "enter");
+    assert_eq!(
+        selected(vcx).as_deref(),
+        Some(ISSUE),
+        "the keyboard is on Reopen"
+    );
+    assert_eq!(height(vcx, FILES), head, "as it was folded");
+    click(vcx, CLOSE);
+    assert_eq!(selected(vcx), None);
+    click(vcx, "option-board");
+    click(vcx, "card-ankh-morpork/watch#12");
+    assert_eq!(selected(vcx).as_deref(), Some(ISSUE), "from the board");
+    let acts = |command: &Command| {
+        !matches!(
+            command,
+            Command::Issue { .. }
+                | Command::Ci { .. }
+                | Command::Change { .. }
+                | Command::Timeline { .. }
+                | Command::Records { .. }
+                | Command::Repo { .. }
+        )
+    };
+    let acted = sent.borrow().iter().filter(|c| acts(c)).count();
+    assert_eq!(acted, 0, "closing and folding ask for nothing");
+}
+
+/// An issue's pane alone, folding its sections as the page does, with a pull request as it was
+/// read or, without a read, as given.
+struct FoldingPane {
+    read: bool,
+    folded: std::collections::BTreeSet<gpui::SharedString>,
+    others: usize,
+}
+
+impl gpui::Render for FoldingPane {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        use temet_work_app::composites::issues::issue_pane::IssuePullRequest;
+        use temet_work_app::composites::issues::pane_parts::Action;
+        use temet_work_app::pane_reads::{PaneReads, ReadKind, ReadState};
+        const ISSUE: &str = "ankh-morpork/watch#12";
+        let view = sample::pane_project_view();
+        let detail = view.details.get(ISSUE).expect("the issue").clone();
+        let mut reads = PaneReads::default();
+        if self.read {
+            let ask = ReadKind::Ci.command(IssueId::parse(ISSUE).expect("an issue id"), None);
+            let mut ci = ReadState::default();
+            let answer = sample::pane_answer(&ask).expect("the checks");
+            ci.value = serde_json::from_str(&answer).ok();
+            reads.reads.insert(ReadKind::Ci, ci);
+        }
+        let pull = (!self.read).then_some(IssuePullRequest {
+            number: 57,
+            repo: None,
+            merged: Some(false),
+            branch: Some("night-route".into()),
+            ci: None,
+            ci_text: None,
+            lines: Some((12, 3)),
+            files: Some(2),
+        });
+        let this = cx.entity();
+        div().w(px(440.)).child(
+            IssuePane::new(ISSUE, "Light the night watch route")
+                .decisions(detail.decisions.clone())
+                .pull(pull)
+                .folded(self.folded.clone())
+                .content(
+                    detail,
+                    reads,
+                    Rc::new(move |action, _, cx| {
+                        this.update(cx, |pane, cx| {
+                            match action {
+                                Action::Fold(title) if pane.folded.remove(&title) => {}
+                                Action::Fold(title) => _ = pane.folded.insert(title),
+                                _ => pane.others += 1,
+                            }
+                            cx.notify();
+                        });
+                    }),
+                ),
+        )
+    }
+}
+
+#[test]
+fn the_pull_request_and_the_decisions_each_fold_alone_and_open_again() {
+    const SECTIONS: [&str; 2] = ["Pull request", "Decisions"];
+    for read in [true, false] {
+        let cx = part_cx();
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let pane = cx.new(|_| FoldingPane {
+            read,
+            folded: Default::default(),
+            others: 0,
+        });
+        let root = pane.clone();
+        let (_, vcx) = cx.add_window_view(move |window, cx| Root::new(root, window, cx));
+        draw(vcx);
+        let heights = |vcx: &mut VisualTestContext| {
+            SECTIONS.map(|section| {
+                let card = named(format!("pane-card-{section}"));
+                vcx.debug_bounds(card).expect(card).size.height
+            })
+        };
+        let open = heights(vcx);
+        for (n, section) in SECTIONS.into_iter().enumerate() {
+            let toggle = named(format!("fold-{section}"));
+            click(vcx, toggle);
+            let folded =
+                vcx.read_entity(&pane, |p, _| p.folded.iter().cloned().collect::<Vec<_>>());
+            assert_eq!(folded, [section], "read {read}");
+            let now = heights(vcx);
+            assert!(now[n] < open[n], "{section}, read {read}: only its head");
+            assert_eq!(now[1 - n], open[1 - n], "{section}, read {read}: alone");
+            click(vcx, toggle);
+            assert_eq!(heights(vcx), open, "{section}, read {read}: open again");
+        }
+        let others = vcx.read_entity(&pane, |p, _| p.others);
+        assert_eq!(others, 0, "folding asks for nothing else");
+    }
+}
+
+#[test]
+fn a_section_folds_in_steps_that_a_second_press_turns_round_and_that_end() {
+    use temet_work_app::components::motion::{clock::Clock, grow};
+    const PLAN: &str = "pane-card-Plan";
+    let (_, vcx) = page();
+    let at = |vcx: &mut VisualTestContext, ms: u64| {
+        vcx.update(|window, cx| {
+            cx.set_global(Clock::Fixed(1_000_000 + ms));
+            window.refresh();
+        });
+        draw(vcx);
+    };
+    let height = |vcx: &mut VisualTestContext| {
+        let bounds = vcx.debug_bounds(PLAN).expect("the plan");
+        f32::from(bounds.size.height)
+    };
+    vcx.simulate_resize(gpui::size(px(1440.), px(2600.)));
+    at(vcx, 0);
+    at(vcx, 5_000);
+    let whole = height(vcx);
+    click(vcx, "fold-Plan");
+    assert_eq!(height(vcx), whole, "it starts from the height it has");
+    at(vcx, 5_040);
+    let part = height(vcx);
+    assert!(part < whole, "it shrinks");
+    press_key(vcx, "enter");
+    assert_eq!(height(vcx), part, "a second press turns it round there");
+    at(vcx, 6_000);
+    assert_eq!(height(vcx), whole, "and it is whole again");
+    click(vcx, "fold-Plan");
+    at(vcx, 7_000);
+    let head = height(vcx);
+    assert!(head < part);
+    let asked = grow::asked();
+    at(vcx, 8_000);
+    assert_eq!((height(vcx), grow::asked()), (head, asked), "still");
+}
+
+#[test]
+fn a_pane_comes_and_goes_in_steps_that_hold_up_no_press() {
+    let (page, vcx) = page();
+    page.update(vcx, |p, cx| {
+        p.set_mode(ViewMode::Board);
+        p.changed(cx);
+    });
+    settle(vcx);
+    let side = vcx.debug_bounds("side").expect("the pane");
+    let cards = |vcx: &mut VisualTestContext| {
+        let counts = vcx.read_entity(&page, |p, cx| p.part_counts(cx));
+        let cards = counts.into_iter().filter(|(id, _)| id.contains("clacks#"));
+        cards.map(|(id, n)| (id, n.renders)).collect::<Vec<_>>()
+    };
+    let selected = |vcx: &mut VisualTestContext| {
+        vcx.read_entity(&page, |p, _| p.selected().map(ToString::to_string))
+    };
+    vcx.simulate_keystrokes("q");
+    draw(vcx);
+    settle(vcx);
+    assert!(!drawn(vcx, "side") && !drawn(vcx, "side-leaving"));
+    press_key(vcx, "enter");
+    assert_eq!(
+        selected(vcx).as_deref(),
+        Some("clacks#212"),
+        "opened by key"
+    );
+    assert_eq!(vcx.debug_bounds("side"), Some(side), "in its place at once");
+    click(vcx, "pane-close-clacks#212");
+    assert_eq!(selected(vcx), None, "its first frame takes a press");
+    assert!(!drawn(vcx, "side") && drawn(vcx, "side-leaving"));
+    let before = cards(vcx);
+    assert!(!before.is_empty());
+    for ms in [60, 90] {
+        let step = std::time::Duration::from_millis(ms);
+        vcx.executor().advance_clock(step);
+        draw(vcx);
+    }
+    assert!(drawn(vcx, "side-leaving"), "it is still going");
+    assert_eq!(cards(vcx), before, "no card is drawn again for it");
+    let under = (205..230).map(|n| named(format!("card-clacks#{n}")));
+    let under = under
+        .filter_map(|card| vcx.debug_bounds(card))
+        .find(|card| side.contains(&card.center()) && card.bottom() < px(850.))
+        .expect("a card under the pane");
+    vcx.simulate_click(under.center(), Modifiers::none());
+    draw(vcx);
+    let next = selected(vcx).expect("the board under it takes the press");
+    assert!(drawn(vcx, "side") && !drawn(vcx, "side-leaving"));
+    click(vcx, named(format!("pane-close-{next}")));
+    assert_eq!(selected(vcx), None, "the next pane takes one at once too");
+}
+
+#[test]
 fn pane_reads_are_once_per_version_throttled_and_retry_and_labels_are_local() {
     use temet_work_app::components::motion::clock::Clock;
     use temet_work_app::composites::issues::pane_parts::Action;
@@ -4058,6 +4554,8 @@ mod all_pages {
         draw(w.vcx);
         assert_eq!(screens(&w).len(), 1, "an ended agent has no screen");
         click(w.vcx, "agent-close");
+        assert!(!drawn(w.vcx, "side"), "the list has its room at once");
+        settle(w.vcx);
         assert!(!drawn(w.vcx, "agent-pane") && drawn(w.vcx, "agent-row-refiner-3"));
         assert!(w.followed().is_empty());
 
@@ -4244,6 +4742,70 @@ mod all_pages {
             assert_eq!(listed(&mut w), (count, false), "agents {agents}");
             click(w.vcx, "problems-count");
             assert!(drawn(w.vcx, "problems-list"), "agents {agents}");
+        }
+    }
+
+    #[test]
+    fn the_problems_list_is_sized_by_drag_and_keys_and_leaves_the_work_in_sight() {
+        let mut w = Every::open();
+        let world = failing(&[("ankh-morpork/watch", 1..=20)]);
+        w.told(&world, sample::NOW_MS);
+        let rows = |w: &mut Every| {
+            let bounds = w.vcx.debug_bounds("problems-list").expect("the list");
+            f32::from(bounds.size.height)
+        };
+        let resize = |w: &mut Every, width: f32, height: f32| {
+            w.vcx.simulate_resize(gpui::size(px(width), px(height)));
+            w.settle();
+        };
+        for project in [None, Some("project-ankh-morpork/watch")] {
+            resize(&mut w, 1440., 900.);
+            if let Some(project) = project {
+                click(w.vcx, project);
+                w.told(&world, sample::NOW_MS);
+                w.page.update(w.vcx, |p, cx| {
+                    p.set_mode(ViewMode::Board);
+                    p.changed(cx);
+                });
+            }
+            asked(&mut w);
+            click(w.vcx, "problems-count");
+            w.settle();
+            assert_eq!(rows(&mut w), 240., "{project:?}");
+            pull(w.vcx, "problems-edge", (0., 120.));
+            w.settle();
+            assert_eq!(rows(&mut w), 360., "{project:?}: dragged");
+            press_key(w.vcx, "up");
+            w.settle();
+            assert_eq!(rows(&mut w), 344., "{project:?}: a key shortens");
+            press_key(w.vcx, "down");
+            press_key(w.vcx, "down");
+            w.settle();
+            assert_eq!(rows(&mut w), 376., "{project:?}: a key lengthens");
+            pull(w.vcx, "problems-edge", (0., 3000.));
+            w.settle();
+            assert_eq!(rows(&mut w), 500., "{project:?}: the work stays in sight");
+            for (width, height) in [(1440., 600.), (520., 600.)] {
+                resize(&mut w, width, height);
+                assert_eq!(rows(&mut w), 200., "{project:?}: {width} by {height}");
+                for control in ["problems-close", "sizes-reset"] {
+                    assert!(
+                        in_window(w.vcx, control),
+                        "{project:?}: {control} at {width}"
+                    );
+                    let right = w.vcx.debug_bounds(control).expect(control).right();
+                    assert!(right <= px(width), "{project:?}: {control} at {width}");
+                }
+            }
+            click(w.vcx, "sizes-reset");
+            resize(&mut w, 1440., 900.);
+            assert_eq!(rows(&mut w), 240., "{project:?}: reset");
+            assert!(!drawn(w.vcx, "sizes-reset"));
+            click(w.vcx, "problems-close");
+            assert!(
+                !asked(&mut w),
+                "{project:?}: sizes ask the daemon for nothing"
+            );
         }
     }
 
@@ -4612,6 +5174,13 @@ mod all_pages {
         key(&mut w, "tab", 1);
         key(&mut w, "enter", 1);
         assert_eq!(*copied.borrow(), [format!("{QUOTA}\n{WHY}")]);
+        for to in ["tab", "shift-tab"] {
+            key(&mut w, to, 3);
+            key(&mut w, "enter", 1);
+            assert_eq!(copied.borrow().len(), 2, "{to} stays in the dialog");
+            assert_eq!(details(&mut w).as_deref(), Some(QUOTA), "{to}");
+            copied.borrow_mut().pop();
+        }
         let mut other = world.clone();
         other
             .problems

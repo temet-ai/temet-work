@@ -1,5 +1,6 @@
 //! The issue pane's labels, metadata and read cards.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::{
@@ -11,6 +12,7 @@ use temet_work_view::pane::{FilesRead, IssueRead, Label, PullChecks, TimelineRea
 use temet_work_view::view::NoteLine;
 
 use crate::components::controls::button::{Button, Size, Variant};
+use crate::components::controls::fold_toggle::{FoldBody, FoldToggle};
 use crate::components::labels::heading::Heading;
 use crate::components::labels::stage_square::SquareSize;
 use crate::components::labels::state_mark::{AgentState, StateMark};
@@ -33,6 +35,8 @@ pub enum Action {
     About(String, String),
     Expand(String, String),
     CloseText,
+    /// Folds a section to its head, or opens it again, by its title.
+    Fold(SharedString),
 }
 
 pub type Handler = Rc<dyn Fn(Action, &mut Window, &mut App)>;
@@ -307,26 +311,75 @@ pub fn labels(reads: &PaneReads, detail: &IssueDetail, on: &Handler, cx: &App) -
     row
 }
 
-pub fn card(title: &str, content: impl IntoElement, cx: &App) -> AnyElement {
+/// The titles of the sections folded to their heads, and what folds and opens them.
+#[derive(Clone, Copy)]
+pub struct Folds<'a> {
+    pub folded: &'a BTreeSet<SharedString>,
+    pub on: &'a Handler,
+}
+
+impl Folds<'_> {
+    pub fn toggle(&self, title: &str) -> FoldToggle {
+        let on = self.on.clone();
+        let title = SharedString::from(title.to_string());
+        FoldToggle::new(title.clone(), self.folded.contains(&title), move |w, cx| {
+            on(Action::Fold(title.clone()), w, cx)
+        })
+    }
+}
+
+/// A section of the pane: its title, its content and, when it folds, what folds it to its title.
+pub fn card(
+    title: &str,
+    content: impl IntoElement,
+    fold: impl Into<Option<FoldToggle>>,
+    cx: &App,
+) -> AnyElement {
     div()
         .debug_selector({
             let title = title.to_string();
             move || format!("pane-card-{title}")
         })
         .child(
-            CutPanel::new().padded(true).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::s3(cx))
-                    .child(Heading::new(title.to_string()))
-                    .child(content),
-            ),
+            CutPanel::new()
+                .padded(true)
+                .child(section(title, fold, content, space::s3(cx))),
         )
         .into_any_element()
 }
 
-pub fn read_card(kind: ReadKind, reads: &PaneReads, on: &Handler, cx: &App) -> Option<AnyElement> {
+/// A section's title with what folds it at the right, and `gap` under it its content.
+fn section(
+    title: &str,
+    fold: impl Into<Option<FoldToggle>>,
+    content: impl IntoElement,
+    gap: gpui::Pixels,
+) -> gpui::Div {
+    let fold = fold.into();
+    let folded = fold.as_ref().is_some_and(FoldToggle::folded);
+    let body = FoldBody::new(title.to_string(), folded, content).gap(gap);
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(Heading::new(title.to_string()))
+                .children(fold),
+        )
+        .child(body)
+}
+
+pub fn read_card(
+    kind: ReadKind,
+    reads: &PaneReads,
+    folds: Folds<'_>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let on = folds.on;
+    let fold = folds.toggle(kind.name());
     let state = reads.reads.get(&kind)?;
     if let Some(why) = &state.error {
         return Some(card(
@@ -341,13 +394,15 @@ pub fn read_card(kind: ReadKind, reads: &PaneReads, on: &Handler, cx: &App) -> O
                     Action::Retry(kind),
                     on,
                 )),
+            fold,
             cx,
         ));
     }
     if state.value.is_none() {
-        return state
-            .pending
-            .then(|| card(kind.name(), Text::new(TextRole::Note).child("Loading…"), cx));
+        return state.pending.then(|| {
+            let loading = Text::new(TextRole::Note).child("Loading…");
+            card(kind.name(), loading, fold, cx)
+        });
     }
     let mut body = div().flex().flex_col().gap(space::s2(cx));
     match kind {
@@ -363,7 +418,12 @@ pub fn read_card(kind: ReadKind, reads: &PaneReads, on: &Handler, cx: &App) -> O
                     .border_t_1()
                     .border_color(colour::border(cx))
                     .pt(space::s5(cx))
-                    .child(markdown("pane-description", text))
+                    .child(section(
+                        kind.name(),
+                        fold,
+                        markdown("pane-description", text),
+                        space::s3(cx),
+                    ))
                     .into_any_element(),
             );
         }
@@ -471,6 +531,7 @@ pub fn read_card(kind: ReadKind, reads: &PaneReads, on: &Handler, cx: &App) -> O
             return Some(card(
                 kind.name(),
                 Tooltip::new("pane-all-files", tooltip).child(body),
+                fold,
                 cx,
             ));
         }
@@ -528,15 +589,17 @@ pub fn read_card(kind: ReadKind, reads: &PaneReads, on: &Handler, cx: &App) -> O
             }
         }
     }
-    Some(card(kind.name(), body, cx))
+    Some(card(kind.name(), body, fold, cx))
 }
 
 pub fn notes_card(
     detail: &IssueDetail,
     reads: &PaneReads,
-    on: &Handler,
+    folds: Folds<'_>,
     cx: &App,
 ) -> Option<AnyElement> {
+    const TITLE: &str = "Notes and messages";
+    let on = folds.on;
     if detail.notes.is_empty() && detail.messages.is_empty() {
         return None;
     }
@@ -586,7 +649,7 @@ pub fn notes_card(
             .child(Text::new(TextRole::Note).child(format!("{} → {}{at}", m.from, m.to)))
             .child(div().child(m.text.clone()));
     }
-    Some(card("Notes and messages", body, cx))
+    Some(card(TITLE, body, folds.toggle(TITLE), cx))
 }
 
 pub fn cost_line(detail: &IssueDetail, cx: &App) -> Option<AnyElement> {
@@ -655,6 +718,7 @@ pub fn cost_line(detail: &IssueDetail, cx: &App) -> Option<AnyElement> {
                 " · still counting"
             }
         ))),
+        None,
         cx,
     ))
 }

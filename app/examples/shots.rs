@@ -840,6 +840,47 @@ fn main() -> gpui::Result<()> {
         })?;
         capture(&mut cx, window.into(), dir, name, &faces)?;
     }
+    for (name, theme_name, width, gone_ms) in [
+        ("live-dark-1440-room", "dark", 1440., None),
+        ("live-light-1440-room", "light", 1440., None),
+        ("live-dark-1440-room-narrow", "dark", 900., None),
+        ("live-dark-1440-room-closed", "dark", 1440., Some(1_000)),
+        ("live-dark-1440-room-leaving", "dark", 1440., Some(140)),
+    ] {
+        if !wanted(name) {
+            continue;
+        }
+        let (mut cx, faces) = headless(theme_name)?;
+        still(&mut cx);
+        let mut shown = None;
+        let window = cx.open_window(size(px(width), px(900.)), |window, cx| {
+            let page = cx.new(|_| {
+                let view = sample::pane_project_view();
+                let mut page = Project::new(view, Some("ankh-morpork/watch#12".into()));
+                page.set_mode(ViewMode::Board);
+                page.set_reader(|command, _| gpui::Task::ready(sample::stages_answer(&command)));
+                page.set_sender(|command, _| gpui::Task::ready(sample::pane_answer(&command)));
+                page.set_side_width(Some(px(640.)));
+                for section in ["Agents", "Changed files"] {
+                    page.toggle_section(&section.into());
+                }
+                page
+            });
+            page.update(cx, |p, cx| p.apply(cx));
+            shown = Some(page.clone());
+            cx.new(|cx| Root::new(page, window, cx))
+        })?;
+        if let (Some(ms), Some(page)) = (gone_ms, shown) {
+            let frame = |window: &mut Window, cx: &mut App| window.draw(cx).clear(cx);
+            cx.update_window(window.into(), |_, window, cx| {
+                frame(window, cx);
+                page.update(cx, |p, cx| p.close_pane(window, cx));
+                frame(window, cx);
+            })?;
+            cx.advance_clock(std::time::Duration::from_millis(ms));
+        }
+        capture(&mut cx, window.into(), dir, name, &faces)?;
+    }
     for s in SHOTS {
         if !wanted(s.name) {
             continue;

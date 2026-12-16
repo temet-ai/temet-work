@@ -3,6 +3,7 @@
 pub mod attention_button;
 pub mod button;
 pub mod check_row;
+pub mod fold_toggle;
 pub mod form_group;
 pub mod input_group;
 pub mod radio_group;
@@ -16,6 +17,7 @@ pub mod workflow_switch;
 
 pub use attention_button::AttentionButton;
 pub use button::Button;
+pub use fold_toggle::{FoldBody, FoldToggle};
 pub use form_group::FormGroup;
 pub use input_group::InputGroup;
 pub use radio_group::RadioGroup;

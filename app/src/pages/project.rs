@@ -3,7 +3,7 @@
 //! and the status row. The pane's actions menu and Add project send the daemon a person's requests.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -90,6 +90,8 @@ mod list;
 mod problems;
 pub use problems::OpenIssues;
 use problems::{DetailsFacts, Opened, ProblemFacts, ProblemListFacts, Reports, count_view};
+mod room;
+use room::{Room, RoomFacts, room_actions};
 mod run;
 pub use card::Reader;
 use card::{CardState, PaneCard};
@@ -496,6 +498,8 @@ pub struct Project {
     notice: Option<Notice>,
     /// The notice that a newer build of the app is installed.
     newer_build: Option<Notice>,
+    /// The details of that notice when the person dismissed it, which name the build.
+    newer_dismissed: Option<Vec<(SharedString, SharedString)>>,
     /// Why there is no board though nothing failed to answer, for the status row.
     no_board: Option<SharedString>,
     /// The notice that the daemon has no projects.
@@ -592,6 +596,7 @@ pub struct Project {
     /// What the page holds of how milestones are run: the state it shows before the daemon's
     /// view does, the menu, the milestone in the right column and the times being typed.
     run: RunUi,
+    room: Room,
 }
 
 /// Tells the daemon to follow a project or an issue (true), or to stop (false).
@@ -631,6 +636,7 @@ impl Project {
             opened: true,
             notice: None,
             newer_build: None,
+            newer_dismissed: None,
             no_board: None,
             no_projects: None,
             on_notice: None,
@@ -684,6 +690,7 @@ impl Project {
             told: Following::default(),
             list: ListState::default(),
             run: RunUi::default(),
+            room: Room::default(),
         };
         if let Some(key) = selected {
             page.select(&key);
@@ -844,6 +851,7 @@ impl Project {
 
     pub fn set_nav_width(&mut self, width: Pixels) {
         self.nav_width = Some(width);
+        self.dirty = true;
     }
 
     /// Whether the left column is folded to the rail.
@@ -1129,7 +1137,18 @@ impl Project {
     /// The notice at `slot` of [`NOTICES`] as the page draws it.
     fn notice_view(&self, slot: usize, notice: &Notice, page: &WeakEntity<Self>) -> AnyElement {
         let (acts, details) = (page.clone(), page.clone());
-        ConnectionNotice::new(NOTICES[slot], notice.clone())
+        let mut shown = ConnectionNotice::new(NOTICES[slot], notice.clone());
+        if NOTICES[slot] == "newer" {
+            let page = page.clone();
+            shown = shown.on_close(move |cx| {
+                page.update(cx, |p, cx| {
+                    p.newer_dismissed = p.newer_build.as_ref().map(|n| n.details.clone());
+                    p.changed(cx);
+                })
+                .ok();
+            });
+        }
+        shown
             .open(self.details_open[slot])
             .copied(self.copied.clone())
             .on_action(self.on_notice.is_some().then(|| -> OnAction {
@@ -1153,9 +1172,13 @@ impl Project {
         self.newer_build = notice;
     }
 
-    /// The notice that a newer build of the app is installed, when there is one.
+    /// The notice that a newer build of the app is installed, when there is one the person did
+    /// not dismiss.
     pub fn newer_build(&self) -> Option<&Notice> {
-        self.newer_build.as_ref()
+        let dismissed = self.newer_dismissed.as_ref();
+        self.newer_build
+            .as_ref()
+            .filter(|notice| dismissed != Some(&notice.details))
     }
 
     /// The notice on show.
@@ -1200,6 +1223,7 @@ impl Project {
         self.pane_reads = Default::default();
         self.pane_generation += 1;
         self.run.page = None;
+        self.forget_closed();
         self.previous = None;
         self.left_at = None;
         self.following.issue = None;
@@ -1974,6 +1998,7 @@ struct HeaderFacts {
     mode: ViewMode,
     grouping: Grouping,
     problems: ProblemFacts,
+    room: RoomFacts,
 }
 
 /// The status row: the daemon's line, whether it answers, and the person's hold or resume.
@@ -1988,13 +2013,13 @@ struct StatusFacts {
     hold: HoldState,
 }
 
-/// The board: its lanes, the issue open in the pane, and whether the pane lies over it.
+/// The board: its lanes, the issue open in the pane, and how wide the pane lies over it.
 #[derive(Clone, PartialEq)]
 struct BoardFacts {
     columns: Option<Vec<BoardColumn>>,
     lanes: Vec<BoardLane>,
     selected: Option<SharedString>,
-    pane_over: bool,
+    pane_over: Option<Pixels>,
 }
 
 /// An issue's card on the board: the issue in its lane, whether it is open in the pane, and
@@ -2046,17 +2071,27 @@ struct RowFacts {
     moving: Option<Moving>,
 }
 
-/// The issue open in the pane: its row and what its pane shows, whether its
-/// actions menu is open, and the issue the pane held before while it closes.
+/// An issue as its pane draws it: its row, what its pane shows and its Stages card.
+#[derive(Clone, PartialEq)]
+struct PaneIssue {
+    summary: IssueSummary,
+    detail: IssueDetail,
+    card: Option<PaneCard>,
+}
+
+/// The issue open in the pane, whether its actions menu is open, the sections folded, whether
+/// the pane is wide, how many were closed before it, and the issue it held before, while that
+/// one closes.
 #[derive(Clone, PartialEq)]
 struct PaneFacts {
     agent: Option<crate::composites::issues::agent_pane::AgentPane>,
-    issue: IssueSummary,
-    detail: IssueDetail,
-    card: Option<PaneCard>,
+    issue: PaneIssue,
     reads: crate::pane_reads::PaneReads,
     actions_open: bool,
-    before: Option<(IssueSummary, IssueDetail, Option<PaneCard>)>,
+    folded: BTreeSet<SharedString>,
+    wide: bool,
+    closes: u64,
+    before: Option<PaneIssue>,
 }
 
 /// What the page draws itself around its parts, which a view can change without a person.
@@ -2313,7 +2348,7 @@ impl Project {
             blank: self.blank,
             notice: self.notice.clone(),
             no_projects: self.no_projects.clone(),
-            newer_build: self.newer_build.clone(),
+            newer_build: self.newer_build().cloned(),
             problems_open: self.problems_open,
             problem_details: self.details_facts(),
             mode: self.mode,
@@ -2347,6 +2382,7 @@ impl Project {
         self.sync_all(&page, drawing, cx);
         self.sync_problems(&page, drawing, cx);
         let problems = self.problem_facts(cx);
+        let room = self.room_facts(cx);
         let view = &self.view;
         let header = HeaderFacts {
             title: view.title.clone(),
@@ -2354,6 +2390,7 @@ impl Project {
             mode: self.mode,
             grouping: self.grouping,
             problems,
+            room,
         };
         let lights = self.parts.lights.get_or_insert_with(|| {
             let page = page.clone();
@@ -2380,7 +2417,7 @@ impl Project {
             no_board: self.no_board.clone(),
             hold: self.hold.clone(),
         };
-        let pane = self.pane_facts(clock::epoch_ms(cx));
+        let pane = self.pane_facts(cx);
         if self.on_project() {
             let built = page.clone();
             keep(
@@ -2459,27 +2496,26 @@ impl Project {
         }
     }
 
-    /// The pane's facts at `now_ms`, while an issue is open in it.
-    fn pane_facts(&self, now_ms: u64) -> Option<PaneFacts> {
-        let view = &self.view;
-        let issue = self.shown()?;
-        let before = self
-            .previous
-            .as_ref()
-            .and_then(|key| self.summary(key))
-            .map(|before| {
-                let detail = view.details.get(&before.key).cloned().unwrap_or_default();
-                let card = self.pane_card(&before.key, now_ms);
-                (before.clone(), detail, card)
-            });
+    /// The pane's facts now, while an issue is open in it.
+    fn pane_facts(&self, cx: &App) -> Option<PaneFacts> {
+        let now_ms = clock::epoch_ms(cx);
+        let details = &self.view.details;
+        let of = |issue: &IssueSummary| PaneIssue {
+            summary: issue.clone(),
+            detail: details.get(&issue.key).cloned().unwrap_or_default(),
+            card: self.pane_card(&issue.key, now_ms),
+        };
+        let issue = of(self.shown()?);
+        let before = self.previous.as_ref().and_then(|key| self.summary(key));
         Some(PaneFacts {
             agent: self.agent_pane.clone(),
-            issue: issue.clone(),
-            detail: view.details.get(&issue.key).cloned().unwrap_or_default(),
-            card: self.pane_card(&issue.key, now_ms),
+            issue,
             reads: self.pane_reads.clone(),
             actions_open: self.actions_open,
-            before,
+            folded: self.folded().clone(),
+            wide: self.side_drawn(cx).0 >= gpui::px(600.),
+            closes: self.closes(),
+            before: before.map(of),
         })
     }
 
@@ -2567,11 +2603,12 @@ impl Project {
     fn sync_board(&mut self, page: &WeakEntity<Project>, drawing: bool, cx: &mut Context<Self>) {
         let view = &self.view;
         let selected = self.selected.clone();
+        let (side, covers) = self.side_drawn(cx);
         let board = BoardFacts {
             columns: view.columns.clone(),
             lanes: view.lanes.clone(),
             selected: selected.clone(),
-            pane_over: self.shown().is_some(),
+            pane_over: (self.shown().is_some() && !covers).then_some(side),
         };
         let cards: Vec<(SharedString, CardFacts)> = view
             .lanes
@@ -2785,7 +2822,12 @@ impl Project {
     fn shell(&self, nav: impl IntoElement, page: &WeakEntity<Project>) -> AppShell {
         let width = page.clone();
         let fold = page.clone();
-        AppShell::new(nav)
+        let side = page.clone();
+        let mut shell = AppShell::new(nav);
+        if let Some(focus) = self.pane_focus() {
+            shell = shell.side_focus(focus);
+        }
+        shell
             .nav_width(self.nav_width)
             .nav_collapsed(self.nav_collapsed)
             .on_nav_width_change(move |w, _: &mut Window, cx: &mut App| {
@@ -2799,6 +2841,14 @@ impl Project {
             .on_nav_collapsed_change(move |collapsed, _: &mut Window, cx: &mut App| {
                 fold.update(cx, |p, cx| {
                     p.set_nav_collapsed(collapsed);
+                    p.changed(cx);
+                })
+                .ok();
+            })
+            .side_width(self.side_wanted(false))
+            .on_side_width_change(move |width, _: &mut Window, cx: &mut App| {
+                side.update(cx, |p, cx| {
+                    p.set_side_width(width);
                     p.changed(cx);
                 })
                 .ok();
@@ -3110,6 +3160,7 @@ fn header_build(page: WeakEntity<Project>) -> Build<HeaderFacts> {
                 .into_any_element(),
             );
         }
+        actions.extend(room_actions(&f.room, &page));
         PageHeader::new(f.title.clone())
             .beside(count_view(&f.problems, &page))
             .facts(f.facts.clone())
@@ -3595,13 +3646,8 @@ fn agent_pane_build(page: WeakEntity<Project>) -> Build<AgentSideFacts> {
                 None,
                 &f.decisions,
                 |_, _| {},
-                move |_, cx| {
-                    close
-                        .update(cx, |p, cx| {
-                            p.close();
-                            p.changed(cx);
-                        })
-                        .ok();
+                move |window, cx| {
+                    close.update(cx, |p, cx| p.close_pane(window, cx)).ok();
                 },
                 cx,
             )
@@ -3617,8 +3663,8 @@ fn pane_build(page: WeakEntity<Project>, focus: FocusHandle) -> Build<PaneFacts>
             let close = page.clone();
             return agent
                 .draw(
-                    Some(&f.issue.key),
-                    f.detail.decisions.as_deref().unwrap_or_default(),
+                    Some(&f.issue.summary.key),
+                    f.issue.detail.decisions.as_deref().unwrap_or_default(),
                     move |_, cx| {
                         back.update(cx, |p, cx| {
                             p.back_to_issue();
@@ -3626,65 +3672,58 @@ fn pane_build(page: WeakEntity<Project>, focus: FocusHandle) -> Build<PaneFacts>
                         })
                         .ok();
                     },
-                    move |_, cx| {
-                        close
-                            .update(cx, |p, cx| {
-                                p.close();
-                                p.changed(cx);
-                            })
-                            .ok();
+                    move |window, cx| {
+                        close.update(cx, |p, cx| p.close_pane(window, cx)).ok();
                     },
                     cx,
                 )
                 .into_any_element();
         }
-        let pane = issue_pane(
-            &page,
-            &f.issue,
-            &f.detail,
-            f.card.as_ref(),
-            &f.reads,
-            Some(f.actions_open),
-            &focus,
+        let pane = issue_pane(&page, f, &f.issue, true, &focus);
+        let mut change = Change::new(
+            format!("pane-change-{}", f.closes),
+            f.issue.summary.key.clone(),
+            pane,
         );
-        let mut change = Change::new("pane-change", f.issue.key.clone(), pane);
-        if let Some((before, detail, card)) = &f.before {
+        if let Some(before) = &f.before {
             change = change.before(
-                before.key.clone(),
-                issue_pane(
-                    &page,
-                    before,
-                    detail,
-                    card.as_ref(),
-                    &Default::default(),
-                    None,
-                    &focus,
-                ),
+                before.summary.key.clone(),
+                issue_pane(&page, f, before, false, &focus),
             );
         }
         change.into_any_element()
     })
 }
 
-/// The pane of `issue`. With `live` set, the open pane answers the person, its
-/// actions menu open as `live` says; without, it is the one closing as another opens.
+/// The pane of `shown`, as the pane's facts `f` have it. With `live`, it is the open one, with
+/// what it has read, and answers the person; without, it is the one closing as another opens.
 fn issue_pane(
     page: &WeakEntity<Project>,
-    issue: &IssueSummary,
-    detail: &IssueDetail,
-    card: Option<&PaneCard>,
-    reads: &crate::pane_reads::PaneReads,
-    live: Option<bool>,
+    f: &PaneFacts,
+    shown: &PaneIssue,
+    live: bool,
     actions_focus: &FocusHandle,
 ) -> IssuePane {
-    let actions = live.and_then(|_| actions_for(page, &issue.key, issue.stage, detail, None));
+    let PaneIssue {
+        summary: issue,
+        detail,
+        card,
+    } = shown;
+    let reads = if live {
+        f.reads.clone()
+    } else {
+        Default::default()
+    };
+    let actions = live
+        .then(|| actions_for(page, &issue.key, issue.stage, detail, None))
+        .flatten();
     let agents = (!detail.agents.is_empty()).then(|| {
         let action = page.clone();
         let stop = page.clone();
         crate::composites::issues::agents_card::AgentsCard::new(
             detail.agents.clone(),
             move |id, ended, _, cx| {
-                if live.is_some() {
+                if live {
                     action
                         .update(cx, |p, cx| {
                             if ended {
@@ -3697,7 +3736,7 @@ fn issue_pane(
                 }
             },
             move |id, _, cx| {
-                if live.is_some() {
+                if live {
                     stop.update(cx, |p, cx| {
                         p.send(
                             Command::Stop {
@@ -3714,7 +3753,7 @@ fn issue_pane(
         )
     });
     let mut pane = IssuePane::new(issue.key.clone(), issue.title.clone())
-        .content(detail.clone(), reads.clone(), {
+        .content(detail.clone(), reads, {
             let page = page.clone();
             Rc::new(move |action, _, cx| {
                 page.update(cx, |p, cx| p.pane_action(action, cx)).ok();
@@ -3722,17 +3761,16 @@ fn issue_pane(
         })
         .agents(agents)
         .plan(detail.plan.clone())
-        .stages(card.map(|card| stages_card(page, &issue.key, card, live.is_some())))
+        .folded(f.folded.clone())
+        .stages(
+            card.as_ref()
+                .map(|card| stages_card(page, &issue.key, card, live).wide(f.wide)),
+        )
         .decisions(detail.decisions.clone());
-    if live.is_some() {
+    if live {
         let closes = page.clone();
-        pane = pane.on_close(move |_: &mut Window, cx: &mut App| {
-            closes
-                .update(cx, |page, cx| {
-                    page.close();
-                    page.changed(cx);
-                })
-                .ok();
+        pane = pane.on_close(move |window: &mut Window, cx: &mut App| {
+            closes.update(cx, |p, cx| p.close_pane(window, cx)).ok();
         });
     }
     if let Some(actions) = actions {
@@ -3740,7 +3778,7 @@ fn issue_pane(
         pane = pane
             .actions(actions)
             .actions_focus(actions_focus)
-            .actions_open(live.unwrap_or_default())
+            .actions_open(f.actions_open)
             .on_actions(move |open, _: &mut Window, cx: &mut App| {
                 page.update(cx, |p, cx| {
                     p.set_actions_open(open);
@@ -3858,6 +3896,8 @@ impl Render for Project {
             }));
         }
         RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.fit(window.viewport_size());
+        let leaving = self.pane_leaving(cx);
         self.card_reads(cx);
         self.read_pane(cx);
         if self.dirty || self.parts.nav.is_none() {
@@ -3866,18 +3906,17 @@ impl Render for Project {
         self.drawn_page = Some(self.page_facts());
         self.tell_follow(cx);
         self.note_pane_change(cx);
-        if let (Some(pane), Some(facts)) = (&self.parts.pane, self.pane_facts(clock::epoch_ms(cx)))
-        {
+        if let (Some(pane), Some(facts)) = (&self.parts.pane, self.pane_facts(cx)) {
             pane.update(cx, |p, _| p.sync_drawing(facts));
         }
         let page = cx.entity().downgrade();
         let notice: Vec<AnyElement> = [
-            (1, &self.newer_build),
-            (0, &self.notice),
-            (2, &self.no_projects),
+            (1, self.newer_build()),
+            (0, self.notice.as_ref()),
+            (2, self.no_projects.as_ref()),
         ]
         .into_iter()
-        .filter_map(|(slot, n)| Some(self.notice_view(slot, n.as_ref()?, &page)))
+        .filter_map(|(slot, n)| Some(self.notice_view(slot, n?, &page)))
         .collect();
         let parts = &self.parts;
         let nav = parts.nav.as_ref().map(|p| Part::view(p, cx));
@@ -3913,6 +3952,7 @@ impl Render for Project {
         if !self.on_project() {
             let shell = self
                 .shell(nav, &page)
+                .side_leaving(leaving)
                 .status(status.unwrap_or_else(|| gpui::div().into_any_element()))
                 .children(notice);
             return self
@@ -3924,13 +3964,11 @@ impl Render for Project {
         }
 
         let board = self.mode == ViewMode::Board;
-        let editing = self
-            .selected
-            .as_ref()
-            .and_then(|key| self.pane_card(key, clock::epoch_ms(cx)))
-            .is_some_and(|card| card.editor.is_some());
+        let editing = self.editing();
         let mut shell = self
             .shell(nav, &page)
+            .side_width(self.side_wanted(editing))
+            .side_leaving(leaving)
             .status(status.unwrap_or_else(|| gpui::div().into_any_element()))
             .side_over(board || editing)
             .side_editor(editing)
@@ -4158,6 +4196,7 @@ impl Project {
                     self.send_pane_read(kind, command, earlier, cx);
                 }
             }
+            Action::Fold(title) => self.toggle_section(&title),
             Action::Expand(title, text) => self.pane_reads.expanded = Some((title, text)),
             Action::CloseText => self.pane_reads.expanded = None,
             Action::About(about, words) => {

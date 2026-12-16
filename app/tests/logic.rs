@@ -13,8 +13,9 @@ use temet_work_app::components::nav::agent_row::{
     self, Minute, Room as AgentRoom, dollars, gauge, series_words, tokens,
 };
 
+use temet_work_app::components::surfaces::pane_close::closes;
 use temet_work_app::composites::decisions::decision_row::{Decision, UndoCost};
-use temet_work_app::composites::issues::issue_pane::{closes, one_deadline};
+use temet_work_app::composites::issues::issue_pane::one_deadline;
 use temet_work_app::composites::issues::issue_table::{
     Columns, GroupBy, Room, colgroup, count, grouped, optional_columns, room,
 };

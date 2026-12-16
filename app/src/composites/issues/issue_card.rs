@@ -432,17 +432,6 @@ impl RenderOnce for IssueCard {
                     }
                 });
         }
-        if menu_open {
-            let close = state.clone();
-            el = el.on_key_down(move |event, _, cx| {
-                if event.keystroke.key == "escape" {
-                    close.update(cx, |s, cx| {
-                        s.menu_open = false;
-                        cx.notify();
-                    });
-                }
-            });
-        }
         if self.movable {
             let value = IssueDrag {
                 key: self.key.clone(),

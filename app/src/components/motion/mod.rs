@@ -62,10 +62,14 @@ pub mod steps {
     pub const REVEAL_OPEN: (&str, bool, usize) = ("reveal", false, 0);
     /// reveal: a body shrinking shut on its height.
     pub const REVEAL_SHUT: (&str, bool, usize) = ("reveal", true, 0);
+    /// pane: a side pane coming in from its edge.
+    pub const PANE_IN: (&str, bool, usize) = ("pane", false, 0);
+    /// pane: a side pane going back to its edge.
+    pub const PANE_OUT: (&str, bool, usize) = ("pane", true, 0);
     /// step: the delay between parts that build up one after another.
     pub const STEP: (&str, bool, usize) = ("step", false, 0);
     /// Every step above.
-    pub const ALL: [(&str, bool, usize); 15] = [
+    pub const ALL: [(&str, bool, usize); 17] = [
         TRAVEL_LEAD,
         TRAVEL_OTHER,
         TRAVEL_ARRIVE,
@@ -80,6 +84,8 @@ pub mod steps {
         UNFOLD,
         REVEAL_OPEN,
         REVEAL_SHUT,
+        PANE_IN,
+        PANE_OUT,
         STEP,
     ];
 }
@@ -228,11 +234,19 @@ fn clipped(step: &Step, p: f32) -> (Edge, f32) {
 /// How long an item that leaves a layout takes to close (leave), or to fade under reduced
 /// motion: a layout keeps it until then.
 pub fn leave_time(cx: &App) -> Duration {
-    let movement = movement_of(steps::LEAVE);
+    time_of(steps::LEAVE, cx)
+}
+
+/// How long a closed side pane takes to go (pane).
+pub fn pane_leave_time(cx: &App) -> Duration {
+    time_of(steps::PANE_OUT, cx)
+}
+
+fn time_of(id: (&str, bool, usize), cx: &App) -> Duration {
     if reduced(cx) {
-        fade_time(movement)
+        fade_time(movement_of(id))
     } else {
-        ends(step(steps::LEAVE))
+        ends(step(id))
     }
 }
 
@@ -598,6 +612,19 @@ pub enum Edge {
     Top,
     /// It closes back to its left edge, or draws in from it (join).
     Left,
+    /// It goes back to its right edge, or comes in from it (pane).
+    Right,
+}
+
+/// How much of a clipped item answers the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// The part that shows.
+    Shown,
+    /// All of it, from its first frame.
+    Whole,
+    /// None of it, so what lies under it answers.
+    Nothing,
 }
 
 /// An item shown in part, as it opens from or closes to an edge, keeping its place in the
@@ -605,6 +632,7 @@ pub enum Edge {
 pub struct Clip {
     edge: Edge,
     shown: f32,
+    reach: Reach,
     child: Option<AnyElement>,
 }
 
@@ -613,8 +641,47 @@ impl Clip {
         Self {
             edge,
             shown: shown.clamp(0., 1.),
+            reach: Reach::Shown,
             child: Some(child.into_any_element()),
         }
+    }
+
+    /// A side pane coming in from its right edge since `since`, all of it in reach at once, or
+    /// `leaving` back to it, none of it in reach. Under reduced motion it fades. `None` once a
+    /// leaving pane has gone.
+    pub fn pane(
+        leaving: bool,
+        since: Instant,
+        child: impl IntoElement + Styled,
+        window: &Window,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let id = if leaving {
+            steps::PANE_OUT
+        } else {
+            steps::PANE_IN
+        };
+        let still = reduced(cx);
+        let p = if still {
+            fade(movement_of(id), since, window, cx).unwrap_or(1.)
+        } else {
+            play(step(id), since, window, cx)
+        };
+        if p >= 1. {
+            return (!leaving).then(|| child.into_any_element());
+        }
+        let shown = if leaving { 1. - p } else { p };
+        let mut clip = if still {
+            Self::new(Edge::Right, 1., child.opacity(shown))
+        } else {
+            Self::new(Edge::Right, shown, child)
+        };
+        clip.reach = if leaving {
+            Reach::Nothing
+        } else {
+            Reach::Whole
+        };
+        Some(clip.into_any_element())
     }
 
     /// An item playing one of the clip steps of [`steps`] since `since`: closing to an edge or
@@ -657,6 +724,10 @@ fn shown_part(bounds: Bounds<Pixels>, (edge, shown): (Edge, f32)) -> Bounds<Pixe
     match edge {
         Edge::Top => part.size.height = bounds.size.height * shown,
         Edge::Left => part.size.width = bounds.size.width * shown,
+        Edge::Right => {
+            part.size.width = bounds.size.width * shown;
+            part.origin.x = bounds.right() - part.size.width;
+        }
     }
     part
 }
@@ -696,8 +767,15 @@ impl Element for Clip {
         let mask = ContentMask {
             bounds: shown_part(bounds, (self.edge, self.shown)),
         };
+        let reach = match self.reach {
+            Reach::Shown => mask,
+            Reach::Whole => ContentMask { bounds },
+            Reach::Nothing => ContentMask {
+                bounds: shown_part(bounds, (self.edge, 0.)),
+            },
+        };
         if let Some(child) = self.child.as_mut() {
-            window.with_content_mask(Some(mask), |window| child.prepaint(window, cx));
+            window.with_content_mask(Some(reach), |window| child.prepaint(window, cx));
         }
         mask
     }
@@ -1062,6 +1140,10 @@ mod tests {
         assert!(has(step(steps::TRAVEL_COLUMNS).to, "width").is_some());
         assert_eq!(has(step(steps::REVEAL_OPEN).to, "height"), word("auto"));
         assert_eq!(has(step(steps::REVEAL_SHUT).to, "height"), word("rest"));
+        assert_eq!(
+            has(step(steps::PANE_IN).from, "translateX"),
+            has(step(steps::PANE_OUT).to, "translateX"),
+        );
         for id in [steps::TICK_OLD, steps::TICK_NEW] {
             let s = step(id);
             assert!(has(s.to, "translateY").is_some() && has(s.to, "opacity").is_some());

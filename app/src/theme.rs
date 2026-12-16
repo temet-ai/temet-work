@@ -891,6 +891,12 @@ pub mod size {
             t.tm_col_right_wide
         })
     }
+    /// The narrowest the person can drag the right column, and the least it leaves the main one
+    /// (`--tm-col-right-min`, `--tm-col-main-min`).
+    pub fn col_right_least(cx: &App) -> (Pixels, Pixels) {
+        let t = active(cx);
+        (size_of(t.tm_col_right_min), size_of(t.tm_col_main_min))
+    }
     /// The issue pane while a stage editor is open.
     pub fn stage_editor_width(cx: &App) -> Pixels {
         size_of(active(cx).tm_stage_editor_width)
@@ -1224,9 +1230,16 @@ pub mod size {
     pub fn dialog_body_max(window: Pixels) -> Pixels {
         window * 0.7
     }
-    /// The rows of ProblemList at their tallest, about five problems of one line each.
+    /// The rows of ProblemList at their tallest until the person drags their edge, about five
+    /// problems of one line each.
     pub fn problem_rows_max(cx: &App) -> Pixels {
         steps(cx, 60.)
+    }
+    /// The shortest and tallest the person can drag ProblemList's rows in a window this tall,
+    /// which leaves the page's work in sight under them.
+    pub fn problem_rows_range(cx: &App, window: Pixels) -> (Pixels, Pixels) {
+        let least = steps(cx, 15.);
+        (least, (window - steps(cx, 100.)).max(least))
     }
 
     /// RefineDialog's two columns of fields: shares of 3 and 2 of the row, then the Delete button at its own

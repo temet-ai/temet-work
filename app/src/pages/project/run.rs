@@ -417,12 +417,6 @@ impl Project {
         self.dirty = true;
     }
 
-    /// Closes the milestone's page.
-    pub fn close_milestone(&mut self) {
-        self.run.page = None;
-        self.dirty = true;
-    }
-
     /// Opens the run menu of the milestone `name` with its top left at `at`, and takes the
     /// keyboard for it.
     pub fn open_run_menu(
@@ -701,6 +695,7 @@ impl Project {
             issues: ordered,
             closed_count: m.done,
             closed,
+            folded: self.folded().clone(),
         })
     }
 
@@ -824,6 +819,7 @@ pub(super) fn milestone_build(page: WeakEntity<Project>) -> Build<MilestoneFacts
             name,
         );
         let add = page.clone();
+        let fold = page.clone();
         let target = f.name.clone();
         MilestonePage::new(f.clone())
             .on_new_issue(move |_, cx| {
@@ -850,13 +846,15 @@ pub(super) fn milestone_build(page: WeakEntity<Project>) -> Build<MilestoneFacts
                 })
                 .ok();
             })
-            .on_close(move |_: &mut Window, cx: &mut App| {
-                close
-                    .update(cx, |p, cx| {
-                        p.close_milestone();
-                        p.changed(cx);
-                    })
-                    .ok();
+            .on_close(move |window: &mut Window, cx: &mut App| {
+                close.update(cx, |p, cx| p.close_pane(window, cx)).ok();
+            })
+            .on_fold(move |title, _: &mut Window, cx: &mut App| {
+                fold.update(cx, |p, cx| {
+                    p.toggle_section(title);
+                    p.changed(cx);
+                })
+                .ok();
             })
             .on_typed(
                 move |action, text: &SharedString, _: &mut Window, cx: &mut App| {

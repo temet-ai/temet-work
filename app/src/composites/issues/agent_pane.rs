@@ -6,7 +6,7 @@ use crate::components::labels::state_mark::StateMark;
 use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::property_list::{PropertyItem, PropertyList};
 use crate::components::surfaces::terminal_view::TerminalView;
-use crate::components::surfaces::{HeadRow, HeadRowKind, PaneBody};
+use crate::components::surfaces::{HeadRow, HeadRowKind, PaneBody, PaneClose};
 use crate::composites::decisions::decision_row::DecisionRow;
 use crate::composites::issues::issue_pane::IssueDecision;
 use crate::theme::space;
@@ -54,12 +54,7 @@ impl AgentPane {
                                 .variant(Variant::Minimal)
                                 .on_click(move |_, w, cx| back(w, cx))
                         })))
-                        .child(
-                            Button::new("agent-close")
-                                .text("Close")
-                                .variant(Variant::Minimal)
-                                .on_click(move |_, w, cx| close(w, cx)),
-                        ),
+                        .child(PaneClose::new("agent-close", close)),
                 ),
             )
             .child(
