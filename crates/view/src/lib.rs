@@ -126,3 +126,4 @@ fn editable_workflow_reaches_only_the_followed_issue_detail() {
 /// What the tests of this crate and of the core share.
 #[cfg(any(test, feature = "fixture"))]
 pub mod fixture;
+pub mod starts;

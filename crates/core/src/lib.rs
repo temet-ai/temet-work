@@ -89,7 +89,7 @@ pub mod stage_check;
 pub mod stage_run;
 pub mod stagecheck;
 pub mod stagetext;
-pub mod starts;
+pub use temet_work_view::starts;
 pub mod steps;
 pub mod stream;
 pub mod summary;
