@@ -1,0 +1,16 @@
+# What clacks is and what it asks for (docs/extensions.md, "Manifests and grants").
+id = "clacks"
+version = "0.1.0"
+family = "tracker"
+protocol = "tracker/1.13"
+run = ["clacks"]
+acts = [
+    "tracker.comment", "tracker.post_comment", "tracker.edit_comment",
+    "tracker.close", "tracker.reopen", "tracker.retitle",
+    "tracker.block", "tracker.plan_block", "tracker.unblock",
+    "tracker.add_labels", "tracker.edit_lines", "tracker.create", "tracker.open",
+]
+
+[grants]
+read = ["./watch.json"]
+secrets = ["CLACKS_TOKEN"]

@@ -8,7 +8,8 @@ publish.workspace = true
 
 # A runtime, a runner or a tracker from outside the repository: a program the machine file
 # names, started as a child process and spoken to in JSON-RPC lines over its
-# standard input and output (docs/extensions.md). The parts this service serves,
+# standard input and output, with what its manifest asks for and the machine file
+# grants (docs/extensions.md). The parts this service serves,
 # each its module of the same name; the root package turns each on with its own
 # feature.
 [features]
@@ -23,6 +24,7 @@ runner = { workspace = true, optional = true }
 tracker = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

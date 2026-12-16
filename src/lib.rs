@@ -173,7 +173,7 @@ pub fn parts_with_listener(
                 id,
                 endpoint(&log.unwrap_or_else(|| Path::new("")).to_string_lossy()),
             );
-            part.add(Box::new(r.clone()));
+            part.add_acting(Box::new(r.clone()), r.acts());
         }
         parts.push(Box::new(part));
     }

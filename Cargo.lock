@@ -187,6 +187,7 @@ dependencies = [
  "runner",
  "serde",
  "serde_json",
+ "toml",
  "tracker",
 ]
 

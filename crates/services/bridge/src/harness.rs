@@ -8,6 +8,7 @@ use harness::wire::{self, Reply, Request};
 use harness::{Blocking, Brief, Harness, Program, Resume, Takes};
 use serde_json::Value;
 
+use crate::launch::Launch;
 use crate::rpc::{self, Failed, Rpc};
 
 /// A bridged runtime. Cloning shares its program.
@@ -21,11 +22,26 @@ pub struct Bridged {
     small_model: Option<String>,
 }
 
-/// Starts the runtime extension `id` as `command`, asks it what it is, and
+/// The folder `request` is about, if it is about one.
+fn folder_of(request: &Request) -> Option<&Path> {
+    match request {
+        Request::Program { brief } | Request::ResumeProgram { brief, .. } => {
+            brief.folder.as_deref()
+        }
+        Request::ScheduleProgram { brief } => Some(&brief.folder),
+        Request::Trust { folder, .. }
+        | Request::TrustProgram { folder }
+        | Request::HasSession { folder, .. }
+        | Request::HasSessionProgram { folder, .. } => Some(folder),
+        _ => None,
+    }
+}
+
+/// Starts the runtime extension `id` as `launch` says, asks it what it is, and
 /// what it takes: an extension of another family or another major version is
 /// refused, naming both.
-pub fn start(id: &str, command: Vec<String>) -> Result<Bridged, String> {
-    let rpc = Rpc::new(id, wire::FAMILY, wire::MAJOR, wire::MINOR, command);
+pub fn start(id: &str, launch: impl Into<Launch>) -> Result<Bridged, String> {
+    let rpc = Rpc::new(id, wire::FAMILY, wire::MAJOR, wire::MINOR, launch);
     let found = rpc.discover()?;
     let minor = found
         .protocol
@@ -70,17 +86,32 @@ impl Bridged {
         &self.features
     }
 
-    /// Sends `request` and gives its reply, or why there is none in one line.
+    /// This runtime as a read-only run may use it ([`Rpc::read_only`]).
+    #[must_use]
+    pub fn read_only(&self) -> Self {
+        Self {
+            rpc: self.rpc.read_only(),
+            ..self.clone()
+        }
+    }
+
+    /// Sends `request`, to a child in the folder it is about when the extension has a
+    /// manifest ([`Rpc::in_folder`]), and gives its reply, or why there is none in one line.
     pub fn ask(&self, request: &Request) -> Result<Reply, String> {
         let id = self.rpc.id();
         let (method, params) = rpc::split(request)?;
-        match self.rpc.call(&method, params, rpc::WAIT) {
+        let placed = folder_of(request).and_then(|folder| self.rpc.in_folder(folder));
+        match placed
+            .as_ref()
+            .unwrap_or(&self.rpc)
+            .call(&method, params, rpc::WAIT)
+        {
             Ok(result) => rpc::joined(&method, result).map_err(|e| format!("extension {id}: {e}")),
             Err(Failed::Answered { message, data }) => Err(match data {
                 Some(Value::String(why)) => format!("extension {id}: {method}: {why}"),
                 _ => format!("extension {id}: {method}: {message}"),
             }),
-            Err(Failed::Unanswered(why) | Failed::Stopped(why)) => Err(why),
+            Err(Failed::Unanswered(why) | Failed::Stopped(why) | Failed::Refused(why)) => Err(why),
         }
     }
 

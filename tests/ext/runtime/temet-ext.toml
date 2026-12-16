@@ -1,0 +1,10 @@
+# What nobby is and what it asks for (docs/extensions.md, "Manifests and grants").
+id = "nobby"
+version = "0.1.0"
+family = "runtime"
+protocol = "harness/1.0"
+run = ["nobby"]
+acts = ["harness.trust"]
+
+[grants]
+read = ["{folder}"]
