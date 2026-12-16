@@ -286,11 +286,12 @@ fn start(cx: &mut TestAppContext, path: PathBuf) -> Entity<Daemon> {
     daemon
 }
 
-/// Waits for the app to close its next connection, then runs what the answer woke. The app hands
-/// its answer over before it closes the connection, so the entity has taken the answer when this
-/// returns.
+/// Runs the entity until the app has closed its next connection, then runs what the answer woke.
+/// The entity holds descriptors of the connection until it takes the answer. The app hands the
+/// answer over before it closes, so the entity has taken it when this returns.
+#[track_caller]
 fn answered(cx: &mut TestAppContext, socket: &Socket) {
-    socket.next_closed();
+    until(cx, |_| socket.closed.try_recv().is_ok());
     cx.run_until_parked();
 }
 
