@@ -163,7 +163,7 @@ pub enum Problem {
 }
 
 impl Problem {
-    pub(super) fn description(&self) -> String {
+    pub fn description(&self) -> String {
         match self {
             Self::Unavailable => "No part could start the schedule.".into(),
             Self::Refused(why) => format!("Schedule dispatch refused. {}", why.0),
@@ -263,7 +263,7 @@ pub enum Change {
 
 impl Missed {
     /// What was missed, in words.
-    pub(crate) fn words(&self) -> String {
+    pub fn words(&self) -> String {
         let at = |ms: u64| {
             i64::try_from(ms)
                 .ok()
@@ -303,7 +303,7 @@ impl Entry {
     }
 
     /// Keeps how far a run had read once its row goes.
-    pub(crate) fn keep_place(&mut self, e: &crate::schedule_run::Execution) {
+    pub fn keep_place(&mut self, e: &crate::schedule_run::Execution) {
         if e.definition == self.key
             && e.run.id > self.activated_after
             && e.read_on()
@@ -319,7 +319,7 @@ impl Entry {
 
     /// An entry that starts counting after `serial`, with the admitted runs and recent
     /// starts of the dormant entry of the same definition it replaces.
-    pub(super) fn activated(key: &str, serial: u64, old: Option<Self>) -> Self {
+    pub fn activated(key: &str, serial: u64, old: Option<Self>) -> Self {
         let (active, starts) = old
             .filter(|e| e.dormant && e.key == key)
             .map(|e| (e.active, e.starts))
@@ -428,7 +428,7 @@ impl Entry {
         }
     }
 
-    pub(super) fn ready(&self, s: &Schedule) -> Option<u64> {
+    pub fn ready(&self, s: &Schedule) -> Option<u64> {
         let w = self.waiting.as_ref()?;
         if s.overlap != Overlap::Allow && !self.active.is_empty() {
             return None;
@@ -437,7 +437,7 @@ impl Entry {
     }
 
     /// When the start limit next allows a start, once it has been reached.
-    pub(super) fn limited_until(&self, s: &Schedule) -> Option<u64> {
+    pub fn limited_until(&self, s: &Schedule) -> Option<u64> {
         let limit = s.limit?;
         let index = self.starts.len().checked_sub(limit.count as usize)?;
         self.starts
@@ -488,7 +488,7 @@ impl Queue {
         self.switches.get(name).is_some_and(|s| s.off)
     }
 
-    pub(super) fn apply(
+    pub fn apply(
         &mut self,
         definitions: &super::Plan,
         name: &str,

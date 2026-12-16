@@ -1,14 +1,9 @@
-use super::{Action, Cause, Payload, Run, Timing, Waiting, plan::Definition};
+use super::{Action, Cause, Run, Timing, Waiting, plan::Definition};
 use crate::ids::ProjectId;
 use crate::repository_change::{Change, Detail, Source};
 use crate::schedule_run::{prompt, reference};
 use crate::{World, redact};
-
-/// What stands in a preview for the changes a run reads when it starts.
-const CHANGES: &str = "[the changes since its last run]";
-
-/// What stands in a preview for the id a run gets when it is admitted.
-const RUN: &str = "RUN";
+use temet_work_model::schedule::preview::{CHANGES, RUN, missing};
 
 impl World {
     /// The answer to `schedule PROJECT test NAME`: what a run would do, and what keeps it waiting.
@@ -206,21 +201,4 @@ impl World {
         }
         out
     }
-}
-
-/// The event and match fields `brief` names that the change does not give.
-fn missing(brief: &str, payload: &Option<Box<Payload>>) -> Vec<String> {
-    let mut out = Vec::new();
-    for part in brief.split('{').skip(1) {
-        let Some((key, _)) = part.split_once('}') else {
-            continue;
-        };
-        if (key.starts_with("event.") || key.starts_with("match."))
-            && payload.as_ref().and_then(|p| p.lookup(key)).is_none()
-            && !out.iter().any(|seen| seen == key)
-        {
-            out.push(key.to_owned());
-        }
-    }
-    out
 }

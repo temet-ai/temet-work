@@ -649,6 +649,72 @@ fn no_ui_library_outside_a_front_end() {
     );
 }
 
+fn only_a_test_takes_a_core_crates_fixtures() {
+    let core = core();
+    let mut found = Vec::new();
+    for k in workspace() {
+        let path = k.dir.join("Cargo.toml");
+        let text = std::fs::read_to_string(&path).expect("a manifest");
+        let manifest: toml::Table = text.parse().expect("a manifest is TOML");
+        let table = |name: &str| manifest.get(name).and_then(toml::Value::as_table);
+        let on = |spec: &toml::Value| {
+            let features = spec.get("features").and_then(toml::Value::as_array);
+            features.is_some_and(|f| f.iter().any(|f| f.as_str() == Some("fixture")))
+        };
+        for (name, spec) in table("dependencies").into_iter().flatten() {
+            if core.contains_key(name) && on(spec) {
+                found.push(format!("{} builds with {name}'s fixtures", k.name));
+            }
+        }
+        for (feature, list) in table("features").into_iter().flatten() {
+            let list = list.as_array().into_iter().flatten();
+            for f in list.filter_map(toml::Value::as_str) {
+                let of_core = f
+                    .strip_suffix("/fixture")
+                    .is_some_and(|c| core.contains_key(c));
+                if of_core && !(feature == "fixture" && core.contains_key(&k.name)) {
+                    found.push(format!("{}'s feature {feature} turns on {f}", k.name));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+fn the_scorers_of_every_core_crate_are_kept_from_an_analyst() {
+    let hidden = temet_work_core::offering::SCORER_PATHS;
+    let mut want = Vec::new();
+    for k in workspace().iter().filter(|k| k.kind == Kind::Core) {
+        let folder = k
+            .dir
+            .strip_prefix(root())
+            .expect("a crate of this repository");
+        for module in [
+            "scores",
+            "trend",
+            "cases",
+            "experiment",
+            "offering",
+            "replay",
+        ] {
+            let path = folder.join("src").join(module).with_extension("rs");
+            if root().join(&path).exists() {
+                want.push(path.to_str().expect("a plain path").to_string());
+            }
+        }
+    }
+    assert!(want.len() >= 6, "{want:?}");
+    for path in &want {
+        assert!(hidden.contains(&path.as_str()), "SCORER_PATHS lacks {path}");
+    }
+    for path in hidden {
+        assert!(
+            root().join(path).exists(),
+            "SCORER_PATHS names {path}, which is gone"
+        );
+    }
+}
+
 /// Each crate of `ws` other than [`DATABASE_SERVICE`] that depends on a
 /// database driver, with the driver.
 fn database_drivers_outside_the_service(ws: &[Krate]) -> Vec<String> {
@@ -866,6 +932,8 @@ fn the_workspace_keeps_the_core_parts_services_and_front_ends_apart() {
         no_part_names_another_and_core_names_none,
         core_names_no_tool_or_service,
         no_ui_library_outside_a_front_end,
+        only_a_test_takes_a_core_crates_fixtures,
+        the_scorers_of_every_core_crate_are_kept_from_an_analyst,
         only_the_postgres_service_uses_a_database_driver,
         a_part_that_depends_on_a_database_driver_is_found,
         the_root_registers_each_part_and_service_behind_its_feature,

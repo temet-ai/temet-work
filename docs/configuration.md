@@ -3458,7 +3458,7 @@ asks the questions `temet-work add` asks ("Adding a project", above).
 
 ## In the code
 
-- `KEYS` in `crates/core/src/files.rs` holds every key of both files with its comment, and
+- `KEYS` in `crates/model/src/files.rs` holds every key of both files with its comment, and
   the setting each gives a value to. `temet-work add`, the desktop app and these docs take
   each comment from it.
 - `files::parse_project` reads the project file, and `config::Config::parse` the machine

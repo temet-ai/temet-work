@@ -2,6 +2,8 @@
 //! person holds it to, and a send to a refiner. `docs/commands.md` says what a
 //! send does at each stage; [`World::apply`] carries it out.
 
+pub use temet_work_model::refine::title;
+
 use crate::command::Command;
 use crate::effect::Effect;
 use crate::event::Event;
@@ -10,12 +12,6 @@ use crate::model::{Check, CheckState, Issue, Role, Stage, Step};
 use crate::placement::Unlisted;
 use crate::text::{clean, stage};
 use crate::world::World;
-
-/// A title as it is stored: control characters dropped, and each run of spaces
-/// and line breaks one space, with none at either end.
-pub fn title(text: &str) -> String {
-    clean(text).split_whitespace().collect::<Vec<_>>().join(" ")
-}
 
 impl World {
     /// The event a `refine` from `by` becomes, or why it is refused; none when it
@@ -203,19 +199,5 @@ impl World {
             ));
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::title;
-
-    #[test]
-    fn a_title_keeps_one_space_for_each_run_of_spaces_and_line_breaks() {
-        assert_eq!(
-            title("  The gate\r\n shuts \u{1b}[31mat\t\tdusk  "),
-            "The gate shuts [31mat dusk"
-        );
-        assert_eq!(title(" \n\t "), "");
     }
 }

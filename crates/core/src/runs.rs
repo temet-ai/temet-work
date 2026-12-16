@@ -1,6 +1,8 @@
 //! The runs of one issue: each agent's work, and the loop's merge, under the stage
 //! it belonged to, built from the issue's events ([`runs`]).
 
+pub use temet_work_model::runs::{KINDS, RunVerdict, is_read};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -31,18 +33,6 @@ pub enum RunEnd {
         /// Why, as the runner said.
         why: String,
     },
-}
-
-/// What a reviewer or an arbiter decided in a run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RunVerdict {
-    /// The reviewer approved.
-    Approve,
-    /// The reviewer blocked.
-    Revise,
-    /// The arbiter sent the change back to its author.
-    Fix,
 }
 
 /// One run: an agent's work in one stage, or the loop's merge.
@@ -92,42 +82,6 @@ pub struct StageRuns {
     pub name: Option<String>,
     /// Its runs.
     pub runs: Vec<Run>,
-}
-
-/// The event kinds [`runs`] reads: what a store returns for it.
-pub const KINDS: &[&str] = &[
-    "StageStartRequested",
-    "AgentStarted",
-    "AgentChanged",
-    "SessionResumed",
-    "SessionNotResumed",
-    "SessionFound",
-    "NoteWritten",
-    "AgentNotStarted",
-    "AgentStoppedByPerson",
-    "PlanWritten",
-    "SeatReviewRecorded",
-    "PullRequestReady",
-    "ReviewFinished",
-    "ChecksFinished",
-    "DecisionMade",
-    "Merged",
-    "FindingProgress",
-    "FindingClosed",
-    "StageMoved",
-    "Moved",
-    "PullHead",
-];
-
-/// Whether `event` is a row [`runs`] reads: of a kind in [`KINDS`], and an
-/// agent change only where the agent ends or its turn errors.
-pub fn is_read(event: &Event) -> bool {
-    match event {
-        Event::AgentChanged { state, .. } => {
-            matches!(state, AgentState::Ended | AgentState::Errored { .. })
-        }
-        other => KINDS.contains(&other.kind()),
-    }
 }
 
 /// The stage a role's run belongs to: refiner to refining, author to working

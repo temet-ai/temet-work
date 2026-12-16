@@ -900,7 +900,7 @@ Spaces at the end of such a line are not printed.
   (`World::resolve`) answers "what is this setting for this issue and role, and which
   level set it". Parts ask the world for a setting instead of reading their own fields
   or constants.
-- One table, `KEYS` in `crates/core/src/files.rs`, holds every key of both files with its
+- One table, `KEYS` in `crates/model/src/files.rs`, holds every key of both files with its
   comment, and the setting each gives a value to. `files::home` names a setting's one file
   and key, and `files::misplaced` is the refusal of a key in the other file. A test walks
   every setting and finds it in one file only, except `runtime`, `model` and `effort`, in

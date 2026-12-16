@@ -1,23 +1,13 @@
 //! Resuming an ended session at a person's request.
 
-use crate::ids::{AgentId, IssueId};
+use temet_work_model::resume::{Candidates, Roster};
+
+use crate::ids::AgentId;
 use crate::launch::{Launch, Resume};
-use crate::model::{Agent, AgentState, Role};
+use crate::model::AgentState;
 use crate::world::World;
 
 use std::collections::{BTreeMap, BTreeSet};
-
-/// The agents that decide whether an ended session may be resumed.
-pub(crate) struct Roster<'a> {
-    roles: BTreeMap<(&'a IssueId, Role), Candidates<'a>>,
-    discussed: BTreeSet<&'a IssueId>,
-}
-
-#[derive(Default)]
-struct Candidates<'a> {
-    last: Option<&'a Agent>,
-    live: Vec<&'a Agent>,
-}
 
 impl World {
     pub(crate) fn roster(&self) -> Roster<'_> {

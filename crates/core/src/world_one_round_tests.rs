@@ -131,7 +131,6 @@ fn after_a_fix_ruling_the_next_head_merges_with_no_reviewer_and_nothing_waits_on
     a_fix_ruling_then_the_authors_next_head_passing_ci_tries_the_merge_with_no_reviewer();
     a_ruling_sends_a_message_that_asks_no_answer_to_each_running_agent_of_the_issue();
     a_ruling_waiting_for_a_reviewer_that_ended_starts_no_reviewer();
-    ok_done_and_a_ruling_ask_no_answer_and_any_other_message_does();
     an_older_log_with_a_block_in_round_1_then_ready_replays_to_the_same_issue();
     a_fix_ruling_waives_the_review_and_leaves_nothing_waiting_on_a_person();
     distinct_stage_caps_code_review_rewind_and_compatibility();
@@ -292,39 +291,6 @@ fn a_ruling_waiting_for_a_reviewer_that_ended_starts_no_reviewer() {
             ..
         }
     )));
-}
-
-fn ok_done_and_a_ruling_ask_no_answer_and_any_other_message_does() {
-    for text in [
-        "ok",
-        "OK.",
-        "done 1a2b3c",
-        "Done: 1a2b3c",
-        "The arbiter's ruling on watch#12, final: it merges.",
-    ] {
-        assert!(!crate::brief::asks_answer(text), "{text}");
-    }
-    for text in [
-        "okay, why the bell?",
-        "no: the dusk test passes",
-        "Is the lamp lit at dusk?",
-    ] {
-        assert!(crate::brief::asks_answer(text), "{text}");
-    }
-    let question = crate::model::Message {
-        n: 1,
-        issue: watch_12(),
-        from: agent("arbiter-1"),
-        from_role: Role::Arbiter,
-        to: Role::Author,
-        text: "Is the lamp lit at dusk?".into(),
-        at: 0,
-        heard_by: None,
-        change: None,
-        not_heard: None,
-        peer: None,
-    };
-    assert!(crate::brief::told(&question).contains("Answer it before you go on"));
 }
 
 fn an_older_log_with_a_block_in_round_1_then_ready_replays_to_the_same_issue() {
