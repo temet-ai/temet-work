@@ -2073,12 +2073,14 @@ impl World {
                 account,
                 retry_ms,
                 probe,
+                limit_only,
             } => {
                 if let Some(q) = self.quotas.get_mut(account)
                     && q.retry_ms == *retry_ms
                     && !q.sent
                 {
                     q.probe.clone_from(probe);
+                    q.limit_only = *limit_only;
                     q.agent = match probe {
                         Some(crate::outage::Probe::Agent { agent }) => Some(agent.clone()),
                         _ => None,

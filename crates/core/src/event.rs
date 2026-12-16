@@ -645,6 +645,9 @@ pub enum Event {
         retry_ms: u64,
         /// The one existing session or new start admitted.
         probe: Option<crate::outage::Probe>,
+        /// As [`crate::quota::Quota::limit_only`]; absent from older logs.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        limit_only: bool,
     },
     /// The agent's runner read its recovery turn as still working after
     /// [`crate::quota::RUNS_MS`]: the account's quota wait is over.

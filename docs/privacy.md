@@ -89,8 +89,9 @@ under Problems.
 
 Quota waits are `quota` facts keyed by runtime and configured account name across machines.
 They contain the failed recovery count, next recovery time, last error line, selected
-probe, agent id and whether its recovery turn was sent. `QuotaProbe` records the account,
-retry time and admitted session or work. `QuotaTurnRan` records the agent whose recovery
+probe, agent id, whether its recovery turn was sent and whether only a usage limit
+lengthens the next wait. `QuotaProbe` records the account, retry time, admitted session
+or work and that same choice. `QuotaTurnRan` records the agent whose recovery
 turn was read as still working. A successful recovery removes the fact. Existing
 limited sessions seed these facts during migration. Problems sends the account, error,
 retry time and recovery agent to clients during a cooldown. While the outcome of a

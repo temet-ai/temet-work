@@ -76,6 +76,7 @@ fn quota_pauses_every_machine_preserves_one_probe_and_reopens_only_after_its_suc
     assert!(fresh.quota_recovering(&AgentId::new("refiner-4")));
     let probes = w.quota_events(due);
     assert_eq!(probes.len(), 1);
+    attempts_an_older_log_selected_keep_their_waits(&w, &probes[0], due);
     w.apply_at(due, &probes[0]);
     assert_eq!(
         w.quota_continue_ms(&w.agents[&AgentId::new("refiner-1")]),
@@ -209,6 +210,50 @@ fn quota_pauses_every_machine_preserves_one_probe_and_reopens_only_after_its_suc
     );
     w.apply_at(due + 2, &changed("refiner-1", AgentState::Idle));
     assert!(w.quotas.is_empty());
+}
+
+/// `w`'s account is due, and `probe` selects refiner-1 to try it.
+fn attempts_an_older_log_selected_keep_their_waits(w: &World, probe: &Event, due: u64) {
+    let key = crate::quota::Key::new("hex", None);
+    let id = AgentId::new("refiner-1");
+    let mut old = serde_json::to_value(probe).unwrap();
+    let selected = old["QuotaProbe"].as_object_mut().unwrap();
+    assert_eq!(selected.remove("limit_only"), Some(true.into()));
+    let old: Event = serde_json::from_value(old).unwrap();
+    for (case, failed, again) in [
+        ("ended", changed("refiner-1", AgentState::Ended), MINUTE),
+        ("another error", error("refiner-1"), 15 * MINUTE),
+    ] {
+        let mut w = w.clone();
+        let mut at = due;
+        for (select, failures, wait) in [(Some(&old), 2, 30 * MINUTE), (None, 2, again)] {
+            let next = w.quota_events(at);
+            w.apply_at(at, select.unwrap_or_else(|| &next[0]));
+            let quota = serde_json::to_value(&w.quotas[&key]).unwrap();
+            let flag = select.is_none().then_some(&serde_json::Value::Bool(true));
+            assert_eq!(quota.get("limit_only"), flag, "{case}");
+            w.quotas
+                .insert(key.clone(), serde_json::from_value(quota).unwrap());
+            let mut failed = failed.clone();
+            if w.quotas[&key].agent.is_none() {
+                w.apply_at(at, &started("refiner-5", "1"));
+                failed = changed("refiner-5", AgentState::Ended);
+            } else {
+                let agent = id.clone();
+                w.apply_at(at, &Event::Continued { agent, due_ms: at });
+            }
+            assert!(w.quotas[&key].sent, "{case}");
+            w.apply_at(at + 1, &failed);
+            w = World::from_loaded(w.objects(), BTreeMap::new());
+            let q = &w.quotas[&key];
+            assert_eq!(
+                (q.failures, q.retry_ms, q.sent, q.limit_only),
+                (failures, at + 1 + wait, false, false),
+                "{case}, {select:?}"
+            );
+            at = q.retry_ms;
+        }
+    }
 }
 
 fn every_launch_counts_across_roles_cancellation_replay_and_machine_or_account_bursts() {

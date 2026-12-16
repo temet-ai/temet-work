@@ -62,6 +62,10 @@ pub struct Quota {
     pub probe: Option<Probe>,
     pub agent: Option<AgentId>,
     pub sent: bool,
+    /// Whether only a usage limit lengthens the wait after the selected attempt. Any
+    /// failure lengthens it after an attempt an older log selected.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limit_only: bool,
 }
 
 impl World {
@@ -97,6 +101,7 @@ impl World {
                     probe: None,
                     agent: None,
                     sent: false,
+                    limit_only: false,
                 });
                 if q.failures == 0 || q.agent.as_ref() == Some(id) {
                     q.failures = q.failures.saturating_add(1);
@@ -104,6 +109,7 @@ impl World {
                     q.probe = None;
                     q.agent = None;
                     q.sent = false;
+                    q.limit_only = false;
                 }
                 q.line.clone_from(line);
             }
@@ -117,19 +123,24 @@ impl World {
                 self.quotas.remove(&key);
             }
             ended @ (AgentState::Ended | AgentState::Errored { limit: false, .. }) => {
-                let wait = match ended {
-                    AgentState::Ended => AGAIN_MS,
-                    _ => crate::limit::wait_ms(1),
-                };
                 if let Some(q) = self
                     .quotas
                     .get_mut(&key)
                     .filter(|q| q.agent.as_ref() == Some(id))
                 {
+                    let wait = if !q.limit_only {
+                        q.failures = q.failures.saturating_add(1);
+                        crate::limit::wait_ms(q.failures)
+                    } else if *ended == AgentState::Ended {
+                        AGAIN_MS
+                    } else {
+                        crate::limit::wait_ms(1)
+                    };
                     q.retry_ms = now.saturating_add(wait);
                     q.probe = None;
                     q.agent = None;
                     q.sent = false;
+                    q.limit_only = false;
                 }
             }
             _ => {}
@@ -270,6 +281,7 @@ impl World {
                 (probe != q.probe).then(|| Event::QuotaProbe {
                     account: key.clone(),
                     retry_ms: q.retry_ms,
+                    limit_only: probe.is_some(),
                     probe,
                 })
             })

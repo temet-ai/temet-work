@@ -431,7 +431,9 @@ runner answers `runner.status`.
 A recovery that ends on a limit waits 30 minutes, then 60, then 2 hours each time. One
 that ends in any other way says nothing about the quota and does not lengthen these waits: the
 next attempt may start a minute after a session that ended, as when its start failed, and 15
-minutes after another error. A pause whose time is over, with no work waiting for the
+minutes after another error. `QuotaProbe` and the pause carry `limit_only` for an attempt
+selected under this rule. An attempt an older log selected has no such field, and any failure
+of it lengthens the wait, so a replay gives the waits that log's daemon kept. A pause whose time is over, with no work waiting for the
 account, is not listed under Problems.
 The cooldown, selected probe and whether it was sent survive a restart. While a sent
 probe has no result, Problems shows `probe outcome unknown` with the agent and machine.

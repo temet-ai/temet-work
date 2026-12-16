@@ -1577,6 +1577,7 @@ fn launch_safety_round_trips(db: &Db) {
     use store::core::admission::{Key, Phase};
     use store::core::model::AgentState;
     use store::core::{Host, World};
+    use store::history::verify;
     let store = db.store("vimes");
     assert_eq!(
         one(
@@ -1614,15 +1615,18 @@ fn launch_safety_round_trips(db: &Db) {
     let account = store::core::quota::Key::new("hex", None);
     let due = w.quotas[&account].retry_ms;
     let mut h = Host::new(w, Vec::new());
-    h.handle(
-        due,
-        Event::QuotaProbe {
-            account: account.clone(),
-            retry_ms: due,
-            probe: Some(store::core::outage::Probe::Agent { agent: id.clone() }),
-        },
-    )
+    let mut old = serde_json::to_value(Event::QuotaProbe {
+        account: account.clone(),
+        retry_ms: due,
+        probe: Some(store::core::outage::Probe::Agent { agent: id.clone() }),
+        limit_only: true,
+    })
     .unwrap();
+    old["QuotaProbe"]
+        .as_object_mut()
+        .unwrap()
+        .remove("limit_only");
+    h.handle(due, serde_json::from_value(old).unwrap()).unwrap();
     h.handle(
         due,
         Event::LaunchSettled {
@@ -1635,7 +1639,41 @@ fn launch_safety_round_trips(db: &Db) {
     w = loaded(&store).expect("reload probe");
     assert_eq!(w.launches[&key][0].phase, Phase::Settled);
     assert_eq!(w.quotas[&account].agent, Some(id.clone()));
+    let mut due = due;
+    for wait in [30, 15] {
+        let mut h = Host::new(w, Vec::new());
+        for e in h.world().quota_events(due) {
+            h.handle(due, e).unwrap();
+        }
+        assert_eq!(h.world().quotas[&account].limit_only, wait == 15);
+        for e in [
+            Event::Continued {
+                agent: id.clone(),
+                due_ms: due,
+            },
+            Event::AgentChanged {
+                agent: id.clone(),
+                state: AgentState::Errored {
+                    line: "API Error: 529 overloaded".into(),
+                    limit: false,
+                },
+                lost: false,
+            },
+        ] {
+            h.handle(due, e).unwrap();
+        }
+        block_on(store.commit(vec![h.take_batch()])).expect("persist a failed recovery");
+        w = loaded(&store).expect("reload a failed recovery");
+        due += wait * 60_000;
+        let q = &w.quotas[&account];
+        assert_eq!((q.failures, q.retry_ms), (2, due));
+        let result = block_on(verify(&store, Default::default())).unwrap();
+        assert!(result.agrees(), "{wait} min: {result:?}");
+    }
     let mut h = Host::new(w, Vec::new());
+    for e in h.world().quota_events(due) {
+        h.handle(due, e).unwrap();
+    }
     h.handle(
         due,
         Event::Continued {
