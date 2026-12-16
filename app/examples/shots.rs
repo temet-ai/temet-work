@@ -515,6 +515,7 @@ const SHOTS: &[Shot] = &[
         selected: Some("ankh-morpork/guild#3"),
         ..problems("problems-project-open-dark", "dark", Screen::default, true)
     },
+    problems("problems-project-cleared", "dark", Screen::default, true),
     Shot {
         mode: ViewMode::Board,
         selected: Some("ankh-morpork/guild#3"),
@@ -902,6 +903,11 @@ fn main() -> gpui::Result<()> {
                     Screen::Project => {}
                 }
                 page.set_problems_open(s.problems == Some(true));
+                if s.name.ends_with("-cleared") {
+                    let reports: Vec<u64> = page.problems().skip(2).map(|p| p.report).collect();
+                    page.clear_problems(&reports);
+                    page.toggle_cleared();
+                }
                 if s.creating {
                     page.set_issue_draft(temet_work_app::composites::issues::new_issue_form::Draft {
                         title:"Light the route to Pseudopolis Yard".into(),
@@ -2689,6 +2695,7 @@ impl Render for Gallery {
                         name: st("tracker"),
                         text: st("GitHub answered 502 three times; the next read is in 2 min"),
                         scope: ProblemScope::Machine,
+                        report: 1,
                     },
                     ListProblem {
                         name: st("start reviewer on clacks#203"),
@@ -2697,6 +2704,7 @@ impl Render for Gallery {
                              tries again when one frees",
                         ),
                         scope: ProblemScope::Project(st("clacks")),
+                        report: 2,
                     },
                 ]))
                 .into_any_element(),

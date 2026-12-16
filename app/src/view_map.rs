@@ -153,6 +153,19 @@ pub fn problem_scope(view: &View, key: &str) -> Scope {
         .map_or(Scope::Unplaced, |id| Scope::Project(s(id)))
 }
 
+/// What the daemon reports wrong in `view`, on every project.
+fn problems(view: &View) -> Vec<Problem> {
+    view.problems
+        .iter()
+        .map(|(name, text)| Problem {
+            name: s(name.clone()),
+            text: s(text.clone()),
+            scope: problem_scope(view, name),
+            report: 0,
+        })
+        .collect()
+}
+
 /// "2026-12-12" as "12 Dec"; a date in another form is kept as it is.
 pub fn due(date: &str) -> SharedString {
     const MONTHS: [&str; 12] = [
@@ -1581,15 +1594,7 @@ pub fn project_view_with(
         title: s(id.0.clone()),
         facts,
         issues_url: issues_url.cloned().map(s),
-        problems: view
-            .problems
-            .iter()
-            .map(|(name, text)| Problem {
-                name: s(name.clone()),
-                text: s(text.clone()),
-                scope: problem_scope(view, name),
-            })
-            .collect(),
+        problems: problems(view),
         lanes: lanes(view, &milestones, &details, counts, columns.as_deref()),
         columns,
         groups: agent_groups(view, id, now_ms),
@@ -1729,6 +1734,7 @@ pub fn show_with(
     };
     page.set_view(view.and_then(|v| map(v, page.chosen())));
     if let Some(view) = view.filter(|v| v.projects.is_empty()) {
+        page.hear_problems(problems(view));
         let mut line = daemon(view, now_ms);
         line.answering = answering;
         line.status = status(view, None);
