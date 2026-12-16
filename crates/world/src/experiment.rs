@@ -59,7 +59,7 @@ impl World {
     }
 
     /// What the experiments page reads of this world, and nothing else
-    /// ([`crate::text::experiments_page`]).
+    /// (`crate::text::experiments_page`).
     pub fn experiments_part(&self) -> World {
         let mut issues: Vec<&IssueId> = self
             .experiments

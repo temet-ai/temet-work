@@ -80,7 +80,7 @@ fn review_facts(
 
 /// One block of lines for each of `issue`'s finished review rounds: its verdict,
 /// each point with the author's reply and what the next round made of it, whole
-/// or with `pointer` cut as [`crate::fit::cut`] cuts it.
+/// or with `pointer` cut as `crate::fit::cut` cuts it.
 pub fn round_blocks(issue: &Issue, pointer: Option<&str>) -> Vec<String> {
     let said = |text: &str| match pointer {
         None => indented(text, 9),

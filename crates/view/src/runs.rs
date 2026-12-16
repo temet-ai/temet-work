@@ -1,5 +1,5 @@
 //! The runs of one issue: each agent's work, and the loop's merge, under the stage
-//! it belonged to, built from the issue's events ([`runs`]).
+//! it belonged to, built from the issue's events (`runs`).
 
 #[cfg(test)]
 use crate::ids::AgentId;

@@ -396,7 +396,7 @@ pub struct ControlSpec {
 
 /// The control of a replay whose variant changes brief passages: an agent of the
 /// offering's role, with the key of the launch text it started with, whose passage
-/// spans are kept under [`crate::records::spans_key`].
+/// spans are kept under `crate::records::spans_key`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentControl {
     /// The agent's id.

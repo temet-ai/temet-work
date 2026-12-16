@@ -39,7 +39,7 @@ impl World {
 
     /// The variant an agent of `role` over `scope` runs: the declared one the
     /// setting names. `None` when none is named or the one named is no longer
-    /// declared ([`crate::variants::check_variants`]).
+    /// declared (`crate::variants::check_variants`).
     pub fn variant_of(&self, scope: &Scope, role: Role) -> Option<Variant> {
         let name = self.variant_for(scope, role)?;
         self.variant_named(&name)

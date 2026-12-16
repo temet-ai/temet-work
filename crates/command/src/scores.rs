@@ -1,13 +1,13 @@
 //! Scores of issues and of the steps that worked on them, read from what people
 //! decided: merges, overturns, moves, re-runs, corrections and reverts. They are
-//! a fold over the timed log ([`Scorer::apply`]) through a private [`World`].
+//! a fold over the timed log (`Scorer::apply`) through a private `World`.
 
 pub use temet_work_world::scores::{ruling_of, verdict_of};
 
 pub use temet_work_model::scores::{By, IssueScore, Judged, Kind, StepKey, StepScore};
 
 /// The per-issue score keys an experiment can be judged by: the issue
-/// measures [`group`] gives, each as one issue's value.
+/// measures `group` gives, each as one issue's value.
 pub const ISSUE_KEYS: [&str; 12] = [
     "merged",
     "reverted",

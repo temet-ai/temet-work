@@ -57,7 +57,7 @@ pub const CONTENT_PREFIX: &str = "sha256:";
 
 /// The key a text is kept under by its content: [`CONTENT_PREFIX`] and the 64
 /// hex digits of the SHA-256 of its bytes (71 characters, which
-/// [`name_refusal`] allows).
+/// `name_refusal` allows).
 pub fn text_key(text: &str) -> String {
     key_of(&crate::corpus::hash_of(text.as_bytes()))
 }

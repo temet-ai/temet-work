@@ -1,5 +1,5 @@
 //! The runs of one issue: each agent's work, and the loop's merge, under the stage
-//! it belonged to, built from the issue's events ([`runs`]).
+//! it belonged to, built from the issue's events (`runs`).
 
 use crate::event::Event;
 use crate::model::AgentState;
@@ -17,7 +17,7 @@ pub enum RunVerdict {
     Fix,
 }
 
-/// The event kinds [`runs`] reads: what a store returns for it.
+/// The event kinds `runs` reads: what a store returns for it.
 pub const KINDS: &[&str] = &[
     "StageStartRequested",
     "AgentStarted",
@@ -42,7 +42,7 @@ pub const KINDS: &[&str] = &[
     "PullHead",
 ];
 
-/// Whether `event` is a row [`runs`] reads: of a kind in [`KINDS`], and an
+/// Whether `event` is a row `runs` reads: of a kind in [`KINDS`], and an
 /// agent change only where the agent ends or its turn errors.
 pub fn is_read(event: &Event) -> bool {
     match event {

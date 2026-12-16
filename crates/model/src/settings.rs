@@ -191,7 +191,7 @@ pub struct Choice {
     pub accounts: Vec<String>,
     /// The services that carry on an agent's session by its id, for a
     /// runtime: the ones whose harness gives the program that resumes it
-    /// ([`crate::World::call_of`]).
+    /// (`crate::World::call_of`).
     pub resumes: Vec<String>,
 }
 
@@ -310,7 +310,7 @@ pub fn ratio_milli(text: &str) -> Option<u64> {
 }
 
 /// The step measures the analyst's main score may be (`eval_main_score`):
-/// those the step scores give each step a value of ([`crate::trend::step_value`]).
+/// those the step scores give each step a value of (`crate::trend::step_value`).
 pub const MAIN_SCORES: &[&str] = &[
     "rounds_after",
     "accepted_first",
@@ -834,7 +834,7 @@ pub const IMAGE_BRANCH: &str = "image_branch";
 pub const DEFAULT_IMAGE_BRANCH: &str = "temet-images";
 
 /// The setting that caps how far an issue's author's effort is stepped up
-/// ([`crate::World::chosen`]).
+/// (`crate::World::chosen`).
 pub const EFFORT_CAP: &str = "effort_cap";
 
 /// The setting that names where a project's notices go ([`crate::notice`]).

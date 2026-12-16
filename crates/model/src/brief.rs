@@ -44,7 +44,7 @@ pub struct Workplace {
     /// from the files its `[briefs]` names, under the repository's name.
     pub notes: Vec<(ProjectId, String)>,
     /// The notes on the issue the agent's role needs, the latest handoff of
-    /// its role first ([`crate::World::brief_notes_for`]).
+    /// its role first (`crate::World::brief_notes_for`).
     pub issue_notes: Vec<Note>,
     /// The passages of the brief a corpus variant withholds, replaces or adds
     /// to ([`crate::variants`]); none for an agent that runs no variant.
@@ -148,7 +148,7 @@ pub struct Pulled {
     /// the author reopens it or opens another in its repository.
     pub closed: bool,
     /// Whether its issue changes several repositories
-    /// ([`crate::World::changes_several`]), the same for each of the issue's
+    /// (`crate::World::changes_several`), the same for each of the issue's
     /// pull requests.
     pub several: bool,
 }
@@ -676,7 +676,7 @@ pub fn write(
     written(role, issue, source, repos, place, pulls, rules).0
 }
 
-/// [`write`], with where each passage of the brief's task lies in it, in the
+/// `write`, with where each passage of the brief's task lies in it, in the
 /// order the passages start.
 pub fn written(
     role: Role,
@@ -1011,7 +1011,7 @@ fn in_review_author(issue: &IssueId) -> String {
 
 /// The first prompt of the session of `role`'s last agent on `issue`, resumed
 /// to hear `messages` from the issue's other agents while its stage needs no
-/// agent of that role ([`crate::World::call_resume`]).
+/// agent of that role (`crate::World::call_resume`).
 pub fn called(role: Role, issue: &Issue, messages: &[&crate::model::Message]) -> String {
     let id = &issue.id;
     if let [m] = messages

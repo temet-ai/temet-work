@@ -1,5 +1,5 @@
 //! The analyst and the changes it offers: when an analysis starts, what an offering may
-//! name, the gates every offering goes through by one function ([`offering::offering_events`]),
+//! name, the gates every offering goes through by one function (`offering::offering_events`),
 //! and what an analyst may not read (`docs/commands.md`, `docs/objects.md`).
 
 use std::collections::BTreeMap;
@@ -448,7 +448,7 @@ pub struct CaseResult {
 pub struct ReplayRun {
     /// The set it runs on.
     pub set: Side,
-    /// The run of the daemon that started it ([`crate::Host`]'s first clock).
+    /// The run of the daemon that started it (`crate::Host`'s first clock).
     pub run_ms: u64,
     /// Which try it is, from 1.
     pub tries: u32,
@@ -625,7 +625,7 @@ pub enum ReplayChange {
 
 impl ReplayChange {
     /// Whether it changes passages of the brief, so its replay's control is an
-    /// agent's recorded launch text ([`offering::agent_control`]).
+    /// agent's recorded launch text (`offering::agent_control`).
     pub fn changes_brief(&self) -> bool {
         match self {
             Self::Corpus(v) => v.pieces.iter().any(|p| p.place == Place::Brief),

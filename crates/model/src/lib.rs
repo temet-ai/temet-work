@@ -125,7 +125,7 @@ pub struct IssueText {
     pub text: String,
 }
 
-/// How a part answers a command that reads code or CI ([`Part::read`]).
+/// How a part answers a command that reads code or CI (`Part::read`).
 pub enum Answer {
     /// The text, made now.
     Now(String),
@@ -159,7 +159,7 @@ impl std::fmt::Debug for Answer {
     }
 }
 
-/// One kept answer of a part's service ([`Part::kept`]).
+/// One kept answer of a part's service (`Part::kept`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fact {
     /// What it is, naming its part and service, as `tracker fake`.

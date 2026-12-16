@@ -552,7 +552,7 @@ pub struct Issue {
     #[serde(default)]
     pub reviews: Vec<Review>,
     /// The stages a person may move it to with `move`, in the loop's order, as
-    /// [`crate::moves::stage_move`] allows. Empty when every move is refused, and when the
+    /// `crate::moves::stage_move` allows. Empty when every move is refused, and when the
     /// daemon has no `move`.
     #[serde(default)]
     pub moves: Vec<String>,

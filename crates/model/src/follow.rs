@@ -1,6 +1,6 @@
 //! The state as keyed items for a front end that follows a summary: a line per project and no
 //! issue. A followed project adds its issues without their heavy fields, and a followed issue
-//! adds those. [`Snapshot::diff`] names what changed; [`Following`] says which items are heard.
+//! adds those. `Snapshot::diff` names what changed; `Following` says which items are heard.
 
 use serde::{Deserialize, Serialize};
 

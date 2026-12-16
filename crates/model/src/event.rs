@@ -462,7 +462,7 @@ pub enum Event {
         /// none for an agent on no issue, and in older logs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         brief: Option<String>,
-        /// The commit its work started from ([`setup::base_of`]).
+        /// The commit its work started from (`setup::base_of`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<String>,
         /// The key of its issue's text at the start, kept whole in `texts`.
@@ -881,7 +881,7 @@ pub enum Event {
     Told {
         /// The issue.
         issue: IssueId,
-        /// The count of events applied when the message was written ([`crate::World::applied`]):
+        /// The count of events applied when the message was written (`crate::World::applied`):
         /// the agent heard the notes written up to it. 0 in older logs, where it heard every note
         /// applied by its arrival.
         #[serde(default, skip_serializing_if = "crate::event::is_zero")]
@@ -1169,7 +1169,7 @@ pub enum Event {
     },
     /// A person held the daemon, with `temet-work hold` or by starting it with
     /// `temet-workd --hold`: nothing new starts until a person resumes it
-    /// ([`crate::World::held`]). The time is the log entry's.
+    /// (`crate::World::held`). The time is the log entry's.
     Held,
     /// A person lifted the hold with `temet-work resume`.
     Resumed,
@@ -1374,7 +1374,7 @@ pub enum Event {
         part_of: Option<IssueId>,
     },
     /// temet-work linked `issue` in its tracker as blocked by `on`, at `at_ms`:
-    /// the issue waits for `on` from now on ([`crate::World::links_made`]).
+    /// the issue waits for `on` from now on (`crate::World::links_made`).
     DependencyLinked {
         /// The issue that waits.
         issue: IssueId,

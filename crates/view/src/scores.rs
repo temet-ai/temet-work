@@ -1,6 +1,6 @@
 //! Scores of issues and of the steps that worked on them, read from what people
 //! decided: merges, overturns, moves, re-runs, corrections and reverts. They are
-//! a fold over the timed log ([`Scorer::apply`]) through a private [`World`].
+//! a fold over the timed log (`Scorer::apply`) through a private `World`.
 
 pub use temet_work_command::scores::{ISSUE_KEYS, since_ms};
 pub use temet_work_world::scores::{ruling_of, verdict_of};

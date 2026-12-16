@@ -143,7 +143,7 @@ pub struct Plan {
     pub settings: std::collections::BTreeMap<String, crate::settings::Value>,
     /// The shell command that runs only the test that shows the bug a fix
     /// fixes, in the first repository's work folder: run at the merge base and
-    /// at the head before each review round ([`crate::World::bug_test_due`]).
+    /// at the head before each review round (`crate::World::bug_test_due`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bug_test: Option<String>,
     /// That the issue needs no change, with [`Self::finding`].
@@ -334,7 +334,7 @@ pub struct Issue {
     pub send_backs: u8,
     /// The steps up its author took because it kept going back to be fixed,
     /// in order; the last one is what the author runs now
-    /// ([`crate::World::chosen`]).
+    /// (`crate::World::chosen`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub escalations: Vec<Escalation>,
     /// When a review round last went to a fresh author because the running one
@@ -660,7 +660,7 @@ pub struct Question {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stall: bool,
     /// For a stalled agent's question, the issue's movement when it was raised
-    /// ([`crate::World::movement`]).
+    /// (`crate::World::movement`).
     #[serde(default, skip_serializing_if = "is_none_yet")]
     pub moved: u64,
     /// The decision that ruled it, once ruled.
@@ -1299,7 +1299,7 @@ pub struct Agent {
     #[serde(default)]
     pub limited_ms: Option<u64>,
     /// Whether its session ended while its issue still waited on it
-    /// ([`crate::world::World::waiting_on`]) and its program was not lost. Only
+    /// (`crate::world::World::waiting_on`) and its program was not lost. Only
     /// such agents count toward the `starts` limit.
     #[serde(default)]
     pub ended_waited_on: bool,
@@ -1369,7 +1369,7 @@ pub struct Agent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
     /// The commit its work started from: its folder's, or the pull request's
-    /// head ([`setup::base_of`]).
+    /// head (`setup::base_of`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
     /// The key of its issue's text at the start, kept whole in `texts`.
@@ -1391,7 +1391,7 @@ pub struct Agent {
     pub used: Option<Used>,
     /// Whether it resumed the last agent's session to hear a message
     /// (`temet-work tell`) while its issue's stage needed no agent of its role
-    /// ([`crate::World::call_over`]).
+    /// (`crate::World::call_over`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub called: bool,
     /// Whether a person resumed it and controls when it stops.
@@ -1553,7 +1553,7 @@ fn is_zero_u64(n: &u64) -> bool {
 
 /// The latest reading of the free space on the disk that holds a machine's work
 /// folders: the smallest free figure over its folders' disks, and when it was
-/// read ([`crate::World::disk_free`]).
+/// read (`crate::World::disk_free`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiskReading {
     /// The bytes free.
@@ -1600,7 +1600,7 @@ impl std::fmt::Display for Account {
 }
 
 /// The daemon's clock and its offset from UTC, put in the world by the host at
-/// each batch ([`crate::Host::advance`]) for what `status` shows. It is not
+/// each batch (`crate::Host::advance`) for what `status` shows. It is not
 /// built from events.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Clock {
@@ -1756,7 +1756,7 @@ pub struct Group {
     pub refining_at_once: usize,
     /// Below how many issues in its work queue it starts an investigator; none
     /// for the default, twice the work folders of its projects
-    /// ([`crate::World::queue_low`]). 0 starts none.
+    /// (`crate::World::queue_low`). 0 starts none.
     #[serde(default)]
     pub queue_low: Option<usize>,
     /// Minutes from the end of its last investigation before another may start.
@@ -2772,7 +2772,7 @@ pub struct IssueStep {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     /// The commit its work folder started from, as the client gave it, else as
-    /// the daemon knew it ([`setup::base_of`]).
+    /// the daemon knew it (`setup::base_of`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
     /// Whether the client gave `base`.
@@ -2921,7 +2921,7 @@ pub struct OutcomeSent {
 }
 
 /// What came of a step, from what the world holds of its issue once the
-/// issue is done ([`crate::World::step_outcome`]).
+/// issue is done (`crate::World::step_outcome`).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StepOutcome {
     /// The issue.

@@ -1,5 +1,5 @@
 //! Messages between the agents of one issue (`temet-work tell`). A message moves
-//! no stage; it is taken by a working recipient ([`tell::hear`]), else typed once
+//! no stage; it is taken by a working recipient (`tell::hear`), else typed once
 //! its turn ends, or resumes the role's last session when none runs.
 
 use crate::ids::AgentId;
@@ -10,7 +10,7 @@ use crate::model::{Exchange, Issue, Message, PeerMessage, PeerQuestions, Role};
 /// same 100 KiB budget as the other briefs. Longer findings belong in notes.
 pub const MESSAGE_BYTES: usize = 64 * 1024;
 
-/// The most message text one [`tell::hear`] takes.
+/// The most message text one `tell::hear` takes.
 pub const HEAR_BYTES: usize = 9_000;
 
 /// What goes between two messages given at once.

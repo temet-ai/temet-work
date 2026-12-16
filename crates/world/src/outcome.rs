@@ -1,6 +1,6 @@
 //! What came of a review verdict or an arbiter's ruling once its issue settles
 //! it ([`Outcome`]), set once on the verdict or ruling and counted on its issue
-//! ([`Issue::outcomes`]) by role and by the `[[agent]]` the agent ran as.
+//! (`Issue::outcomes`) by role and by the `[[agent]]` the agent ran as.
 
 use temet_work_model::outcome::count;
 

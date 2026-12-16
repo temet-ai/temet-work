@@ -239,7 +239,7 @@ pub(crate) fn laid_out(parts: Vec<Part>) -> String {
     laid_out_spans(parts).0
 }
 
-/// [`laid_out`], with where each passage its marks name lies in the text, in
+/// `laid_out`, with where each passage its marks name lies in the text, in
 /// the order the passages start.
 pub(crate) fn laid_out_spans(parts: Vec<Part>) -> (String, Vec<Span>) {
     let fitted = layout(parts, LIMIT);
