@@ -272,6 +272,9 @@ pub enum Event {
     /// Saved issue stages take effect at the next execution boundary.
     IssueFlowsEnabled,
     AfterMergeStagesEnabled,
+    /// From here on an author whose ladder ends goes back to its group's agent only from
+    /// a model its plan changed; before it, from any other model or runtime.
+    StageModelsKept,
     /// A project was added, or its tracker changed.
     ProjectAdded {
         /// The project.
@@ -1891,6 +1894,7 @@ kinds!(
     LoopRulesChanged,
     IssueFlowsEnabled,
     AfterMergeStagesEnabled,
+    StageModelsKept,
     ProjectAdded,
     AreaDefined,
     SettingSet,

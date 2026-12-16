@@ -986,6 +986,7 @@ impl Starting {
         if !host.world().after_merge_stages_enabled() {
             host.handle(now_ms, temet_work_core::Event::AfterMergeStagesEnabled)?;
         }
+        host.keep_stage_models(now_ms)?;
         if hold && !host.world().held {
             host.handle(now_ms, temet_work_core::Event::Held)?;
         }

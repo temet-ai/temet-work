@@ -1354,6 +1354,10 @@ scope are kept with the counters too, as a scope and a number, so that log repla
 did. A project file that still gives `[review] rounds` keeps one line per ignored key with
 the file's state, shown under Problems; the value itself is not stored.
 
+The daemon records `StageModelsKept` once in the same way, with a flag in its counters. The
+event holds only its kind and the time. Send-backs logged before it replay under the older
+rule for an author whose ladder ends, so the steps already kept on issues stay as they are.
+
 An exhausted unreachable delivery or a delivery with an ambiguous result also writes
 `MessageNotHeard`, including its attempt count and runner error. Delivery cooldowns
 and paused input checks are held in memory; the message's failure survives a restart.

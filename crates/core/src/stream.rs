@@ -283,6 +283,7 @@ impl World {
             | E::LoopRulesChanged
             | E::IssueFlowsEnabled
             | E::AfterMergeStagesEnabled
+            | E::StageModelsKept
             | E::AreaDefined { .. }
             | E::SettingSet { .. }
             | E::SettingUnset { .. }

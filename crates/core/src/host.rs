@@ -452,6 +452,8 @@ pub struct Host {
     recover_pieces: bool,
     /// Whether to look in the loaded world for issues in progress without flow state.
     recover_flows: bool,
+    /// Whether this daemon records [`Event::StageModelsKept`] where its log lacks it.
+    keeps_stage_models: bool,
     /// The slots given back by work a part refused, until [`RefusedPlace::waits`] is over.
     refused_places: BTreeMap<crate::capacity::Slot, RefusedPlace>,
     /// How many events applied so far were about more than slots.
@@ -659,6 +661,7 @@ impl Host {
             discussion_slots: Default::default(),
             recover_pieces: true,
             recover_flows: true,
+            keeps_stage_models: false,
             refused_places: BTreeMap::new(),
             changes: 0,
             raise_all: true,
@@ -1954,6 +1957,23 @@ impl Host {
         ))
     }
 
+    /// Records [`Event::StageModelsKept`] once: now, or at the first round in which this
+    /// daemon decides the global stream and its log lacks it.
+    pub fn keep_stage_models(&mut self, now_ms: u64) -> Result<(), String> {
+        self.keeps_stage_models = true;
+        self.record_stage_models(now_ms)
+    }
+
+    fn record_stage_models(&mut self, now_ms: u64) -> Result<(), String> {
+        if self.keeps_stage_models
+            && !self.world.counters.stage_models_kept
+            && self.world.decides(&crate::Stream::Global)
+        {
+            self.handle(now_ms, Event::StageModelsKept)?;
+        }
+        Ok(())
+    }
+
     /// Starts an investigation for each group short of work, then the agents
     /// issues and investigations need and do not have (`World::missing`).
     pub fn recover(&mut self, now_ms: u64) -> Result<(), String> {
@@ -1989,6 +2009,7 @@ impl Host {
                 .collect();
             self.run(now_ms, failed)?;
         }
+        self.record_stage_models(now_ms)?;
         if self.recover_flows && self.world.decides(&crate::Stream::Global) {
             self.recover_flows = false;
             if self.world.lacks_flow_state() {

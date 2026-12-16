@@ -34,7 +34,7 @@ impl World {
             .stage_group(i, Step::Author)
             .or_else(|| i.group.clone())?;
         let selection = self.selection(&group, Role::Author, Some(&i.id));
-        let planned = selection.model_changed;
+        let gives_way = selection.model_changed || !self.counters.stage_models_kept;
         let now = Chosen::from(selection);
         let runs = now
             .runtime
@@ -93,7 +93,8 @@ impl World {
         }
         let differs = now.runtime.as_ref() != Some(&active.runtime)
             || now.model.as_ref() != Some(&active.model);
-        (carried.is_none() && planned && differs).then(|| step(active.effort.clone(), Some(active)))
+        (carried.is_none() && gives_way && differs)
+            .then(|| step(active.effort.clone(), Some(active)))
     }
 
     /// Whether `agent`, an author, runs what a later step up the ladder of its

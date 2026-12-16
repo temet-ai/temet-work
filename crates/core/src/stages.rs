@@ -45,7 +45,7 @@ pub(crate) struct Selection {
     pub model: Option<(String, Pick)>,
     pub effort: Option<(String, Pick)>,
     pub agent: Option<AgentSpec>,
-    /// Whether a model set for the issue is another than the one it would run without it.
+    /// Whether the issue's own model setting changes which model the agent runs.
     pub model_changed: bool,
 }
 

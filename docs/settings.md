@@ -399,6 +399,9 @@ changes, so its author steps up a ladder, one step for each send-back from the s
    running a plan's model goes back to the group's agent itself. A model from the stage, a
    workflow or an experiment stays, even when it differs from that agent's, and the ladder
    ends there. The same holds when the plan names the model the author would run without it.
+   Builds before this rule sent an author back to its group's agent from any other model or
+   runtime. A step one of them took stays on its issue after the upgrade, until a person's
+   move or a reopen starts the ladder again.
 
 Then the effort climbs again on the new agent, and so on up the ladder. Where it ends, with
 no `escalate_to` left, nothing changes: the author fixes the issue as it runs.
