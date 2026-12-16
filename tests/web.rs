@@ -2050,6 +2050,15 @@ fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_pag
     let db = Database::new();
     let quiet_dir = folder("ports");
     let mut quiet = daemon(db.url(), &quiet_dir, "daemon_host = \"quirm\"\n");
+    answering(&quiet_dir, &mut quiet);
+    let none = listening(quiet.id());
+    let _ = quiet.kill();
+    let _ = quiet.wait();
+    assert_eq!(
+        none,
+        Vec::<String>::new(),
+        "no TCP port without web or listen"
+    );
 
     let dir = folder("ports-web");
     let file = dir.join("temet-work").join("web-token");
@@ -2068,15 +2077,6 @@ fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_pag
         db.url(),
         &dir,
         &format!("daemon_host = \"pseudopolis\"\nweb = \"{at}\"\nlisten = \"{listen}\"\n"),
-    );
-    answering(&quiet_dir, &mut quiet);
-    let none = listening(quiet.id());
-    let _ = quiet.kill();
-    let _ = quiet.wait();
-    assert_eq!(
-        none,
-        Vec::<String>::new(),
-        "no TCP port without web or listen"
     );
     answering(&dir, &mut serving);
     let ports = listening(serving.id());
@@ -2116,7 +2116,7 @@ fn the_health_route_answers_a_monitor_without_a_token() {
         Duration::from_secs(2)
     );
     let r = start_with(web::Serving {
-        health_within: Duration::from_millis(200),
+        health_within: Duration::from_millis(100),
         ..web::Serving::new(token_file("page-health"))
     });
     assert_eq!(r.store.pings(), 0, "the page pings nothing while idle");

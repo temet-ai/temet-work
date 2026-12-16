@@ -103,6 +103,7 @@ fn fake_with(now: Arc<AtomicU64>, seen: Arc<Mutex<Vec<Seen>>>, overrides: Overri
     let base = format!("http://{}", listener.local_addr().expect("address"));
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
+            let _ = stream.set_nodelay(true);
             let mut reader = BufReader::new(stream.try_clone().expect("clone"));
             let mut line = String::new();
             let _ = reader.read_line(&mut line);
@@ -293,6 +294,7 @@ fn channel() -> (String, mpsc::Sender<Say>, Arc<AtomicUsize>) {
     std::thread::spawn(move || {
         let (mut open, mut flap) = (true, false);
         for stream in listener.incoming().flatten() {
+            let _ = stream.set_nodelay(true);
             let mut reader = BufReader::new(stream.try_clone().expect("clone"));
             loop {
                 let mut line = String::new();

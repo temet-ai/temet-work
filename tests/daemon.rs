@@ -6098,7 +6098,7 @@ merge = "squash"
                 std::time::Instant::now() < deadline,
                 "the daemon did not answer"
             );
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
         child
     }

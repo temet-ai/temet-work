@@ -2044,6 +2044,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn every_command_line_is_read_into_the_request_it_sends() {
+        cases![
+            workflow_arguments,
+            peer_question_commands,
+            the_reads_and_a_bad_command_line_are_parsed_as_they_are_sent,
+            each_command_reads_its_arguments_into_its_request,
+            step_session_commands,
+        ];
+    }
+
     fn workflow_arguments() {
         use temet_work_core::workflow::Stop;
         let parse = |line| request(&args(line), None, |_| panic!("file read")).map(|r| r.command);
@@ -2073,7 +2083,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
     fn peer_question_commands() {
         let parse = |line| {
             request(&args(line), Some("author-1".into()), |path| {
@@ -2237,7 +2246,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
     fn the_reads_and_a_bad_command_line_are_parsed_as_they_are_sent() {
         use temet_work_core::repository_change::{Detail, Kind};
         schedule_lines_are_read_as_they_are_sent();
@@ -2305,7 +2313,6 @@ pub(crate) mod tests {
         ];
     }
 
-    #[test]
     fn each_command_reads_its_arguments_into_its_request() {
         cases![
             code_host_reads_accept_their_selectors_and_options,
@@ -3143,7 +3150,6 @@ pub(crate) mod tests {
         assert!(USAGE.contains("temet-work hold ") && USAGE.contains("temet-work resume "));
     }
 
-    #[test]
     fn step_session_commands() {
         let read = |line: &str| request(&args(line), None, no_files).map(|r| r.command);
         let step = temet_work_core::model::StepRef {

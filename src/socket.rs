@@ -5147,30 +5147,38 @@ mod tests {
     /// rota.
     #[cfg(feature = "codehost")]
     fn watch_origin(dir: &Path) -> PathBuf {
+        use crate::git_history::{bare, commit};
         let repo = dir.join("watch");
-        std::fs::create_dir_all(repo.join(".temet-work")).expect("repo");
-        std::fs::create_dir_all(repo.join("src")).expect("src");
-        let write = |path: &str, text: &str| std::fs::write(repo.join(path), text).expect("write");
-        git(&repo, &["init", "--quiet", "-b", "main"]);
-        write(".temet-work/config.toml", "[review]\nrounds = 2\n");
-        std::fs::create_dir_all(repo.join("roles")).unwrap();
-        write("roles/vimes.md", "Read the roster");
-        write("src/rota.rs", "pub fn rota() {}\n");
-        git(&repo, &["add", "."]);
-        git(&repo, &["commit", "--quiet", "-m", "The watch house"]);
-        for (number, path, text) in [
-            ("57", ".temet-work/config.toml", "[review]\nrounds = 1\n"),
-            ("59", "src/rota.rs", "pub fn rota() { night() }\n"),
+        let mut stream = String::new();
+        commit(
+            &mut stream,
+            1,
+            "refs/heads/main",
+            None,
+            "The watch house",
+            &[
+                (".temet-work/config.toml", "[review]\nrounds = 2\n"),
+                ("roles/vimes.md", "Read the roster"),
+                ("src/rota.rs", "pub fn rota() {}\n"),
+            ],
+        );
+        for (mark, number, path, text) in [
+            (2, "57", ".temet-work/config.toml", "[review]\nrounds = 1\n"),
+            (3, "59", "src/rota.rs", "pub fn rota() { night() }\n"),
         ] {
-            git(&repo, &["checkout", "--quiet", "--detach", "main"]);
-            write(path, text);
-            git(&repo, &["commit", "--quiet", "-am", "A change"]);
-            git(
-                &repo,
-                &["update-ref", &format!("refs/pull/{number}/head"), "HEAD"],
+            let pull = format!("refs/pull/{number}/head");
+            commit(
+                &mut stream,
+                mark,
+                &pull,
+                Some(1),
+                "A change",
+                &[(path, text)],
             );
         }
-        git(&repo, &["checkout", "--quiet", "main"]);
+        bare(&repo.join(".git"), &stream);
+        git(&repo, &["config", "core.bare", "false"]);
+        git(&repo, &["reset", "--quiet", "--hard"]);
         repo
     }
 
