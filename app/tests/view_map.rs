@@ -1007,7 +1007,7 @@ fn a_problem_belongs_to_what_its_key_names_in_the_daemons_own_forms() {
                 "schedules of zz-unknown/nope, nightly, waiting".into(),
                 format!("zz-unknown/nope's {flow} at 5eed"),
                 format!("{client}zz-unknown/nope lamps in {WATCH}"),
-                format!("file \"Lamps\" in zz-unknown/nope"),
+                "file \"Lamps\" in zz-unknown/nope".to_string(),
                 format!("launch {WATCH} analyst"),
                 "unheld worktree lamps-2 on ankh".into(),
                 format!("remove the worktree /src/{WATCH}"),
