@@ -21,21 +21,17 @@ use crate::cases::Side;
 #[cfg(test)]
 use crate::corpus::Rule;
 #[cfg(test)]
-#[cfg(test)]
 use crate::effect::Effect;
 use crate::event::Event;
 use crate::experiment::{self, Judge, Origin, ReplayMeasure, Start};
-#[cfg(test)]
 #[cfg(test)]
 use crate::ids::MachineId;
 #[cfg(test)]
 use crate::ids::OfferingId;
 use crate::ids::{AgentId, IssueId, ProjectId};
 #[cfg(test)]
-#[cfg(test)]
 use crate::model::Step;
 use crate::model::{AgentState, Role, Stage};
-#[cfg(test)]
 #[cfg(test)]
 use crate::settings::Scope;
 use crate::trend::{DAY_MS, stage_of};

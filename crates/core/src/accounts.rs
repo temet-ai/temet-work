@@ -5,7 +5,6 @@
 pub use temet_work_command::accounts::check_accounts;
 
 #[cfg(test)]
-#[cfg(test)]
 use crate::ids::MachineId;
 #[cfg(test)]
 use crate::world::World;

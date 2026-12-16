@@ -7,7 +7,6 @@ pub use temet_work_model::corpus::{
 };
 
 #[cfg(test)]
-#[cfg(test)]
 use crate::ids::IssueId;
 use crate::ids::ProjectId;
 use crate::world::World;

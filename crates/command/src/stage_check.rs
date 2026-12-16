@@ -1,12 +1,9 @@
 //! Work on the author's commit before a round reaches its reviewers.
 
 #[cfg(test)]
-#[cfg(test)]
 use crate::ids::{IssueId, ProjectId};
 #[cfg(test)]
-#[cfg(test)]
 use crate::model::{Role, Stage};
-#[cfg(test)]
 #[cfg(test)]
 use crate::{Effect, World};
 pub use temet_work_model::stage_check::{Action, Job, Preparation, ResultOf, Update};

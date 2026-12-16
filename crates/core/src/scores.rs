@@ -5,7 +5,6 @@
 pub use temet_work_command::scores::{ISSUE_KEYS, since_ms};
 
 #[cfg(test)]
-#[cfg(test)]
 use temet_work_world::scores::client_rounds;
 use temet_work_world::scores::{
     Read, completed_work, judged_by, read_steps, texts, verdict_stages,
@@ -19,7 +18,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::effect::Effect;
 use crate::event::Event;
 use crate::ids::{AgentId, IssueId, ProjectId};
-#[cfg(test)]
 #[cfg(test)]
 use crate::model::StepKind;
 use crate::model::{

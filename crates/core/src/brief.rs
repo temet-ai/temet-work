@@ -3,18 +3,11 @@
 //! same `temet-work` commands a person does.
 
 #[cfg(test)]
-#[cfg(test)]
 pub(crate) use temet_work_world::fixture::brief::before_stop;
 
 #[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
 use temet_work_model::brief::RULE_POINTER;
 pub(crate) use temet_work_model::brief::closed_issue;
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
 #[cfg(test)]
 pub(crate) use temet_work_model::brief::issue_notes_part;
 pub use temet_work_model::brief::{
@@ -26,14 +19,9 @@ pub use temet_work_model::brief::{
 };
 
 #[cfg(test)]
-#[cfg(test)]
 use crate::fit;
 #[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
 use crate::ids::IssueId;
-#[cfg(test)]
 #[cfg(test)]
 use crate::model::{Issue, Role};
 

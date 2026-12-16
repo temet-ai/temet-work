@@ -9,9 +9,7 @@ pub use temet_work_model::cases::{
 };
 
 #[cfg(test)]
-#[cfg(test)]
 use crate::effect::Effect;
-#[cfg(test)]
 #[cfg(test)]
 use crate::ids::{MachineId, ProjectId};
 

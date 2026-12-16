@@ -7,9 +7,7 @@ pub use temet_work_model::outage::{Health, Probe, of_outage};
 use std::collections::BTreeMap;
 
 #[cfg(test)]
-#[cfg(test)]
 use crate::ids::{AgentId, GroupId};
-#[cfg(test)]
 #[cfg(test)]
 use crate::model::Role;
 use crate::model::{Account, AgentState};

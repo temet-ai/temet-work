@@ -15,7 +15,6 @@ pub use temet_work_model::files::{
 use std::collections::BTreeMap;
 
 #[cfg(test)]
-#[cfg(test)]
 use crate::model::Role;
 use crate::settings::Value;
 

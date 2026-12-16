@@ -3,15 +3,11 @@
 pub use temet_work_model::merge_check::MergeCheck;
 
 #[cfg(test)]
-#[cfg(test)]
 use crate::ids::{IssueId, ProjectId};
-#[cfg(test)]
 #[cfg(test)]
 use crate::model::Stage;
 #[cfg(test)]
-#[cfg(test)]
 use crate::{Effect, World};
-#[cfg(test)]
 #[cfg(test)]
 use std::collections::BTreeMap;
 

@@ -8,7 +8,6 @@ pub use temet_work_command::command::{Commands, depending, filing};
 pub(crate) use temet_work_command::fixture::command_plan_settings::plan as test_plan;
 
 #[cfg(test)]
-#[cfg(test)]
 pub(crate) use temet_work_world::fixture::command_plan_settings::refining;
 
 pub use temet_work_model::command::{At, Command, PERSON};
@@ -157,13 +156,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
 #[cfg(test)]
 pub(crate) use plan_settings::staged;
 

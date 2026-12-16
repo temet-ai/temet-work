@@ -3,7 +3,6 @@
 //! out and names the command that prints it.
 
 #[cfg(test)]
-#[cfg(test)]
 pub use temet_work_model::fit::ITEM_CHARS;
 pub(crate) use temet_work_model::fit::{Entry, Part, Rank};
 pub use temet_work_model::fit::{LIMIT, layout};

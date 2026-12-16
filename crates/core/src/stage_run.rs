@@ -3,15 +3,11 @@
 pub use temet_work_model::stage_run::{Pending, Report};
 
 #[cfg(test)]
-#[cfg(test)]
 use crate::flow::Kind;
-#[cfg(test)]
 #[cfg(test)]
 use crate::ids::IssueId;
 #[cfg(test)]
-#[cfg(test)]
 use crate::model::{Role, Stage, StepResult};
-#[cfg(test)]
 #[cfg(test)]
 use crate::{Effect, World};
 

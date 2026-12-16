@@ -11,14 +11,9 @@ pub use temet_work_model::write::{
 };
 
 #[cfg(test)]
-#[cfg(test)]
 use crate::settings::Scope;
 #[cfg(test)]
-#[cfg(test)]
 use crate::world::World;
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
 #[cfg(test)]
 use base64::Engine as _;
 

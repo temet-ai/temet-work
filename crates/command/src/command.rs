@@ -3,7 +3,6 @@
 //! against the issue's stage before it becomes an event.
 
 #[cfg(test)]
-#[cfg(test)]
 pub use temet_work_world::fixture::command_plan_settings::refining;
 
 pub use temet_work_model::command::{At, Command, PERSON};
@@ -13,16 +12,10 @@ use crate::effect::Effect;
 use crate::event::{Event, Verdict};
 use crate::ids::{AgentId, DecisionId, GroupId, IssueId, MilestoneId, ProjectId, RuleId};
 #[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
 use crate::model::Plan;
 use crate::model::{
     CheckState, Cost, Decision, DecisionKind, Point, Role, Rule, RuleState, Stage, Step,
 };
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
 #[cfg(test)]
 use crate::settings::Target;
 use crate::settings::{self, Agents, Scope};
@@ -3804,13 +3797,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
 #[cfg(test)]
 pub use crate::fixture::command_plan_settings::plan as test_plan;
 

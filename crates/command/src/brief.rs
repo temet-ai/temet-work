@@ -4,9 +4,6 @@
 
 pub use temet_work_model::brief::closed_issue;
 #[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
 pub use temet_work_model::brief::issue_notes_part;
 pub use temet_work_model::brief::{
     Analysing, Covered, Held, Investigating, MARKER, Pulled, RULING, Rules, STOP, Workplace,
@@ -16,6 +13,5 @@ pub use temet_work_model::brief::{
     revision_hearing, told, told_on, write, written,
 };
 pub(crate) use temet_work_model::brief::{MOST_POINTS, numbered, reply_flags};
-#[cfg(test)]
 #[cfg(test)]
 pub use temet_work_world::fixture::brief::before_stop;
