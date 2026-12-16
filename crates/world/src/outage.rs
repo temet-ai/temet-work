@@ -6,11 +6,10 @@ pub use temet_work_model::outage::{Health, Probe, of_outage};
 
 use std::collections::BTreeMap;
 
+use crate::admission::Key;
 #[cfg(test)]
 use crate::ids::{AgentId, GroupId};
-#[cfg(test)]
-use crate::model::Role;
-use crate::model::{Account, AgentState};
+use crate::model::{Account, AgentState, Role};
 use crate::{Effect, Event, World};
 
 impl World {
@@ -118,8 +117,29 @@ impl World {
         h.agent.is_some() || h.probe.is_none() || h.probe != Probe::of(effect)
     }
 
-    /// The global stream admits one eligible start per failing account. It
-    /// names the issue and role so its owner alone carries out the attempt.
+    /// Whether `probe`'s start holds a session slot: it is under way, and no longer missing.
+    pub(crate) fn probe_starting(&self, probe: &Probe) -> bool {
+        let key = match probe {
+            Probe::Agent { .. } => return false,
+            Probe::Issue { issue, role } => Key::Issue {
+                issue: issue.clone(),
+                role: *role,
+            },
+            Probe::Investigation { group } => Key::Group {
+                group: group.clone(),
+                role: Role::Investigator,
+            },
+            Probe::Analysis { group } => Key::Group {
+                group: group.clone(),
+                role: Role::Analyst,
+            },
+        };
+        self.held_slots()
+            .any(|s| !s.command && s.owner == key.stream() && s.job == key.to_string())
+    }
+
+    /// The global stream admits one eligible start per failing account, and keeps it
+    /// while it starts. It names the issue and role so its owner alone carries it out.
     pub fn outage_events(&self, now_ms: u64) -> Vec<Event> {
         let due: Vec<_> = self
             .health
@@ -132,10 +152,13 @@ impl World {
         let candidates = self.missing_without_outages().start;
         due.into_iter()
             .filter_map(|(account, h)| {
-                let probe = candidates
-                    .iter()
-                    .find(|e| self.account_of_start(e).as_ref() == Some(account))
-                    .and_then(Probe::of);
+                let starting = h.probe.clone().filter(|p| self.probe_starting(p));
+                let probe = starting.or_else(|| {
+                    candidates
+                        .iter()
+                        .find(|e| self.account_of_start(e).as_ref() == Some(account))
+                        .and_then(Probe::of)
+                });
                 (probe != h.probe).then(|| Event::AccountProbe {
                     account: account.clone(),
                     retry_ms: h.retry_ms.expect("failing"),
