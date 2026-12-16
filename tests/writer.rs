@@ -236,6 +236,16 @@ fn called(fake: &Fake, n: usize) {
     }
 }
 
+/// Waits until a commit has kept an event that `is` picks, so that commit can no longer
+/// take a failure set for the next one.
+fn kept(fake: &Fake, is: impl Fn(&Event) -> bool) {
+    let began = std::time::Instant::now();
+    while !fake.events().iter().any(|(_, e)| is(e)) {
+        assert!(began.elapsed() < AT_ONCE, "events: {:?}", fake.events());
+        std::thread::yield_now();
+    }
+}
+
 fn done(reply: &Receiver<Reply>) -> String {
     match reply.recv_timeout(AT_ONCE).expect("a reply") {
         Reply::Done { text } => text,
@@ -1037,7 +1047,10 @@ fn schedule_run_now_uses_the_queue() {
     let world = bells();
     let fake = Fake::holding(world.objects());
     let daemon = Running::with_clock(&fake, world, None, || 1);
-    called(&fake, 1);
+    kept(&fake, |e| {
+        matches!(e, Event::ScheduleChanged { change, .. }
+            if matches!(**change, temet_work_core::schedule::Change::Enabled { .. }))
+    });
     fake.fail_next("the disk is full");
     assert!(refused(&daemon.send(run_now())).contains("the disk is full"));
     assert!(daemon.scheduled.try_recv().is_err());

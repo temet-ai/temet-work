@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Check what scripts/check-changed picks, on made-up workspaces and on this one.
+
+    scripts/test-check-changed
+
+Builds and runs no crate. CI runs it on every pull request and push.
+"""
+
+import importlib.machinery
+import importlib.util
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+loader = importlib.machinery.SourceFileLoader("check_changed", str(HERE / "check-changed"))
+check = importlib.util.module_from_spec(importlib.util.spec_from_loader("check_changed", loader))
+loader.exec_module(check)
+
+TOP = Path("/ankh-morpork")
+ROOT = "watch"
+
+
+def meta(core, packages):
+    """What `cargo metadata` says of `packages`: name -> (folder, dependencies), where a
+    dependency is NAME, NAME? (optional), NAME! (dev) or NAME+ (build)."""
+    kinds = {"?": (None, True), "!": ("dev", False), "+": ("build", False)}
+
+    def dep(spec):
+        kind, optional = kinds.get(spec[-1], (None, False))
+        return {"name": spec.rstrip("?!+"), "kind": kind, "optional": optional, "path": "/somewhere"}
+
+    return {
+        "metadata": {"core": {name: [] for name in core}},
+        "packages": [{
+            "name": name,
+            "manifest_path": str(TOP / folder / "Cargo.toml"),
+            "dependencies": [dep(d) for d in deps] + [{"name": "serde", "kind": None, "path": None}],
+        } for name, (folder, deps) in packages.items()],
+    }
+
+
+# One core crate, as the workspace began.
+ONE = meta(["watch-core"], {
+    ROOT: ("", ["watch-core", "runner?", "herald?", "pigeon?", "drill?"]),
+    "watch-core": ("crates/core", []),
+    "runner": ("crates/parts/runner", ["watch-core"]),
+    "herald": ("crates/parts/herald", ["watch-core"]),
+    "pigeon": ("crates/services/pigeon", ["herald?"]),
+    "drill": ("crates/drill", ["watch-core", "runner", "pigeon!"]),
+})
+
+# A core of five. `view` and `scores` are side by side under `core`. The parts build with
+# `world` and their tests use `core`; `herald` also builds with `core` behind a feature.
+FIVE = meta(["watch-model", "watch-world", "watch-view", "watch-scores", "watch-core"], {
+    ROOT: ("", ["watch-model", "watch-core", "runner?", "herald?", "clacks?", "pigeon?", "imp?", "golem?", "drill?"]),
+    "watch-model": ("crates/model", []),
+    "watch-world": ("crates/world", ["watch-model"]),
+    "watch-view": ("crates/view", ["watch-world"]),
+    "watch-scores": ("crates/scores", ["watch-world"]),
+    "watch-core": ("crates/core", ["watch-view", "watch-scores"]),
+    "runner": ("crates/parts/runner", ["watch-world", "watch-core!"]),
+    "herald": ("crates/parts/herald", ["watch-world", "watch-core?", "watch-core!"]),
+    "clacks": ("crates/parts/clacks", ["watch-world", "watch-scores+"]),
+    "pigeon": ("crates/services/pigeon", ["herald?"]),
+    "imp": ("crates/services/imp", ["runner?"]),
+    "golem": ("crates/services/golem", ["clacks?"]),
+    "drill": ("crates/drill", ["watch-world", "runner", "imp!"]),
+})
+
+ALL = sorted(p["name"] for p in FIVE["packages"])
+# The app builds with `view`, and through it with `world` and `model`.
+APP = 'watch-view = { path = "../crates/view" }'
+CORE_APP = 'watch-core = { path = "../crates/core" }'
+
+# (what it shows, workspace, changed files, on main, the crates picked)
+PICKED = [
+    ("the one core crate reaches everything that builds with it and the root", ONE,
+     ["crates/core/src/lib.rs"], False, ["drill", "herald", "pigeon", "runner", ROOT, "watch-core"]),
+    ("a part reaches its service and the tests that use either, not the root", ONE,
+     ["crates/parts/herald/src/lib.rs"], False, ["drill", "herald", "pigeon"]),
+    ("a service reaches the tests that use it, not the root", ONE,
+     ["crates/services/pigeon/src/lib.rs"], False, ["drill", "pigeon"]),
+    ("on main any crate brings the root", ONE,
+     ["crates/services/pigeon/src/lib.rs"], True, ["drill", "pigeon", ROOT]),
+    ("the root package alone", ONE, ["src/lib.rs"], False, [ROOT]),
+    ("the lowest core crate reaches everything", FIVE, ["crates/model/src/ids.rs"], False, ALL),
+    ("an upper core crate leaves out its sibling, the crates under it, and what only builds "
+     "with a part whose tests alone use the core", FIVE,
+     ["crates/view/src/lib.rs"], False,
+     ["herald", "pigeon", "runner", ROOT, "watch-core", "watch-view"]),
+    ("a build dependency is followed as a normal one", FIVE, ["crates/scores/src/lib.rs"], False,
+     ["clacks", "golem", "herald", "pigeon", "runner", ROOT, "watch-core", "watch-scores"]),
+    ("the top core crate stops at a dev-dependency, and goes on through an optional one that "
+     "is a dev-dependency too", FIVE,
+     ["crates/core/src/host.rs"], False, ["herald", "pigeon", "runner", ROOT, "watch-core"]),
+    ("a part under a core of several still leaves the root out", FIVE,
+     ["crates/parts/runner/src/lib.rs"], False, ["drill", "imp", "runner"]),
+    ("a part on main brings the root", FIVE,
+     ["crates/parts/runner/src/lib.rs"], True, ["drill", "imp", "runner", ROOT]),
+    ("a service under a core of several reaches the tests that use it, not the root", FIVE,
+     ["crates/services/imp/src/lib.rs"], False, ["drill", "imp"]),
+    ("changes to two crates add up", FIVE,
+     ["crates/services/imp/src/lib.rs", "crates/core/src/host.rs"], False,
+     ["drill", "herald", "imp", "pigeon", "runner", ROOT, "watch-core"]),
+    ("text alone picks nothing, on main too", FIVE,
+     ["docs/ui.md", "crates/model/README.md"], True, []),
+]
+
+# (workspace, the app's manifest, changed file, whether the app is checked)
+APP_CHECKED = [
+    (ONE, CORE_APP, "crates/core/src/lib.rs", True),
+    (ONE, CORE_APP, "crates/parts/runner/src/lib.rs", False),
+    (FIVE, APP, "crates/view/src/lib.rs", True),
+    (FIVE, APP, "crates/model/src/ids.rs", True),
+    (FIVE, APP, "crates/scores/src/lib.rs", False),
+    (FIVE, APP, "crates/core/src/host.rs", False),
+    (FIVE, 'runner = { path = "../crates/parts/runner" }', "crates/core/src/host.rs", False),
+    (FIVE, 'herald = { path = "../crates/parts/herald" }', "crates/core/src/host.rs", True),
+    (FIVE, "", "app/src/main.rs", True),
+]
+
+
+def refused(core):
+    try:
+        check.crates_of(meta(core, {ROOT: ("", []), "watch-core": ("crates/core", [])}), TOP)
+    except SystemExit as e:
+        return str(e)
+    return ""
+
+
+def main():
+    failed = []
+
+    def same(what, got, want):
+        if got != want:
+            failed.append(f"{what}:\n  got  {got}\n  want {want}")
+
+    for what, ws, files, on_main, want in PICKED:
+        p = check.plan(files, check.crates_of(ws, TOP), on_main, app_text="")
+        same(what, p["packages"], sorted(want))
+        same(f"{what}: each crate has one reason", len(p["reasons"]), len(want))
+        same(f"{what}: the installed programs go with the root", p["install"], ROOT in want)
+    for ws, text, changed, want in APP_CHECKED:
+        p = check.plan([changed], check.crates_of(ws, TOP), app_text=text)
+        same(f"the app with {text or 'no crate'}, after {changed}", p["app"], want)
+    for shared in ("Cargo.toml", "Cargo.lock", ".config/nextest.toml", "scripts/check-changed"):
+        p = check.plan([shared], check.crates_of(FIVE, TOP), app_text=APP)
+        same(f"{shared} brings the whole workspace", (p["full"], p["app"], p["deny"]), (True, True, True))
+    same("a core crate the workspace lacks is refused", "watch-view" in refused(["watch-core", "watch-view"]), True)
+    same("a workspace that lists no core crate is refused", "names no crate" in refused([]), True)
+
+    here = check.workspace()
+    root = next(n for n, c in here.items() if not c["folder"])
+    for name, c in here.items():
+        if not c["folder"]:
+            continue
+        p = check.plan([c["folder"] + "src/lib.rs"], here)
+        same(f"{name} here: the root package is checked when it is a core crate", root in p["packages"], c["core"])
+        builds = {n for n, o in here.items() if n != root and name in o["deps"] | o["dev_deps"]}
+        same(f"{name} here: every crate that names it is checked", builds - set(p["packages"]), set())
+
+    print("\n".join(failed) or f"test-check-changed: {len(PICKED) + len(APP_CHECKED)} plans are right")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
