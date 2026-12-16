@@ -113,12 +113,15 @@ pub struct Verified {
     /// Each object that differs because retention deleted the events behind
     /// it, including a done issue's agents and their step ends.
     pub retained: Vec<String>,
-    /// The count of events and the time of the last one, when they stand where the global
-    /// claimant left them and every event since is another daemon's, on its own streams.
+    /// The count of events and the time of the last one, when they stand together where the
+    /// global claimant left them and every commit since is another daemon's.
     pub behind: Vec<String>,
-    /// Each stream whose kept events are not all those its last number counts, and
-    /// that no retention explains.
+    /// Each stream that lacks events its last number counts, or holds more, and that
+    /// no pruned agent of a done issue explains.
     pub missing: Vec<String>,
+    /// Each done issue's stream that lacks events, with how many and how many of its agents
+    /// show that retention deleted some. The kinds of those events are not known.
+    pub pruned: Vec<String>,
 }
 
 impl Verified {
@@ -128,42 +131,34 @@ impl Verified {
     }
 }
 
-/// The world's count and last time after each event that the global claimant's rows may
-/// not hold yet, from the last event they must hold.
+/// Finds whether the count of events and the time of the last one stand as the global
+/// claimant last wrote them, with only other daemons' commits after.
 #[derive(Default)]
 struct Tail {
+    /// The daemon that committed the last global event, while every event since names one.
     claimant: Option<String>,
-    states: Vec<(u64, Option<u64>)>,
+    /// The transaction of the last event replayed.
+    xid: u64,
+    /// The count and the time after that event.
+    at: (u64, Option<u64>),
+    /// Whether a transaction ended at the stored pair, and later ones are all others'.
+    left: bool,
 }
 
 impl Tail {
-    /// Notes `f`, just replayed onto `world`. The daemon of the last global event writes the
-    /// counts with each event it commits, so only other daemons' later events follow it.
-    fn note(&mut self, f: &Followed, world: &World) {
-        if f.stream == Stream::Global {
+    /// Notes `f`, just replayed onto `world`, against the `stored` count and time.
+    fn note(&mut self, f: &Followed, world: &World, stored: (u64, Option<u64>)) {
+        if f.cursor.xid != self.xid {
+            self.left |= self.at == stored;
+            self.xid = f.cursor.xid;
+        }
+        if f.daemon.is_empty() {
+            self.claimant = None;
+        } else if f.stream == Stream::Global {
             self.claimant = Some(f.daemon.clone());
         }
-        if self.claimant.as_ref().is_none_or(|d| *d == f.daemon) {
-            self.states.clear();
-        }
-        self.states.push((world.applied, world.activity.as_of_ms()));
-    }
-
-    /// Whether `stored` is the count or the last time as one of these events left it.
-    fn holds(&self, stored: Option<&Object>) -> bool {
-        match stored {
-            Some(Object::Applied(n)) => self.states.iter().any(|(count, _)| count == n),
-            Some(Object::AsOf(at)) => self.states.iter().any(|(_, time)| time == at),
-            _ => false,
-        }
-    }
-}
-
-/// The issue `event` on `stream` changes, when it can reopen it.
-fn issue_of<'a>(stream: &'a Stream, event: &'a Event) -> Option<&'a IssueId> {
-    match (stream, event) {
-        (_, Event::IssueSynced { issue, .. }) | (Stream::Issue(issue), _) => Some(issue),
-        _ => None,
+        self.left &= self.claimant.as_ref().is_some_and(|d| *d != f.daemon);
+        self.at = (world.applied, world.activity.as_of_ms());
     }
 }
 
@@ -233,9 +228,16 @@ pub async fn verify(
     let mut after = Cursor::default();
     let mut events = 0;
     let mut changed: BTreeSet<AgentId> = BTreeSet::new();
+    let count = match held.objects.get(&ObjectKey::Applied) {
+        Some(Object::Applied(n)) => *n,
+        _ => 0,
+    };
+    let time = match held.objects.get(&ObjectKey::AsOf) {
+        Some(Object::AsOf(at)) => *at,
+        _ => None,
+    };
     let mut tail = Tail::default();
     let mut read: BTreeMap<Stream, (u64, u64)> = BTreeMap::new();
-    let mut once_done: BTreeSet<IssueId> = BTreeSet::new();
     loop {
         let page = store.events_after(after, Vec::new(), IMPORT_BATCH).await?;
         if let Some(u) = page.unread {
@@ -267,19 +269,11 @@ pub async fn verify(
             if let Event::AgentChanged { agent, .. } = &f.event {
                 changed.insert(agent.clone());
             }
-            if let Some(issue) = issue_of(&f.stream, &f.event)
-                && world
-                    .issues
-                    .get(issue)
-                    .is_some_and(|i| i.stage == Stage::Done)
-            {
-                once_done.insert(issue.clone());
-            }
-            let (count, last) = read.entry(f.stream.clone()).or_default();
-            *count += 1;
+            let (kept, last) = read.entry(f.stream.clone()).or_default();
+            *kept += 1;
             *last = f.seq.max(*last);
             world.replay_event_at(f.at_ms, &f.event);
-            tail.note(f, &world);
+            tail.note(f, &world, (count, time));
         }
         events += page.events.len();
         after = page.next;
@@ -292,25 +286,21 @@ pub async fn verify(
     }
     let stored = held.objects.len();
     let seqs = held.after.seqs.clone();
-    let count = match held.objects.get(&ObjectKey::Applied) {
-        Some(Object::Applied(n)) => *n,
-        _ => 0,
-    };
     let mut kept = World::from_loaded(held, catalog).objects().objects;
     kept.insert(ObjectKey::Applied, Object::Applied(count));
+    kept.insert(ObjectKey::AsOf, Object::AsOf(time));
     let replayed = world.objects().objects;
-    let done = |i: &IssueId| {
-        matches!(
-            kept.get(&ObjectKey::Issue(i.clone())),
-            Some(Object::Issue { issue, .. }) if issue.stage == Stage::Done
-        )
-    };
     let done_issue = |a: &AgentId| {
         let issue = match kept.get(&ObjectKey::Agent(a.clone())) {
             Some(Object::Agent(agent)) => agent.issue.clone(),
             _ => None,
         };
-        issue.is_some_and(|i| done(&i))
+        issue.is_some_and(|i| {
+            matches!(
+                kept.get(&ObjectKey::Issue(i)),
+                Some(Object::Issue { issue, .. }) if issue.stage == Stage::Done
+            )
+        })
     };
     let pruned = |a: &AgentId| !changed.contains(a) && done_issue(a);
     let pruned_agents: BTreeSet<AgentId> = kept
@@ -325,6 +315,16 @@ pub async fn verify(
             matches!(kept.get(&ObjectKey::Agent(a.clone())),
                 Some(Object::Agent(agent)) if agent.issue.as_ref() == Some(i))
         })
+    };
+    let pruned_on = |i: &IssueId| {
+        let shows = |a: &&AgentId| {
+            let key = ObjectKey::Agent((*a).clone());
+            replayed.contains_key(&key)
+                && kept.get(&key) != replayed.get(&key)
+                && matches!(kept.get(&key),
+                    Some(Object::Agent(agent)) if agent.issue.as_ref() == Some(i))
+        };
+        pruned_agents.iter().filter(shows).count() as u64
     };
     let pruned_end = |key: &ObjectKey| {
         let (Some(Object::Step(stored)), Some(Object::Step(open))) =
@@ -369,28 +369,36 @@ pub async fn verify(
         objects: stored,
         ..Verified::default()
     };
-    let mut pruned_events = 0;
-    let streams: BTreeSet<&Stream> = if seqs.is_empty() {
+    let streams: BTreeSet<&Stream> = if seqs.is_empty() && store.daemon().is_empty() {
         BTreeSet::new()
     } else {
         seqs.keys().chain(read.keys()).collect()
     };
     for stream in streams {
         let numbered = seqs.get(stream).copied().unwrap_or_default();
-        let (count, last) = read.get(stream).copied().unwrap_or_default();
-        if count == numbered && last == numbered {
+        let (events, last) = read.get(stream).copied().unwrap_or_default();
+        if events == numbered && last == numbered {
             continue;
         }
-        let prunes = matches!(stream, Stream::Issue(i) if done(i) || once_done.contains(i));
-        if prunes && count < numbered && last <= numbered {
-            pruned_events += numbered - count;
+        let agents = match stream {
+            Stream::Issue(i) => pruned_on(i),
+            _ => 0,
+        };
+        if agents > 0 && last <= numbered && events + agents <= numbered {
+            out.pruned.push(format!(
+                "{stream} ({} of {numbered} events, {agents} agents)",
+                numbered - events
+            ));
         } else {
             out.missing.push(format!(
-                "{stream} ({count} events up to number {last}, of {numbered})"
+                "{stream} ({events} events up to number {last}, of {numbered})"
             ));
         }
     }
     let numbered: u64 = seqs.values().sum();
+    let whole = out.missing.is_empty() && out.pruned.is_empty();
+    let behind = whole && tail.left;
+    let counted = out.missing.is_empty() && !out.pruned.is_empty() && count == numbered;
     let keys: BTreeSet<&ObjectKey> = kept.keys().chain(replayed.keys()).collect();
     for key in keys {
         if kept.get(key) == replayed.get(key) || lacks_only_heads(kept.get(key), replayed.get(key))
@@ -398,7 +406,7 @@ pub async fn verify(
             continue;
         }
         let line = format!("{key:?}");
-        if !seqs.is_empty() && out.missing.is_empty() && tail.holds(kept.get(key)) {
+        if behind && matches!(key, ObjectKey::Applied | ObjectKey::AsOf) {
             out.behind.push(match key {
                 ObjectKey::Applied => format!("{line} ({count} of {})", world.applied),
                 _ => line,
@@ -410,6 +418,8 @@ pub async fn verify(
             ObjectKey::Issue(i) => pruned_issue(i),
             ObjectKey::Step(..) => pruned_end(key),
             ObjectKey::Write(_) => pruned_write(key),
+            ObjectKey::Applied => counted,
+            ObjectKey::AsOf => counted && time > world.activity.as_of_ms(),
             _ => false,
         };
         if by_retention {
@@ -417,15 +427,6 @@ pub async fn verify(
         } else {
             out.differs.push(line);
         }
-    }
-    if !out.retained.is_empty() && (seqs.is_empty() || pruned_events > 0) {
-        let past = !seqs.is_empty() && count > numbered;
-        let (counts, rest): (Vec<String>, Vec<String>) = out
-            .differs
-            .drain(..)
-            .partition(|l| (l == "Applied" && !past) || l == "AsOf");
-        out.differs = rest;
-        out.retained.extend(counts);
     }
     Ok(out)
 }

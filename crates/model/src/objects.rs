@@ -360,6 +360,8 @@ pub struct AfterLoad {
     pub seqs: BTreeMap<crate::Stream, u64>,
     /// The first transaction whose events the load may not hold.
     pub xid: u64,
+    /// When the last event kept was applied, in the order a reader takes them.
+    pub last_ms: Option<u64>,
     /// The parts' kept answers (`crate::Part::kept`), to seed them with.
     pub facts: Vec<crate::Fact>,
 }

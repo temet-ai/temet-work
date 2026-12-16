@@ -1490,6 +1490,8 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
         .collect();
     ensure(
         checked.agrees()
+            && checked.pruned.len() == 1
+            && checked.retained.contains(&"Applied".to_string())
             && retained_steps == [1, 4].map(|n| format!("{:?}", ObjectKey::Step(twelve(), n))),
         &format!("verify after a prune found {checked:?}"),
     )?;
@@ -1539,16 +1541,17 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
         ("with another commit", moved, false),
     ] {
         let mut changed = Batch::default();
-        changed
-            .changes
-            .put
-            .insert(key.clone(), Object::Round(stored));
+        changed.changes.put.extend([
+            (key.clone(), Object::Round(stored)),
+            (ObjectKey::Applied, Object::Applied(events.len() as u64 - 1)),
+        ]);
         block_on(store.commit(vec![changed])).map_err(|e| format!("a round {case}: {e}"))?;
         let checked = block_on(crate::history::verify(store.as_ref(), Default::default()))
             .map_err(|e| format!("a verify failed: {e}"))?;
         ensure(
-            checked.differs.contains(&format!("{key:?}")) != agrees,
-            &format!("verify of a round stored {case} found {checked:?}"),
+            checked.differs.contains(&format!("{key:?}")) != agrees
+                && checked.differs.contains(&"Applied".to_string()),
+            &format!("verify of a round stored {case}, with a low count, found {checked:?}"),
         )?;
     }
     Ok(())

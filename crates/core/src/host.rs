@@ -3208,6 +3208,14 @@ impl Host {
                 .put
                 .retain(|k, o| claim_free(k) || w.writes(&w.owner(k, Some(o))));
             changes.removed.retain(|k| w.writes(&w.owner(k, None)));
+            let recounts = w.recounted && w.writes(&crate::Stream::Global);
+            if recounts {
+                let as_of = w.activity.as_of_ms();
+                changes.put.extend([
+                    (crate::ObjectKey::Applied, crate::Object::Applied(w.applied)),
+                    (crate::ObjectKey::AsOf, crate::Object::AsOf(as_of)),
+                ]);
+            }
             let gained = std::mem::take(&mut self.gained);
             if !gained.is_empty() {
                 for (k, o) in w.objects().objects {
@@ -3224,6 +3232,7 @@ impl Host {
                     .map(|(k, o)| w.owner(k, Some(o))),
             );
             owners.extend(changes.removed.iter().map(|k| w.owner(k, None)));
+            self.world.recounted &= !recounts;
         }
         let facts = if self.world.claims.is_some() {
             self.parts.iter_mut().flat_map(|p| p.kept()).collect()

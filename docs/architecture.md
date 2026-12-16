@@ -1103,20 +1103,27 @@ committed since then of the issues it writes and applies them before anything el
 
 Each daemon's own world counts the events in the order it applied them (`World::applied`, an
 agent's `started`), so those counts differ between daemons; each such row is written by one
-daemon only. A load starts the count at the sum of the streams' last numbers when the stored
-count is lower (`World::from_loaded`): the numbers have no gaps and still count the events
-retention deleted, so a daemon counts what others committed while it was stopped. The syncs it
-then catches up on are in that sum and are not counted again (`Host::catch_up`).
+daemon only. A load that finds the stored count below the sum of the streams' last numbers
+takes that sum, and with it the time of the last event kept (`AfterLoad::last_ms`): the numbers
+have no gaps and still count the events retention deleted, so a daemon counts what others
+committed while it was stopped. The holder of the global claim writes the corrected pair in its
+first batch, checked like any other, even when that batch has no event (`World::recounted`). A
+daemon without the claim corrects only its own world. The syncs a daemon then catches up on
+change neither the count nor the time (`Host::catch_up`).
 
-The rows with the count and the time of the last event belong to the global claimant, so they
-stay as it last wrote them while other daemons commit on their own streams.
-`store::history::verify` accepts each of the two only at a value the replay gave from the
-claimant's last event on, with every later event another daemon's and on a stream other than
-the global one, and it lists them as behind (`Verified::behind`). It takes the claimant to be
-the daemon that committed the last global event. It also compares each stream's events with the
-stream's last number: a missing one is a failure (`Verified::missing`), unless its issue is or
-was done and retention may have deleted it. An event the build cannot read ends the check with
-an error.
+Those two rows belong to the global claimant, so they stay as it last wrote them while other
+daemons commit on their own streams. `store::history::verify` compares the stored rows, before
+any correction. It accepts a pair that lags only when the replay gave exactly that count and
+time at the end of one transaction, at or after the last one of the daemon that committed the
+last global event, and every later transaction is another named daemon's. It lists the pair as
+behind (`Verified::behind`). It accepts no lag on a store that lacks any event.
+
+It also compares each stream's events with the stream's last number. A stream that lacks some
+is a failure (`Verified::missing`), unless it is a done issue's and the rows of that issue's
+agents show state changes that no kept event made, which is what retention deletes. It must
+then lack at least one event for each such agent, and the stored count must be the sum of the
+streams' numbers. Which events are gone is not recorded, so those streams are listed
+(`Verified::pruned`). An event the build cannot read ends the check with an error.
 
 With nothing queued the loop sleeps until the earliest time a part
 asked for (`Due::next_ms`) or the next investigation may start, and with nothing due until

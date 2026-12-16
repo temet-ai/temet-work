@@ -243,6 +243,9 @@ pub struct World {
     pub gone: BTreeMap<ProjectId, Project>,
     /// How many events have been applied.
     pub applied: u64,
+    /// Whether a load corrected [`World::applied`] and the time of the last event, and
+    /// the store's rows hold neither yet.
+    pub recounted: bool,
     /// When each agent's state word changed, from the times events were
     /// applied at ([`World::apply_at`]); a world replayed without times has
     /// none.
@@ -433,7 +436,7 @@ impl World {
         self.record_quota(None, event);
         self.record_outage(None, event);
         let before = self.on_limit_before(event);
-        let out = self.change(0, event);
+        let out = self.change(0, event, 1);
         self.note_limit(before, None);
         let dirty = self.updated.note(&self.issues, None);
         self.update_summaries(event, 0, dirty);
@@ -448,19 +451,20 @@ impl World {
         self.apply_redacted_at(at_ms, &crate::redact::event(event))
     }
 
-    /// Applies a redacted event that [`World::applied`] counts already, as a load gave it:
-    /// the count stays, and the time of the last event does not go back.
+    /// Applies a redacted event from before this world was loaded: the count of events and
+    /// the time of the last one, which hold it already, stay as they are.
     pub fn apply_counted_at(&mut self, at_ms: u64, event: &Event) -> Vec<Effect> {
         let last = self.activity.as_of_ms();
-        self.applied = self.applied.saturating_sub(1);
-        let out = self.apply_redacted_at(at_ms, event);
-        if last > Some(at_ms) {
-            *self.activity.parts_mut().0 = last;
-        }
+        let out = self.apply_counting(at_ms, event, 0);
+        *self.activity.parts_mut().0 = last;
         out
     }
 
     pub fn apply_redacted_at(&mut self, at_ms: u64, event: &Event) -> Vec<Effect> {
+        self.apply_counting(at_ms, event, 1)
+    }
+
+    fn apply_counting(&mut self, at_ms: u64, event: &Event, count: u64) -> Vec<Effect> {
         let new_note = match event {
             Event::NoteWritten { note } if !self.notes.contains_key(&note.id) => {
                 Some(note.id.clone())
@@ -471,7 +475,7 @@ impl World {
         self.record_quota(Some(at_ms), event);
         self.record_outage(Some(at_ms), event);
         let before = self.on_limit_before(event);
-        let mut out = self.change(at_ms, event);
+        let mut out = self.change(at_ms, event, count);
         self.note_limit(before, Some(at_ms));
         let dirty = self.updated.note(&self.issues, Some(at_ms));
         self.update_summaries(event, at_ms, dirty);
@@ -632,12 +636,13 @@ impl World {
         }
     }
 
-    /// Changes the state for one event and returns what the daemon must do.
-    fn change(&mut self, at: u64, event: &Event) -> Vec<Effect> {
+    /// Changes the state for one event, counted `count` times, and returns what the daemon
+    /// must do.
+    fn change(&mut self, at: u64, event: &Event, count: u64) -> Vec<Effect> {
         let _graphs = crate::milestone_run::GraphPass::begin();
         let mut workflows = crate::workflow::Pass::default();
         let stage = self.stage_before(event);
-        self.applied += 1;
+        self.applied += count;
         let due_before = self.switch_backs_due();
         let done_before = self.done_in_case_projects();
         let mut out = Vec::new();

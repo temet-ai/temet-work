@@ -1785,86 +1785,147 @@ fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts
     );
 }
 
+/// Commits Carrot's list of its machine, on its own origin, once at each of `times`.
+fn carrot_lists(fake: &Fake, times: &[u64]) {
+    let mut carrot = Daemon::start(fake.daemon("carrot"), |_| Wants::default());
+    assert!(!carrot.shared.claims().global);
+    assert_counts_once(&carrot, fake);
+    for at in times {
+        let listed = Event::MachineListed {
+            machine: MachineId::new("carrot"),
+            listing: Default::default(),
+        };
+        carrot.host.handle(*at, listed).expect("listed");
+    }
+    carrot.commit().expect("kept on its own origin");
+}
+
 /// A store Vimes holds the global claim of and stopped on, with two events Carrot
-/// committed on its own origin since; and the count Vimes left.
+/// committed at once since; and the count Vimes left.
 fn written_past() -> (Fake, u64) {
     let fake = store();
     let mut vimes = Daemon::start(fake.daemon("vimes"), |_| Wants::default());
     vimes.host.handle(NOW + 1, Event::Held).expect("held");
     vimes.commit().expect("kept");
     let count = fake.events().len() as u64;
-    let mut carrot = Daemon::start(fake.daemon("carrot"), |_| Wants::default());
-    assert!(!carrot.shared.claims().global);
-    for at in [NOW + 2, NOW + 3] {
-        let listed = Event::MachineListed {
-            machine: MachineId::new("carrot"),
-            listing: Default::default(),
-        };
-        carrot.host.handle(at, listed).expect("listed");
-    }
-    carrot.commit().expect("kept on its own origin");
+    carrot_lists(&fake, &[NOW + 2, NOW + 3]);
     assert_eq!(fake.events().len() as u64, count + 2);
     (fake, count)
 }
 
-/// What another daemon commits while the global claimant is stopped is told by the
-/// replay, counted at the claimant's next start, and excuses no other difference.
+/// What others commit while the global claimant is stopped is told by the replay,
+/// excuses no other difference, and is counted by the claimant's first commit.
 fn events_committed_past_the_stopped_global_claimant_are_counted_when_it_returns() {
+    use temet_work_core::model::{Check, Plan};
     use temet_work_core::{Batch, Object, ObjectKey};
 
-    let (fake, count) = written_past();
-    let verify = || block_on(store::history::verify(&fake, Default::default())).expect("a replay");
-    let applied = format!("Applied ({count} of {})", count + 2);
-    for (case, stored, at, behind, differs) in [
-        ("as left", count, NOW + 1, vec![&*applied, "AsOf"], vec![]),
-        ("too low", count - 1, NOW + 1, vec!["AsOf"], vec!["Applied"]),
-        (
-            "too high",
-            count + 3,
-            NOW + 1,
-            vec!["AsOf"],
-            vec!["Applied"],
-        ),
-        ("too early", count, NOW, vec![&*applied], vec!["AsOf"]),
-        ("too late", count, NOW + 4, vec![&*applied], vec!["AsOf"]),
-        (
-            "as left again",
-            count,
-            NOW + 1,
-            vec![&*applied, "AsOf"],
-            vec![],
-        ),
-    ] {
-        let mut rows = Batch::default();
-        rows.changes.put.extend([
-            (ObjectKey::Applied, Object::Applied(stored)),
+    let replay = |fake: &Fake| block_on(store::history::verify(fake, Default::default()));
+    let rows = |fake: &Fake| {
+        let held = block_on(fake.load()).expect("a load").objects;
+        match (held.get(&ObjectKey::Applied), held.get(&ObjectKey::AsOf)) {
+            (Some(Object::Applied(n)), Some(Object::AsOf(Some(at)))) => (*n, *at),
+            other => panic!("{other:?}"),
+        }
+    };
+    let set = |fake: &Fake, count, at| {
+        let mut batch = Batch::default();
+        batch.changes.put.extend([
+            (ObjectKey::Applied, Object::Applied(count)),
             (ObjectKey::AsOf, Object::AsOf(Some(at))),
         ]);
-        block_on(fake.commit(vec![rows])).expect("the rows are set");
-        let found = verify();
-        assert_eq!(found.behind, behind, "{case}");
+        block_on(fake.commit(vec![batch])).expect("the rows are set");
+    };
+    let start = |fake: &Fake| Daemon::start(fake.daemon("vimes"), |_| Wants::default());
+
+    let (fake, count) = written_past();
+    let both = vec!["Applied", "AsOf"];
+    for (case, stored, at, differs) in [
+        ("as left", count, NOW + 1, vec![]),
+        ("too low", count - 1, NOW + 1, both.clone()),
+        ("too high", count + 3, NOW + 1, both.clone()),
+        ("the time of a later event", count, NOW + 2, both.clone()),
+        ("inside a commit", count + 1, NOW + 2, both),
+        ("a low count alone", count, NOW + 3, vec!["Applied"]),
+        ("an old time alone", count + 2, NOW + 1, vec!["AsOf"]),
+        ("as left again", count, NOW + 1, vec![]),
+    ] {
+        set(&fake, stored, at);
+        let found = replay(&fake).expect("a replay");
         assert_eq!(found.differs, differs, "{case}");
         assert_eq!(found.agrees(), differs.is_empty(), "{case}");
+        assert_eq!(found.behind.len(), if differs.is_empty() { 2 } else { 0 });
     }
 
-    let mut vimes = Daemon::start(fake.daemon("vimes"), |_| Wants::default());
-    assert_eq!(vimes.host.world().applied, count + 2);
-    vimes.host.handle(NOW + 4, Event::Resumed).expect("resumed");
-    vimes.commit().expect("kept");
-    let found = verify();
+    carrot_lists(&fake, &[]);
+    assert_eq!(rows(&fake), (count, NOW + 1), "not Carrot's to write");
+    let mut vimes = start(&fake);
+    vimes.commit().expect("a commit with no event");
+    assert_eq!(fake.events().len() as u64, count + 2);
+    assert_eq!(rows(&fake), (count + 2, NOW + 3));
+    let found = replay(&fake).expect("a replay");
     assert!(found.agrees() && found.behind.is_empty(), "{found:?}");
 
+    carrot_lists(&fake, &[NOW + 4]);
+    let found = replay(&fake).expect("a replay");
+    assert!(found.agrees(), "{found:?}");
+    assert_eq!(
+        found.behind,
+        [
+            format!("Applied ({} of {})", count + 2, count + 3),
+            "AsOf".into()
+        ]
+    );
+
+    vimes.follow(Cursor::default());
+    vimes.host.handle(NOW + 5, Event::Resumed).expect("resumed");
+    vimes.commit().expect("kept");
+    let total = fake.events().len() as u64;
+    assert_eq!(rows(&fake), (total, NOW + 5));
+    drop(vimes);
+    set(&fake, total - 2, NOW + 5);
+    let found = replay(&fake).expect("a replay");
+    assert_eq!(
+        found.differs,
+        ["Applied"],
+        "a low count after its own event"
+    );
+    start(&fake).commit().expect("a commit with no event");
+    assert_eq!(fake.events().len() as u64, total);
+    assert_eq!(rows(&fake), (total, NOW + 5));
+    assert!(replay(&fake).expect("a replay").agrees());
+
     let (fake, _) = written_past();
-    fake.lose_last();
-    let found = block_on(store::history::verify(&fake, Default::default())).expect("a replay");
+    fake.lose("MachineListed");
+    let found = replay(&fake).expect("a replay");
+    assert!(found.behind.is_empty() && !found.agrees(), "{found:?}");
+    assert!(found.missing[0].contains("origin carrot"), "{found:?}");
+
+    let fake = store();
+    let mut lone = Host::new(store::tests::loaded(&fake).unwrap(), Vec::new());
+    for e in [
+        synced_three(false),
+        Event::PlanWritten {
+            issue: issue("3"),
+            plan: Plan {
+                checks: vec![Check::new("the lamp burns", "a look at midnight")],
+                ..Plan::default()
+            },
+        },
+        synced_three(true),
+    ] {
+        lone.handle(NOW, e).expect("an event");
+    }
+    block_on(fake.commit(vec![lone.take_batch()])).expect("a commit");
+    fake.lose("PlanWritten");
+    let found = replay(&fake).expect("a replay");
     assert!(
-        !found.agrees() && found.missing.len() == 1 && found.missing[0].contains("origin carrot"),
-        "{found:?}"
+        found.pruned.is_empty() && found.missing[0].contains("issue watch#3"),
+        "a done issue with no pruned agent: {found:?}"
     );
 
     let (fake, _) = written_past();
     fake.write_unread(&Stream::Origin("carrot".into()), "Boiled");
-    let why = block_on(store::history::verify(&fake, Default::default())).expect_err("unread");
+    let why = replay(&fake).expect_err("unread");
     assert!(why.0.contains("Boiled"), "{why}");
 }
 

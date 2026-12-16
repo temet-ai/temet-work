@@ -238,10 +238,18 @@ pub async fn verify(
             found.retained.join(", ")
         ));
     }
+    if !found.pruned.is_empty() {
+        out.push_str(&format!(
+            "{} done issues lack events. Agents whose state changes are gone show that retention \
+             deleted some, but not that it deleted them all: {}\n",
+            found.pruned.len(),
+            found.pruned.join(", ")
+        ));
+    }
     if !found.behind.is_empty() {
         out.push_str(&format!(
             "{} as the daemon with the global claim last wrote them: other daemons committed \
-             every event since, and its next event counts them\n",
+             every event since, and its next commit or start counts them\n",
             found.behind.join(", ")
         ));
     }
