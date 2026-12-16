@@ -5292,7 +5292,7 @@ impl Part for CodeHosts {
         let note = match note.downcast::<WorkflowRead>() {
             Ok(result) => {
                 let WorkflowRead(read, found) = *result;
-                return match found.and_then(|texts| read.finish(world, texts)) {
+                return match found.and_then(|texts| world.finish_role_read(&read, texts)) {
                     Ok(events) => Outcome::Done {
                         events,
                         effects: vec![],

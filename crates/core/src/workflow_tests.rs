@@ -1238,16 +1238,23 @@ fn workflow_roles_follow_the_selected_program_and_survive_reload() {
         .keys()
         .map(|n| (n.clone(), "x".repeat(crate::workflow::ROLE_BYTES)))
         .collect();
-    assert!(many.finish(&w, large).unwrap_err().contains("262144"));
+    assert!(
+        w.finish_role_read(&many, large)
+            .unwrap_err()
+            .contains("262144")
+    );
     let command = edit(json!({"name":"draft","agent":"vimes","brief":"Plan the shift"}));
     let read = w.workflow_read(&command).unwrap().unwrap();
     assert_eq!(read.files["vimes"].path, "roles/vimes.md");
     for text in [String::new(), "x".repeat(crate::workflow::ROLE_BYTES + 1)] {
-        assert!(read.finish(&w, [("vimes".into(), text)].into()).is_err());
+        assert!(
+            w.finish_role_read(&read, [("vimes".into(), text)].into())
+                .is_err()
+        );
     }
     let raw = "---\nname: Watch\n---\nRead the ledger";
-    let event = read
-        .finish(&w, [("vimes".into(), raw.into())].into())
+    let event = w
+        .finish_role_read(&read, [("vimes".into(), raw.into())].into())
         .unwrap();
     let [event] = &event[..] else {
         panic!("one workflow set")

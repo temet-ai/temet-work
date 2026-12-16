@@ -1787,7 +1787,10 @@ impl Part for Harnesses {
         let note = match note.downcast::<oneshot::Answer>() {
             Ok(answer) => {
                 return Outcome::Done {
-                    events: answer.0.finish(world, answer.1).into_iter().collect(),
+                    events: world
+                        .finish_summary(&answer.0, answer.1)
+                        .into_iter()
+                        .collect(),
                     effects: Vec::new(),
                 };
             }

@@ -715,13 +715,12 @@ impl World {
     }
 }
 
-impl Prompt {
-    pub(crate) fn with_heads(mut self, w: &World, i: &Issue) -> Self {
-        self.heads = Some(w.prompt_heads(i));
-        self
-    }
-}
 impl World {
+    pub(crate) fn with_heads(&self, mut prompt: Prompt, i: &Issue) -> Prompt {
+        prompt.heads = Some(self.prompt_heads(i));
+        prompt
+    }
+
     fn prompt_heads(&self, i: &Issue) -> Heads {
         let changes = self
             .gathered

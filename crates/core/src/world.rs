@@ -5665,7 +5665,7 @@ impl World {
                 &self.rules_for(issue, group),
                 (evidence, limit),
             );
-            (written, prompt.with_heads(self, i))
+            (written, self.with_heads(prompt, i))
         };
         let spans = prompt.spans.clone();
         let prompts = crate::prompt::Modes::new(prompt, resumed, resume.as_ref(), limit);

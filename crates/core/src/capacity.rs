@@ -18,14 +18,12 @@ pub struct Slot {
     pub job: String,
 }
 
-impl Slot {
-    pub fn limit(&self, w: &World) -> Option<usize> {
-        let m = w.slots.get(&self.machine)?;
-        if self.command { m.commands } else { m.sessions }
-    }
-}
-
 impl World {
+    pub fn slot_limit(&self, slot: &Slot) -> Option<usize> {
+        let m = self.slots.get(&slot.machine)?;
+        if slot.command { m.commands } else { m.sessions }
+    }
+
     pub fn session_allowed(&self, launch: &crate::launch::Launch) -> bool {
         let m = &launch.machine;
         let eligible = match &launch.brief.issue {
@@ -280,7 +278,7 @@ impl World {
     }
 
     pub(crate) fn room_for(&self, s: &Slot) -> bool {
-        s.limit(self).is_none_or(|n| {
+        self.slot_limit(s).is_none_or(|n| {
             let used = if s.command {
                 self.held_slots()
                     .filter(|j| j.command && j.machine == s.machine)

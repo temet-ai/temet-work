@@ -4217,7 +4217,7 @@ impl Part for SummaryCalls {
             })
         });
         Outcome::Done {
-            events: call.finish(world, reply).into_iter().collect(),
+            events: world.finish_summary(&call, reply).into_iter().collect(),
             effects: vec![],
         }
     }

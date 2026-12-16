@@ -625,35 +625,35 @@ pub(crate) fn with_plan(
     Ok(events)
 }
 
-impl RoleRead {
-    pub fn finish(
+impl World {
+    pub fn finish_role_read(
         &self,
-        world: &World,
+        read: &RoleRead,
         mut texts: BTreeMap<String, String>,
     ) -> Result<Vec<crate::Event>, String> {
-        if self.revision != world.updated.revision(&self.issue)
-            || self.version != world.workflows.get(&self.issue).map_or(0, |w| w.at_ms)
+        if read.revision != self.updated.revision(&read.issue)
+            || read.version != self.workflows.get(&read.issue).map_or(0, |w| w.at_ms)
         {
             return Err(format!(
                 "{} changed while reading workflow agents",
-                self.issue
+                read.issue
             ));
         }
-        let state = world.project_files.get(&self.issue.project);
+        let state = self.project_files.get(&read.issue.project);
         if state
-            .is_none_or(|p| p.commit != self.observed || p.applied.as_ref() != Some(&self.commit))
+            .is_none_or(|p| p.commit != read.observed || p.applied.as_ref() != Some(&read.commit))
         {
             return Err(format!(
                 "{} project revision changed while reading workflow agents",
-                self.issue
+                read.issue
             ));
         }
-        let plan = world.plan_for_roles(self.by.as_ref(), &self.command)?;
-        let (mut workflow, files, renames) = world.workflow_files(&self.command)?;
-        if files != self.files {
+        let plan = self.plan_for_roles(read.by.as_ref(), &read.command)?;
+        let (mut workflow, files, renames) = self.workflow_files(&read.command)?;
+        if files != read.files {
             return Err(format!(
                 "{} workflow roles changed during the read",
-                self.issue
+                read.issue
             ));
         }
         for (name, file) in files {
@@ -666,10 +666,10 @@ impl RoleRead {
                 &file.stage,
                 &name,
                 text,
-                &self.commit,
+                &read.commit,
             )?;
         }
-        let saved = world.workflow_event(workflow, renames);
+        let saved = self.workflow_event(workflow, renames);
         match plan {
             Some(events) => with_plan(events, saved),
             None => Ok(vec![saved]),

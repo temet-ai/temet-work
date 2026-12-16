@@ -657,7 +657,9 @@ fn staged_plan_settles_roles_before_committing_the_plan() {
                 return Outcome::done();
             };
             let (read, role) = *result;
-            match role.and_then(|text| read.finish(world, [("vimes".into(), text)].into())) {
+            match role
+                .and_then(|text| world.finish_role_read(&read, [("vimes".into(), text)].into()))
+            {
                 Ok(events) => Outcome::Done {
                     events,
                     effects: Vec::new(),
