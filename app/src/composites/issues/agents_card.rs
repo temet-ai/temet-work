@@ -23,7 +23,8 @@ pub fn state(a: &Agent) -> AgentState {
         StateWord::Blocked => AgentState::Blocked,
         StateWord::Errored => AgentState::Failed,
         StateWord::Ended => AgentState::Ended,
-        _ => AgentState::Idle,
+        StateWord::Idle => AgentState::Idle,
+        StateWord::Unknown => AgentState::Unknown,
     }
 }
 

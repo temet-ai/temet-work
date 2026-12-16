@@ -650,6 +650,24 @@ fn main() -> gpui::Result<()> {
             capture(&mut cx, window.into(), dir, &name, &faces)?;
         }
     }
+    for (state, theme_name, width) in DAEMONS {
+        let name = format!("daemons-{state}-{theme_name}-{width}");
+        if !wanted(&name) {
+            continue;
+        }
+        let (mut cx, faces) = headless(theme_name)?;
+        cx.update(|cx| {
+            cx.set_global(temet_work_app::components::motion::clock::Clock::Fixed(
+                sample::NOW_MS,
+            ));
+            cx.set_reduce_motion(true);
+        });
+        let window = cx.open_window(size(px(*width), px(700.)), |window, cx| {
+            let page = cx.new(|_| second_daemon(state));
+            cx.new(|cx| Root::new(page, window, cx))
+        })?;
+        capture(&mut cx, window.into(), dir, &name, &faces)?;
+    }
     for (name, theme_name) in [
         ("live-dark-1440-milestones", "dark"),
         ("live-light-1440-milestones", "light"),
@@ -841,6 +859,29 @@ fn main() -> gpui::Result<()> {
                 page
             });
             page.update(cx, |p, cx| p.apply(cx));
+            cx.new(|cx| Root::new(page, window, cx))
+        })?;
+        capture(&mut cx, window.into(), dir, name, &faces)?;
+    }
+    let name = "live-dark-1440-start-narrow";
+    if wanted(name) {
+        let (mut cx, faces) = headless("dark")?;
+        cx.update(|cx| {
+            cx.set_global(temet_work_app::components::motion::clock::Clock::Fixed(
+                sample::NOW_MS,
+            ));
+            cx.set_reduce_motion(true);
+        });
+        let window = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+            let page = cx.new(|_| {
+                let mut view = sample::stages_project_view();
+                let detail = view.details.get_mut("watch#14").expect("the issue");
+                detail.start = Some(("merge".into(), None));
+                let mut page = Project::new(view, Some("watch#14".into()));
+                page.set_reader(|command, _| gpui::Task::ready(sample::stages_answer(&command)));
+                page.set_side_width(Some(px(320.)));
+                page
+            });
             cx.new(|cx| Root::new(page, window, cx))
         })?;
         capture(&mut cx, window.into(), dir, name, &faces)?;
@@ -1214,6 +1255,68 @@ fn recovery(state: &str) -> (Option<View>, Option<Problem>, Recovery) {
         "stale" => (Some(sample::world()), Some(stopped), ready),
         other => anyhow_exit(&format!("no recovery state {other}")),
     }
+}
+
+/// A window on a daemon a person added: what it shows, the theme and the width.
+const DAEMONS: &[(&str, &str, f32)] = &[
+    ("list", "dark", 1440.),
+    ("list", "light", 400.),
+    ("session", "dark", 1440.),
+    ("session", "light", 1440.),
+    ("stop-failed", "dark", 1440.),
+    ("gone", "dark", 1440.),
+];
+
+/// The Agents page of the window on the daemon Readers, in the [`DAEMONS`] state `state`.
+fn second_daemon(state: &str) -> Project {
+    use temet_work_app::composites::daemon::daemons_dialog::{DaemonEntry, DaemonsDraft};
+    let view = sample::world();
+    let gone = Problem::NoSocket {
+        path: "/run/user/1000/readers/daemon.sock".into(),
+    };
+    let mut page = Project::blank(None);
+    page.show_agents();
+    page.set_daemon_name("Readers", |_, _| {});
+    view_map::show(
+        &mut page,
+        Some(&view),
+        (state == "gone").then_some(&gone),
+        std::path::Path::new("/run/user/1000/readers/daemon.sock"),
+        sample::NOW_MS,
+    );
+    let blocked = view
+        .agents
+        .iter()
+        .find(|a| a.state == temet_work_view::view::StateWord::Blocked)
+        .expect("a blocked agent")
+        .clone();
+    let entry = |name: &str, socket: &str, here: bool| DaemonEntry {
+        name: name.to_string().into(),
+        socket: socket.into(),
+        here,
+        open: name == "Default",
+        added: name != "Default",
+    };
+    match state {
+        "list" => page.set_daemons(Some(DaemonsDraft {
+            entries: vec![
+                entry("Default", SOCKET, false),
+                entry("Readers", "/run/user/1000/readers/daemon.sock", true),
+                entry("Branch try", "/srv/ankh/try/daemon.sock", false),
+            ],
+            name: "Clacks".into(),
+            socket: "clacks.sock".into(),
+            problem: Some("The socket is a path that starts with /.".into()),
+        })),
+        "session" => page.show_agent_screen(blocked, sample::AGENT_SCREEN.into()),
+        "stop-failed" => {
+            let id = blocked.id.0.clone().into();
+            page.show_agent_screen(blocked, sample::AGENT_SCREEN.into());
+            page.stop_answered(&id, Err("the runner did not answer".into()));
+        }
+        _ => {}
+    }
+    page
 }
 
 /// Where the run menu's top left is in those shots: the lower edge of Hogswatch's head.

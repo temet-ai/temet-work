@@ -20,10 +20,12 @@ pub enum Status {
     Open,
     Blocked,
     Failed,
+    /// The state was not told, or who tells it is gone.
+    Unknown,
 }
 
 impl Status {
-    pub const ALL: [Status; 9] = [
+    pub const ALL: [Status; 10] = [
         Self::Passed,
         Self::Resolved,
         Self::Running,
@@ -33,6 +35,7 @@ impl Status {
         Self::Open,
         Self::Blocked,
         Self::Failed,
+        Self::Unknown,
     ];
 
     /// The theme's name for the status, such as `inProgress`.
@@ -47,6 +50,7 @@ impl Status {
             Self::Open => "open",
             Self::Blocked => "blocked",
             Self::Failed => "failed",
+            Self::Unknown => "unknown",
         }
     }
 

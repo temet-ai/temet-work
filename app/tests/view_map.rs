@@ -12,6 +12,7 @@ use temet_work_app::components::nav::agent_row::{ContextFill, Minute, Used};
 use temet_work_app::composites::daemon::problem_list::{Scope, Target};
 use temet_work_app::composites::decisions::decision_row::UndoCost;
 use temet_work_app::composites::issues::issue_actions::IssueActionsAgent;
+use temet_work_app::composites::issues::issue_pane::IssueDecision;
 use temet_work_app::composites::navigation::group_list::GroupListAgent;
 use temet_work_app::composites::navigation::side_nav::{SideNavPlace, move_project};
 use temet_work_app::daemon::{Problem, Recovery};
@@ -21,6 +22,7 @@ use temet_work_app::sample;
 use temet_work_app::theme::values::Rgba;
 use temet_work_app::view_map::{self, ago, due, notice, project_view, show, show_with};
 use temet_work_view::View;
+use temet_work_view::follow::{Followed, Following, Snapshot};
 use temet_work_view::ids::{IssueId, ProjectId};
 
 const CURRENT: &str = include_str!("../../crates/view/tests/fixtures/view.json");
@@ -1230,7 +1232,7 @@ fn every_state_word_of_the_view_has_a_status() {
     assert_eq!(view_map::agent_status(StateWord::Ended), None);
     assert_eq!(
         view_map::agent_status(StateWord::Unknown),
-        Some(Status::Waiting)
+        Some(Status::Unknown)
     );
 }
 
@@ -1779,6 +1781,24 @@ fn summarised(world: &View) -> View {
     whole.heard_by(&Default::default()).view()
 }
 
+/// The decisions Needs you lists for `view`, each with its issue, and how many wait on guild: in
+/// SideNav while another project is on screen, and on its card.
+fn waits_of(view: &View) -> (Vec<(String, String)>, usize, usize) {
+    let watch = ProjectId::new("ankh-morpork/watch");
+    let page = project_view(view, Some(&watch), sample::NOW_MS).expect("a project");
+    let row = |d: &IssueDecision| {
+        let issue = d.decision.issue.as_ref().expect("its issue");
+        (d.id.to_string(), issue.to_string())
+    };
+    let guild = "ankh-morpork/guild";
+    let mut nav = page.areas.iter().flat_map(|a| &a.projects);
+    let nav = nav.find(|p| p.id == guild).expect("in SideNav");
+    let mut cards = page.all.cards.iter();
+    let card = cards.find(|c| c.id == guild).expect("a card");
+    let rows = page.all.decisions.iter().map(row).collect();
+    (rows, nav.waiting, card.waiting)
+}
+
 #[test]
 fn all_projects_counts_and_squares_come_from_the_summary() {
     let mut world = sample::world();
@@ -1796,12 +1816,47 @@ fn all_projects_counts_and_squares_come_from_the_summary() {
         .clone();
     hooks.id = 6;
     hooks.issue = "ankh-morpork/guild#6".into();
-    world.decisions.push(hooks);
+    world.decisions.push(hooks.clone());
+    let mut closed = hooks.clone();
+    closed.id = 7;
+    closed.issue = "ankh-morpork/guild#99".into();
+    let mut overturned = hooks.clone();
+    overturned.id = 8;
+    overturned.overturned_to = Some(2);
+    world.decisions.extend([closed, overturned]);
     let view = summarised(&world);
     assert!(
         view.issues.iter().all(|i| i.id != "ankh-morpork/guild#6"),
         "the summary names only the issues at work"
     );
+    let mut twice = world.clone();
+    hooks.id = 9;
+    twice.decisions.push(hooks);
+    let whole = Snapshot::of(&twice, 1);
+    let mut following = Following::default();
+    following.follow(&Followed::Project(ProjectId::new("ankh-morpork/guild")));
+    following.follow(&Followed::Issue(IssueId::new("ankh-morpork/guild", "6")));
+    for (what, view) in [
+        ("the summary alone", summarised(&twice)),
+        (
+            "with guild and its issue",
+            whole.heard_by(&following).view(),
+        ),
+        ("the whole view", whole.view()),
+    ] {
+        let (rows, nav, card) = waits_of(&view);
+        let rows: Vec<_> = rows.iter().map(|(d, i)| (d.as_str(), i.as_str())).collect();
+        assert_eq!(
+            rows,
+            [
+                ("4", "ankh-morpork/watch#14"),
+                ("6", "ankh-morpork/guild#6"),
+                ("9", "ankh-morpork/guild#6"),
+            ],
+            "{what}: each open one once, and none closed or overturned"
+        );
+        assert_eq!((nav, card), (2, 2), "{what}: the counts are of those rows");
+    }
     let all = project_view(&view, None, sample::NOW_MS)
         .expect("a project")
         .all;
@@ -1895,10 +1950,15 @@ fn all_projects_counts_and_squares_come_from_the_summary() {
         ),
         (
             "7 at work".into(),
-            Some("2 wait on you".into()),
+            Some("2 decisions pending".into()),
             "8 agents on 2 machines".into()
         )
     );
+    let mut line = all.line;
+    for (waiting, words) in [(0, None), (1, Some("1 decision pending"))] {
+        line.waiting = waiting;
+        assert_eq!(line.waiting_words().as_deref(), words);
+    }
 
     let page = project_view(&view, None, sample::NOW_MS).expect("a project");
     let (mut areas, mut loose) = (page.areas, page.projects);

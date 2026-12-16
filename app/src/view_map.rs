@@ -75,17 +75,53 @@ pub fn stage(word: StageWord) -> Stage {
     }
 }
 
-/// The status an agent's state is drawn as. An ended agent is not listed, so it has none; a
-/// state this build lacks reads as waiting.
+/// The status an agent's state is drawn as. An ended agent is not listed, so it has none.
 pub fn agent_status(state: StateWord) -> Option<Status> {
     match state {
         StateWord::Working => Some(Status::Running),
         StateWord::Idle => Some(Status::Idle),
         StateWord::Blocked => Some(Status::Blocked),
         StateWord::Errored => Some(Status::Failed),
-        StateWord::Unknown => Some(Status::Waiting),
+        StateWord::Unknown => Some(Status::Unknown),
         StateWord::Ended => None,
     }
+}
+
+/// The status a list draws `a` with: its state's, where one on no issue counts as idle unless it
+/// needs a person or its state is not known.
+fn listed_status(a: &Agent) -> Status {
+    let status = agent_status(a.state).unwrap_or(Status::Idle);
+    match (&a.issue, status) {
+        (None, Status::Running) => Status::Idle,
+        _ => status,
+    }
+}
+
+/// `view` once its daemon has stopped: nothing says what its agents do now, so no agent and no
+/// issue is shown at work.
+fn stopped(view: &View) -> View {
+    let mut view = view.clone();
+    for agent in &mut view.agents {
+        if agent.state != StateWord::Ended {
+            agent.state = StateWord::Unknown;
+            agent.state_since_ms = None;
+            agent.activity = None;
+        }
+    }
+    for machine in &mut view.machines {
+        machine.reached = false;
+    }
+    for issue in &mut view.issues {
+        if issue.status == StatusWord::Busy {
+            issue.status = StatusWord::Waiting;
+        }
+        for stage in &mut issue.stages {
+            if stage.look == StageLook::Working {
+                stage.look = StageLook::Waiting;
+            }
+        }
+    }
+    view
 }
 
 /// A check's status; none when the log has none or holds a word this build lacks.
@@ -317,12 +353,9 @@ pub fn shared_folder(view: &View, agent: &Agent) -> Option<SharedFolder> {
 
 /// An agent as the Agents view lists it: its name and issue, model, state and time in it, its
 /// own line, its context and usage as last read, its series moved on to the clock, and the folder
-/// it shares. An agent on no issue is idle, as SideNav draws it.
+/// it shares.
 pub fn list_agent(view: &View, a: &Agent, now_ms: u64) -> GroupListAgent {
-    let status = match &a.issue {
-        Some(_) => agent_status(a.state).unwrap_or(Status::Idle),
-        None => Status::Idle,
-    };
+    let status = listed_status(a);
     GroupListAgent {
         id: s(a.id.0.clone()),
         name: s(a.id.0.clone()),
@@ -546,26 +579,18 @@ fn rank(cost: Option<UndoCost>) -> u8 {
     }
 }
 
-/// The decisions an agent marked high to undo that no one has overturned and whose point has not
-/// passed, oldest first, whether or not their issue is in the view.
-fn high_open(view: &View) -> Vec<&Decision> {
-    let mut open: Vec<&Decision> = view
+/// The decisions that wait on a person, oldest first: those an agent marked high to undo, not
+/// overturned and not yet past the point where the loop acts on an overturn. `view` is a
+/// [`Mirror`]'s, which has those of open issues alone and not always the issue itself.
+pub fn waiting(view: &View) -> Vec<&Decision> {
+    let mut waiting: Vec<&Decision> = view
         .decisions
         .iter()
         .filter(|d| undo_cost(d.cost) == Some(UndoCost::High))
         .filter(|d| d.overturned_to.is_none())
         .filter(|d| d.point.as_ref().is_none_or(|p| !p.passed))
         .collect();
-    open.sort_by_key(|d| d.id);
-    open
-}
-
-/// The decisions that wait on a person, oldest first: those an agent marked high to undo, not
-/// overturned, on an issue still open and not yet past the point where the loop acts on an
-/// overturn.
-pub fn waiting(view: &View) -> Vec<&Decision> {
-    let mut waiting = high_open(view);
-    waiting.retain(|d| view.issues.iter().any(|i| i.id == d.issue));
+    waiting.sort_by_key(|d| d.id);
     waiting
 }
 
@@ -676,13 +701,13 @@ pub fn place_cards(
 }
 
 /// Every project as its card shows it, in the order SideNav lists `areas` and `loose`, from the
-/// summary alone: issues at work, open milestones, issues with a waiting decision, done count.
+/// summary alone: issues at work, open milestones, decisions that wait on a person, done count.
 pub fn all_projects(
     view: &View,
     areas: &[SideNavArea],
     loose: &[SideNavProject],
 ) -> Vec<ProjectCardFacts> {
-    let waiting = high_open(view);
+    let waiting = waiting(view);
     let mut live: HashMap<&str, Vec<StateWord>> = HashMap::new();
     for a in running(view) {
         if let Some(issue) = a.issue.as_deref() {
@@ -712,7 +737,7 @@ pub fn all_projects(
                 SquareLook::Needs { sent_back: false }
             } else {
                 SquareLook::AtWork {
-                    idle: has(StateWord::Idle) && !has(StateWord::Working),
+                    idle: !has(StateWord::Working),
                 }
             },
         })
@@ -762,14 +787,13 @@ pub fn all_projects(
                     .issues
                     .iter()
                     .filter(own)
-                    .filter(|i| live.contains_key(i.id.as_str()))
+                    .filter_map(|i| live.get(i.id.as_str()))
+                    .filter(|states| states.iter().any(|s| *s != StateWord::Unknown))
                     .count(),
                 waiting: waiting
                     .iter()
                     .filter(|d| project_of(&d.issue) == p.id.0)
-                    .map(|d| d.issue.as_str())
-                    .collect::<std::collections::HashSet<_>>()
-                    .len(),
+                    .count(),
                 done: p.done,
                 milestones,
             }
@@ -860,10 +884,7 @@ fn agent_stage(view: &View, a: &Agent) -> Option<Stage> {
 /// issue) and how long it has been in it at `now_ms`, whether a person stopped it, and on hover
 /// what it is doing and where it runs.
 fn nav_agent(view: &View, a: &Agent, now_ms: u64) -> SideNavAgent {
-    let status = match &a.issue {
-        Some(_) => agent_status(a.state).unwrap_or(Status::Idle),
-        None => Status::Idle,
-    };
+    let status = listed_status(a);
     let runs = [Some(a.machine.0.as_str()), a.model.as_deref()]
         .into_iter()
         .flatten()
@@ -1794,6 +1815,11 @@ pub fn show_with(
     recovery: &Recovery,
 ) {
     let answering = problem.is_none();
+    let at_rest = match problem {
+        Some(DaemonProblem::NoSocket { .. }) => view.map(stopped),
+        _ => None,
+    };
+    let view = at_rest.as_ref().or(view);
     let counts = std::rc::Rc::new(counts.unwrap_or_default());
     let map = {
         let counts = counts.clone();
@@ -1833,9 +1859,12 @@ pub fn show_with(
     page.set_notice(notice);
 }
 
-/// [`show_with`] for the daemon entity's current state, at the clock's time.
-pub fn sync(page: &mut Project, daemon: &Daemon) {
+/// [`show_with`] for the daemon entity's current state, at the clock's time. Returns whether
+/// another run answers than the one the page showed.
+pub fn sync(page: &mut Project, daemon: &Daemon) -> bool {
     page.set_watch(daemon.watch.clone());
+    let another = page.set_run(daemon.run());
+    page.set_only_shown(daemon.only_shown());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -1852,4 +1881,5 @@ pub fn sync(page: &mut Project, daemon: &Daemon) {
         now,
         &daemon.recovery(),
     );
+    another
 }

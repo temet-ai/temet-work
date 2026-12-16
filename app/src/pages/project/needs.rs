@@ -10,12 +10,13 @@ use temet_work_view::attention::{Attention, AttentionKind};
 use temet_work_view::ids::{DecisionId, IssueId};
 use temet_work_view::version::{Guard, Version};
 
-use super::{IssueDetail, Project, keep};
-use crate::composites::decisions::decision_row::OverturnChoice;
+use super::{IssueDetail, Project, ProjectView, keep};
+use crate::composites::decisions::decision_row::{OverturnChoice, OverturnDraft};
 use crate::composites::decisions::needs_you::NeedsYou;
 use crate::composites::decisions::next_work::NextWork;
 use crate::composites::decisions::work_row::{OnWork, WorkRowFacts};
 use crate::composites::issues::issue_pane::IssueDecision;
+use crate::daemon::LATE;
 use crate::pages::part::{Build, Slot};
 
 /// Why a stage can't start, for a tooltip: the daemon's words, as a sentence.
@@ -25,15 +26,57 @@ pub(super) fn barred(why: SharedString) -> SharedString {
     format!("{}{}", first.unwrap_or_default(), letters.as_str()).into()
 }
 
+/// A decision as the window keeps what the person does with it: its issue and its id.
+type DecisionKey = (SharedString, SharedString);
+
 /// What the person asked for and the daemon has not answered, or refused.
 #[derive(Default)]
 pub(super) struct Asked {
     /// Each overturn by its decision: none while it is on its way, else why it was refused.
-    overturns: HashMap<SharedString, Option<SharedString>>,
+    overturns: HashMap<DecisionKey, Option<SharedString>>,
+    /// What the person filled in to overturn each decision and has not sent.
+    drafts: HashMap<DecisionKey, OverturnDraft>,
     /// The issues whose start is on its way.
     starts: HashSet<SharedString>,
     /// Whether every row that needs the person is drawn.
     all: bool,
+    /// How many times the rest was let go: an answer to what an earlier turn asked is late.
+    turn: u64,
+}
+
+impl Asked {
+    /// Lets go of what was asked and filled in, and gives how many reasons were typed.
+    fn forget(&mut self) -> usize {
+        let reasons = self.reasons();
+        self.overturns.clear();
+        self.drafts.clear();
+        self.starts.clear();
+        self.turn += 1;
+        reasons
+    }
+
+    /// How many overturns have a reason typed.
+    fn reasons(&self) -> usize {
+        let typed = |d: &&OverturnDraft| d.reason.as_ref().is_some_and(|r| !r.trim().is_empty());
+        self.drafts.values().filter(typed).count()
+    }
+
+    /// Whether an overturn has a reason typed that is not sent.
+    pub(super) fn unsent(&self) -> bool {
+        self.reasons() > 0
+    }
+
+    /// Forgets what was filled in for each decision that `view` shows overturned.
+    pub(super) fn reconcile(&mut self, view: &ProjectView) {
+        self.drafts.retain(|(issue, id), _| {
+            let detail = view.details.get(issue);
+            let mut decisions = detail
+                .and_then(|d| d.decisions.as_ref())
+                .into_iter()
+                .flatten();
+            !decisions.any(|d| &d.id == id && d.decision.overturned.is_some())
+        });
+    }
 }
 
 /// What NeedsYou draws.
@@ -50,37 +93,97 @@ impl Project {
         self.asked.starts.contains(key)
     }
 
-    /// `detail` with what became of the person's overturns of its decisions.
-    pub(super) fn with_overturns(&self, mut detail: IssueDetail) -> IssueDetail {
+    /// The `detail` of `issue` with what the person filled in to overturn its decisions and what
+    /// became of it.
+    pub(super) fn with_overturns(
+        &self,
+        issue: &SharedString,
+        mut detail: IssueDetail,
+    ) -> IssueDetail {
         for d in detail.decisions.iter_mut().flatten() {
-            self.mark(d);
+            self.mark(issue, d);
         }
         detail
     }
 
-    fn mark(&self, d: &mut IssueDecision) {
-        if let Some(refused) = self.asked.overturns.get(&d.id) {
+    fn mark(&self, issue: &SharedString, d: &mut IssueDecision) {
+        let key = (issue.clone(), d.id.clone());
+        if let Some(refused) = self.asked.overturns.get(&key) {
             d.pending = refused.is_none();
             d.error = refused.clone();
         }
+        d.draft = self.asked.drafts.get(&key).cloned();
     }
 
-    /// Overturns the decision `id` as `choice` says. A refusal shows under the decision with the
-    /// draft kept.
-    pub fn overturn(&mut self, id: &SharedString, choice: &OverturnChoice, cx: &mut Context<Self>) {
+    /// Lets go of every overturn and start asked for or filled in, as [`Asked::forget`] does, and
+    /// of the parts whose rows hold an open confirm.
+    pub(super) fn forget_asked(&mut self) -> usize {
+        self.parts.needs = None;
+        self.parts.next = None;
+        self.parts.pane = None;
+        self.dirty = true;
+        self.asked.forget()
+    }
+
+    /// Says in a toast why an overturn or a start is for no run the page is sure of, if it is.
+    fn refuse_unsure(&mut self) -> bool {
+        let why = self.unsure();
+        if let Some(why) = why {
+            self.sent(Err(why.into()));
+        }
+        why.is_some()
+    }
+
+    /// Keeps what the person filled in to overturn the decision `id` of `issue`, or forgets it
+    /// for none. What is typed on an earlier run's board is kept for no decision of this one.
+    pub(super) fn draft_overturn(
+        &mut self,
+        issue: &SharedString,
+        id: &SharedString,
+        draft: Option<OverturnDraft>,
+    ) {
+        if !self.daemons.seen.current() {
+            return;
+        }
+        let key = (issue.clone(), id.clone());
+        match draft {
+            Some(draft) => self.asked.drafts.insert(key, draft),
+            None => self.asked.drafts.remove(&key),
+        };
+        self.dirty = true;
+    }
+
+    /// Overturns the decision `id` of `issue` as `choice` says. A refusal shows under the
+    /// decision with the draft kept.
+    pub fn overturn(
+        &mut self,
+        issue: &SharedString,
+        id: &SharedString,
+        choice: &OverturnChoice,
+        cx: &mut Context<Self>,
+    ) {
         let (Ok(decision), Ok(option)) = (id.parse(), choice.option.parse()) else {
             return;
         };
+        if self.refuse_unsure() {
+            return;
+        }
         let command = Command::Overturn {
             decision: DecisionId(decision),
             option,
             reason: choice.reason.to_string(),
         };
-        let key = id.clone();
+        let asked = (issue.clone(), id.clone());
+        let (key, turn) = (asked.clone(), self.asked.turn);
         let sent = self.ask(command, cx, move |p, answer, _| {
+            if p.asked.turn != turn {
+                p.sent(Err(answer.err().unwrap_or_else(|| LATE.into())));
+                return;
+            }
             match answer {
                 Ok(text) => {
                     p.asked.overturns.remove(&key);
+                    p.asked.drafts.remove(&key);
                     p.sent(Ok(text));
                 }
                 Err(why) => {
@@ -90,7 +193,7 @@ impl Project {
             p.dirty = true;
         });
         let refused = (!sent).then(|| "No daemon to send to".into());
-        self.asked.overturns.insert(id.clone(), refused);
+        self.asked.overturns.insert(asked, refused);
         self.dirty = true;
     }
 
@@ -105,6 +208,9 @@ impl Project {
         let Some(issue) = IssueId::parse(key) else {
             return;
         };
+        if self.refuse_unsure() {
+            return;
+        }
         let command = Command::StartStage {
             issue,
             stage: stage.to_string(),
@@ -114,7 +220,13 @@ impl Project {
             },
         };
         let (done, asked) = (key.clone(), format!("Start {key}"));
+        let turn = self.asked.turn;
         let sent = self.ask(command, cx, move |p, answer, _| {
+            if p.asked.turn != turn {
+                let why = answer.err().unwrap_or_else(|| LATE.into());
+                p.sent(Err(format!("{asked}: {why}")));
+                return;
+            }
             p.asked.starts.remove(&done);
             p.sent(answer.map_err(|why| format!("{asked}: {why}")));
             p.dirty = true;
@@ -240,7 +352,9 @@ impl Project {
             .cloned()
             .collect();
         for d in &mut decisions {
-            self.mark(d);
+            if let Some(issue) = d.decision.issue.clone() {
+                self.mark(&issue, d);
+            }
         }
         let (work, next) = (rows(false), rows(true));
         if work.is_empty() && decisions.is_empty() {
@@ -288,10 +402,18 @@ fn presses(page: &WeakEntity<Project>) -> (OnWork, OnWork) {
     )
 }
 
+/// The issue of the decision `id` among `rows`.
+fn issue_of(rows: &[IssueDecision], id: &SharedString) -> Option<SharedString> {
+    let row = rows.iter().find(|d| &d.id == id)?;
+    row.decision.issue.clone()
+}
+
 fn needs_build(page: WeakEntity<Project>) -> Build<NeedsFacts> {
     Rc::new(move |f: &NeedsFacts, _, _| {
         let (open, act) = presses(&page);
-        let (toggles, overturns) = (page.clone(), page.clone());
+        let (toggles, overturns, drafts) = (page.clone(), page.clone(), page.clone());
+        let rows: Rc<[IssueDecision]> = f.decisions.clone().into();
+        let drafted = rows.clone();
         NeedsYou::new(f.decisions.clone())
             .work(f.work.clone(), open, act)
             .open(f.all, move |_, cx| {
@@ -303,10 +425,24 @@ fn needs_build(page: WeakEntity<Project>) -> Build<NeedsFacts> {
                     .ok();
             })
             .on_overturn(move |id, choice, _, cx| {
+                let Some(issue) = issue_of(&rows, id) else {
+                    return;
+                };
                 overturns
                     .update(cx, |p, cx| {
-                        p.overturn(id, choice, cx);
+                        p.overturn(&issue, id, choice, cx);
                         p.changed(cx);
+                    })
+                    .ok();
+            })
+            .on_draft(move |id, draft, cx| {
+                let Some(issue) = issue_of(&drafted, id) else {
+                    return;
+                };
+                drafts
+                    .update(cx, |p, cx| {
+                        p.draft_overturn(&issue, id, draft);
+                        p.apply(cx);
                     })
                     .ok();
             })

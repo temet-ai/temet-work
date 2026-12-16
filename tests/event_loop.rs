@@ -777,10 +777,12 @@ fn a_saved_configuration_reaches_a_follower_without_a_restart() {
         .watch_config(file.clone(), one.clone())
         .expect("watched");
     let listener = socket::bind(&at).expect("bind");
-    daemon.take_requests(socket::listen_on_with(
+    daemon.take_requests(socket::listen_on_both(
         listener,
+        None,
         daemon.views(),
         &person_file(&at),
+        Some("night-watch"),
     ));
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -789,6 +791,15 @@ fn a_saved_configuration_reaches_a_follower_without_a_restart() {
             .expect("runtime");
         let _ = runtime.block_on(daemon.run());
     });
+    let mut asker = BufReader::new(UnixStream::connect(&at).expect("connect"));
+    writeln!(asker.get_mut(), r#"{{"ask":"run"}}"#).expect("send");
+    let run = line_within(&mut asker, AT_ONCE).expect("its run");
+    assert_eq!(
+        serde_json::from_str::<Reply>(&run).expect("a reply"),
+        Reply::Done {
+            text: "night-watch".into()
+        }
+    );
     let mut follower = watch(&at);
     let two = one.replace(group, "");
     std::fs::write(&file, two).expect("write");

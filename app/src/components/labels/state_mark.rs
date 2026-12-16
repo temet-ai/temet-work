@@ -25,10 +25,12 @@ pub enum AgentState {
     Failed,
     Waiting,
     Ended,
+    /// Nothing says what it does now.
+    Unknown,
 }
 
 impl AgentState {
-    pub const ALL: [AgentState; 7] = [
+    pub const ALL: [AgentState; 8] = [
         Self::Working,
         Self::Blocked,
         Self::Idle,
@@ -36,6 +38,7 @@ impl AgentState {
         Self::Failed,
         Self::Waiting,
         Self::Ended,
+        Self::Unknown,
     ];
 
     /// The state a status stands for.
@@ -46,6 +49,7 @@ impl AgentState {
             Status::Passed | Status::Resolved => Self::Done,
             Status::Blocked => Self::Blocked,
             Status::Failed => Self::Failed,
+            Status::Unknown => Self::Unknown,
             Status::Idle | Status::Open => Self::Idle,
         }
     }
@@ -60,6 +64,7 @@ impl AgentState {
             Self::Failed => "Failed",
             Self::Waiting => "Waiting",
             Self::Ended => "Ended",
+            Self::Unknown => "Not known",
         }
     }
 }
@@ -185,6 +190,9 @@ impl RenderOnce for StateMark {
             AgentState::Waiting => Icon::new(IconName::Time)
                 .standard_at(icon)
                 .into_any_element(),
+            AgentState::Unknown => Icon::new(IconName::Minus)
+                .standard_at(icon)
+                .into_any_element(),
         };
         let selector = format!("state-mark-{}", self.id);
         Tooltip::new(self.id, tip)
@@ -226,6 +234,7 @@ mod tests {
                 (Status::Open, AgentState::Idle),
                 (Status::Blocked, AgentState::Blocked),
                 (Status::Failed, AgentState::Failed),
+                (Status::Unknown, AgentState::Unknown),
             ]
         );
         let mark = StateMark::new("m", AgentState::Working).since(Some("14:02".into()));

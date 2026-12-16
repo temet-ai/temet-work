@@ -3,13 +3,15 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, AnyView, App, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, StyleRefinement, Styled, Task, Window, div, px,
+    Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Task, Window, div,
+    px,
 };
 use temet_work_view::disk::{GB, gigabytes};
 use temet_work_view::ids::ProjectId;
 use temet_work_view::model::Channel;
 use temet_work_view::view::{AccountLine, MachineLine, TrackerState};
 
+use crate::components::controls::button::{Button, Size as ButtonSize, Variant};
 use crate::components::feedback::meter::Meter;
 use crate::components::labels::status_icon as icon;
 use crate::components::look::box_of;
@@ -229,6 +231,38 @@ impl Render for StatusLights {
     }
 }
 
+/// How many characters of a daemon's name the status row has room for.
+const NAME_SHOWN: usize = 24;
+
+/// `name` cut to [`NAME_SHOWN`] characters: a path to its end, any other name to its start.
+fn short(name: &str) -> String {
+    let long = name.chars().count();
+    if long <= NAME_SHOWN {
+        return name.into();
+    }
+    if name.starts_with('/') {
+        let end: String = name.chars().skip(long + 1 - NAME_SHOWN).collect();
+        format!("\u{2026}{end}")
+    } else {
+        let start: String = name.chars().take(NAME_SHOWN - 1).collect();
+        format!("{start}\u{2026}")
+    }
+}
+
+/// The daemon the window follows, by name: a click lists the others.
+pub fn daemon(
+    name: &SharedString,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    Button::new("daemon-name")
+        .text(short(name))
+        .size(ButtonSize::Small)
+        .variant(Variant::Outlined)
+        .tooltip(format!("{name}: open another daemon"))
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .into_any_element()
+}
+
 fn account_item(a: &AccountLine, index: usize, cx: &App) -> AnyElement {
     let name = a.account.name.as_deref().unwrap_or("default");
     let title = format!("{} · {name} on {}", a.account.runtime, a.account.machine);
@@ -376,4 +410,26 @@ pub fn items(
         items.push(pop.into_any_element());
     }
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short;
+
+    #[test]
+    fn a_long_name_keeps_its_start_and_a_path_its_end() {
+        for (name, shown) in [
+            ("Readers", "Readers"),
+            (
+                "The lamps of Treacle Mine Road",
+                "The lamps of Treacle Mi\u{2026}",
+            ),
+            (
+                "/run/user/1000/readers/daemon.sock",
+                "\u{2026}000/readers/daemon.sock",
+            ),
+        ] {
+            assert_eq!(short(name), shown);
+        }
+    }
 }

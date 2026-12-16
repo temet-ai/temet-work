@@ -30,6 +30,7 @@ use temet_work_app::composites::navigation::group_list::{
     GroupList, GroupListAgent, GroupListGroup,
 };
 use temet_work_app::composites::projects::add_project_dialog::{AddEvent, AddScreen};
+use temet_work_app::daemon::{Problem, Run, STALE};
 use temet_work_app::pages::project::{Grouping, Project, ViewMode};
 use temet_work_app::{assets, sample, theme, view_map};
 use temet_work_view::Command;
@@ -668,6 +669,14 @@ fn overturn_asks_for_an_option_and_a_reason_then_hands_them_back() {
     click(vcx, "overturn-d1-cancel");
     assert!(vcx.debug_bounds("overturn-d1-reason").is_none());
     assert!(vcx.debug_bounds("overturn-d1").is_some());
+    click(vcx, "overturn-d1");
+    click(vcx, "overturn-d1-reason");
+    vcx.simulate_input("Twelve");
+    vcx.simulate_keystrokes("escape");
+    draw(vcx);
+    let reason = vcx.debug_bounds("overturn-d1-reason");
+    assert!(reason.is_some(), "Escape drops no typed reason");
+    click(vcx, "overturn-d1-cancel");
     click(vcx, "overturn-d1");
     click(vcx, "overturn-d1-reason");
     vcx.simulate_keystrokes("escape");
@@ -3387,6 +3396,58 @@ fn stages_card_reads_once_on_open_draws_a_row_per_stage_and_opening_rows_reads_n
         ["workflow", "steps", "workflow", "runs", "notes"],
         "opening and shutting reads nothing"
     );
+
+    let sent = Rc::new(RefCell::new(Vec::<Command>::new()));
+    let into = sent.clone();
+    page.update(vcx, |p, cx| {
+        let mut view = p.view().clone();
+        let detail = view.details.get_mut("watch#12").expect("the issue");
+        detail.start = Some(("merging".into(), None));
+        detail.version = 9;
+        p.set_view(Some(view));
+        p.set_sender(move |command, _| {
+            into.borrow_mut().push(command);
+            gpui::Task::ready(Ok("started".into()))
+        });
+        p.set_side_width(Some(px(320.)));
+        p.changed(cx);
+    });
+    draw(vcx);
+    let side = vcx.debug_bounds("side").expect("the pane");
+    for control in ["stages-view", "stages-start", "fold-Stages"] {
+        let right = vcx.debug_bounds(control).expect(control).right();
+        assert!(right <= side.right(), "{control} in the narrowest pane");
+    }
+    click(vcx, "fold-Stages");
+    assert!(!drawn(vcx, "run-row-refining-0"), "folded to its head");
+    let starts = || {
+        let sent = sent.borrow();
+        let starts = sent.iter();
+        let starts = starts.filter(|c| matches!(c, Command::StartStage { .. }));
+        starts.cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(starts(), [], "folding starts nothing");
+    click(vcx, "stages-start");
+    let start = Command::StartStage {
+        issue: IssueId::new("watch", "12"),
+        stage: "merging".into(),
+        guard: temet_work_view::version::Guard {
+            expect: Some(temet_work_view::version::Version::Revision(9)),
+            force: false,
+        },
+    };
+    assert_eq!(starts(), [start], "Start works on a folded card, once");
+    assert!(!drawn(vcx, "run-row-refining-0"), "which stays folded");
+    page.update(vcx, |p, cx| {
+        let mut view = p.view().clone();
+        let detail = view.details.get_mut("watch#12").expect("the issue");
+        detail.start = Some(("merging".into(), Some("the daemon is held".into())));
+        p.set_view(Some(view));
+        p.changed(cx);
+    });
+    draw(vcx);
+    click(vcx, "stages-start");
+    assert_eq!(starts().len(), 1, "a stage that can't start sends nothing");
 }
 
 #[test]
@@ -4002,8 +4063,13 @@ fn a_long_issue_folds_section_by_section_and_its_pane_closes_and_opens_again() {
     };
     assert_eq!(selected(vcx).as_deref(), Some(ISSUE));
 
+    click(vcx, "overturn-1");
+    type_into(vcx, "overturn-1-reason", "Broad Way floods");
+    click(vcx, "fold-Decisions");
+    assert!(!drawn(vcx, "overturn-1-reason"));
     press_key(vcx, "q");
     assert_eq!(selected(vcx), None);
+    assert!(vcx.read_entity(&page, |p, _| p.unsent()), "a reason waits");
     press_key(vcx, "enter");
     assert_eq!(
         selected(vcx).as_deref(),
@@ -4029,6 +4095,17 @@ fn a_long_issue_folds_section_by_section_and_its_pane_closes_and_opens_again() {
     };
     let acted = sent.borrow().iter().filter(|c| acts(c)).count();
     assert_eq!(acted, 0, "closing and folding ask for nothing");
+    click(vcx, "fold-Decisions");
+    click(vcx, "overturn-1-confirm");
+    assert_eq!(
+        sent.borrow().iter().rfind(|c| acts(c)),
+        Some(&Command::Overturn {
+            decision: temet_work_view::ids::DecisionId(1),
+            option: 2,
+            reason: "Broad Way floods".into(),
+        }),
+        "what was typed outlives the fold and the close"
+    );
 }
 
 /// An issue's pane alone, folding its sections as the page does, with a pull request as it was
@@ -4611,6 +4688,126 @@ mod all_pages {
     }
 
     #[test]
+    fn an_agents_pane_reads_and_stops_only_a_session_it_can_reach() {
+        use futures_channel::oneshot;
+        use temet_work_view::Reply;
+        const ROW: &str = "agent-row-reviewer-7";
+        let mut w = Every::open();
+        let world = sample::world();
+        w.page.update(w.vcx, |p, cx| {
+            p.show_agents();
+            p.changed(cx);
+        });
+        w.settle();
+        click(w.vcx, ROW);
+        let after_a_second = |w: &mut Every| {
+            w.vcx
+                .executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            w.settle();
+            w.reads.borrow().len()
+        };
+        let controls = |w: &mut Every| {
+            w.settle();
+            (drawn(w.vcx, "agent-stop"), drawn(w.vcx, "terminal-screen"))
+        };
+        let problem = |w: &mut Every| {
+            let pane = w.vcx.read_entity(&w.page, |p, _| p.agent_pane());
+            pane.expect("the pane").problem.map(|why| why.to_string())
+        };
+        let only_shown = |w: &mut Every, why: Option<&'static str>| {
+            w.page.update(w.vcx, |p, cx| {
+                p.set_only_shown(why);
+                p.changed(cx);
+            });
+        };
+        let stopped = |w: &mut Every| {
+            w.page.update(w.vcx, |p, cx| {
+                p.stop_answered(&"reviewer-7".into(), Ok("stopping".into()));
+                p.changed(cx);
+            });
+        };
+        assert_eq!(w.reads.borrow().len(), 1);
+        click(w.vcx, "agent-stop");
+        assert_eq!(
+            controls(&mut w),
+            (true, true),
+            "a refused stop can go again"
+        );
+        assert_eq!(after_a_second(&mut w), 2);
+
+        let gone = Problem::NoSocket {
+            path: "/run/user/1000/temet-work.sock".into(),
+        };
+        w.page.update(w.vcx, |p, cx| {
+            let path = std::path::Path::new("/run/user/1000/temet-work.sock");
+            view_map::show(p, Some(&world), Some(&gone), path, sample::NOW_MS);
+            p.changed(cx);
+        });
+        assert_eq!(controls(&mut w), (false, true), "what was read stays");
+        assert!(problem(&mut w).is_some_and(|why| why.contains("does not answer")));
+        assert_eq!(after_a_second(&mut w), 2, "a daemon that is away");
+        w.hears(&world, sample::NOW_MS);
+        assert_eq!(controls(&mut w), (true, true));
+        assert_eq!(after_a_second(&mut w), 3, "it answers again");
+
+        click(w.vcx, "agent-close");
+        w.settle();
+        only_shown(&mut w, Some("too old to say"));
+        click(w.vcx, ROW);
+        assert_eq!(controls(&mut w), (false, false), "nothing is being read");
+        assert_eq!(problem(&mut w).as_deref(), Some("too old to say"));
+        assert_eq!(after_a_second(&mut w), 3, "a board that is only shown");
+        only_shown(&mut w, None);
+        assert_eq!(after_a_second(&mut w), 4);
+        assert_eq!(controls(&mut w), (true, true));
+
+        stopped(&mut w);
+        assert_eq!(controls(&mut w), (false, true), "the last screen stays");
+        w.hears(&world, sample::NOW_MS);
+        assert_eq!(after_a_second(&mut w), 4, "a board from before the stop");
+        assert_eq!(controls(&mut w), (false, true));
+        click(w.vcx, "agent-close");
+        w.settle();
+        click(w.vcx, ROW);
+        assert_eq!(controls(&mut w), (false, false), "opened again");
+        assert_eq!(after_a_second(&mut w), 4);
+
+        for run in ["patrol", "lamps"] {
+            w.page.update(w.vcx, |p, cx| {
+                p.set_run(Some(&Run::Named(run.into())));
+                p.changed(cx);
+            });
+        }
+        w.settle();
+        click(w.vcx, ROW);
+        assert_eq!(w.reads.borrow().len(), 5, "another run's agent");
+        assert_eq!(controls(&mut w), (true, true));
+        let asked = Rc::new(RefCell::new(None));
+        let into = asked.clone();
+        w.page.update(w.vcx, |p, _| {
+            p.set_reader(move |_, cx| {
+                let (answer, answered) = oneshot::channel::<Result<Reply, String>>();
+                *into.borrow_mut() = Some(answer);
+                cx.spawn(async move |_| {
+                    answered
+                        .await
+                        .unwrap_or_else(|_| Err("the test dropped the answer".into()))
+                })
+            });
+        });
+        assert_eq!(after_a_second(&mut w), 5);
+        let late = asked.borrow_mut().take().expect("a read on its way");
+        stopped(&mut w);
+        late.send(Err("no terminal is known".into()))
+            .expect("the page waits for it");
+        assert_eq!(controls(&mut w), (false, true));
+        assert_eq!(problem(&mut w), None, "a late read changes nothing");
+        after_a_second(&mut w);
+        assert!(asked.borrow().is_none(), "and none follows it");
+    }
+
+    #[test]
     fn the_all_pages_follow_nothing_and_redraw_only_what_changed() {
         let mut w = Every::open();
         let mut world = sample::world();
@@ -4671,6 +4868,10 @@ mod all_pages {
         for issue in &mut world.issues {
             issue.version = 9;
         }
+        let agentless = "ankh-morpork/watch#14";
+        world
+            .agents
+            .retain(|a| a.issue.as_deref() != Some(agentless));
         w.hears(&world, sample::NOW_MS);
         let (blocked, next) = ("ankh-morpork/watch#15", "ankh-morpork/watch#18");
         let stop = |world: &mut View, agent: Option<&str>| {
@@ -4726,6 +4927,43 @@ mod all_pages {
             drawn(w.vcx, "overturn-4-reason"),
             "a refusal keeps the draft"
         );
+        w.page.update(w.vcx, |p, cx| {
+            p.show_issue(&"ankh-morpork/watch".into(), &blocked.into());
+            p.changed(cx);
+        });
+        w.hears(&world, sample::NOW_MS);
+        assert!(!drawn(w.vcx, "overturn-4-reason"), "another issue has none");
+        w.page.update(w.vcx, |p, cx| {
+            p.show_issue(&WATCH.into(), &agentless.into());
+            p.changed(cx);
+        });
+        w.follows_and_is_told(&world, sample::NOW_MS, &[WATCH]);
+        w.settle();
+        assert!(
+            drawn(w.vcx, "overturn-4-reason"),
+            "its own issue's pane has the one draft"
+        );
+        for screen in [Some("lancre"), None] {
+            w.page.update(w.vcx, |p, cx| {
+                p.show_projects(screen.map(Into::into));
+                p.changed(cx);
+            });
+            w.settle();
+            assert_eq!(drawn(w.vcx, "overturn-4-reason"), screen.is_none());
+        }
+        assert!(w.vcx.read_entity(&w.page, |p, _| p.unsent()));
+        let overturns = |w: &Every| {
+            let sent = std::mem::take(&mut *w.sent.borrow_mut());
+            let sent = sent.into_iter();
+            sent.filter(|c| matches!(c, Command::Overturn { .. }))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(overturns(&w), [], "leaving and coming back sends none");
+        w.vcx.simulate_resize(gpui::size(px(1440.), px(1600.)));
+        w.settle();
+        click(w.vcx, "overturn-4-confirm");
+        w.settle();
+        assert_eq!(overturns(&w), sent[2..], "what was typed goes once");
 
         world.held = true;
         w.hears(&world, sample::NOW_MS);
@@ -4734,6 +4972,64 @@ mod all_pages {
             w.sent.borrow().is_empty(),
             "nothing starts on a held daemon"
         );
+
+        let run = |w: &mut Every, run: &Run| {
+            w.page.update(w.vcx, |p, cx| {
+                p.set_run(Some(run));
+                p.changed(cx);
+            });
+            w.settle();
+        };
+        let held = |w: &mut Every| {
+            let unsent = w.vcx.read_entity(&w.page, |p, _| p.unsent());
+            (unsent, drawn(w.vcx, "overturn-4-reason"))
+        };
+        let press = |w: &mut Every, another: Option<&Run>| {
+            let choice = OverturnChoice {
+                option: "2".into(),
+                reason: "The bridge floods".into(),
+            };
+            w.page.update(w.vcx, |p, cx| {
+                if another.is_some() {
+                    p.set_run(another);
+                }
+                p.overturn(&"ankh-morpork/watch#14".into(), &"4".into(), &choice, cx);
+                p.start_issue(&next.into(), "plan", 9, cx);
+                p.changed(cx);
+            });
+            w.settle();
+            let sent = w.sent.borrow_mut().drain(..).count();
+            let toast = w.vcx.read_entity(&w.page, |p, _| p.toast().cloned());
+            (sent, toast.expect("a toast"))
+        };
+        run(&mut w, &Run::Named("patrol".into()));
+        assert_eq!(held(&mut w), (true, true), "the first run lets nothing go");
+        let (sent, toast) = press(&mut w, Some(&Run::Named("lamps".into())));
+        assert_eq!((sent, toast.as_ref()), (0, STALE), "the last run's board");
+        assert_eq!(held(&mut w), (false, false));
+        assert_eq!(press(&mut w, None).0, 2, "this run's board is drawn");
+
+        run(&mut w, &Run::Unnamed);
+        click(w.vcx, "overturn-4");
+        type_into(w.vcx, "overturn-4-reason", "The lamps are out");
+        w.hears(&world, sample::NOW_MS);
+        assert_eq!(held(&mut w), (true, true), "a change of the same board");
+        let gone = Problem::NoSocket {
+            path: "/run/user/1000/temet-work.sock".into(),
+        };
+        w.page.update(w.vcx, |p, cx| {
+            let path = std::path::Path::new("/run/user/1000/temet-work.sock");
+            view_map::show(p, Some(&world), Some(&gone), path, sample::NOW_MS);
+            p.changed(cx);
+        });
+        w.settle();
+        let (sent, toast) = press(&mut w, None);
+        assert!(sent == 0 && toast.contains("too old to say"), "{toast}");
+        assert_eq!(held(&mut w), (true, true), "it waits for the daemon");
+        w.hears(&world, sample::NOW_MS);
+        w.page.update(w.vcx, |p, cx| p.reconnected(cx));
+        w.settle();
+        assert_eq!(held(&mut w), (false, false), "it may be another run");
     }
 
     /// Whether the element is drawn in the window, above its lower edge.

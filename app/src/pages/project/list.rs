@@ -116,7 +116,8 @@ impl Project {
         record_id(name, self.list.repo.number_of(name))
     }
 
-    /// Sends `command` and hands the answer to `done`; false when there is no daemon to ask.
+    /// Sends `command` and hands the answer to `done`, unless another run answers by then; false
+    /// when there is no daemon to ask.
     pub(super) fn ask(
         &mut self,
         command: Command,
@@ -126,10 +127,14 @@ impl Project {
         let Some(sender) = self.sender.clone() else {
             return false;
         };
+        let to = self.sent_to(&command);
         let task = sender(command, cx);
         cx.spawn(async move |page, cx| {
             let answer = task.await;
             page.update(cx, |page, cx| {
+                if page.drop_late(&to, &answer, cx) {
+                    return;
+                }
                 done(page, answer, cx);
                 page.apply(cx);
             })
@@ -139,9 +144,10 @@ impl Project {
         true
     }
 
-    /// Reads the list again when it next shows a project.
+    /// Reads the list again when it next shows a project, and asks for no move again.
     pub(super) fn forget_list(&mut self) {
         self.list.read_for = None;
+        self.list.moves.clear();
     }
 
     /// Reads what the list shows when it first shows a project: its order and view records and

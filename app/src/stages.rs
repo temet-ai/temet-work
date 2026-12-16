@@ -302,7 +302,7 @@ fn agent_state(state: StateWord) -> AgentState {
         StateWord::Blocked => AgentState::Blocked,
         StateWord::Errored => AgentState::Failed,
         StateWord::Ended => AgentState::Ended,
-        StateWord::Unknown => AgentState::Waiting,
+        StateWord::Unknown => AgentState::Unknown,
     }
 }
 

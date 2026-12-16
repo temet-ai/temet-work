@@ -79,7 +79,13 @@ The window says what is wrong and puts the action to take first. It also keeps t
 - **Check setup** lists what this machine has: both programs, the machine file, the database, the service, and why the last start failed. Each missing part has its command to copy. The check installs and changes nothing.
 - **Open the installed app** appears when another version of the app is installed, and the window says when that one matches the daemon. This window closes once the new one shows a board, and stays open when you have typed something that is not sent.
 
-**Start daemon** needs the systemd units from [Run the daemon](install.md#run-the-daemon). Without them, as on a Mac, **Check setup** gives the command that starts the daemon. A window on a socket from `TEMET_WORK_SOCKET` offers **Try again** only.
+**Start daemon** needs the systemd units from [Run the daemon](install.md#run-the-daemon). Without them, as on a Mac, **Check setup** gives the command that starts the daemon. A window on a socket from `TEMET_WORK_SOCKET`, or on a daemon you added by name, offers **Try again** only.
+
+`The daemon started again after this board was read, so nothing was sent` means that another run of the daemon took over the socket. The window connects again by itself. Check the new board, then repeat what you did.
+
+`This result is from an earlier run of the daemon` means that a command did reach the last run, and the window followed a new one before it heard what came of it. The command may have been done. Check that run's work before you send it again.
+
+`This daemon is too old to say which run it is` appears in a window you opened by name. The window shows that daemon's board and sends it nothing until it is updated.
 
 ### The daemon and the app are different builds
 

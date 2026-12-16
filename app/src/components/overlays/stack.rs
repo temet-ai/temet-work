@@ -86,6 +86,17 @@ pub fn hold(
     *part.read(cx).on_escape.borrow_mut() = on_escape;
 }
 
+/// Closes every menu open in `window`, as Escape does, for a page whose facts are no longer those
+/// the menus were opened on. Dialogs and messages stay.
+pub fn close_menus(window: &mut Window, cx: &mut App) {
+    for part in open(window, cx) {
+        let close = part.on_escape.borrow().clone();
+        if let Some(close) = close.filter(|_| part.layer == Layer::Menu) {
+            close(window, cx);
+        }
+    }
+}
+
 /// Gives Escape to the part on top, before anything else in the window takes it.
 fn escape(event: &gpui::KeystrokeEvent, window: &mut Window, cx: &mut App) {
     cx.global_mut::<Stack>().took = false;

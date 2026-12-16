@@ -359,8 +359,9 @@ impl RenderOnce for StagesCard {
             div()
                 .flex()
                 .flex_none()
+                .flex_wrap()
                 .items_center()
-                .h(px(32.))
+                .min_h(px(32.))
                 .px(px(10.))
                 .gap(px(8.))
                 .children(switch)
@@ -368,10 +369,17 @@ impl RenderOnce for StagesCard {
                 .child(Text::new(TextRole::Code).child(
                     Text::new(TextRole::Link).child(format!("{}/{}", facts.done, facts.total)),
                 ))
-                .child(div().flex_1())
-                .children(link.filter(|_| !folded))
-                .children(start.filter(|_| !folded))
-                .children(self.fold);
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .ml_auto()
+                        .gap(px(8.))
+                        .children(link.filter(|_| !folded))
+                        .children(start)
+                        .children(self.fold),
+                );
         let selector = format!("stages-card-{id}");
         let card = div()
             .debug_selector(move || selector)

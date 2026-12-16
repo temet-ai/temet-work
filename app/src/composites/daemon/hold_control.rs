@@ -4,7 +4,9 @@
 
 use std::rc::Rc;
 
-use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
+use gpui::{
+    AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
+};
 
 use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::labels::attention_text::AttentionText;
@@ -36,6 +38,7 @@ pub struct HoldControl {
     on_hold: Option<OnPress>,
     on_resume: Option<OnPress>,
     title: SharedString,
+    name: Option<AnyElement>,
 }
 
 impl HoldControl {
@@ -53,6 +56,7 @@ impl HoldControl {
             on_hold: None,
             on_resume: None,
             title: "Daemon".into(),
+            name: None,
         }
     }
 
@@ -109,6 +113,12 @@ impl HoldControl {
     /// Why there is no board though nothing failed to answer, in place of Not answering.
     pub fn no_board(mut self, why: Option<SharedString>) -> Self {
         self.no_board = why;
+        self
+    }
+
+    /// Which daemon it is, between the word and the state.
+    pub fn name(mut self, name: Option<AnyElement>) -> Self {
+        self.name = name;
         self
     }
 
@@ -203,6 +213,7 @@ impl RenderOnce for HoldControl {
             .min_w_0()
             .whitespace_nowrap()
             .child(Text::new(TextRole::Muted).child(self.title))
+            .children(self.name)
             .child(state)
             .children(button)
             .children(failure)

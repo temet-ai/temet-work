@@ -28,6 +28,46 @@ pub use temet_work_core::Reply;
 enum Question {
     /// The [`crate::BUILD`] of the process that holds the socket.
     Build,
+    /// The id of this one run of the daemon's process ([`fresh_run`]).
+    Run,
+}
+
+/// What the socket answers about the daemon itself.
+#[derive(Clone)]
+struct About {
+    build: Arc<str>,
+    /// None where the caller gave none.
+    run: Option<Arc<str>>,
+}
+
+impl About {
+    fn build(build: &str) -> Self {
+        Self {
+            build: build.into(),
+            run: None,
+        }
+    }
+
+    fn answer(&self, question: &Question) -> Reply {
+        match (question, &self.run) {
+            (Question::Build, _) => Reply::Done {
+                text: self.build.to_string(),
+            },
+            (Question::Run, Some(run)) => Reply::Done {
+                text: run.to_string(),
+            },
+            (Question::Run, None) => Reply::Refused {
+                conflict: None,
+                why: "this socket was given no run id".into(),
+            },
+        }
+    }
+}
+
+/// An id for one run of the daemon's process, made at random and kept nowhere: a daemon that
+/// starts again, on the same database and socket too, has another.
+pub fn fresh_run() -> Result<String, String> {
+    crate::cli::fresh_id()
 }
 
 /// Where the daemon listens: the core's rule
@@ -181,47 +221,52 @@ fn listen_on_as(
     person: &Path,
 ) -> Receiver<Pending> {
     let (tx, rx) = mpsc::channel();
-    accept_local(listener, build.into(), tx, views, person.into());
+    accept_local(listener, About::build(build), tx, views, person.into());
     rx
 }
 
 /// [`listen_on_with`], and on `tcp` too when given: both hand their requests to
-/// the one channel returned, so both answer the same loop, and both check a
-/// person token against the file at `person`.
+/// the one channel returned, both check a person token against the file at `person`, and
+/// both answer the run question with `run`.
 pub fn listen_on_both(
     listener: UnixListener,
     tcp: Option<Listening>,
     views: crate::daemon::Views,
     person: &Path,
+    run: Option<&str>,
 ) -> Receiver<Pending> {
     let (tx, rx) = mpsc::channel();
     let person: Arc<Path> = person.into();
+    let about = About {
+        run: run.map(Into::into),
+        ..About::build(crate::BUILD)
+    };
     if let Some(tcp) = tcp {
         accept_tcp(
             tcp,
-            crate::BUILD.into(),
+            about.clone(),
             tx.clone(),
             Some(views.clone()),
             Arc::clone(&person),
         );
     }
-    accept_local(listener, crate::BUILD.into(), tx, Some(views), person);
+    accept_local(listener, about, tx, Some(views), person);
     rx
 }
 
 /// Serves each connection to `listener` on a thread of its own.
 fn accept_local(
     listener: UnixListener,
-    build: Arc<str>,
+    about: About,
     tx: Sender<Pending>,
     views: Option<crate::daemon::Views>,
     person: Arc<Path>,
 ) {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (tx, build, views, person) = (
+            let (tx, about, views, person) = (
                 tx.clone(),
-                Arc::clone(&build),
+                about.clone(),
                 views.clone(),
                 Arc::clone(&person),
             );
@@ -233,7 +278,7 @@ fn accept_local(
                     &mut stream,
                     &person,
                     false,
-                    &build,
+                    &about,
                     &tx,
                     views,
                 );
@@ -307,14 +352,14 @@ pub fn listen_tcp(
 /// person token against the file at `person`: for a test.
 pub fn listen_tcp_on(tcp: Listening, build: &str, person: &Path) -> Receiver<Pending> {
     let (tx, rx) = mpsc::channel();
-    accept_tcp(tcp, build.into(), tx, None, person.into());
+    accept_tcp(tcp, About::build(build), tx, None, person.into());
     rx
 }
 
 /// Serves each connection to `tcp` on a thread of its own.
 fn accept_tcp(
     tcp: Listening,
-    build: Arc<str>,
+    about: About,
     tx: Sender<Pending>,
     views: Option<crate::daemon::Views>,
     person: Arc<Path>,
@@ -329,9 +374,9 @@ fn accept_tcp(
     let token: Arc<Path> = token.into();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (tx, build, views, token, person) = (
+            let (tx, about, views, token, person) = (
                 tx.clone(),
-                Arc::clone(&build),
+                about.clone(),
                 views.clone(),
                 Arc::clone(&token),
                 Arc::clone(&person),
@@ -353,7 +398,7 @@ fn accept_tcp(
                     },
                     tls,
                 };
-                serve_tcp(stream, &token, &person, hello_within, &build, &tx, views);
+                serve_tcp(stream, &token, &person, hello_within, &about, &tx, views);
             });
         }
     });
@@ -434,7 +479,7 @@ fn serve_tcp(
     token: &Path,
     person: &Path,
     within: Duration,
-    build: &str,
+    about: &About,
     tx: &Sender<Pending>,
     views: Option<crate::daemon::Views>,
 ) {
@@ -470,6 +515,7 @@ fn serve_tcp(
     {
         return;
     }
+    let build = &*about.build;
     if hello.build.as_deref() != Some(build) {
         let why = other_build(hello.host.as_deref(), hello.build.as_deref(), build);
         let _ = first_line(&mut reader, within, usize::MAX);
@@ -482,7 +528,7 @@ fn serve_tcp(
         }
         return;
     }
-    serve(reader, &mut stream, person, true, build, tx, views);
+    serve(reader, &mut stream, person, true, about, tx, views);
     let _ = stream.io.stream.shutdown(std::net::Shutdown::Both);
 }
 
@@ -649,7 +695,7 @@ fn serve(
     writer: &mut impl Connection,
     person: &Path,
     relayed: bool,
-    build: &str,
+    about: &About,
     tx: &Sender<Pending>,
     views: Option<crate::daemon::Views>,
 ) {
@@ -660,7 +706,7 @@ fn serve(
         let mut summary = None;
         let reply = match serde_json::from_str::<Request>(&line) {
             Err(e) => match serde_json::from_str::<Question>(&line) {
-                Ok(Question::Build) => Reply::Done { text: build.into() },
+                Ok(question) => about.answer(&question),
                 Err(_) => Reply::Refused {
                     conflict: None,
                     why: format!("not a request: {e}"),
@@ -4421,6 +4467,10 @@ mod tests {
                 text: crate::BUILD.into()
             })
         );
+        assert!(matches!(
+            ask(r#"{"ask":"run"}"#),
+            Ok(Reply::Refused { why, .. }) if why.contains("no run id")
+        ));
         let daemon = std::thread::spawn(move || {
             let pending = requests
                 .recv_timeout(Duration::from_secs(1))
