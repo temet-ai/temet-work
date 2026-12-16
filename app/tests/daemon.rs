@@ -109,8 +109,9 @@ struct Socket {
     /// answer is written.
     requests: mpsc::Receiver<String>,
     /// For each connection answered with a line or a close, what came after its first line, sent
-    /// once the app has closed it. Connections closed together come in any order.
-    closed: mpsc::Receiver<String>,
+    /// once the app has closed it, or why [`Answer::Close`] failed. Connections closed together
+    /// come in any order.
+    closed: mpsc::Receiver<std::io::Result<String>>,
     /// The connections that closed after they were told the run, with no request.
     turned: Arc<AtomicUsize>,
     /// The connections held open for followers.
@@ -182,7 +183,11 @@ impl Socket {
                         let _ = writeln!(reader.get_mut(), "{text}");
                     }
                     Answer::Close => {
-                        let _ = reader.get_ref().shutdown(Shutdown::Write);
+                        if let Err(failed) = reader.get_ref().shutdown(Shutdown::Write) {
+                            drop(reader);
+                            let _ = close.send(Err(failed));
+                            continue;
+                        }
                     }
                     Answer::Silent => {
                         held.push(reader);
@@ -209,7 +214,7 @@ impl Socket {
                 std::thread::spawn(move || {
                     let mut rest = String::new();
                     let _ = reader.read_to_string(&mut rest);
-                    let _ = close.send(rest);
+                    let _ = close.send(Ok(rest));
                 });
             }
         });
@@ -296,6 +301,7 @@ impl Socket {
         self.closed
             .recv_timeout(WAIT)
             .expect("the app closed a connection")
+            .expect("the socket closed its side")
     }
 }
 
@@ -318,7 +324,12 @@ fn start(cx: &mut TestAppContext, path: PathBuf) -> Entity<Daemon> {
 /// returns. After [`Answer::Close`] a test waits for the entity's state, then for the close.
 #[track_caller]
 fn answered(cx: &mut TestAppContext, socket: &Socket) {
-    until(cx, |_| socket.closed.try_recv().is_ok());
+    until(cx, |_| {
+        let closed = socket.closed.try_recv();
+        closed
+            .map(|end| end.expect("the socket closed its side"))
+            .is_ok()
+    });
     cx.run_until_parked();
 }
 
