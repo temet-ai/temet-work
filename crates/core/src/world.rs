@@ -1452,7 +1452,7 @@ impl World {
                 let seat = if *role == Role::Reviewer {
                     issue
                         .as_ref()
-                        .and_then(|id| self.next_unstarted_seat(id, &[]))
+                        .and_then(|id| self.open_seat(id, |_, _, _| true))
                 } else {
                     None
                 };
@@ -2413,6 +2413,7 @@ impl World {
                             Verdict::Block { points } => points.clone(),
                         };
                         let tests = i.tests.clone().filter(|t| t.round == *round);
+                        let heads = i.pull_heads();
                         i.reviews.push(Review {
                             size: size.clone(),
                             opened: opened.clone(),
@@ -2429,6 +2430,7 @@ impl World {
                             outcome: None,
                             ran_as,
                             tests,
+                            heads,
                         });
                         i.review_ok = !blocks;
                         match verdict {
@@ -4708,6 +4710,47 @@ impl World {
         })
     }
 
+    /// Whether the code review seat's reviewer of an earlier execution still runs
+    /// and may be resumed once it has ended ([`Self::carries_over`]).
+    pub(crate) fn reviewer_stopping(&self, issue: &IssueId, stage: &str, seat: &str) -> bool {
+        let Some(i) = self.issues.get(issue) else {
+            return false;
+        };
+        let Some(review) = i.review_for(Some(stage)).filter(|r| !r.pre_worktree) else {
+            return false;
+        };
+        self.agents.values().any(|a| {
+            a.role == Role::Reviewer
+                && a.works_on(issue)
+                && !a.by_person
+                && a.stage.as_deref() == Some(stage)
+                && a.seat.as_deref() == Some(seat)
+                && a.execution != Some(review.generation)
+                && !self.before_move(a)
+                && self.carries_over(a, i)
+        })
+    }
+
+    /// Whether the code reviewer `agent` may be resumed in a later execution of its
+    /// stage: its session gave no verdict, or the stage's latest review approved.
+    fn carries_over(&self, agent: &Agent, i: &Issue) -> bool {
+        !self.session_judged(agent, &i.id)
+            || i.latest_review(agent.stage.as_deref())
+                .is_none_or(|r| r.approve)
+    }
+
+    /// Whether the session `agent` runs gave a verdict on `issue` in its stage, under
+    /// this agent or one it was resumed from.
+    pub(crate) fn session_judged(&self, agent: &Agent, issue: &IssueId) -> bool {
+        self.steps_on(issue).any(|s| {
+            let Some(run) = &s.by_loop else { return false };
+            run.verdict.is_some()
+                && agent.stage.as_ref().is_none_or(|stage| s.stage == *stage)
+                && (run.agent.as_ref() == Some(&agent.id)
+                    || agent.session_id.is_some() && s.session == agent.session_id)
+        })
+    }
+
     /// The next configured reviewer seat that still needs an agent started on `issue`.
     pub fn next_unstarted_seat(
         &self,
@@ -4717,7 +4760,20 @@ impl World {
         self.next_seat_where(issue, |_, _, seat| !exclude.contains(&seat))
     }
 
+    /// The first seat a reviewer may start in now that is `available`.
     pub fn next_seat_where(
+        &self,
+        issue: &IssueId,
+        available: impl Fn(&str, u32, &str) -> bool,
+    ) -> Option<(String, u32, String)> {
+        self.open_seat(issue, |stage, execution, seat| {
+            available(stage, execution, seat) && !self.reviewer_stopping(issue, stage, seat)
+        })
+    }
+
+    /// The first `available` seat with no verdict and no reviewer of its execution,
+    /// also while the session of an earlier execution still runs.
+    pub(crate) fn open_seat(
         &self,
         issue: &IssueId,
         available: impl Fn(&str, u32, &str) -> bool,
@@ -5039,6 +5095,7 @@ impl World {
                                 Some(&rev.stage),
                                 Some(seat),
                             )
+                            || self.reviewer_stopping(&i.id, &rev.stage, seat)
                         {
                             continue;
                         }
@@ -5702,6 +5759,12 @@ impl World {
         prompt: &mut Option<crate::prompt::Prompt>,
     ) -> Result<crate::launch::Resume, crate::launch::Fresh> {
         use crate::launch::Fresh;
+        let code_review = role == Role::Reviewer
+            && self
+                .issues
+                .get(issue)
+                .and_then(|i| i.review_for(Some(stage?)))
+                .is_some_and(|r| !r.pre_worktree);
         let mut of_role: Vec<&Agent> = self
             .agents
             .values()
@@ -5711,7 +5774,7 @@ impl World {
                     && a.role == role
                     && (stage.is_none() || a.stage.as_deref() == stage)
                     && (seat.is_none() || a.seat.as_deref() == seat)
-                    && (execution.is_none() || a.execution == execution)
+                    && (code_review || execution.is_none() || a.execution == execution)
             })
             .collect();
         of_role.sort_by_key(|a| a.started);
@@ -5719,6 +5782,14 @@ impl World {
             .into_iter()
             .rev()
             .find(|a| !a.not_started || a.resumed_from.is_some())
+            .filter(|a| {
+                !code_review
+                    || a.execution == execution
+                    || self
+                        .issues
+                        .get(issue)
+                        .is_some_and(|i| self.carries_over(a, i))
+            })
             .ok_or(Fresh::FirstOfRole)?;
         if last.not_started {
             return Err(Fresh::NotStarted);
@@ -5974,6 +6045,7 @@ impl World {
         let in_session = self.issues.get(issue_id).is_some_and(Issue::in_session);
         let mut passed = false;
         let mut rewind_args: Option<(String, u8, Vec<String>)> = None;
+        let heads = self.issues.get(issue_id).map(Issue::pull_heads);
         if let Some(i) = self.issues.get_mut(issue_id)
             && i.accepts_reviews()
             && !i.review_ok
@@ -6024,6 +6096,7 @@ impl World {
                 outcome: None,
                 ran_as: ran_as.filter(|_| single),
                 tests: i.tests.clone().filter(|t| t.round == round),
+                heads: heads.unwrap_or_default(),
             };
             let disputed = rev.seats.iter().any(|s| {
                 rev.seat_state

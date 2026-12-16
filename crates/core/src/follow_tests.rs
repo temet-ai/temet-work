@@ -135,6 +135,7 @@ fn view(extra: &[Event]) -> View {
             outcome: None,
             ran_as: None,
             tests: None,
+            heads: Default::default(),
         });
     View::new(&world, &BTreeMap::new())
 }

@@ -3965,6 +3965,7 @@ mod issue_threads {
                 outcome: None,
                 ran_as: None,
                 tests: None,
+                heads: Default::default(),
                 size,
                 opened,
                 took_ms,

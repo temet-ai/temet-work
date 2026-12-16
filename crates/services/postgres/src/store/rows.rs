@@ -910,6 +910,14 @@ mod tests {
                     outcome: Some(Outcome::BorneOut),
                     ran_as: Some("vimes".into()),
                     tests: None,
+                    heads: [(
+                        ankh.clone(),
+                        ::store::core::prompt::Revision {
+                            pull: "57".into(),
+                            head: "c0ffee".into(),
+                        },
+                    )]
+                    .into(),
                 }),
             ),
             (

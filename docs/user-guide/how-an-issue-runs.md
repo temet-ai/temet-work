@@ -47,7 +47,7 @@ The author works in that folder until the change merges, writes the code and ope
 
 ## Review
 
-Before code review the daemon rebases the issue's branch on the default branch when it is behind, and runs the review stage's `check` when it has one. Then `code-reviewer` starts, while CI runs on the new head, and checks each of the plan's checks against the change. Red CI sends the issue back to its author in the same round, also after an approve, and the next ready starts the review again.
+Before code review the daemon rebases the issue's branch on the default branch when it is behind, and runs the review stage's `check` when it has one. Then `code-reviewer` starts, while CI runs on the new head, and checks each of the plan's checks against the change. Red CI sends the issue back to its author in the same round, also after an approve, and the next ready starts the review again. An approve counts for the commit it was given on. When the author has pushed a new one, the same reviewer carries on its session when it can, reads only the commits since the one it approved and gives a new verdict.
 
 The author and reviewer talk through the review ([How an issue's agents work together](working-together.md)): the author pushes fixes while the issue is in review, and the reviewer judges the new head in the same round. The reviewer then approves or blocks:
 

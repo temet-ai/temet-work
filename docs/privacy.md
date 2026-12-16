@@ -1336,6 +1336,12 @@ project prefix. File contents are not kept by this read. With no reviewer sessio
 opened paths and elapsed time are unread. These facts appear in the reviewer brief,
 issue status and thread, and follow the existing retention of review events and rounds.
 
+The stored review round also keeps each repository's pull request number and the full id of
+its head commit when the verdict was taken. They follow the round's retention. A reviewer
+asked again after it approved gets the approved commit and the commit there now in its
+message, each by its first 12 characters, and the patch between them labelled with both full
+ids. The message goes to its model provider, as its other messages do.
+
 ## Checking an author's work before a stop
 
 The runner sends the worktree paths and any known pull request branch names to

@@ -147,6 +147,12 @@ impl Request {
         (self.pulls.get(project)? == &old.pull).then_some(&old.head)
     }
 
+    /// Whether the read makes the patch since the head `project` was last judged
+    /// at: from round 2, and whenever `previous` names its pull request.
+    pub fn wants_delta(&self, project: &ProjectId) -> bool {
+        self.round > 1 || self.previous_head(project).is_some()
+    }
+
     pub fn failed(&self, project: &ProjectId, why: &str) -> Change {
         let error = Err(redact::text(why).into_owned());
         Change {
@@ -161,7 +167,7 @@ impl Request {
             commits: error.clone(),
             patch: error.clone(),
             functions: error.clone(),
-            delta: (self.round > 1).then(|| error.clone()),
+            delta: self.wants_delta(project).then(|| error.clone()),
         }
     }
 
@@ -181,15 +187,19 @@ impl World {
         if i.pulls.is_empty() || self.issue_flow(&i.id).is_pre_worktree(stage) {
             return None;
         }
-        let previous = self
-            .steps_on(&i.id)
-            .rev()
-            .filter(|s| s.ended_ms.is_some() && s.stage == stage)
-            .filter_map(|s| s.by_loop.as_ref())
-            .find(|s| s.role == Some(Role::Reviewer) && s.verdict.is_some() && s.round < round)
-            .and_then(|s| s.prompts.iter().rev().find(|p| p.delivered))
-            .map(|p| p.heads.clone())
-            .unwrap_or_default();
+        let approved = i.approved_at(Some(stage));
+        let previous = if approved.is_empty() {
+            self.steps_on(&i.id)
+                .rev()
+                .filter(|s| s.ended_ms.is_some() && s.stage == stage)
+                .filter_map(|s| s.by_loop.as_ref())
+                .find(|s| s.role == Some(Role::Reviewer) && s.verdict.is_some() && s.round < round)
+                .and_then(|s| s.prompts.iter().rev().find(|p| p.delivered))
+                .map(|p| p.heads.clone())
+                .unwrap_or_default()
+        } else {
+            approved
+        };
         Some(Request {
             issue: i.id.clone(),
             stage: stage.into(),
@@ -321,6 +331,7 @@ impl World {
         let reviewing = matches!(role, Role::Reviewer | Role::Arbiter);
         let round = i.review_for(stage).map_or(i.round.max(1), |r| r.round);
         let name = stage.unwrap_or("review");
+        let approved = i.approved_at(Some(name));
         let request = reviewing
             .then(|| self.change_request(i, name, round))
             .flatten();
@@ -377,11 +388,15 @@ impl World {
                 Rank::Patch,
                 change.patch.clone(),
             );
-            if round > 1 {
+            if request.wants_delta(project) {
                 let from = request.previous_head(project).unwrap_or("unavailable");
+                let since = if approved.contains_key(project) {
+                    "the approved commit".into()
+                } else {
+                    format!("round {}", round.saturating_sub(1))
+                };
                 let label = format!(
-                    "patch since round {} {project}#{pull} {from}..{}",
-                    round - 1,
+                    "patch since {since} {project}#{pull} {from}..{}",
                     change.head
                 );
                 let delta = if from == change.head {

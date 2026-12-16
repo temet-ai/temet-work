@@ -154,6 +154,12 @@ pub fn batches() -> Vec<Vec<Event>> {
                 replies: vec![],
                 tests: None,
             },
+            Event::PullHead {
+                issue: twelve(),
+                repo: ankh(),
+                number: "57".into(),
+                head: "f00d".into(),
+            },
             started("reviewer-1", Role::Reviewer, None),
             Event::ReviewFinished {
                 size: None,
@@ -1509,7 +1515,39 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
     ensure(
         checked.differs == retained_steps,
         &format!("verify missed a wrong stage or an impossible agent end: {checked:?}"),
-    )
+    )?;
+
+    let key = ObjectKey::Round(twelve(), 0);
+    let round = &world.issues[&twelve()].reviews[0];
+    ensure(
+        round.heads.get(&ankh()).is_some_and(|r| r.head == "f00d"),
+        "a replayed round does not name the commit it judged",
+    )?;
+    let mut older = round.clone();
+    older.heads.clear();
+    let mut edited = older.clone();
+    edited.points[0].push_str(", and when");
+    let mut moved = round.clone();
+    moved.heads.get_mut(&ankh()).expect("a head").head = "beef".into();
+    for (case, stored, agrees) in [
+        ("without its commits", older, true),
+        ("without its commits, with another point", edited, false),
+        ("with another commit", moved, false),
+    ] {
+        let mut changed = Batch::default();
+        changed
+            .changes
+            .put
+            .insert(key.clone(), Object::Round(stored));
+        block_on(store.commit(vec![changed])).map_err(|e| format!("a round {case}: {e}"))?;
+        let checked = block_on(crate::history::verify(store.as_ref(), Default::default()))
+            .map_err(|e| format!("a verify failed: {e}"))?;
+        ensure(
+            checked.differs.contains(&format!("{key:?}")) != agrees,
+            &format!("verify of a round stored {case} found {checked:?}"),
+        )?;
+    }
+    Ok(())
 }
 
 /// Every event after `after`, of `kinds`, read a page of `limit` at a time.

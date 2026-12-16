@@ -1609,6 +1609,35 @@ merge = "squash"
     }
     run_cmd(&mut w, &mut log, &checks, &approve);
     assert_eq!(w.issues[&id].stage, Stage::Merging);
+    let mut live = w.clone();
+    let starts = live.apply(&head("def"));
+    assert!(!starts.iter().any(starts_a_reviewer));
+    let due = live.missing().start;
+    assert!(!due.iter().any(starts_a_reviewer));
+    assert!(
+        due.contains(&Effect::StopAgent {
+            agent: design.clone()
+        }),
+        "the next design review resumes the session that approved, once it has ended"
+    );
+    live.apply(&Event::AgentChanged {
+        agent: design.clone(),
+        state: crate::model::AgentState::Ended,
+        lost: false,
+    });
+    let due = live.missing().start;
+    assert_eq!(due.iter().filter(|e| starts_a_reviewer(e)).count(), 1);
+    for agent in [&design, &checks] {
+        push_event(
+            &mut w,
+            &mut log,
+            Event::AgentChanged {
+                agent: agent.clone(),
+                state: crate::model::AgentState::Ended,
+                lost: false,
+            },
+        );
+    }
     let starts = push_event(&mut w, &mut log, head("def"));
     assert_eq!(w.issues[&id].stage, Stage::InReview { round: 2 });
     assert_eq!(starts.iter().filter(|e| starts_a_reviewer(e)).count(), 1);

@@ -13,6 +13,17 @@ use temet_work_core::{Batch, Event, Object, ObjectKey, World};
 use crate::contract::{Cursor, whole};
 use crate::{Store, StoreError};
 
+/// Whether `stored` is a review round as a build that keeps no commits of a verdict
+/// writes it: its `heads` are empty and nothing else differs from `replayed`.
+fn lacks_only_heads(stored: Option<&Object>, replayed: Option<&Object>) -> bool {
+    let (Some(Object::Round(stored)), Some(Object::Round(replayed))) = (stored, replayed) else {
+        return false;
+    };
+    let mut older = replayed.clone();
+    older.heads.clear();
+    stored.heads.is_empty() && *stored == older
+}
+
 /// The newest changes of one kind, newest first, from events in commit order.
 pub fn recent_changes<'a>(
     events: impl DoubleEndedIterator<Item = &'a Event>,
@@ -285,7 +296,8 @@ pub async fn verify(
     };
     let keys: BTreeSet<&ObjectKey> = kept.keys().chain(replayed.keys()).collect();
     for key in keys {
-        if kept.get(key) == replayed.get(key) {
+        if kept.get(key) == replayed.get(key) || lacks_only_heads(kept.get(key), replayed.get(key))
+        {
             continue;
         }
         let line = format!("{key:?}");

@@ -1140,7 +1140,8 @@ merge = "squash"
             assert_eq!(reviewer(&run, "security"), security);
         }
         if matches!(case, "new head" | "new head while running") {
-            for (head, launches) in [("abc123", 0), ("def456", 2)] {
+            let at_once = if case == "new head" { 2 } else { 0 };
+            for (head, launches) in [("abc123", 0), ("def456", at_once)] {
                 let effects = run.apply(Event::PullHead {
                     issue: id.clone(),
                     repo: id.project.clone(),
@@ -1148,6 +1149,15 @@ merge = "squash"
                     head: head.into(),
                 });
                 assert_eq!(launch_count(&effects), launches, "{head}");
+            }
+            for launches in [0, 2 - at_once] {
+                let due = run.w.missing().start;
+                assert_eq!(launch_count(&due), launches, "{case}");
+                let mut reported = VecDeque::new();
+                run.carry_out(&due, &mut reported);
+                for event in reported {
+                    run.apply(event);
+                }
             }
             assert!(run.w.events(Some(&security), &approve).is_err());
             assert_eq!(launch_count(&run.apply(pass_ci.clone())), 0);

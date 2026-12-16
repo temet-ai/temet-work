@@ -2497,6 +2497,7 @@ mod tests {
                 outcome: None,
                 ran_as: None,
                 tests: None,
+                heads: Default::default(),
             },
             model::Review {
                 size: None,
@@ -2511,6 +2512,7 @@ mod tests {
                 outcome: None,
                 ran_as: None,
                 tests: None,
+                heads: Default::default(),
             },
         ];
         let address = |issues: Option<&str>, code: Option<&str>| Addresses {

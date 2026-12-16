@@ -193,8 +193,8 @@ impl World {
         })
     }
 
-    /// Whether `effect` would start a fresh agent on an issue while an agent of
-    /// its role that a person took off the issue still runs ([`World::stopping`]).
+    /// Whether `effect` would start an agent while one a person took off the issue
+    /// ([`World::stopping`]), or each open seat's earlier reviewer, still runs.
     /// The loop drops it; [`World::missing`] asks again once that one has ended.
     pub(crate) fn waits_for_unassigned(&self, effect: &Effect) -> bool {
         let (issue, role) = match effect {
@@ -205,6 +205,9 @@ impl World {
             _ => return false,
         };
         self.stopping(issue, role)
+            || role == Role::Reviewer
+                && self.open_seat(issue, |_, _, _| true).is_some()
+                && self.next_unstarted_seat(issue, &[]).is_none()
     }
 
     /// What a person's accepted assign of `agent` from `from` to `issue` does: the agent `issue` had
