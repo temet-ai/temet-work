@@ -350,6 +350,7 @@ fn a_persons_setting_holds_the_ladder_and_a_plans_lighter_setting_runs_first_the
     a_persons_effort_for_every_role_over_a_plans_effort_runs_and_holds_the_ladder();
     a_plans_lighter_model_climbs_to_the_cap_then_steps_to_escalate_to();
     a_plan_runs_its_lighter_setting_first_then_climbs_and_gives_way_to_the_groups_agent();
+    only_a_model_the_plan_changed_gives_way_to_the_groups_agent();
 
     let mut run = refining(climber());
     run.apply(Event::SettingSet {
@@ -725,6 +726,147 @@ fn a_plan_runs_its_lighter_setting_first_then_climbs_and_gives_way_to_the_groups
     );
     run.block();
     assert_eq!(run.w.issues[&watch44()].escalations.len(), 3);
+}
+
+/// The steps ankh#44's author takes from here, one for each send-back a judge
+/// makes, until the ladder ends.
+fn climb(run: &mut Run) -> Vec<String> {
+    let mut steps = Vec::new();
+    while let Some(step) = run.w.escalation(&watch44(), 1, "arbiter ruling", true) {
+        assert!(steps.len() < 5, "the ladder has no end: {steps:?}");
+        steps.push(match (&step.agent, &step.effort) {
+            (Some(agent), _) => format!("agent {}", agent.id),
+            (None, effort) => format!("effort {}", effort.as_deref().unwrap_or("none")),
+        });
+        let issue = run.w.issues.get_mut(&watch44()).expect("known");
+        issue.escalations.push(step);
+    }
+    steps
+}
+
+fn only_a_model_the_plan_changed_gives_way_to_the_groups_agent() {
+    type Case<'a> = (
+        &'a str,
+        AgentSpec,
+        &'a str,
+        &'a [(&'a str, &'a str)],
+        &'a [&'a str],
+        (&'a str, &'a str),
+    );
+    let coder = || spec("coder", "alpha", "sonnet", Some("high"));
+    let deep = || spec("deep", "beta", "gpt-5", Some("high"));
+    let opus = "model = 'opus'\neffort = 'high'";
+    let cases: [Case<'_>; 8] = [
+        ("the stage's", coder(), opus, &[], &[], ("alpha", "opus")),
+        (
+            "the stage's, below the cap",
+            coder(),
+            "model = 'opus'\neffort = 'medium'",
+            &[],
+            &["effort high"],
+            ("alpha", "opus"),
+        ),
+        (
+            "the stage's, with a plan's effort",
+            coder(),
+            opus,
+            &[("effort", "medium")],
+            &["effort high"],
+            ("alpha", "opus"),
+        ),
+        (
+            "the stage's, with a plan's model for another runtime",
+            coder(),
+            "program = 'beta'\nmodel = 'gpt-5'\neffort = 'high'",
+            &[("model", "haiku")],
+            &[],
+            ("beta", "gpt-5"),
+        ),
+        (
+            "the stage's, named again by the plan",
+            coder(),
+            opus,
+            &[("model", "opus")],
+            &[],
+            ("alpha", "opus"),
+        ),
+        (
+            "the stage's, with an escalate_to",
+            escalating(coder(), deep()),
+            opus,
+            &[],
+            &["agent deep"],
+            ("beta", "gpt-5"),
+        ),
+        (
+            "the plan's, over the stage's",
+            coder(),
+            opus,
+            &[("model", "haiku"), ("effort", "medium")],
+            &["effort high", "agent coder"],
+            ("alpha", "sonnet"),
+        ),
+        ("an experiment's", coder(), "", &[], &[], ("alpha", "haiku")),
+    ];
+    let mut wrong = Vec::new();
+    for (case, author, stage, planned, steps, (runtime, model)) in cases {
+        let mut run = worked(author, planned);
+        if stage.is_empty() {
+            let id = crate::ids::ExperimentId(1);
+            run.w.experiments.insert(id, haiku_authors(id));
+        } else {
+            let implement = "name = \"implement\"";
+            run.set(
+                Scope::Project(ProjectId::new("ankh")),
+                crate::flow::FLOW_SETTING,
+                &crate::flow::DEFAULT_FLOW.replace(implement, &format!("{implement}\n{stage}")),
+                "file",
+            );
+        }
+        let got = (climb(&mut run), run.author());
+        let due = (
+            steps.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            runs(runtime, model, Some("high")),
+        );
+        if got != due {
+            wrong.push(format!("{case}: {got:?}, not {due:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An experiment whose variant, haiku for authors, ankh#44 is in.
+fn haiku_authors(id: crate::ids::ExperimentId) -> crate::experiment::Experiment {
+    use crate::experiment::{Arm, Better, Experiment, Judge, Member, Origin, State, Variant};
+    Experiment {
+        id,
+        project: ProjectId::new("ankh"),
+        variant: Variant::Agent {
+            role: Role::Author,
+            runtime: None,
+            model: Some("haiku".into()),
+            effort: None,
+        },
+        share: 50,
+        judge: Judge {
+            score: "rounds".into(),
+            better: Better::Lower,
+        },
+        size: 5,
+        budget: Default::default(),
+        origin: Origin::Person("person".into()),
+        replay: Vec::new(),
+        started_ms: 1,
+        members: vec![Member {
+            issue: watch44(),
+            arm: Arm::Variant,
+        }],
+        spent_cents: 0,
+        state: State::Running,
+        result: None,
+        decision: None,
+        ended_ms: None,
+    }
 }
 
 fn an_arbiters_send_back_escalates_even_on_the_first_round() {
