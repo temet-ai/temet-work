@@ -941,6 +941,10 @@ const RECOVERY: &[(&str, &str, f32, f32)] = &[
     ("old-app-installed", "light", 760., 500.),
     ("partial", "dark", 1440., 900.),
     ("partial-installed", "light", 1440., 900.),
+    ("no-projects", "dark", 1214., 500.),
+    ("no-projects", "light", 400., 500.),
+    ("no-projects-partial", "dark", 1440., 500.),
+    ("no-projects-lost", "light", 1214., 500.),
     ("stale", "dark", 1440., 900.),
     ("stale", "light", 760., 900.),
 ];
@@ -1016,7 +1020,7 @@ fn recovery(state: &str) -> (Option<View>, Option<Problem>, Recovery) {
                     None,
                 ),
                 step(
-                    "Projects",
+                    "Machine file",
                     State::Ready,
                     "~/.config/temet-work/config.toml",
                     None,
@@ -1074,6 +1078,26 @@ fn recovery(state: &str) -> (Option<View>, Option<Problem>, Recovery) {
                 ..local
             },
         ),
+        "no-projects" | "no-projects-partial" | "no-projects-lost" => {
+            let mut empty = sample::world();
+            empty.projects.clear();
+            empty.agents.clear();
+            empty.held = true;
+            empty.held_since = Some(sample::NOW_MS - 12 * 60_000);
+            let lost = state.ends_with("lost");
+            let recovery = if state.ends_with("partial") {
+                Recovery {
+                    limits,
+                    tries: 0,
+                    ..local
+                }
+            } else if lost {
+                ready
+            } else {
+                Recovery::default()
+            };
+            (Some(empty), lost.then_some(stopped), recovery)
+        }
         "stale" => (Some(sample::world()), Some(stopped), ready),
         other => anyhow_exit(&format!("no recovery state {other}")),
     }

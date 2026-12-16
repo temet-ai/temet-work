@@ -232,14 +232,14 @@ fn tilde(ground: &Ground, path: &Path) -> String {
 }
 
 fn machine_file(ground: &Ground) -> Step {
-    let name = "Projects";
+    let name = "Machine file";
     let file = ground.config.join("config.toml");
     let shown = tilde(ground, &file);
     match std::fs::File::open(&file) {
         Ok(_) => Step::ready(name, shown),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Step::missing(
             name,
-            "No project is added. Run this in your project’s folder.",
+            format!("{shown} is missing. Run this in your project’s folder to write it."),
             "temet-work add .",
         ),
         Err(e) => Step::missing(name, format!("{shown} can’t be read: {e}"), ""),
@@ -427,7 +427,7 @@ mod tests {
         for (name, command) in [
             ("Daemon", "cargo install"),
             ("Command line", "cargo install"),
-            ("Projects", "temet-work add ."),
+            ("Machine file", "temet-work add ."),
             ("Database", "temet-work database start"),
         ] {
             let step = of(&empty, name);
@@ -435,6 +435,12 @@ mod tests {
             let given = step.command.expect(name);
             assert!(given.starts_with(command), "{name}: {given}");
         }
+
+        let file = of(&empty, "Machine file").found;
+        assert!(
+            file.starts_with("~/config/config.toml is missing."),
+            "{file}"
+        );
 
         std::fs::create_dir_all(&bin).expect("folder");
         std::fs::create_dir_all(&ground.config).expect("folder");

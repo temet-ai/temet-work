@@ -113,7 +113,7 @@ fn last_click(vcx: &mut VisualTestContext, selector: &'static str) {
 #[test]
 fn a_connection_notice_fits_the_window_and_each_button_does_its_one_thing() {
     use std::path::Path;
-    use temet_work_app::daemon::{Action, Place, Problem, Recovery, Start};
+    use temet_work_app::daemon::{Action, Limits, Place, Problem, Recovery, Start};
     use temet_work_app::setup::{Setup, State, Step};
 
     let (page, vcx) = page();
@@ -192,11 +192,33 @@ fn a_connection_notice_fits_the_window_and_each_button_does_its_one_thing() {
     last_click(vcx, "notice-start");
     assert!(pressed.borrow().is_empty(), "nothing while it starts");
     assert!(vcx.debug_bounds("setup-again").is_none());
-    page.update(vcx, |p, _| {
+    assert!(vcx.debug_bounds("hold-button").is_none(), "nothing to hold");
+    let mut empty = sample::world();
+    empty.projects.clear();
+    let partial = Recovery {
+        limits: Limits {
+            left_out: ["semaphore".to_string()].into(),
+            ..Limits::default()
+        },
+        ..Recovery::default()
+    };
+    page.update(vcx, |p, cx| {
+        view_map::show_with(p, Some(&empty), None, None, path, 0, &partial);
         assert!(!p.unsent());
-        p.open_add();
+        p.apply(cx);
+    });
+    draw(vcx);
+    assert!(vcx.debug_bounds("hold-button").is_some(), "it answers");
+    assert!(
+        vcx.debug_bounds("notice-details").is_some(),
+        "both are told"
+    );
+    last_click(vcx, "projects-add-project");
+    page.update(vcx, |p, _| {
+        assert!(p.adding().is_some());
         assert!(p.unsent(), "an open form keeps the window");
     });
+    assert!(pressed.borrow().is_empty(), "the dialog is the page's own");
 }
 
 #[test]

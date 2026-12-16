@@ -63,6 +63,8 @@ pub enum Action {
     Setup,
     /// Close the setup.
     CloseSetup,
+    /// Open the dialog that adds a project.
+    AddProject,
     /// Copy this command.
     Copy(String),
 }
@@ -293,7 +295,12 @@ impl Daemon {
                 let Some(app) = now.newer_app else { return };
                 self.open_app(app.path, cx);
             }
-            Action::Copy(_) | Action::Retry | Action::Start | Action::Setup | Action::OpenApp => {
+            Action::AddProject
+            | Action::Copy(_)
+            | Action::Retry
+            | Action::Start
+            | Action::Setup
+            | Action::OpenApp => {
                 return;
             }
         }

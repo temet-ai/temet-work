@@ -60,7 +60,7 @@ impl RenderOnce for StatusBar {
             .gap(space::s1(cx))
             .w_full()
             .h(bar.height)
-            .child(side(self.start))
-            .child(side(self.end))
+            .child(side(self.start).flex_1().overflow_hidden())
+            .child(side(self.end).flex_none())
     }
 }

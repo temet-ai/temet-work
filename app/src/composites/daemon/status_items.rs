@@ -23,7 +23,8 @@ use crate::theme::look::{self, State};
 use crate::theme::{colour, shape, space, text};
 use crate::view_map::{clock as time, machine_reach};
 
-type Tracker = (ProjectId, TrackerState, Option<Channel>);
+/// A project's tracker, how it was last read, and its channel.
+pub type Tracker = (ProjectId, TrackerState, Option<Channel>);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StatusData {

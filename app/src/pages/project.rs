@@ -475,6 +475,10 @@ fn word(stage: Stage) -> StageWord {
     }
 }
 
+/// The page's notices by the start of their ids: the connection's, the one about another build
+/// and the one that there are no projects.
+const NOTICES: [&str; 3] = ["notice", "newer", "projects"];
+
 /// The Project page: a window's view, holding what it shows and what the person has chosen.
 pub struct Project {
     creation: Creation,
@@ -486,12 +490,14 @@ pub struct Project {
     notice: Option<Notice>,
     /// The notice that a newer build of the app is installed.
     newer_build: Option<Notice>,
-    /// Whether the daemon answers without a board this app can use.
-    no_board: bool,
+    /// Why there is no board though nothing failed to answer, for the status row.
+    no_board: Option<SharedString>,
+    /// The notice that the daemon has no projects.
+    no_projects: Option<Notice>,
     /// How the notice's buttons act; none on sample data.
     on_notice: Option<OnAction>,
-    /// Whether the notice shows its details, and the new build's its own.
-    details_open: (bool, bool),
+    /// Which of the [`NOTICES`] show their details.
+    details_open: [bool; NOTICES.len()],
     /// The command copied last from a notice.
     copied: Option<SharedString>,
     /// The issue open in the pane; none with the pane closed.
@@ -609,9 +615,10 @@ impl Project {
             opened: true,
             notice: None,
             newer_build: None,
-            no_board: false,
+            no_board: None,
+            no_projects: None,
             on_notice: None,
-            details_open: (false, false),
+            details_open: Default::default(),
             copied: None,
             selected: None,
             mode: ViewMode::List,
@@ -698,6 +705,7 @@ impl Project {
     pub fn set_view(&mut self, view: Option<ProjectView>) {
         self.dirty = true;
         self.blank = view.is_none();
+        self.no_projects = None;
         self.view = view.unwrap_or_default();
         self.creation.reconcile(&self.view);
         if let Some(pane) = &mut self.agent_pane {
@@ -1015,10 +1023,23 @@ impl Project {
         self.notice = notice;
     }
 
-    /// Says whether the daemon answers without a board this app can use.
-    pub fn set_no_board(&mut self, no_board: bool) {
-        self.dirty |= self.no_board != no_board;
-        self.no_board = no_board;
+    /// Says why there is no board though nothing failed to answer, for the status row.
+    pub fn set_no_board(&mut self, why: Option<SharedString>) {
+        self.dirty |= self.no_board != why;
+        self.no_board = why;
+    }
+
+    /// Shows that the daemon has no projects: `daemon` for the status row and `notice` on the
+    /// page. Call it after [`Project::set_view`], which clears the status row.
+    pub fn set_no_projects(&mut self, daemon: DaemonView, notice: Option<Notice>) {
+        self.dirty = true;
+        self.view.daemon = daemon;
+        self.no_projects = notice;
+    }
+
+    /// The notice that the daemon has no projects, when it is on show.
+    pub fn no_projects(&self) -> Option<&Notice> {
+        self.no_projects.as_ref()
     }
 
     /// Hands what a person presses on a notice to `act`.
@@ -1028,7 +1049,7 @@ impl Project {
 
     /// Shows or hides the facts under the connection notice.
     pub fn set_details_open(&mut self, open: bool) {
-        self.details_open.0 = open;
+        self.details_open[0] = open;
     }
 
     /// Whether the person typed something here that is not sent: a form or a dialog that is
@@ -1043,6 +1064,11 @@ impl Project {
 
     /// Does what a person pressed on a notice: a copy here, the rest through `on_notice`.
     fn notice_action(&mut self, action: ConnectionAction, cx: &mut Context<Self>) {
+        if action == ConnectionAction::AddProject {
+            self.open_add();
+            cx.notify();
+            return;
+        }
         if let ConnectionAction::Copy(text) = &action {
             if std::env::var_os("TEMET_WORK_SANDBOX").is_none_or(|v| v.is_empty()) {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
@@ -1055,16 +1081,11 @@ impl Project {
         }
     }
 
-    /// A notice as the page draws it; `newer` for the one about another build.
-    fn notice_view(&self, notice: &Notice, newer: bool, page: &WeakEntity<Self>) -> AnyElement {
+    /// The notice at `slot` of [`NOTICES`] as the page draws it.
+    fn notice_view(&self, slot: usize, notice: &Notice, page: &WeakEntity<Self>) -> AnyElement {
         let (acts, details) = (page.clone(), page.clone());
-        let open = if newer {
-            self.details_open.1
-        } else {
-            self.details_open.0
-        };
-        ConnectionNotice::new(if newer { "newer" } else { "notice" }, notice.clone())
-            .open(open)
+        ConnectionNotice::new(NOTICES[slot], notice.clone())
+            .open(self.details_open[slot])
             .copied(self.copied.clone())
             .on_action(self.on_notice.is_some().then(|| -> OnAction {
                 Rc::new(move |action, cx| {
@@ -1074,12 +1095,7 @@ impl Project {
             .on_details(move |cx| {
                 details
                     .update(cx, |p, cx| {
-                        let open = if newer {
-                            &mut p.details_open.1
-                        } else {
-                            &mut p.details_open.0
-                        };
-                        *open = !*open;
+                        p.details_open[slot] = !p.details_open[slot];
                         cx.notify();
                     })
                     .ok();
@@ -1919,8 +1935,8 @@ struct StatusFacts {
     machines_open: bool,
     daemon: DaemonView,
     answering: bool,
-    /// The daemon answers, and not with a board this app can use.
-    no_board: bool,
+    /// Why there is no board though nothing failed to answer.
+    no_board: Option<SharedString>,
     hold: HoldState,
 }
 
@@ -2000,6 +2016,7 @@ struct PaneFacts {
 struct PageFacts {
     blank: bool,
     notice: Option<Notice>,
+    no_projects: Option<Notice>,
     newer_build: Option<Notice>,
     problems: Vec<Problem>,
     mode: ViewMode,
@@ -2242,6 +2259,7 @@ impl Project {
         PageFacts {
             blank: self.blank,
             notice: self.notice.clone(),
+            no_projects: self.no_projects.clone(),
             newer_build: self.newer_build.clone(),
             problems: self.view.problems.clone(),
             mode: self.mode,
@@ -2300,8 +2318,8 @@ impl Project {
             lights: lights.clone(),
             machines_open: self.machines_open,
             daemon: view.daemon.clone(),
-            answering: view.daemon.answering && !self.blank,
-            no_board: self.no_board,
+            answering: view.daemon.answering,
+            no_board: self.no_board.clone(),
             hold: self.hold.clone(),
         };
         let pane = self.pane_facts(clock::epoch_ms(cx));
@@ -3060,7 +3078,7 @@ fn status_build(page: WeakEntity<Project>) -> Build<StatusFacts> {
             .held_since(d.held_since.clone())
             .held_for(d.held_for.clone())
             .answering(f.answering)
-            .no_board(f.no_board)
+            .no_board(f.no_board.clone())
             .pending(f.hold.pending)
             .failed(f.hold.failed)
             .error(f.hold.error.clone())
@@ -3794,10 +3812,14 @@ impl Render for Project {
             pane.update(cx, |p, _| p.sync_drawing(facts));
         }
         let page = cx.entity().downgrade();
-        let notice: Vec<AnyElement> = [(&self.newer_build, true), (&self.notice, false)]
-            .into_iter()
-            .filter_map(|(n, newer)| Some(self.notice_view(n.as_ref()?, newer, &page)))
-            .collect();
+        let notice: Vec<AnyElement> = [
+            (1, &self.newer_build),
+            (0, &self.notice),
+            (2, &self.no_projects),
+        ]
+        .into_iter()
+        .filter_map(|(slot, n)| Some(self.notice_view(slot, n.as_ref()?, &page)))
+        .collect();
         let parts = &self.parts;
         let nav = parts.nav.as_ref().map(|p| Part::view(p, cx));
         let status = parts.status.as_ref().map(|p| Part::view(p, cx));
@@ -3806,7 +3828,12 @@ impl Render for Project {
         if self.blank {
             return self
                 .shell(nav, &page)
-                .main_when_narrow(self.notice.as_ref().is_some_and(|n| !n.actions.is_empty()))
+                .main_when_narrow(
+                    [&self.notice, &self.no_projects]
+                        .into_iter()
+                        .flatten()
+                        .any(|n| !n.actions.is_empty()),
+                )
                 .status(status.unwrap_or_else(|| gpui::div().into_any_element()))
                 .children(notice)
                 .children(add)

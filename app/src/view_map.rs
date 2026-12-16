@@ -25,6 +25,7 @@ use crate::components::nav::agent_row::{ContextFill, Minute, SharedFolder, Used}
 use crate::components::nav::project_colour::ProjectColour;
 use crate::composites::board::stage_board::{BoardColumn, BoardIssue, BoardLane};
 use crate::composites::daemon::problem_list::Problem;
+use crate::composites::daemon::status_items::{StatusData, Tracker};
 use crate::composites::daemon::world_line::WorldFacts;
 use crate::composites::decisions::decision_row::{
     Decision as RowDecision, DecisionOption, UndoCost,
@@ -1558,18 +1559,13 @@ pub fn project_view_with(
         milestones,
         details,
         daemon: DaemonView {
-            status: crate::composites::daemon::status_items::StatusData {
-                accounts: view.accounts.clone(),
-                machines: view.machines.clone(),
-                tracker: shown
+            status: status(
+                view,
+                shown
                     .tracker
                     .clone()
                     .map(|t| (shown.id.clone(), t, shown.channel)),
-                watch: crate::daemon::Watch {
-                    last_read_ms: view.as_of_ms,
-                    ..Default::default()
-                },
-            },
+            ),
             ..daemon(view, now_ms)
         },
         machine: (*view.machine).clone(),
@@ -1598,6 +1594,20 @@ pub fn clock(at_ms: u64) -> SharedString {
         .map_or_else(String::new, |t| t.format("%H:%M").to_string()))
 }
 
+/// The accounts, machines and last read that the StatusBar shows, beside the `tracker` of the
+/// project on show.
+fn status(view: &View, tracker: Option<Tracker>) -> StatusData {
+    StatusData {
+        accounts: view.accounts.clone(),
+        machines: view.machines.clone(),
+        tracker,
+        watch: crate::daemon::Watch {
+            last_read_ms: view.as_of_ms,
+            ..Default::default()
+        },
+    }
+}
+
 /// What the StatusBar says of the daemon: it answers, whether a person holds it, since when and
 /// for how long, and how many agents run and work.
 fn daemon(view: &View, now_ms: u64) -> DaemonView {
@@ -1620,22 +1630,16 @@ fn daemon(view: &View, now_ms: u64) -> DaemonView {
     }
 }
 
-/// The notice on the page: what is wrong with the connection, else that the daemon has no
-/// projects.
+/// The notice about the connection. A view with no projects has nothing to keep on show, so a
+/// problem with it is told at once.
 pub fn notice(
     view: Option<&View>,
     problem: Option<&DaemonProblem>,
     path: &Path,
     recovery: &Recovery,
 ) -> Option<Notice> {
-    diagnosis::notice(view.is_some(), problem, path, recovery).or_else(|| {
-        view.filter(|view| view.projects.is_empty())
-            .map(|_| Notice {
-                title: s("The daemon has no projects"),
-                lines: vec![s(format!("Socket: {}", path.display()))],
-                ..Notice::default()
-            })
-    })
+    let board = view.is_some_and(|v| problem.is_none() || !v.projects.is_empty());
+    diagnosis::notice(board, problem, path, recovery)
 }
 
 /// Puts the daemon's last answer on the page: the mapped view of the project the person chose,
@@ -1687,12 +1691,24 @@ pub fn show_with(
         }
     };
     page.set_view(view.and_then(|v| map(v, page.chosen())));
+    if let Some(view) = view.filter(|v| v.projects.is_empty()) {
+        let mut line = daemon(view, now_ms);
+        line.answering = answering;
+        line.status = status(view, None);
+        if !answering {
+            line.status.watch.failed_ms = Some(now_ms);
+        }
+        page.set_no_projects(line, answering.then(|| diagnosis::no_projects(path)));
+    }
     page.set_source(view.cloned().map(|view| {
         let source: crate::pages::project::Source =
             std::rc::Rc::new(move |chosen: Option<&SharedString>| map(&view, chosen));
         source
     }));
-    page.set_no_board(problem.is_some_and(DaemonProblem::answered));
+    page.set_no_board(match problem {
+        Some(problem) => problem.answered().then(|| s("No current board")),
+        None => view.is_none().then(|| s("Connecting")),
+    });
     let notice = notice(view, problem, path, recovery);
     page.set_newer_build(diagnosis::newer_build(notice.as_ref(), recovery));
     page.set_notice(notice);

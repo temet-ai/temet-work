@@ -18,7 +18,7 @@ use temet_work_app::list_state::IssueStatus;
 use temet_work_app::pages::project::{FactValue, Grouping, Project, ProjectView};
 use temet_work_app::sample;
 use temet_work_app::theme::values::Rgba;
-use temet_work_app::view_map::{self, ago, due, notice, project_view, show};
+use temet_work_app::view_map::{self, ago, due, notice, project_view, show, show_with};
 use temet_work_core::View;
 use temet_work_core::ids::{IssueId, ProjectId};
 
@@ -1040,15 +1040,90 @@ fn a_stale_view_keeps_the_choices_and_only_a_missing_view_has_a_failure_notice()
 }
 
 #[test]
-fn a_view_with_no_projects_says_so() {
-    let mut view = parse(CURRENT);
-    view.projects.clear();
+fn a_daemon_with_no_projects_shows_its_own_state_and_offers_to_add_one() {
+    use temet_work_app::daemon::{Action, Limits};
+    let mut empty = parse(CURRENT);
+    empty.projects.clear();
+    let held = View {
+        held: true,
+        held_since: Some(NOW - 5 * 60_000),
+        ..empty.clone()
+    };
     let path = Path::new("/x.sock");
-    let n = notice(Some(&view), None, path, &Recovery::default()).expect("a notice");
-    assert_eq!(n.title.as_ref(), "The daemon has no projects");
+    let partial = Recovery {
+        limits: Limits {
+            left_out: ["semaphore".to_string()].into(),
+            ..Limits::default()
+        },
+        ..Recovery::default()
+    };
+    let whole = Recovery::default();
+    let silent = Problem::NoAnswer {
+        within: std::time::Duration::from_secs(60),
+    };
+    let newer = "The daemon is newer than this app";
+    for (name, view, problem, recovery, answering, title, offered) in [
+        ("running", Some(&empty), None, &whole, true, None, true),
+        ("held", Some(&held), None, &whole, true, None, true),
+        (
+            "partial",
+            Some(&held),
+            None,
+            &partial,
+            true,
+            Some(newer),
+            true,
+        ),
+        (
+            "lost",
+            Some(&held),
+            Some(&silent),
+            &whole,
+            false,
+            Some("The daemon does not answer"),
+            false,
+        ),
+        (
+            "unreadable",
+            Some(&empty),
+            Some(&Problem::DaemonTooOld),
+            &partial,
+            false,
+            Some("The daemon is too old for this app"),
+            false,
+        ),
+        (
+            "first connection",
+            None,
+            None,
+            &whole,
+            false,
+            Some("Waiting for the daemon"),
+            false,
+        ),
+    ] {
+        let mut page = Project::blank(None);
+        show(&mut page, Some(&parse(CURRENT)), None, path, NOW);
+        show_with(&mut page, view, None, problem, path, NOW, recovery);
+        assert!(page.is_blank(), "{name}");
+        let daemon = &page.view().daemon;
+        assert_eq!(daemon.answering, answering, "{name}");
+        assert_eq!(
+            daemon.held_for.as_deref(),
+            view.filter(|v| v.held).map(|_| "5 min"),
+            "{name}"
+        );
+        let failed = daemon.status.watch.failed_ms.is_some();
+        assert_eq!(failed, view.is_some() && problem.is_some(), "{name}");
+        let shown = page.notice().map(|n| n.title.as_ref());
+        assert_eq!(shown, title, "{name}");
+        let actions = page.no_projects().map(|n| n.actions[0].action.clone());
+        assert_eq!(actions, offered.then_some(Action::AddProject), "{name}");
+    }
     let mut page = Project::blank(None);
-    show(&mut page, Some(&view), None, path, NOW);
-    assert!(page.is_blank());
+    show(&mut page, Some(&empty), None, path, NOW);
+    show(&mut page, Some(&parse(CURRENT)), None, path, NOW);
+    assert!(page.no_projects().is_none() && !page.is_blank(), "added");
 }
 
 #[test]

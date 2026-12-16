@@ -99,6 +99,7 @@ fn name(action: &Action) -> &'static str {
         Action::OpenApp => "open-app",
         Action::Setup => "setup",
         Action::CloseSetup => "close-setup",
+        Action::AddProject => "add-project",
         Action::Copy(_) => "copy",
     }
 }

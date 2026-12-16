@@ -97,6 +97,20 @@ pub fn notice(board: bool, problem: Option<&Problem>, path: &Path, r: &Recovery)
     Some(notice)
 }
 
+/// The notice for a daemon that answers and has no projects.
+pub fn no_projects(path: &Path) -> Notice {
+    Notice {
+        title: "The daemon has no projects".into(),
+        lines: vec!["Add one to see its issues and agents here.".into()],
+        actions: vec![NoticeAction {
+            primary: true,
+            ..action(Action::AddProject, "Add project")
+        }],
+        details: vec![("Socket".into(), path.display().to_string().into())],
+        ..Notice::default()
+    }
+}
+
 /// The title, the lines and the actions for `problem`, the action to take first.
 fn failed(problem: &Problem, r: &Recovery) -> Notice {
     let local = r.place == Place::Local;
