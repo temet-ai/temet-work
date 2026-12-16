@@ -85,6 +85,12 @@ pub enum Event {
     SummarySettled {
         reservation: crate::summary::Reservation,
         outcome: Option<Result<crate::summary::Summary, crate::summary::Failure>>,
+        /// The masked first lines of what a failed call wrote.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+        /// Whether a failed call is known not to have reached the model.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unsent: bool,
     },
 
     /// Changes to a project's source observations and delivery aliases.

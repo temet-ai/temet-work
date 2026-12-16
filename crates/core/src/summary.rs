@@ -18,6 +18,14 @@ pub struct Body {
     pub observed_ms: u64,
 }
 
+/// `text` with the user and password of each web address masked.
+fn without_logins(text: &str) -> std::borrow::Cow<'_, str> {
+    static LOGIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"://(?:[^\s/?#:@]*:\S*|[^\s/?#]+)@").unwrap()
+    });
+    LOGIN.replace_all(text, "://[redacted:login]@")
+}
+
 fn bounded(text: &str, bytes: usize) -> String {
     let clean = crate::redact::text(text);
     clean[..clean.floor_char_boundary(bytes)].to_owned()
@@ -59,11 +67,62 @@ impl Failure {
     }
 }
 
+/// A call that gave no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failed {
+    pub why: Failure,
+    /// What its program wrote, as it wrote it.
+    pub said: Option<String>,
+    /// Whether it is known not to have reached the model.
+    pub unsent: bool,
+}
+
+impl From<Failure> for Failed {
+    fn from(why: Failure) -> Self {
+        Self {
+            why,
+            said: None,
+            unsent: false,
+        }
+    }
+}
+
+impl Failed {
+    /// The text an event keeps: one masked line of at most 240 bytes, empty for an
+    /// [`Failure::Exit`] that left none.
+    fn kept(&self) -> Option<String> {
+        let line = crate::transcript::first_line(self.said.as_deref().unwrap_or_default());
+        let text = bounded(&without_logins(&line.replace('\t', " ")), 240);
+        (self.why == Failure::Exit || !text.is_empty()).then_some(text)
+    }
+}
+
+/// The line Problems shows for a failed call.
+pub(crate) fn problem(issue: &IssueId, why: Failure, said: Option<&str>) -> String {
+    match said {
+        Some(said) if !said.is_empty() => format!("{issue} {}: {said}", why.reason()),
+        _ => format!("{issue} {}", why.reason()),
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct History {
     pub attempted: BTreeSet<String>,
     pub latest: Option<Summary>,
     pub failure: Option<Failure>,
+    /// What the call behind `failure` wrote; none on an [`Failure::Exit`] marks a row
+    /// written before texts were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    /// The fingerprint whose last call did not reach the model and may be tried again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsent: Option<String>,
+}
+
+impl History {
+    fn may_retry(&self, fingerprint: &str) -> bool {
+        self.unsent.as_deref() == Some(fingerprint)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +130,9 @@ pub struct Reservation {
     pub issue: IssueId,
     pub fingerprint: String,
     pub started_ms: u64,
+    /// Whether this is the second call for the fingerprint.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retry: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,21 +200,22 @@ impl Request {
         }
     }
 
-    pub fn finish(&self, world: &World, reply: Result<String, Failure>) -> Option<Event> {
+    pub fn finish(&self, world: &World, reply: Result<String, Failed>) -> Option<Event> {
         let summaries = &world.summaries;
         if !world.decides(&Stream::Global)
             || summaries.budget.active.as_ref() != Some(&self.reservation)
         {
             return None;
         }
-        let outcome = if summaries.current(&self.reservation) {
-            Some(reply.and_then(|s| self.parse(&s)))
-        } else {
-            None
-        };
+        let result = summaries
+            .current(&self.reservation)
+            .then(|| reply.and_then(|s| self.parse(&s).map_err(Failed::from)));
+        let failed = result.as_ref().and_then(|r| r.as_ref().err());
         Some(Event::SummarySettled {
             reservation: self.reservation.clone(),
-            outcome,
+            said: failed.and_then(Failed::kept),
+            unsent: failed.is_some_and(|f| f.unsent),
+            outcome: result.map(|r| r.map_err(|f| f.why)),
         })
     }
 }
@@ -182,16 +245,15 @@ impl Summaries {
     }
 
     pub(crate) fn reserve(&mut self, r: &Reservation) {
-        if self.budget.active.is_some()
-            || !self
-                .history
-                .entry(r.issue.clone())
-                .or_default()
-                .attempted
-                .insert(r.fingerprint.clone())
-        {
+        if self.budget.active.is_some() {
             return;
         }
+        let history = self.history.entry(r.issue.clone()).or_default();
+        let again = r.retry && history.may_retry(&r.fingerprint);
+        if !history.attempted.insert(r.fingerprint.clone()) && !again {
+            return;
+        }
+        history.unsent = None;
         if self.current(r) {
             self.remove_pending(&r.issue);
         }
@@ -203,6 +265,8 @@ impl Summaries {
         at: u64,
         r: &Reservation,
         result: &Option<Result<Summary, Failure>>,
+        said: &Option<String>,
+        unsent: bool,
     ) {
         if self.budget.active.as_ref() != Some(r) {
             return;
@@ -224,8 +288,13 @@ impl Summaries {
             Some(Ok(value)) => {
                 history.latest = Some(value.clone());
                 history.failure = None;
+                history.said = None;
             }
-            Some(Err(why)) => history.failure = Some(*why),
+            Some(Err(why)) => {
+                history.failure = Some(*why);
+                history.said.clone_from(said);
+                history.unsent = (unsent && !r.retry).then(|| r.fingerprint.clone());
+            }
             None => {}
         }
     }
@@ -289,6 +358,49 @@ impl World {
             },
         );
         self.summaries.enqueue(id);
+    }
+
+    /// The line under the Problems key `key` of a failed summary, without what its program
+    /// wrote, even when its failure is not known; none for any other key.
+    pub(crate) fn summary_notice(&self, key: &str) -> Option<String> {
+        let id = key.strip_prefix("summary ")?;
+        let why = IssueId::parse(id).and_then(|id| self.summaries.history.get(&id)?.failure);
+        Some(format!(
+            "{id} {}",
+            why.map_or("summary failed", Failure::reason)
+        ))
+    }
+
+    /// Each issue whose current input may be tried once more, with its fingerprint.
+    pub(crate) fn summary_retries(&self) -> Vec<(IssueId, String)> {
+        let summaries = &self.summaries;
+        summaries
+            .inputs
+            .iter()
+            .filter(|(id, input)| {
+                summaries
+                    .history
+                    .get(id)
+                    .is_some_and(|h| h.may_retry(&input.fingerprint))
+            })
+            .map(|(id, input)| (id.clone(), input.fingerprint.clone()))
+            .collect()
+    }
+
+    /// Queues those of `retries` that are still current and may still be tried.
+    pub(crate) fn queue_summary_retries(&mut self, retries: &[(IssueId, String)]) {
+        let summaries = &mut self.summaries;
+        for (id, fingerprint) in retries {
+            if let Some(input) = summaries.inputs.get(id)
+                && input.fingerprint == *fingerprint
+                && summaries
+                    .history
+                    .get(id)
+                    .is_some_and(|h| h.may_retry(fingerprint))
+            {
+                summaries.pending.insert((input.changed_ms, id.clone()));
+            }
+        }
     }
 
     pub(crate) fn index_summaries(&mut self) {
@@ -432,10 +544,16 @@ impl World {
             sentences, each at most 512 bytes), and stages (object keyed by every supplied stage name with \
             a single line of at most 240 bytes each). Use Unknown for missing facts.\n{input}"
         );
+        let fingerprint = self.summaries.inputs[id].fingerprint.clone();
         Request {
             reservation: Reservation {
                 issue: id.clone(),
-                fingerprint: self.summaries.inputs[id].fingerprint.clone(),
+                retry: self
+                    .summaries
+                    .history
+                    .get(id)
+                    .is_some_and(|h| h.attempted.contains(&fingerprint)),
+                fingerprint,
                 started_ms: now,
             },
             runtime,

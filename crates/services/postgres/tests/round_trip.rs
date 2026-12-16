@@ -229,7 +229,31 @@ fn batches_cut_and_committed_at_random_load_as_their_events_replay(db: &Db) {
         fingerprint: source.summaries.inputs[&issue].fingerprint.clone(),
         issue,
         started_ms: 41,
+        retry: false,
     };
+    let failed = |fingerprint: &str, retry, said: &str, unsent| {
+        let reservation = store::core::summary::Reservation {
+            fingerprint: fingerprint.into(),
+            retry,
+            ..reservation.clone()
+        };
+        [
+            Event::SummaryStarted {
+                reservation: reservation.clone(),
+            },
+            Event::SummarySettled {
+                reservation,
+                outcome: Some(Err(store::core::summary::Failure::Exit)),
+                said: Some(said.into()),
+                unsent,
+            },
+        ]
+    };
+    let failures = [
+        failed("bell", false, "Not logged in", true),
+        failed("bell", true, "", true),
+        failed("rope", false, "Not logged in", true),
+    ];
     events.extend([
         sync,
         observed,
@@ -243,8 +267,11 @@ fn batches_cut_and_committed_at_random_load_as_their_events_replay(db: &Db) {
                 sentences: vec!["The clock stopped.".into(), "Wind it.".into()],
                 stages: [("plan".into(), "Find the key".into())].into(),
             })),
+            said: None,
+            unsent: false,
         },
     ]);
+    events.extend(failures.into_iter().flatten());
     let mut dice = Dice(312);
     for round in 0..6 {
         db.empty();

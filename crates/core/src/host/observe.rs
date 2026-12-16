@@ -140,7 +140,7 @@ impl Host {
                     Some(line) => line,
                     None => continue,
                 },
-                _ => line.clone(),
+                _ => w.summary_notice(key).unwrap_or_else(|| line.clone()),
             };
             let key = crate::files::without_commit(key);
             self.watch.listed.insert(key.clone());

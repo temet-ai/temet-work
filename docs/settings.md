@@ -170,12 +170,32 @@ The daemon asks about the oldest change first, breaking ties by issue id.
 It runs one call at a time across all projects.
 
 An in-place `--once` pass saves the input for the running daemon to process.
-The reservation commits before the call starts. A fingerprint with a reservation
-is never tried again, even after a restart. Each call counts against the limit
-until an hour after it finishes. Work has 30 seconds to start and 30 seconds to
-run. A lost reservation counts until an hour after the daemon records the loss.
-Problems lists failures. A late reply for an earlier fingerprint is discarded.
-While waiting or after a failure the issue keeps its last successful summary.
+The reservation commits before the call starts. A fingerprint is called once, with one
+exception. When its call is known not to have reached the model, it is called once more
+after the daemon next starts, and never again after that. A call is known not to have
+reached the model when its program could not be started, when its 30 seconds to start had
+passed, or when its program exited with a failure, the daemon had given it no API key or
+sign-in file, and the runtime's sign-in check then says nobody is signed in. Claude Code
+and Codex have such a check. Gemini CLI and opencode always count as signed in. A call for
+a later input of the same issue ends the earlier input's second try. While
+`summaries_per_hour` is 0 the second call waits.
+
+The sign-in check runs after the program has exited. When a login ends between the two, a
+call that did reach the model can count as one that did not, and its input is called a
+second time.
+
+A failure recorded before the daemon kept this is not called again. Its history says that
+the program failed, and leaves out whether the call had reached the model. The issue gets
+a new call when its title, body, stage or latest step result changes.
+
+Each call counts against the limit until an hour after it finishes. Work has 30 seconds
+to start and 30 seconds to run. A lost reservation counts until an hour after the daemon
+records the loss.
+Problems lists each failure with the first line the program wrote, as in
+`ankh#1 model process failed: Not logged in · Please run /login`. The notice of it, and
+the message to each `notify` address, hold only `ankh#1 model process failed`. A late
+reply for an earlier fingerprint is discarded. While waiting or after a failure the issue
+keeps its last successful summary.
 
 ## What each runtime takes
 

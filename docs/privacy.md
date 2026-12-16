@@ -502,7 +502,8 @@ outcome was sent, or why its last try failed, too (`outcome_sent`).
 At tracker sync the daemon hashes the full body and keeps its SHA-256 and up to
 8 KiB of the body per issue. Each change goes in the event log. PostgreSQL keeps
 the current excerpt, fingerprint and change time, the attempted fingerprints,
-the latest successful summary, any failure and the shared call budget as facts.
+the latest successful summary, any failure with the text of its call and the shared call
+budget as facts.
 Earlier excerpts and successful answers remain in the event history. Setting
 `summaries_per_hour = 0` stops new model calls and leaves this storage in place.
 
@@ -524,7 +525,26 @@ an empty config folder in the temporary directory. It signs in with the machine'
 Claude Code login, or with an API key or token the daemon has. It reads that login where
 it is kept and can refresh it there, and the daemon makes no copy of it. The daemon
 removes the temporary directory when the call returns. A crash can leave files behind.
-The daemon records a failure category and omits process diagnostics.
+
+For a failed call the daemon keeps the kind of failure and one line of text, at most
+240 bytes: the first line that is not blank of the program's standard error and, when the
+program exited with a failure, that of its standard output, or the operating system's
+reason when the program could not be started. A program that failed after the model
+answered can leave a line of that answer. Terminal escapes and control characters are
+removed from it. Recognized credential formats, also right after an escape, and the user
+and password of a web address are masked in it first, and nothing else is. The rest of
+what the program wrote is dropped. The line is kept in the event log and in the issue's
+summary history in PostgreSQL, until a later call for the issue replaces it in the
+history. It is part of the problem's line, which everyone who can read the daemon's view
+sees: `status`, `watch`, `watch_summary`, `health` and the desktop app, and not the status
+page. As any new problem line, it is also written to the daemon's standard error. The
+notice of the failure leaves the program's line out: it names the issue and the kind of
+failure, and that is all every project's `notify` address gets ("Notices", above). A call
+through a runtime extension leaves no text.
+
+After a program that exited with a failure, the daemon runs the runtime's own sign-in
+check once (`claude auth status --json` for Claude Code, `codex login status` for Codex).
+It keeps only whether the call is known not to have reached the model.
 
 ### Issue creation
 
