@@ -68,6 +68,17 @@ impl World {
             .find(|a| a.secret_digest.as_ref() == Some(digest))
     }
 
+    /// Whether `sender` is a discussion session, by the agent it names or by the one whose
+    /// secret it carries, whatever it names.
+    pub fn discusses(&self, sender: &Sender) -> bool {
+        let named = sender.by.as_ref().and_then(|id| self.agents.get(id));
+        let carried = sender.proof.as_ref().and_then(|p| self.holder(p));
+        [named, carried]
+            .into_iter()
+            .flatten()
+            .any(|a| a.discussion.is_some())
+    }
+
     /// Why the daemon does not take `sender` at its word for `command`. A request
     /// naming a live agent needs its secret; one naming no agent that changes something
     /// needs the person token ([`Peer::Person`]) and is refused if it carries an agent's secret.
@@ -92,14 +103,7 @@ impl World {
             return self.scheduled_may(self.live_result(&e.id)?, command);
         }
         let carried = sender.proof.as_ref().and_then(|p| self.holder(p));
-        if command.changes()
-            && sender
-                .by
-                .as_ref()
-                .and_then(|id| self.agents.get(id))
-                .or(carried)
-                .is_some_and(|a| a.discussion.is_some())
-        {
+        if command.changes() && self.discusses(sender) {
             return Err("a discussion session is read-only".into());
         }
         let analyst_cases = matches!(command, Command::Cases { .. })

@@ -1877,6 +1877,33 @@ pub(crate) fn admitted(host: &Host, request: &Request, peer: &Peer) -> Result<Re
     })
 }
 
+/// The refusal of a command that changes something, from a read-only run
+/// ([`Request::read_only`]), whoever sent it.
+pub(crate) fn read_only_refusal(request: &Request) -> Option<Reply> {
+    (request.read_only && request.command.changes()).then(|| Reply::Refused {
+        conflict: None,
+        why: format!(
+            "{} changes work; this request is from a read-only run",
+            request.command.name()
+        ),
+    })
+}
+
+/// What `read` gives, made for a read-only run ([`temet_work_core::reading`]) when `request`
+/// is from one or from a discussion session, named or known by its secret alone, and as any
+/// other read otherwise.
+pub(crate) fn reading<T>(
+    request: &Request,
+    host: &mut Host,
+    read: impl FnOnce(&mut Host) -> T,
+) -> T {
+    if request.read_only || host.world().discusses(&sender_of(request, &Peer::NONE)) {
+        temet_work_core::reading::within(|| read(host))
+    } else {
+        read(host)
+    }
+}
+
 /// Answers one request against the host, from a sender the daemon learned
 /// `peer` about, making a read of code now ([`answer_or_defer`] hands it back
 /// to run apart). The error stops the daemon: an event could not be logged.
@@ -1898,6 +1925,9 @@ pub fn answer_or_defer(
     request: &Request,
     peer: &Peer,
 ) -> Result<Answered, String> {
+    if let Some(refused) = read_only_refusal(request) {
+        return Ok(Answered::now(refused));
+    }
     let refused = |why| {
         Ok(Answered::now(Reply::Refused {
             conflict: None,
@@ -2008,11 +2038,13 @@ pub fn answer_or_defer(
         return refused(why);
     }
     let answer = match &request.command {
-        temet_work_core::Command::Screen { agent } => host.screen(agent),
+        temet_work_core::Command::Screen { agent } => {
+            reading(request, host, |host| host.screen(agent))
+        }
         temet_work_core::Command::ProjectOf { machine, path } => {
             match host.world().project_at(machine, path) {
                 Ok(Some(project)) => Ok(temet_work_core::Answer::Now(format!("{project}\n"))),
-                Ok(None) => host.read(&request.command),
+                Ok(None) => reading(request, host, |host| host.read(&request.command)),
                 Err(why) => return refused(why),
             }
         }
@@ -2020,7 +2052,7 @@ pub fn answer_or_defer(
             host.set_clock(now_ms);
             host.read(command)
         }
-        command => host.read(command),
+        command => reading(request, host, |host| host.read(command)),
     };
     Ok(read_answer(&request.command, answer))
 }
@@ -4439,6 +4471,7 @@ mod tests {
             by: None,
             secret: None,
             relayed: false,
+            read_only: false,
             person: None,
             command: temet_work_core::Command::Note {
                 issue: temet_work_core::ids::IssueId::new("ankh", "1"),
@@ -4795,6 +4828,65 @@ mod tests {
         ]);
         world.issues.get_mut(&watch_12()).expect("issue").stage = Stage::Working;
         world
+    }
+
+    /// A read through a part is made as a read-only run's when the sender is a discussion
+    /// session, however the request says so, and as any other read for everyone else.
+    #[test]
+    fn a_discussion_sessions_reads_are_held_back_by_its_name_or_its_secret() {
+        use temet_work_core::{Answer, Command, Part, World, ids::AgentId, ids::MachineId};
+        struct Held(std::sync::Arc<std::sync::Mutex<Vec<bool>>>);
+        impl Part for Held {
+            fn id(&self) -> &'static str {
+                "held"
+            }
+            fn read(&mut self, _: &World, _: &Command) -> Option<Result<Answer, String>> {
+                let held = temet_work_core::reading::read_only();
+                self.0.lock().expect("reads").push(held);
+                Some(Ok(Answer::Now("read".into())))
+            }
+        }
+        let mut world = working();
+        let author = AgentId::new("author-1");
+        let mut talker = world.agents[&author].clone();
+        talker.id = AgentId::new("author-2");
+        talker.discussion = Some(1);
+        talker.secret_digest = Some(crate::token::digest("bell"));
+        world.agents.insert(talker.id.clone(), talker);
+        let named = world.agents.get_mut(&author).expect("the author");
+        named.secret_digest = Some(crate::token::digest("lantern"));
+        let held = std::sync::Arc::default();
+        let part = Held(std::sync::Arc::clone(&held));
+        let mut host = Host::new(world, vec![Box::new(part)]);
+        for (by, secret, expected) in [
+            (Some("author-2"), Some("bell"), Some(true)),
+            (None, Some("bell"), Some(true)),
+            (Some("author-1"), Some("bell"), None),
+            (Some("author-9"), Some("bell"), None),
+            (Some("author-2"), None, None),
+            (Some("author-1"), Some("lantern"), Some(false)),
+            (None, Some("lantern"), Some(false)),
+            (None, None, Some(false)),
+        ] {
+            let request = Request {
+                secret: secret.map(String::from),
+                ..Request::new(
+                    by.map(AgentId::new),
+                    Command::ProjectOf {
+                        machine: MachineId::new("pseudopolis"),
+                        path: "/srv/nowhere".into(),
+                    },
+                )
+            };
+            let reply = super::answer(&mut host, 1, &request, &Peer::NONE).expect("an answer");
+            let reads = std::mem::take(&mut *held.lock().expect("reads"));
+            assert_eq!(
+                reads,
+                Vec::from_iter(expected),
+                "{by:?} {secret:?}: {reply:?}"
+            );
+            assert!(!temet_work_core::reading::read_only(), "{by:?} {secret:?}");
+        }
     }
 
     #[test]
@@ -5978,6 +6070,27 @@ mod tests {
             .expect("response");
         assert!(sent && response.to_string().contains("watch"), "{response}");
         assert!(seen.lock().unwrap().is_empty());
+        let move_it = serde_json::json!({"id":1,"method":"tools/call","params":{"name":"resume","arguments":{}}});
+        let hidden = crate::mcp::handle(
+            &move_it,
+            crate::mcp::Level::Read,
+            None,
+            None,
+            None,
+            &mut |_| panic!("a tool above the level is never sent"),
+        );
+        assert!(hidden.unwrap().to_string().contains("read only"));
+        let forged = temet_work_core::Request {
+            read_only: true,
+            ..temet_work_core::Request::new(None, Command::Resume)
+        };
+        assert_eq!(
+            super::answer(&mut host, 2, &forged, &Peer::Person),
+            Ok(Reply::Refused {
+                conflict: None,
+                why: "resume changes work; this request is from a read-only run".into()
+            })
+        );
         let mut miss = request.clone();
         miss.command = Command::ProjectOf {
             machine,

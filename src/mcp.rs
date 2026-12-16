@@ -1511,6 +1511,7 @@ pub fn handle(
                         secret: secret.filter(|s| !s.is_empty()).map(String::from),
                         person: person.filter(|s| !s.is_empty()).map(String::from),
                         relayed: false,
+                        read_only: level == Level::Read,
                         command,
                     };
                     match ask {
@@ -2094,6 +2095,7 @@ mod tests {
                 secret: Some("reviewer-secret".into()),
                 person: None,
                 relayed: false,
+                read_only: false,
                 command: Command::Review {
                     issue: IssueId::new("ankh", "1"),
                     verdict: Verdict::Block {

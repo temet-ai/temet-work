@@ -1347,6 +1347,10 @@ impl Daemon {
             }
             Input::Request(pending) => {
                 let mut pending = *pending;
+                if let Some(refused) = socket::read_only_refusal(&pending.request) {
+                    self.answered(pending, Answered::now(refused), replies);
+                    return Ok(());
+                }
                 self.host
                     .world()
                     .name_repository(&mut pending.request.command);
@@ -1579,7 +1583,9 @@ impl Daemon {
                     if let Some(rows) = rows {
                         world.with_held_out(&archive, rows);
                     }
-                    self.host.read_step(&world, step, points)
+                    socket::reading(&pending.request, &mut self.host, |host| {
+                        host.read_step(&world, step, points)
+                    })
                 });
                 let answered = socket::read_answer(command, answer);
                 self.answered(*pending, answered, replies);

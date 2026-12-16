@@ -353,6 +353,7 @@ impl Running {
             by: None,
             secret: None,
             relayed: false,
+            read_only: false,
             person: None,
             command,
         };

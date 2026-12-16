@@ -27,6 +27,7 @@ fn send_to(socket: &Path, token: Option<&str>, command: Command) -> Result<Reply
             secret: None,
             person: token.map(String::from),
             relayed: false,
+            read_only: false,
             command,
         },
     )

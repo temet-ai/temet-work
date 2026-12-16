@@ -219,7 +219,7 @@ fn collect(
 impl Runners {
     fn project_runner(&self, world: &World, project: &ProjectId) -> Result<Held, String> {
         let index = self.pick(world, &Scope::Project(project.clone()), Role::Author)?;
-        Ok(self.adapters[index].runner.clone())
+        self.reader(index, "exec")
     }
 
     pub(super) fn documents(&self, world: &World, project: &ProjectId) -> Option<LocalDocuments> {
@@ -364,7 +364,7 @@ fn project_reads_call_only_eligible_machines() {
     let calls = fake.calls();
     let starts = fake.starts();
     let mut part = Runners::default();
-    part.add(Box::new(fake.clone()));
+    part.add_acting(Box::new(fake.clone()), ["exec".into()].into());
     assert!(part.local_documents(&world, &project).is_none());
     for (name, machine, kind, path) in [
         ("watch", "ankh", FolderKind::Main, "/srv/watch"),
@@ -433,6 +433,18 @@ fn project_reads_call_only_eligible_machines() {
     };
     assert!(part.read(&world, &show("sto")).unwrap().is_err());
     let file = part.read(&world, &show("ankh")).unwrap().unwrap();
+    let held = temet_work_core::reading::within(|| {
+        let shown = part.read(&world, &show("ankh")).unwrap();
+        let documents = part.local_documents(&world, &project).unwrap();
+        (shown.unwrap_err(), documents)
+    });
+    let refused = "the runner fake lists runner.exec in its acts, the calls that change something, and this run is read only";
+    assert_eq!(held.0, refused);
+    assert_eq!(
+        held.1().err().as_deref(),
+        Some(refused),
+        "refused before the read was made, whatever thread runs it"
+    );
     assert!(calls.lock().unwrap().is_empty());
     let response = |out: Output| serde_json::to_string(&Ok::<_, String>(out)).unwrap();
     fake.print_next(&response(Output::Files(Files {

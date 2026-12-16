@@ -941,6 +941,7 @@ fn a_command_without_the_person_token_is_refused_for_that_before_the_claim() {
         secret: None,
         person: None,
         relayed: false,
+        read_only: false,
         command: Command::Move {
             guard: temet_work_core::version::Guard::FORCE,
             issue: issue("1"),
@@ -1020,6 +1021,7 @@ fn a_setting_sent_to_a_daemon_without_the_global_claim_is_refused_naming_the_hol
         secret: None,
         person: None,
         relayed: false,
+        read_only: false,
         command: Command::Set {
             guard: temet_work_core::version::Guard::FORCE,
             target: Target::Global,
@@ -1781,6 +1783,7 @@ fn a_daemon_that_took_a_claim_over_commits_on_what_it_followed_with_no_reload() 
             by: None,
             secret: None,
             relayed: false,
+            read_only: false,
             person: None,
             command,
         };
