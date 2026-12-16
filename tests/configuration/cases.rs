@@ -10,7 +10,7 @@
     feature = "runner"
 ))]
 
-mod each;
+use crate::each;
 use temet_work_core::Commands as _;
 
 use std::collections::BTreeMap;

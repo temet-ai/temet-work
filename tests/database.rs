@@ -4,7 +4,14 @@
 
 #![cfg(all(feature = "store-jsonl", feature = "store-postgres"))]
 
+mod each;
+mod in_process;
 mod with_database;
+
+#[path = "database/old_shape.rs"]
+mod old_shape;
+#[path = "database/start.rs"]
+mod start;
 
 use std::path::Path;
 use std::process::Command;

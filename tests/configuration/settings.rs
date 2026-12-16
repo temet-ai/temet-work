@@ -1,7 +1,7 @@
 //! What the code and `docs/settings.md` say about each setting agrees with its
 //! `Spec`: which settings are read per role, and the levels each is read at.
 
-mod each;
+use crate::each;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -230,7 +230,7 @@ fn readers_match_per_role() {
 const EVERY_LEVEL: [&str; 5] = ["task", "milestone", "project", "area", "global"];
 
 fn docs_settings_table_matches_specs() {
-    let doc = include_str!("../docs/settings.md");
+    let doc = include_str!("../../docs/settings.md");
     let (_, section) = doc
         .split_once("\n## The settings\n")
         .expect("the section is there");

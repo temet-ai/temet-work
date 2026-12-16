@@ -3581,7 +3581,7 @@ asks the questions `temet-work add` asks ("Adding a project", above).
   each comment from it.
 - `files::parse_project` reads the project file, and `config::Config::parse` the machine
   file.
-- `tests/own_files.rs` reads each TOML example in this document whose first line names its
+- `tests/configuration/own_files.rs` reads each TOML example in this document whose first line names its
   file, and fails when one does not load or a key's comment differs from `KEYS`.
 
 ## Decided, open to change

@@ -4,10 +4,10 @@
 
 #![cfg(feature = "store")]
 
-mod each;
+use crate::each;
 #[cfg(feature = "tracker")]
-mod reports;
-mod rota;
+use crate::reports;
+use crate::rota;
 use temet_work_core::Commands as _;
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};

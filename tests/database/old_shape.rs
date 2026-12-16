@@ -9,9 +9,9 @@
     feature = "runner-herdr"
 ))]
 
-mod each;
-mod in_process;
-mod with_database;
+use crate::each;
+use crate::in_process;
+use crate::with_database;
 
 use std::path::PathBuf;
 

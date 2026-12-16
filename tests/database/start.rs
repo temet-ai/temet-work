@@ -10,9 +10,9 @@
     feature = "store-postgres"
 ))]
 
-mod each;
-mod in_process;
-mod with_database;
+use crate::each;
+use crate::in_process;
+use crate::with_database;
 
 use in_process::{round_here, written};
 use temet_work_core::Event;

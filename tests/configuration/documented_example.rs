@@ -16,7 +16,7 @@ use temet_work_core::{Effect, Event, Outcome, World};
 /// The first TOML block in `docs/settings.md` that names an `[[agent]]`: an
 /// example of the machine file.
 fn example() -> &'static str {
-    include_str!("../docs/settings.md")
+    include_str!("../../docs/settings.md")
         .split("```toml\n")
         .skip(1)
         .filter_map(|b| b.split_once("```").map(|(block, _)| block))
@@ -119,7 +119,7 @@ fn the_documented_example_gives_each_runtime_only_its_own_model() {
 
 #[test]
 fn creation_examples_are_requests() {
-    let examples = include_str!("../docs/commands.md")
+    let examples = include_str!("../../docs/commands.md")
         .split_once("milestone write finishes, an issue can name that milestone.")
         .unwrap()
         .1

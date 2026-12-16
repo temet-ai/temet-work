@@ -2,8 +2,8 @@
 
 use std::process::Command;
 
-mod each;
-mod short_dir;
+use crate::each;
+use crate::short_dir;
 
 /// The built `temet-work` with the daemon's socket pointing at nothing, and no
 /// desktop, so `temet-work` alone lists the commands instead of opening a window.

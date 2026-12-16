@@ -4,7 +4,7 @@
 
 #![cfg(feature = "harness-claude")]
 
-mod each;
+use crate::each;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 

@@ -47,7 +47,7 @@ left out.
 ## The root package's tests
 
 The times are from the three CI runs above, the 14.98 s one first. The causes were found by reading
-the code. The changes have not been timed in CI yet.
+the code.
 
 | Test | Seconds in the three runs | What it spent time on | What changed |
 |---|---|---|---|
@@ -65,10 +65,50 @@ the code. The changes have not been timed in CI yet.
 Programs do not run from the folders in memory, as some machines forbid it there. A test that
 starts a script it wrote keeps it in `/tmp` or the build folder.
 
+### In CI after these changes
+
+Run 49840878859 was on a slower machine than the run before it, by the time of `runner`'s tests.
+
+| | Before (run 49834926537) | After (run 49840878859) |
+|---|---|---|
+| Tests step | 277 s | 324 s |
+| of which compiling | 235 s | 280 s |
+| `runner`'s tests | 10.22 s | 12.94 s |
+| Root package's tests | 17.18 s | 16.41 s |
+| Tests of the root package | 144 | 126 |
+| Tests run, each once | 1,713 passed, 8 skipped | 1,695 passed, 8 skipped |
+
+There are 18 tests fewer because they were combined into others, which run the same checks as named
+cases. The root package is still over its 15 s, and on this machine the step is over its 300 s.
+`database` went from 2.00 s to 0.65 s, `eval_cases` from 1.11 s to 0.54 s and `web` from 1.17 s to
+0.75 s, while `daemon` went from 3.92 s to 4.26 s.
+
+## Fewer test programs in the root package
+
+Each `.rs` file directly under `tests/` is a program, compiled and linked on its own. There were 30
+and there are now 12: 23 of them became five programs, with each old file a module. Every test
+function is kept, and its name now starts with its module's name, as in `settings::each_setting_…`.
+
+| Program | Modules | What they share | Compile time of the separate programs on the laptop |
+|---|---|---|---|
+| `daemon_loop` | `eval_cases`, `saves`, `shared`, `writer` | They run the daemon's loop in the test's process. | 19.9 s |
+| `configuration` | `cases`, `codehosts`, `documented_example`, `extensions`, `mix`, `own_files`, `settings`, `starts` | They read temet-work's files and records, or check the parts a configuration gives. | 7.0 s |
+| `fake_services` | `mirror`, `notify`, `stage_check` | They run parts on a host with the outside service faked. | 4.1 s |
+| `command_line` | `agent_usage`, `brief_print`, `cli`, `corpus`, `trust_folder` | They check what one command prints and does. | 3.9 s |
+| `database` | its own test, `old_shape`, `start` | They use the same database and start helpers, and the same nextest group, `postgres-server`. | 3.2 s |
+
+`onboard` stays a program of its own because `.config/nextest.toml` puts the whole program in the
+group of tests that run git. `saves` makes a database and was not in the `postgres-server` group
+before, so it is kept out of the `database` program. nextest still runs each test in a process of
+its own.
+
 ## What is not known
 
-- What the root package's tests take in CI after these changes. The largest parts of the estimate
-  are the 0.5 s of the two daemons and the databases that are no longer made.
+- What the five grouped programs save, which has not been timed. The 23 programs they replace took
+  38 s of compile time summed over the jobs on the laptop, and the smallest took about 0.35 s each.
+  The Tests step will gain less than the summed time does, because the root library's own tests
+  compile from second 29 to second 97 of a build whose last compile ended at second 106, and
+  grouping leaves that compile as it is.
 - How much of the 4 s between the two runs is the core's optimisation level. Tests that only compute
   went up (`mirror` from 0.17 s to 0.41 s), and so did tests that mostly start programs and wait on
   the database.
@@ -81,7 +121,7 @@ compile time summed over the jobs, which the step has little room for.
 
 ## What takes the time now
 
-Compile time on the laptop, before the changes to the tests:
+Compile time on the laptop, before the changes to the tests and their grouping:
 
 | Package | Compile time summed over the jobs |
 |---|---|
@@ -91,11 +131,6 @@ Compile time on the laptop, before the changes to the tests:
 
 In the root package, its library is compiled once for its users (44 s) and once with its own tests
 (68 s). The `daemon` test program takes 21 s, and the other test programs up to 7 s each. The
-library has to be finished before any of those programs can start. Two changes would shorten this
-without dropping a test:
-
-1. Group the small test programs under `tests/` into fewer, so that each does not compile the shared
-   helpers and link the whole program again. The groups in `.config/nextest.toml` name some of them
-   and would change with them.
-2. Move a part of the root library into a crate of its own, so that it compiles beside the rest.
-   Which part can move has not been worked out.
+library has to be finished before any of those programs can start. Moving a part of the root library
+into a crate of its own would let that part compile beside the rest. Which part can move has not been
+worked out.

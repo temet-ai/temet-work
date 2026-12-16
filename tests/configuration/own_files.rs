@@ -2,7 +2,7 @@
 //! file `.temet/flow.toml` with the role files it names. Every key of its project
 //! file, wherever temet-work writes or shows one, carries the comment the one table gives it.
 
-mod each;
+use crate::each;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

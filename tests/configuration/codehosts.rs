@@ -3,7 +3,7 @@
 
 #![cfg(all(feature = "codehost-github", feature = "codehost-gitlab"))]
 
-mod each;
+use crate::each;
 use std::sync::{Arc, Mutex};
 
 use codehost::CodeHosts;

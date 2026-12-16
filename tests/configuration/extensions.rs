@@ -4,7 +4,7 @@
 
 #![cfg(all(feature = "harness-bridge", feature = "runner-bridge"))]
 
-mod each;
+use crate::each;
 use temet_work::config::ExtensionConf;
 
 fn example(path: &str, flags: &[&str]) -> Vec<String> {

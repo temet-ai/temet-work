@@ -43,9 +43,8 @@ const BETWEEN: Duration = Duration::from_millis(5);
 const ANKH: &str = "ankh";
 const CITY_ANKH: &str = "city/ankh";
 
-#[path = "common/git_history.rs"]
-mod git_history;
-mod short_dir;
+use crate::git_history;
+use crate::short_dir;
 use git_history::{MERGED_MS, commit};
 
 /// The test command every case of a project with one runs.
