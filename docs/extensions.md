@@ -204,7 +204,7 @@ family's `Request` tags it:
 |---|---|
 | any | `discover` |
 | runtime (`harness`) | `harness.program`, `harness.takes`, `harness.takes_session_id`, `harness.trust`, `harness.trust_program`, `harness.resume_program`, `harness.has_session`, `harness.has_session_program`, `harness.usage`, `harness.usage_program`, `harness.found_session_id` |
-| runner | `runner.start`, `runner.exec`, `runner.send`, `runner.enter`, `runner.screen`, `runner.stop`, `runner.follow`, `runner.updates`, `runner.listed`, `runner.latest`, `runner.problem`, `runner.following` |
+| runner | `runner.start`, `runner.exec`, `runner.send`, `runner.enter`, `runner.screen`, `runner.status`, `runner.stop`, `runner.follow`, `runner.updates`, `runner.listed`, `runner.latest`, `runner.problem`, `runner.following` |
 | tracker | `tracker.issues`, `tracker.milestones`, `tracker.closed`, `tracker.issue`, `tracker.comment`, `tracker.post_comment`, `tracker.find_comments`, `tracker.edit_comment`, `tracker.close`, `tracker.reopen`, `tracker.retitle`, `tracker.block`, `tracker.plan_block`, `tracker.unblock`, `tracker.add_labels`, `tracker.edit_lines`, `tracker.create`, `tracker.open`, `tracker.address`, `tracker.issue_address` |
 
 `tracker.issue`, one issue open or closed, came in tracker 1.1; the bridge does not ask it
@@ -292,6 +292,12 @@ including a call that finds it exited before its reader saw the end of its outpu
 JSON-RPC is skipped and named on the daemon's standard error. A call waits 10 seconds for
 its answer, `runner.send` a minute, and `runner.exec` two minutes, or its own limit plus 10
 seconds when the runner part gives one.
+
+Runner 1.3 adds `runner.status`, which takes `terminal` and answers `{"status", "turns"}`:
+the terminal's status, read when the request comes, and its count of finished turns or null.
+Answer with an error when the terminal cannot be read now, not with what it last
+reported. The daemon asks it about a turn that tests an account paused at its usage limit.
+Without an answer, or without a count, the account stays paused until that turn ends.
 
 A tracker's calls wait on its program, so the tracker part runs them on a thread of the
 daemon's pool. The part reads a project's addresses on the daemon's loop, so the bridge never

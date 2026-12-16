@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use temet_work_core::launch::{InputBox, InputCheck};
 
-use crate::{Delivery, Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update};
+use crate::{
+    Delivery, Feed, Program, Runner, RunnerError, Seen, Start, Status, TerminalId, Update,
+};
 
 #[derive(Clone, Debug)]
 struct Term {
@@ -876,6 +878,17 @@ impl Runner for FakeRunner {
 
     fn screen(&self, terminal: &TerminalId) -> Result<String, RunnerError> {
         self.fake().screen(terminal)
+    }
+
+    fn status(&self, terminal: &TerminalId) -> Result<Seen, RunnerError> {
+        let fake = self.fake();
+        fake.terms
+            .get(terminal)
+            .map(|t| Seen {
+                status: t.status.clone(),
+                turns: Some(t.finished),
+            })
+            .ok_or_else(|| RunnerError::Unknown(terminal.clone()))
     }
 
     fn stop(&self, terminal: &TerminalId) -> Result<(), RunnerError> {

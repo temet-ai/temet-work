@@ -115,6 +115,7 @@ impl Entry {
             | Event::SessionResumed { agent, .. }
             | Event::SessionNotResumed { agent, .. }
             | Event::Continued { agent, .. }
+            | Event::QuotaTurnRan { agent }
             | Event::MessageHeard { agent, .. } => {
                 (Some(agent.clone()), None, Some(format!("agent:{agent}")))
             }

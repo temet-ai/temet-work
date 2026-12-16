@@ -2067,20 +2067,14 @@ impl World {
             }
             Event::PromptDelivered { .. }
             | Event::LaunchPending { .. }
-            | Event::LaunchSettled { .. } => {}
+            | Event::LaunchSettled { .. }
+            | Event::QuotaTurnRan { .. } => {}
             Event::QuotaProbe {
                 account,
                 retry_ms,
                 probe,
             } => {
-                if probe.is_none()
-                    && self
-                        .quotas
-                        .get(account)
-                        .is_some_and(|q| q.retry_ms == *retry_ms && q.sent)
-                {
-                    self.quotas.remove(account);
-                } else if let Some(q) = self.quotas.get_mut(account)
+                if let Some(q) = self.quotas.get_mut(account)
                     && q.retry_ms == *retry_ms
                     && !q.sent
                 {
@@ -3969,7 +3963,7 @@ impl World {
         self.settle_merge_checks_in(&mut out, &mut workflows);
         self.settle_findings(&mut out, &mut workflows);
         self.record_probe_start(event);
-        self.bind_quota_probe(at, event);
+        self.bind_quota_probe(event);
         out.retain(|e| {
             workflows.permits(self, e)
                 && !self.waits_for_scope(e)

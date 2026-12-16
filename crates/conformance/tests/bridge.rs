@@ -288,6 +288,18 @@ fn every_line_on_the_wire_matches_the_committed_schema() {
     let colon = colon();
     colon.rpc().record();
     assert_eq!(check_colon(&colon), Ok(()));
+    let cat = runner::Start {
+        program: runner::Program {
+            argv: vec!["cat".into()],
+            env: Vec::new(),
+        },
+        cwd: "/".into(),
+        ..runner::Start::default()
+    };
+    let terminal = runner::Runner::start(&colon, &cat).expect("a terminal");
+    let seen = runner::Runner::status(&colon, &terminal).expect("a status");
+    assert_eq!((seen.status, seen.turns), (runner::Status::Unknown, None));
+    assert_eq!(runner::Runner::stop(&colon, &terminal), Ok(()));
     let clacks = clacks(&[]);
     clacks.rpc().record();
     assert_eq!(

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use runner::wire::{self, Reply, Request};
 use runner::{
-    Delivery, Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update, Wake,
+    Delivery, Feed, Program, Runner, RunnerError, Seen, Start, Status, TerminalId, Update, Wake,
 };
 
 use crate::rpc::{self, Failed, Rpc};
@@ -370,6 +370,15 @@ impl Runner for Bridged {
         })? {
             Reply::Screen(s) => Ok(s),
             other => Err(self.wrong("screen", &other)),
+        }
+    }
+
+    fn status(&self, terminal: &TerminalId) -> Result<Seen, RunnerError> {
+        match self.ask(&Request::Status {
+            terminal: terminal.clone(),
+        })? {
+            Reply::Status(s) => Ok(s),
+            other => Err(self.wrong("status", &other)),
         }
     }
 

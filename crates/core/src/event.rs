@@ -637,8 +637,7 @@ pub enum Event {
         /// When it opened, in milliseconds since 1970.
         opens_ms: u64,
     },
-    /// Admit one recovery start after an account's quota cooldown or, with no probe
-    /// while the admitted turn runs, lift the wait.
+    /// Admit one recovery start after an account outage cooldown.
     QuotaProbe {
         /// The quota shared by the runtime's account on every machine.
         account: crate::quota::Key,
@@ -646,6 +645,11 @@ pub enum Event {
         retry_ms: u64,
         /// The one existing session or new start admitted.
         probe: Option<crate::outage::Probe>,
+    },
+    /// The agent's runner read its recovery turn as still working after
+    /// [`crate::quota::RUNS_MS`]: the account's quota wait is over.
+    QuotaTurnRan {
+        agent: AgentId,
     },
     /// The ordered texts prepared for a launch or sent to a running agent.
     PromptRecorded {
@@ -1884,6 +1888,7 @@ kinds!(
     StoppedAfterReminders,
     LimitReset,
     QuotaProbe,
+    QuotaTurnRan,
     PromptRecorded,
     PromptDelivered,
     LaunchPending,

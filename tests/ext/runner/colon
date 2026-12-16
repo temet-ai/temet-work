@@ -157,6 +157,10 @@ def answer(method, params):
         return None
     if method == "runner.screen":
         return screen(params)
+    if method == "runner.status":
+        with lock:
+            gone = known(params["terminal"])["gone"]
+        return {"status": "Gone" if gone else "Unknown", "turns": None}
     if method == "runner.stop":
         stop(params)
         return None

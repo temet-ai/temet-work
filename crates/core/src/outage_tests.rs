@@ -101,30 +101,64 @@ fn quota_pauses_every_machine_preserves_one_probe_and_reopens_only_after_its_suc
         w.quota_events(due + MINUTE).is_empty(),
         "no second probe while this one runs"
     );
-    let mut lifted = w.clone();
-    assert!(
-        lifted.quota_events(due + 3 * MINUTE).is_empty(),
-        "no runner reported the turn"
-    );
-    lifted.apply_at(due + 1, &working("refiner-1"));
+    let mut ran = w.clone();
+    end(&mut ran, "refiner-2");
+    ran.apply_at(due + 1, &working("refiner-1"));
+    let mut ran = World::from_loaded(ran.objects(), BTreeMap::new());
+    ran.claims = Some(crate::Claims {
+        global: true,
+        ..Default::default()
+    });
+    let mut host = Host::new(ran.clone(), vec![Box::new(Starter)]);
+    for at in [due + 1 + 3 * MINUTE, due + 180 * MINUTE] {
+        let flushed = host.flush(at).unwrap();
+        let admitted: Vec<&Event> = flushed
+            .batch
+            .events
+            .iter()
+            .map(|(_, e)| e)
+            .filter(|e| {
+                matches!(
+                    e,
+                    Event::QuotaProbe { .. }
+                        | Event::QuotaTurnRan { .. }
+                        | Event::LaunchPending { .. }
+                        | Event::AgentStarted { .. }
+                        | Event::Continued { .. }
+                )
+            })
+            .collect();
+        assert!(
+            admitted.is_empty(),
+            "admitted {} min after the continue: {admitted:?} of {:?}",
+            (at - due) / MINUTE,
+            flushed.batch.events
+        );
+        assert_eq!(flushed.jobs.len(), 0);
+        let held = host.world();
+        assert_eq!(held.agents.len(), 2);
+        assert!(held.quota_events(at).is_empty());
+        assert!(held.quota_launch_wait(&launch, &key).is_some());
+        assert_eq!(
+            held.quota_continue_ms(&held.agents[&AgentId::new("refiner-1")]),
+            None
+        );
+        assert_eq!(
+            host.problems()[&format!("quota {key}")],
+            "probe outcome unknown for refiner-1 on local"
+        );
+    }
+    let turn_ran = |id: &str| Event::QuotaTurnRan {
+        agent: AgentId::new(id),
+    };
     assert_eq!(
-        lifted.quota_due_ms(due + MINUTE),
-        Some(due + 1 + 3 * MINUTE),
-        "the daemon wakes to look at the running turn"
+        ran.stream(&turn_ran("refiner-1")),
+        crate::Stream::Issue(issue("1"))
     );
-    lifted.apply_at(
-        due + 2 * MINUTE,
-        &changed(
-            "refiner-1",
-            AgentState::Working {
-                doing: "Counting the lamps".into(),
-            },
-        ),
-    );
-    let lift = lifted.quota_events(due + 1 + 3 * MINUTE);
-    assert_eq!(lift.len(), 1);
-    lifted.apply_at(due + 1 + 3 * MINUTE, &lift[0]);
-    assert!(lifted.quotas.is_empty(), "a turn that runs is no limit");
+    ran.apply_at(due + 4 * MINUTE, &turn_ran("refiner-2"));
+    assert!(ran.quotas.contains_key(&key), "another session's turn");
+    ran.apply_at(due + 4 * MINUTE, &turn_ran("refiner-1"));
+    assert!(ran.quotas.is_empty(), "a turn that runs is no limit");
     let mut lost = w.clone();
     end(&mut lost, "refiner-2");
     lost.apply_at(due + 1, &changed("refiner-1", AgentState::Ended));
@@ -134,6 +168,7 @@ fn quota_pauses_every_machine_preserves_one_probe_and_reopens_only_after_its_suc
         (1, due + 1 + MINUTE, None),
         "an end that names no limit is not another limit"
     );
+    lost.apply_at(due + 2, &turn_ran("refiner-1"));
     assert!(lost.quota_problems(due + MINUTE).len() == 1);
     assert!(
         lost.quota_problems(due + 2 * MINUTE).is_empty(),
@@ -147,6 +182,7 @@ fn quota_pauses_every_machine_preserves_one_probe_and_reopens_only_after_its_suc
         wait.reason
             .contains("probe outcome unknown for refiner-1 on local")
     );
+    assert_eq!(w.quota_due_ms(due + MINUTE), None);
     w.apply_at(due + 1, &limit);
     assert_eq!(w.quotas[&key].failures, 2);
     assert_eq!(w.quotas[&key].retry_ms, due + 1 + 30 * MINUTE);

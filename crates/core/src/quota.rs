@@ -46,16 +46,14 @@ impl std::fmt::Display for Key {
     }
 }
 
-/// How long a recovery turn its runner reports as working runs without showing a limit
-/// before the account counts as open.
-const RUNS_MS: u64 = 3 * 60_000;
+/// How long a recovery turn runs without showing a limit before its runner reads the
+/// terminal again and reports [`Event::QuotaTurnRan`].
+pub const RUNS_MS: u64 = 3 * 60_000;
 
 /// How long after a recovery session ended without showing a limit the next may start.
 const AGAIN_MS: u64 = 60_000;
 
-/// A quota wait and its single admitted recovery turn. `retry_ms` is when the next attempt
-/// may start or, once its turn is `sent`, when a turn still running lifts the wait: 0 until
-/// its runner reports it working.
+/// A quota wait and its single admitted recovery turn.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Quota {
     pub failures: u32,
@@ -72,6 +70,7 @@ impl World {
             Event::AgentChanged { agent, state, .. } => (agent, Some(state)),
             Event::AgentNotStarted { agent, .. } => (agent, Some(&AgentState::Ended)),
             Event::Continued { agent, .. } => (agent, None),
+            Event::QuotaTurnRan { agent } => return self.quota_turn_ran(agent),
             _ => return,
         };
         let Some(a) = self.agents.get(id).filter(|a| a.state != AgentState::Ended) else {
@@ -86,7 +85,6 @@ impl World {
                 .filter(|q| q.agent.as_ref() == Some(id))
             {
                 q.sent = true;
-                q.retry_ms = 0;
             }
             return;
         }
@@ -108,15 +106,6 @@ impl World {
                     q.sent = false;
                 }
                 q.line.clone_from(line);
-            }
-            AgentState::Working { .. } => {
-                if let Some(q) = self
-                    .quotas
-                    .get_mut(&key)
-                    .filter(|q| q.agent.as_ref() == Some(id) && q.sent && q.retry_ms == 0)
-                {
-                    q.retry_ms = now.saturating_add(RUNS_MS);
-                }
             }
             AgentState::Idle
                 if matches!(a.state, AgentState::Working { .. })
@@ -147,7 +136,21 @@ impl World {
         }
     }
 
-    pub(crate) fn bind_quota_probe(&mut self, at_ms: u64, event: &Event) {
+    /// Opens the account whose sent recovery turn `id` is still working on.
+    fn quota_turn_ran(&mut self, id: &AgentId) {
+        if let Some(a) = self.agents.get(id)
+            && matches!(a.state, AgentState::Working { .. })
+            && let Some(key) = Key::of(a)
+            && self
+                .quotas
+                .get(&key)
+                .is_some_and(|q| q.sent && q.agent.as_ref() == Some(id))
+        {
+            self.quotas.remove(&key);
+        }
+    }
+
+    pub(crate) fn bind_quota_probe(&mut self, event: &Event) {
         let id = match event {
             Event::AgentStarted { agent, .. } | Event::AgentAccount { agent, .. } => agent,
             _ => return,
@@ -161,7 +164,6 @@ impl World {
         {
             q.agent = None;
             q.sent = false;
-            q.retry_ms = at_ms;
         }
         if let Some(q) = self.quotas.get_mut(&key)
             && q.agent.is_none()
@@ -169,7 +171,6 @@ impl World {
         {
             q.agent = Some(id.clone());
             q.sent = true;
-            q.retry_ms = 0;
         }
     }
 
@@ -232,8 +233,7 @@ impl World {
         Key::of(agent).is_some_and(|key| self.quotas.contains_key(&key))
     }
 
-    /// The global stream chooses an existing limited session, or one eligible new start,
-    /// and lifts the wait of an account whose recovery turn is still running.
+    /// The global stream chooses an existing limited session, or one eligible new start.
     pub fn quota_events(&self, now_ms: u64) -> Vec<Event> {
         if self.held || !self.decides(&crate::Stream::Global) {
             return Vec::new();
@@ -242,15 +242,8 @@ impl World {
         self.quotas
             .iter()
             .filter_map(|(key, q)| {
-                if q.retry_ms > now_ms {
+                if q.retry_ms > now_ms || q.sent {
                     return None;
-                }
-                if q.sent {
-                    return self.quota_turn_runs(q).then(|| Event::QuotaProbe {
-                        account: key.clone(),
-                        retry_ms: q.retry_ms,
-                        probe: None,
-                    });
                 }
                 let existing = self
                     .agents
@@ -283,23 +276,11 @@ impl World {
             .collect()
     }
 
-    /// Whether the account's recovery turn took its prompt and is still in that turn.
-    fn quota_turn_runs(&self, q: &Quota) -> bool {
-        q.agent
-            .as_ref()
-            .and_then(|id| self.agents.get(id))
-            .is_some_and(|a| {
-                q.retry_ms > 0
-                    && matches!(a.state, AgentState::Working { .. })
-                    && !self.launch_pending(&a.id)
-            })
-    }
-
     /// The next account cooldown; an elapsed one waits for eligible work.
     pub fn quota_due_ms(&self, now_ms: u64) -> Option<u64> {
         self.quotas
             .values()
-            .filter(|q| q.retry_ms > now_ms)
+            .filter(|q| !q.sent && q.retry_ms > now_ms)
             .map(|q| q.retry_ms)
             .min()
     }

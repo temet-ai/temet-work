@@ -410,15 +410,33 @@ account wait. Existing sessions are kept. After 15 minutes the global stream adm
 recovery turn, preferring an existing session still needed by its work. Only that session is
 sent `continue`; when none remains, one eligible launch is admitted. A successful recovery
 turn clears the pause, including a completed first turn reported before any working status
-was seen, and so does one that its runner has reported as working for 3 minutes without a
-limit. A recovery that ends on a limit waits 30 minutes, then 60, then 2 hours each time. One
+was seen.
+
+A long recovery turn can clear the pause before it ends
+(`crates/parts/runner/src/quota_turn.rs`). Runners report a status only when it changes, so
+once the part has seen the turn working for 3 minutes it reads the terminal's status
+(`Runner::status`). The pause ends (`QuotaTurnRan`) when the answer is working with the
+count of finished turns the turn began with, the runner's updates are coming in and none
+of that terminal is waiting. An answer that says anything else, or an error, keeps the pause,
+and the part reads again a minute later, then after twice as long each time, up to 30
+minutes. The clock is in the memory of the daemon that looks after the agent. It starts
+again, and the answer of a running read is dropped, when the runner's updates stop, when it
+lists its terminals in full again, when the terminal reports another turn and when the
+daemon restarts. herdr-core is asked with `terminal.get`. For an agent on another machine
+`hc get` runs on that machine, and its answer counts only for a terminal with the same agent
+and log labels. A machine that cannot be reached, or has no `hc` on the `PATH` herdr-core
+runs programs with, leaves the pause until the turn ends. tmux reads the screen again. A bridged
+runner answers `runner.status`.
+
+A recovery that ends on a limit waits 30 minutes, then 60, then 2 hours each time. One
 that ends in any other way says nothing about the quota and does not lengthen these waits: the
 next attempt may start a minute after a session that ended, as when its start failed, and 15
-minutes after another error. A pause whose time is over, with no work waiting for the account, is not listed
-under Problems.
+minutes after another error. A pause whose time is over, with no work waiting for the
+account, is not listed under Problems.
 The cooldown, selected probe and whether it was sent survive a restart. While a sent
 probe has no result, Problems shows `probe outcome unknown` with the agent and machine.
-The account stays paused if that machine goes offline before it reports the turn. Another runner's terminal
+The account stays paused if that machine goes offline, also after the turn was reported
+working. Another runner's terminal
 list cannot establish that the turn ended. A runner can confirm the end explicitly or
 report the terminal missing after it previously saw it. A confirmed end without success
 lets another attempt start a minute later, on any machine.
