@@ -1,9 +1,10 @@
 //! The escalation ladder: from the second send-back on, an author steps up one effort to
-//! `effort_cap`, then to its agent's `escalate_to`. A send-back the change did not earn (a
-//! conflict, a closed pull request, a refused merge) never escalates.
+//! `effort_cap`, then to its agent's `escalate_to`, else from a plan's model to its group's
+//! agent. A conflict, a closed pull request and a refused merge never escalate.
 
 use crate::ids::IssueId;
 use crate::model::{Agent, AgentSpec, Escalation, Issue, Role, Step};
+use crate::stages::Chosen;
 use crate::world::World;
 
 /// The effort cap when no `effort_cap` is set.
@@ -32,7 +33,9 @@ impl World {
         let group = self
             .stage_group(i, Step::Author)
             .or_else(|| i.group.clone())?;
-        let now = self.chosen(&group, Role::Author, Some(&i.id));
+        let selection = self.selection(&group, Role::Author, Some(&i.id));
+        let planned = selection.model_changed;
+        let now = Chosen::from(selection);
         let runs = now
             .runtime
             .clone()
@@ -88,9 +91,9 @@ impl World {
         if let Some(next) = active.escalate_to.as_deref() {
             return Some(step(next.effort.clone(), Some(next.clone())));
         }
-        let lighter = now.runtime.as_ref() != Some(&active.runtime)
+        let differs = now.runtime.as_ref() != Some(&active.runtime)
             || now.model.as_ref() != Some(&active.model);
-        (carried.is_none() && lighter).then(|| step(active.effort.clone(), Some(active)))
+        (carried.is_none() && planned && differs).then(|| step(active.effort.clone(), Some(active)))
     }
 
     /// Whether `agent`, an author, runs what a later step up the ladder of its
