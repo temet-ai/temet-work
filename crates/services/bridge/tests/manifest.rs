@@ -157,7 +157,7 @@ fn the_machine_file_narrows_what_a_manifest_asks_for_and_never_widens_it() {
     std::os::unix::fs::symlink(dir.join("data/inner"), dir.join("near")).expect("linked");
     probe(
         &dir,
-        "net = [\"*.example.com\"]\nread = [\"./data\", \"./data/etc\"]\nwrite = [\"./state\"]\n\
+        "net = [\"*.clacks.invalid\"]\nread = [\"./data\", \"./data/etc\"]\nwrite = [\"./state\"]\n\
          commands = [[\"git\", \"fetch\", \"*\"], [\"git\", \"*\", \"now\"]]\nenv = [\"LAMP\"]\n\
          secrets = [\"TOKEN\"]",
     );
@@ -190,8 +190,8 @@ fn the_machine_file_narrows_what_a_manifest_asks_for_and_never_widens_it() {
         command(&["git", "fetch", "*"]),
         command(&["git", "fetch", "origin", "main"]),
         command(&["git", "stash", "now"]),
-        net("*.example.com"),
-        net("api.example.com"),
+        net("*.clacks.invalid"),
+        net("api.clacks.invalid"),
     ] {
         manifest
             .granted(&entry(grants.clone()), &[])
@@ -210,8 +210,8 @@ fn the_machine_file_narrows_what_a_manifest_asks_for_and_never_widens_it() {
         (command(&["git", "fetch"]), ""),
         (command(&["git", "push", "origin"]), "commands has git push"),
         (command(&["git", "*", "*"]), "commands has git * *"),
-        (net("example.org"), "net has example.org"),
-        (net("badexample.com"), "net has badexample.com"),
+        (net("ankh.invalid"), "net has ankh.invalid"),
+        (net("badclacks.invalid"), "net has badclacks.invalid"),
         (
             Asked {
                 env: texts(&["HOME"]),
