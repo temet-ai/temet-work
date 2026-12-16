@@ -456,10 +456,6 @@ fn a_refusal_gives_its_reason(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "on macOS the socket sees no connection after the second, doubled wait; it passes on Linux"
-)]
 fn an_unreadable_reply_says_why(cx: &mut TestAppContext) {
     let not_a_reply = r#"{"shrug":1}"#;
     let parser = serde_json::from_str::<Reply>(not_a_reply)
@@ -489,7 +485,7 @@ fn an_unreadable_reply_says_why(cx: &mut TestAppContext) {
     assert!(why.contains("watch#1 is ready"), "{why}");
 
     wait(cx, RECONNECT_FROM * 2);
-    socket.next_closed();
+    answered(cx, &socket);
     until(cx, |cx| {
         state(cx, &daemon).1
             == Some(Problem::Unreadable {
