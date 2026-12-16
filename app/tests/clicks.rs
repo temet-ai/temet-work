@@ -1763,7 +1763,7 @@ fn a_card_dragged_to_another_stage_sends_the_move() {
     );
 
     let mut previous: temet_work_core::View =
-        serde_json::from_str(include_str!("../../crates/core/tests/fixtures/view.json")).unwrap();
+        serde_json::from_str(include_str!("../../crates/view/tests/fixtures/view.json")).unwrap();
     previous.projects.retain(|p| p.id.0 == "watch");
     previous.projects[0].stages.clear();
     previous.issues.retain(|i| i.id == "watch#4");
@@ -2036,7 +2036,7 @@ type Follows = Rc<RefCell<Vec<(Followed, bool)>>>;
 #[test]
 fn each_pane_opened_or_closed_and_each_project_chosen_tells_the_daemon_once() {
     let view: temet_work_core::View =
-        serde_json::from_str(include_str!("../../crates/core/tests/fixtures/view.json"))
+        serde_json::from_str(include_str!("../../crates/view/tests/fixtures/view.json"))
             .expect("the view parses");
     let follows: Follows = Rc::default();
     let into = follows.clone();

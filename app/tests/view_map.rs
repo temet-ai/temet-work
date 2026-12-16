@@ -23,9 +23,9 @@ use temet_work_app::view_map::{self, ago, due, notice, project_view, show, show_
 use temet_work_core::View;
 use temet_work_core::ids::{IssueId, ProjectId};
 
-const CURRENT: &str = include_str!("../../crates/core/tests/fixtures/view.json");
-const BEFORE_COSTS: &str = include_str!("../../crates/core/tests/fixtures/view-156.json");
-const BEFORE_STATES: &str = include_str!("../../crates/core/tests/fixtures/view-before-161.json");
+const CURRENT: &str = include_str!("../../crates/view/tests/fixtures/view.json");
+const BEFORE_COSTS: &str = include_str!("../../crates/view/tests/fixtures/view-156.json");
+const BEFORE_STATES: &str = include_str!("../../crates/view/tests/fixtures/view-before-161.json");
 
 /// Five minutes after the fixtures' latest change.
 const NOW: u64 = 1_795_001_200_000;

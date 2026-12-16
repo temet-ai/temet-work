@@ -353,7 +353,7 @@ fn holds_the_view_the_socket_sends(cx: &mut TestAppContext) {
 
 /// The view a daemon from before milestones, checks and reviews sends, as the core's tests keep
 /// it.
-const OLDER_VIEW: &str = include_str!("../../crates/core/tests/fixtures/view-before-130.json");
+const OLDER_VIEW: &str = include_str!("../../crates/view/tests/fixtures/view-before-130.json");
 
 #[gpui::test]
 fn holds_the_view_an_older_daemon_sends(cx: &mut TestAppContext) {

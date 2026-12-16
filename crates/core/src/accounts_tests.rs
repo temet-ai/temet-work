@@ -71,26 +71,3 @@ fn an_agent_keeps_the_account_and_folder_it_started_with_through_a_replay_and_a_
     let w = replayed(&[(AT_1640, older)]);
     assert_eq!(w.agents[&AgentId::new("refiner-9")].account, None);
 }
-
-#[test]
-fn status_names_each_agents_account_and_neither_its_text_nor_its_json_holds_a_folder_limits_or_usage()
- {
-    let mut events = world();
-    events.extend(started(AT_1640, "refiner-1", Some("home")));
-    let w = replayed(&events);
-    let text = crate::text::text(&w, &BTreeMap::new());
-    assert!(text.contains("(on local, account home)"), "{text}");
-    let view = crate::view::View::new(&w, &BTreeMap::new());
-    let json = serde_json::to_string(&view).expect("json");
-    assert!(json.contains("\"account\":\"home\""), "{json}");
-    assert!(!json.contains("hex-home"), "no folder in the view: {json}");
-
-    let w = replayed(&work_limited());
-    let text = crate::text::text(&w, &BTreeMap::new());
-    assert!(!text.contains("Accounts"), "{text}");
-    assert!(!text.contains("held until"), "{text}");
-    let view = crate::view::View::new(&w, &BTreeMap::new());
-    let json = serde_json::to_value(&view).expect("json");
-    assert!(json.get("limits").is_none(), "{json}");
-    assert!(json.get("usage").is_none(), "{json}");
-}

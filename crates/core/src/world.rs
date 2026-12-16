@@ -13,14 +13,6 @@ pub use temet_work_model::world::{
 #[cfg(test)]
 use crate::effect::Effect;
 #[cfg(test)]
-use crate::event::{Event, Verdict};
-#[cfg(test)]
-use crate::ids::{AgentId, FolderId, GroupId, IssueId, MilestoneId, ProjectId};
-#[cfg(test)]
-use crate::model::{AgentState, DecisionKind, Issue, Role, Stage};
-#[cfg(test)]
-use crate::settings::{Scope, Value};
-#[cfg(test)]
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -28,48 +20,8 @@ use std::collections::BTreeMap;
 pub(crate) mod tests;
 
 #[cfg(test)]
-#[path = "world_settings_tests.rs"]
-mod settings_scope;
-
-#[cfg(test)]
-#[path = "world_states_tests.rs"]
-mod states;
-
-#[cfg(test)]
 #[path = "world_moves_tests.rs"]
 mod moves;
-
-#[cfg(test)]
-#[path = "world_channel_tests.rs"]
-mod channel;
-
-#[cfg(test)]
-#[path = "world_removal_tests.rs"]
-mod removal;
-
-#[cfg(test)]
-#[path = "world_stages_tests.rs"]
-mod stages_run;
-
-#[cfg(test)]
-#[path = "world_switch_back_tests.rs"]
-mod switch_back;
-
-#[cfg(test)]
-#[path = "world_escalation_tests.rs"]
-mod escalation;
-
-#[cfg(test)]
-#[path = "world_resume_tests.rs"]
-mod resume;
-
-#[cfg(test)]
-#[path = "world_rounds_tests.rs"]
-mod rounds;
-
-#[cfg(test)]
-#[path = "world_one_round_tests.rs"]
-mod one_round;
 
 #[cfg(test)]
 #[path = "world_slots_tests.rs"]

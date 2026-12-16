@@ -2,6 +2,8 @@
 //! own, on the global stream. Each write names the version it read, 0 for none, and is
 //! refused when the one kept is another. Only editable order lists keep bodies in memory.
 
+pub use temet_work_view::records::news;
+
 use temet_work_command::records::record_write_refusal;
 pub use temet_work_command::records::{NAME_CHARS, name_refusal, read_refusal, record};
 
@@ -204,47 +206,6 @@ fn record_write(world: &World, by: Option<&AgentId>, command: &Command) -> Resul
             })
         }
         _ => Err(format!("{} writes no record", command.name())),
-    }
-}
-
-/// The record a `records` reply gives for `event` once it is kept: the
-/// record set, or the one removed with no body.
-pub fn news(event: &Event) -> Option<Reply> {
-    match event {
-        Event::RecordSet { record } => Some(Reply::Records {
-            records: vec![record.clone()],
-            next: None,
-        }),
-        Event::RecordRemoved {
-            project,
-            kind,
-            key,
-            version,
-            at_ms,
-        } => Some(Reply::Records {
-            records: vec![Record {
-                project: project.clone(),
-                kind: kind.clone(),
-                key: key.clone(),
-                version: *version,
-                at_ms: *at_ms,
-                body: None,
-            }],
-            next: None,
-        }),
-        Event::TextKept {
-            project,
-            key,
-            version,
-            at_ms,
-        } => Some(Reply::Text {
-            project: project.clone(),
-            key: key.clone(),
-            version: *version,
-            at_ms: *at_ms,
-            text: None,
-        }),
-        _ => None,
     }
 }
 

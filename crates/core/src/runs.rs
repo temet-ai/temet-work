@@ -6,8 +6,6 @@ pub use temet_work_world::runs::{Fold, Run, RunEnd, StageRuns, stage_of};
 use crate::event::Event;
 #[cfg(test)]
 use crate::ids::AgentId;
-#[cfg(test)]
-use crate::model::AgentState;
 pub use temet_work_model::runs::{KINDS, RunVerdict, is_read};
 
 /// The runs of one issue from its `(at_ms, event)` rows, oldest first, of the

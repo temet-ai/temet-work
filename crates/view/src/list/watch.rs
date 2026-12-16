@@ -20,13 +20,13 @@ pub struct Frame {
 }
 
 #[derive(Default)]
-pub(crate) struct Watches {
+pub struct Watches {
     active: BTreeMap<ProjectId, Watch>,
     cursor: u64,
     frames: Vec<Frame>,
 }
 
-struct Watch {
+pub struct Watch {
     source: Source,
     index: Index,
     history: Reconciliation,
@@ -34,7 +34,7 @@ struct Watch {
     dirty: bool,
 }
 
-struct Index {
+pub struct Index {
     rows: OpenRows,
     palette: Arc<Palette>,
     issues: BTreeMap<u64, usize>,
@@ -265,15 +265,15 @@ impl Watch {
 }
 
 impl Watches {
-    pub(crate) fn projects(&self) -> impl Iterator<Item = &ProjectId> {
+    pub fn projects(&self) -> impl Iterator<Item = &ProjectId> {
         self.active.keys()
     }
 
-    pub(crate) fn retain(&mut self, keep: impl Fn(&ProjectId) -> bool) {
+    pub fn retain(&mut self, keep: impl Fn(&ProjectId) -> bool) {
         self.active.retain(|p, _| keep(p));
     }
 
-    pub(crate) fn dirty(&mut self, p: &ProjectId, stamp: &Source) -> bool {
+    pub fn dirty(&mut self, p: &ProjectId, stamp: &Source) -> bool {
         let Some(watch) = self.active.get_mut(p) else {
             return false;
         };
@@ -282,11 +282,11 @@ impl Watches {
         watch.dirty
     }
 
-    pub(crate) fn pending(&self, project: &ProjectId) -> Option<bool> {
+    pub fn pending(&self, project: &ProjectId) -> Option<bool> {
         self.active.get(project).map(|watch| watch.dirty)
     }
 
-    pub(crate) fn prime(
+    pub fn prime(
         &mut self,
         project: &ProjectId,
         mut source: Source,
@@ -344,14 +344,14 @@ impl Watches {
         Ok(())
     }
 
-    pub(crate) fn baseline(&self, project: &ProjectId) -> Option<crate::Reply> {
+    pub fn baseline(&self, project: &ProjectId) -> Option<crate::Reply> {
         self.active.get(project).map(|w| crate::Reply::Changed {
             version: w.held.version,
             changes: w.held.puts(),
         })
     }
 
-    pub(crate) fn unavailable(&mut self, project: &ProjectId) {
+    pub fn unavailable(&mut self, project: &ProjectId) {
         if self.active.remove(project).is_some() {
             self.cursor += 1;
             self.frames.push(Frame {
@@ -362,7 +362,7 @@ impl Watches {
         }
     }
 
-    pub(crate) fn applied(&mut self, world: &World, event: &Event, at: u64) {
+    pub fn applied(&mut self, world: &World, event: &Event, at: u64) {
         if self.active.is_empty() {
             return;
         }
@@ -410,7 +410,7 @@ impl Watches {
         });
     }
 
-    pub(crate) fn drain(&mut self) -> Vec<Frame> {
+    pub fn drain(&mut self) -> Vec<Frame> {
         std::mem::take(&mut self.frames)
     }
 }

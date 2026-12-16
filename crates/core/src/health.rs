@@ -2,6 +2,8 @@
 //! and did, each against a budget. A reading over its budget opens a problem, which
 //! clears once the reading is back within it.
 
+pub use temet_work_view::health::Reading;
+
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 
@@ -157,23 +159,6 @@ impl Measure {
             _ => format!("{value} in the last {} minutes", self.minutes()),
         }
     }
-}
-
-/// One reading against its budget.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Reading {
-    /// What it counts.
-    pub what: String,
-    /// Where it comes from: a project and a command, a record, a lease; empty for the loop.
-    pub source: String,
-    /// Its value.
-    pub value: u64,
-    /// Its budget.
-    pub budget: u64,
-    /// The window it is over, in words.
-    pub window: String,
-    /// Whether it is over its budget.
-    pub over: bool,
 }
 
 /// Counts per minute over the last hour.

@@ -534,7 +534,7 @@ pieces can also hold up the author and appear in `waits`.
 `temet-work status --json` sends the `view` command (`{"command":"view"}` on the socket)
 and prints the reply as indented JSON: projects with the web addresses of their issues and
 code, milestones, groups, the issues that are not done and the count of done ones, agents,
-decisions and problems (`crates/core/src/view.rs`; what it carries is listed in
+decisions and problems (`crates/view/src/view.rs`; what it carries is listed in
 `docs/privacy.md`). Issue ids are `project#key`. Each issue's `stage` is the flow stage name
 or `new`. Its `stage_text` gives the line shown by status, including the flow round.
 The `loop_word` field distinguishes states such as `ready`, `working` and `fixing` within

@@ -12,7 +12,7 @@ use temet_work_app::pages::project::{Project, ViewMode};
 use temet_work_app::{assets, theme, view_map};
 use temet_work_core::View;
 
-const FIXTURE: &str = include_str!("../../../crates/core/tests/fixtures/view.json");
+const FIXTURE: &str = include_str!("../../../crates/view/tests/fixtures/view.json");
 /// A minute after the fixture's view was taken.
 pub const NOW: u64 = 1_795_002_100_000;
 pub const SOCKET: &str = "/run/user/1000/temet-work.sock";

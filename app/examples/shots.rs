@@ -60,7 +60,7 @@ use temet_work_core::files::{self, RepoSays};
 use temet_work_core::model::Step;
 
 /// The view fixture the live shots draw: Discworld data from the core's tests.
-const FIXTURE: &str = include_str!("../../crates/core/tests/fixtures/view.json");
+const FIXTURE: &str = include_str!("../../crates/view/tests/fixtures/view.json");
 /// The fixture's latest change and five minutes on: the clock the shots use.
 const NOW_MS: u64 = 1_795_001_200_000;
 /// A minute after the fixture's view was taken (`as_of_ms`, 1795002040000): the Agents shot's

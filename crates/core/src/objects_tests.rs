@@ -1,6 +1,8 @@
 //! The objects a batch reports: exactly those whose value changed, and a world
 //! started from the objects is the world their events replay to.
 
+pub(crate) use temet_work_view::fixture::world_moves_objects::closed_by_a_person;
+
 pub(crate) use temet_work_command::fixture::world_moves_objects::{cased, timed};
 
 use super::*;
@@ -403,7 +405,6 @@ fn a_merge_and_a_move_back_to_new_report_the_objects_they_settle_or_remove() {
 #[test]
 fn a_done_issue_held_out_acts_reads_back_and_reopens_as_the_whole_one() {
     a_world_loaded_with_done_issues_held_out_acts_as_the_whole_one();
-    a_held_out_issue_read_back_shows_as_the_whole_one();
     a_reopen_of_a_held_out_issue_removes_its_kept_plan_and_rounds();
 }
 
@@ -607,23 +608,6 @@ fn a_move_to_plan_keeps_rounds_unless_replaying_a_legacy_move() {
     assert!(changes.removed.contains(&ObjectKey::Round(twelve(), 0)));
 }
 
-/// In review with two rounds, then closed by a person in the tracker: a done
-/// issue with a plan and rounds, which a reopen works again.
-fn closed_by_a_person() -> Logged {
-    let mut l = fixing();
-    l.apply(Event::IssueSynced {
-        labels: None,
-        issue: twelve(),
-        title: "issue watch#12".into(),
-        milestone: None,
-        depends_on: vec![],
-        order: 12,
-        from_outside: false,
-        closed: true,
-    });
-    l
-}
-
 fn reopen() -> Event {
     synced(twelve(), 12)
 }
@@ -668,39 +652,6 @@ fn a_world_loaded_with_done_issues_held_out_acts_as_the_whole_one() {
         assert_eq!(a.missing(), b.missing());
     }
     assert!(held > 0, "some fixture holds a done issue with a plan");
-}
-
-fn a_held_out_issue_read_back_shows_as_the_whole_one() {
-    let l = closed_by_a_person();
-    let (replayed, _) = World::default().replay_at(timed(&l.log));
-    let whole = replayed.objects();
-    let mut w = World::from_loaded(whole.clone().without_done_plans(), BTreeMap::new());
-    assert!(w.issues[&twelve()].plan.is_none());
-    let read = crate::Loaded {
-        objects: whole
-            .objects
-            .into_iter()
-            .filter(|(k, o)| match (k, o) {
-                (ObjectKey::Issue(i) | ObjectKey::Plan(i) | ObjectKey::Round(i, _), _) => {
-                    *i == twelve()
-                }
-                (_, crate::Object::Agent(a)) => a.issue == Some(twelve()),
-                (_, crate::Object::Decision(d)) => d.issue == twelve(),
-                _ => false,
-            })
-            .collect(),
-        held_out: BTreeMap::new(),
-        after: Default::default(),
-    };
-    w.with_held_out(&twelve(), read);
-    let none = Err("no tracker here".to_string());
-    let shown = crate::text::issue(&w, &twelve(), &none);
-    assert!(
-        shown.as_deref().is_some_and(|t| t.contains("Plan")),
-        "{shown:?}"
-    );
-    assert_eq!(shown, crate::text::issue(&replayed, &twelve(), &none));
-    assert!(w.held_out.contains_key(&twelve()));
 }
 
 fn a_reopen_of_a_held_out_issue_removes_its_kept_plan_and_rounds() {

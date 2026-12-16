@@ -32,7 +32,7 @@ const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789a
 const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
 /// The projection an older daemon sent, from the core's fixtures.
-const FIXTURE: &str = include_str!("../crates/core/tests/fixtures/public-view-288.json");
+const FIXTURE: &str = include_str!("../crates/view/tests/fixtures/public-view-288.json");
 
 /// A part that brings in the events the test hands it, when woken.
 struct News {
