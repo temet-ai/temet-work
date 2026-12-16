@@ -398,14 +398,34 @@ fn a_named_run_waits_for_commit() {
     ));
     let mut daemon = Running::on(&fake, world);
     let mut follower = daemon.progress.resubscribe();
+    let read = daemon.send(Command::Version {
+        target: run.version_target().unwrap(),
+    });
+    assert!(matches!(
+        read.recv_timeout(AT_ONCE)
+            .expect("the opening batch is kept"),
+        Reply::Version {
+            version: Version::Revision(2)
+        }
+    ));
+    let opened = fake.commits().len();
     fake.hold();
     let reply = daemon.send(run);
-    called(&fake, 1);
+    called(&fake, opened + 1);
+    assert_eq!(fake.commits()[opened..], [1], "only the run's batch is out");
     assert_eq!(daemon.transition(&id), CommandState::Pending);
+    assert!(
+        daemon.progress.try_recv().is_err(),
+        "no end while its commit is held"
+    );
     assert!(reply.try_recv().is_err());
     fake.fail_next("no room for the milestone");
     fake.release();
-    assert!(refused(&reply).contains("no room for the milestone"));
+    assert_eq!(
+        refused(&reply),
+        "not done, because the store did not keep it: no room for the milestone",
+        "its own commit failed, not one before it"
+    );
     let final_state = daemon.transition(&id);
     assert!(matches!(final_state, CommandState::Refused { .. }));
     for expected in [CommandState::Pending, final_state] {
@@ -415,6 +435,9 @@ fn a_named_run_waits_for_commit() {
         };
         assert_eq!(progress.id, id);
         assert_eq!(progress.state, expected);
+    }
+    for progress in [&mut daemon.progress, &mut follower] {
+        assert!(progress.try_recv().is_err(), "the run ends once");
     }
     let stored = store::tests::loaded(&fake).unwrap();
     assert_eq!(
