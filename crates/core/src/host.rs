@@ -6,19 +6,19 @@ pub(crate) use temet_work_world::host::of_a_stopped_agent;
 use temet_work_world::host::{BLOCKED, ERRORED, settle_here};
 pub use temet_work_world::host::{Reported, due_here};
 
-pub use temet_work_model::host::{Back, Batch, Finished, Flushed, Job, Outcome, Ticket};
+pub use temet_work_model::host::{Back, Batch, Finish, Finished, Flushed, Job, Outcome, Ticket};
 use temet_work_model::host::{Origin, RequestedWork};
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Part;
+use crate::command::Commands as _;
 use crate::effect::Effect;
 use crate::event::Event;
 use crate::model::{Agent, AgentState};
 use crate::notice::Notice;
 use crate::objects::Snapshot;
 use crate::records::claim_free;
-#[cfg(test)]
 #[cfg(test)]
 use crate::work::Note;
 use crate::work::{Due, Wake, Work};
@@ -1394,7 +1394,7 @@ impl Host {
         let refused = match outcome {
             Outcome::Failed(_) | Outcome::NotMine => true,
             Outcome::Done { events, effects } => events.is_empty() && effects.is_empty(),
-            Outcome::Later { .. } => false,
+            Outcome::Later { .. } | Outcome::Finish(_) => false,
         };
         if refused && let Some(Event::SlotReleased { slot, .. }) = &change {
             self.refuse_place(slot);
@@ -2328,7 +2328,7 @@ impl Host {
                         .or_else(|| {
                             requested.and_then(|key| {
                                 let pending = match &outcome {
-                                    Outcome::Later { .. } => true,
+                                    Outcome::Later { .. } | Outcome::Finish(_) => true,
                                     Outcome::Done { effects, .. } => effects.is_empty(),
                                     Outcome::Failed(_) | Outcome::NotMine => false,
                                 };
@@ -2444,6 +2444,7 @@ impl Host {
         mut origin: Origin,
         outcome: Outcome,
     ) {
+        let outcome = finished(&self.world, outcome);
         match &outcome {
             Outcome::Failed(why) => self.fail_discussion(
                 stack,
@@ -2522,6 +2523,7 @@ impl Host {
                 }
                 Self::push_events(stack, events, change);
             }
+            Outcome::Finish(_) => unreachable!("finished above"),
             Outcome::Failed(why) => {
                 stack.extend(change.map(Step::Event));
                 match (origin.ticket, &origin.effect) {
@@ -3469,7 +3471,44 @@ impl Host {
 /// asks for here to its end and settles it, for a part's own tests.
 pub fn carry_out_here(part: &mut dyn Part, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
     let outcome = part.carry_out(effect, world, now_ms);
-    settle_here(part, world, now_ms, outcome)
+    finished(world, settle_here(part, world, now_ms, outcome))
+}
+
+/// `outcome` with the command a part read for finished against `world`, as the host does
+/// before it takes the outcome ([`Finish`]).
+pub fn finished(world: &World, outcome: Outcome) -> Outcome {
+    let done = |events| Outcome::Done {
+        events,
+        effects: Vec::new(),
+    };
+    match outcome {
+        Outcome::Finish(Finish::Roles { read, texts }) => {
+            match crate::workflow::finish_role_read(world, &read, texts) {
+                Ok(events) => done(events),
+                Err(why) => Outcome::Failed(why),
+            }
+        }
+        Outcome::Finish(Finish::Verdict {
+            by,
+            command,
+            took_ms,
+            given,
+            events,
+        }) => {
+            let Ok(mut current) = world.events(Some(&by), &command) else {
+                return Outcome::done();
+            };
+            for e in &mut current {
+                e.set_review_time(took_ms);
+            }
+            if current == given {
+                done(events)
+            } else {
+                Outcome::done()
+            }
+        }
+        other => other,
+    }
 }
 
 #[cfg(test)]

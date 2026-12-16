@@ -596,6 +596,7 @@ fn staged_plan_settles_roles_before_committing_the_plan() {
     use temet_work::Keep;
     use temet_work::daemon::{Daemon, Input};
     use temet_work::socket::{Pending, Reply};
+    use temet_work_core::host::Finish;
     use temet_work_core::workflow::RoleRead;
     use temet_work_core::{Effect, Event, Note, Outcome, Part, Work};
 
@@ -654,22 +655,16 @@ fn staged_plan_settles_roles_before_committing_the_plan() {
                 _ => Outcome::NotMine,
             }
         }
-        fn settled(&mut self, note: Note, world: &World, _: u64) -> Outcome {
+        fn settled(&mut self, note: Note, _: &World, _: u64) -> Outcome {
             let Ok(result) = note.downcast::<(Box<RoleRead>, Roles)>() else {
                 return Outcome::done();
             };
             let (read, role) = *result;
-            match role.and_then(|text| {
-                temet_work_core::workflow::finish_role_read(
-                    world,
-                    &read,
-                    [("vimes".into(), text)].into(),
-                )
-            }) {
-                Ok(events) => Outcome::Done {
-                    events,
-                    effects: Vec::new(),
-                },
+            match role {
+                Ok(text) => Outcome::Finish(Finish::Roles {
+                    read,
+                    texts: [("vimes".into(), text)].into(),
+                }),
                 Err(why) => Outcome::Failed(why),
             }
         }

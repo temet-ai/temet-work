@@ -1085,7 +1085,9 @@ on the runtime, or, when it blocks, on the daemon's pool of blocking threads, at
 at once, which a read of code a socket request asks for (`change`, `show`, `search`, `screen`,
 and `ci` on a code host whose calls block) shares; a `ci` on GitHub is a future. What it
 brings back goes to the same part's `settled`, which says what it leads to against the world
-as it is then. A command that waits on a part, such as filing an issue or a person's refine,
+as it is then. A part decides no command: it hands back the role files a workflow command
+names, or what a reviewer opened before its verdict (`Outcome::Finish`), and the host finishes
+that command at once against the same world (`host::finished`). A command that waits on a part, such as filing an issue or a person's refine,
 gets a ticket that `Host::settle` answers when the work comes back; the loop answers other
 requests meanwhile. Tests and `temet-workd --once` use a host made with `Host::new`, which runs
 each piece of work in place, depth first, as it is decided; `--once` commits its one batch

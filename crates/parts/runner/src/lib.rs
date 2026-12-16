@@ -2,13 +2,13 @@
 //! it text, reads its screen, stops it, and reports how each terminal's status
 //! changes through its [`Feed`]. The part calls runners only from [`Work`].
 
-use temet_work_core::Commands as _;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+#[cfg(test)]
+use temet_work_core::Commands as _;
 
 use temet_work_core::brief;
 use temet_work_core::corpus::{Dir, Rule, Subject};
@@ -5684,15 +5684,10 @@ impl Part for Runners {
                     failed,
                     open,
                 };
-                let Ok(mut current) = world.events(Some(&reviewer), &command) else {
-                    return Outcome::done();
-                };
-                for e in &mut current {
-                    e.set_review_time(elapsed);
-                }
-                if current != events || world.issues.get(issue).is_none_or(|i| i.heads != heads) {
+                if world.issues.get(issue).is_none_or(|i| i.heads != heads) {
                     return Outcome::done();
                 }
+                let given = events.clone();
                 for event in &mut events {
                     if let Event::ReviewFinished { opened, .. }
                     | Event::SeatReviewRecorded {
@@ -5722,10 +5717,13 @@ impl Part for Runners {
                             });
                     }
                 }
-                Outcome::Done {
+                Outcome::Finish(temet_work_core::host::Finish::Verdict {
+                    by: reviewer,
+                    command: Box::new(command),
+                    took_ms: elapsed,
+                    given,
                     events,
-                    effects: Vec::new(),
-                }
+                })
             }
             Called::Followed { runner } => {
                 if let Some(a) = self.adapters.get_mut(runner) {

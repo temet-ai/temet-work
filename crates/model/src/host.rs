@@ -2,10 +2,13 @@
 //! the parts, which hand their I/O back as [`Work`]. The daemon commits a batch and starts its work
 //! only once the commit returns; [`Host::new`] runs work in place for tests, the daemon [`Host::defer`]s.
 
+use crate::command::Command;
 use crate::effect::Effect;
 use crate::event::Event;
+use crate::ids::AgentId;
 use crate::objects::Changes;
 use crate::work::{Note, Work};
+use crate::workflow::RoleRead;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a part did with an effect it was offered, or with what its work
@@ -31,8 +34,30 @@ pub enum Outcome {
         /// The I/O.
         work: Work,
     },
+    /// What it read for a command, which the host finishes at once with the same world.
+    Finish(Finish),
     /// This part's to do, and it failed.
     Failed(String),
+}
+
+/// What a part read for a command whose events only the host can decide
+/// ([`Outcome::Finish`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Finish {
+    /// The role files a workflow command names.
+    Roles {
+        read: Box<RoleRead>,
+        texts: BTreeMap<String, String>,
+    },
+    /// What a reviewer opened before its verdict. `events`, the verdict's with that in
+    /// them, stand while `command` from `by` still gives `given`, timed at `took_ms`.
+    Verdict {
+        by: AgentId,
+        command: Box<Command>,
+        took_ms: Option<u64>,
+        given: Vec<Event>,
+        events: Vec<Event>,
+    },
 }
 
 impl Outcome {
@@ -67,6 +92,7 @@ impl std::fmt::Debug for Outcome {
                 .field("events", events)
                 .field("work", work)
                 .finish(),
+            Self::Finish(read) => f.debug_tuple("Finish").field(read).finish(),
             Self::Failed(why) => f.debug_tuple("Failed").field(why).finish(),
         }
     }
@@ -85,6 +111,7 @@ impl PartialEq for Outcome {
                     effects: f,
                 },
             ) => events == e && effects == f,
+            (Self::Finish(a), Self::Finish(b)) => a == b,
             (Self::Failed(a), Self::Failed(b)) => a == b,
             _ => false,
         }

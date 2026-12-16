@@ -5292,13 +5292,10 @@ impl Part for CodeHosts {
         let note = match note.downcast::<WorkflowRead>() {
             Ok(result) => {
                 let WorkflowRead(read, found) = *result;
-                return match found.and_then(|texts| {
-                    temet_work_core::workflow::finish_role_read(world, &read, texts)
-                }) {
-                    Ok(events) => Outcome::Done {
-                        events,
-                        effects: vec![],
-                    },
+                return match found {
+                    Ok(texts) => {
+                        Outcome::Finish(temet_work_core::host::Finish::Roles { read, texts })
+                    }
                     Err(why) => Outcome::Failed(why),
                 };
             }

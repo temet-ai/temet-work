@@ -180,7 +180,7 @@ impl Trackers {
                     work.push(job);
                 }
                 Outcome::Done { events: more, .. } => events.extend(more),
-                Outcome::NotMine | Outcome::Failed(_) => {}
+                Outcome::NotMine | Outcome::Finish(_) | Outcome::Failed(_) => {}
             }
         }
         (events, work)
