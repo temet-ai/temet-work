@@ -15,7 +15,7 @@ use crate::components::nav::drag::{DropHook, DropLook, Hook, bounds_probe};
 use crate::components::overlays::tooltip::Tooltip;
 use crate::list_state::IssueStatus;
 use crate::theme::values::Rgba;
-use crate::theme::{Hue, colour, space, text};
+use crate::theme::{Hue, Intent, colour, space, text};
 
 /// How tall a row is, in pixels.
 pub const ROW_HEIGHT: f32 = 30.;
@@ -176,7 +176,7 @@ impl RenderOnce for IssueLine {
         let selector = format!("issue-{}", self.key);
         let accent = colour::hue(cx, Hue::Accent);
         let number_colour = if self.selected {
-            accent
+            colour::intent_text(cx, Intent::Primary)
         } else if self.done {
             colour::hue(cx, Hue::Done)
         } else {

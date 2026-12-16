@@ -49,6 +49,11 @@ shots = ["dep:gpui_wgpu", "gpui/test-support", "gpui_platform/test-support"]
 name = "shots"
 required-features = ["shots"]
 
+[[example]]
+# The app on the daemon with no window, worked from standard input.
+name = "drive"
+required-features = ["shots"]
+
 [[test]]
 # Clicks on the drawn page under GPUI's test support, with no window: about a second each.
 name = "clicks"

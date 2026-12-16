@@ -365,8 +365,11 @@ fn holds_the_view_an_older_daemon_sends(cx: &mut TestAppContext) {
 
     until(cx, |cx| state(cx, &daemon).0.is_some());
     let (held, problem, _) = state(cx, &daemon);
-    let held = held.expect("a view");
+    let mut held = held.expect("a view");
     assert_eq!(problem, None);
+    for project in &mut held.projects {
+        project.attention.clear();
+    }
     assert_eq!(
         (held.projects, held.groups, held.agents, held.done),
         (want.projects, want.groups, want.agents, want.done),

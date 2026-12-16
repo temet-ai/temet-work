@@ -255,7 +255,7 @@ impl Change {
 }
 
 /// The project an issue id (`project#key`) names.
-fn project_of(issue: &str) -> &str {
+pub(crate) fn project_of(issue: &str) -> &str {
     issue.rsplit_once('#').map_or(issue, |(project, _)| project)
 }
 
@@ -711,6 +711,7 @@ fn summary(view: &View, project: &Project) -> ProjectSummary {
     ProjectSummary {
         project: Project {
             tracker: None,
+            attention: crate::attention::of(view, &project.id),
             ..project.clone()
         },
         stages,

@@ -34,7 +34,7 @@ use temet_work_app::composites::daemon::problem_list::{
 use temet_work_app::composites::decisions::decision_row::{
     Decision, DecisionOption, DecisionRow, OverturnDraft, UndoCost,
 };
-use temet_work_app::composites::decisions::needs_you::{NeedsYou, NeedsYouDecision};
+use temet_work_app::composites::decisions::needs_you::NeedsYou;
 use temet_work_app::composites::issues::check_list::{CheckList, PlanCheck};
 use temet_work_app::composites::issues::issue_actions::{IssueActions, IssueActionsAgent};
 use temet_work_app::composites::issues::issue_card::{IssueCard, IssueCardAgent};
@@ -571,6 +571,11 @@ const SHOTS: &[Shot] = &[
     shot("real-dark-1440", "dark", Source::File),
     shot("real-light-1440", "light", Source::File),
     Shot {
+        selected: None,
+        screen: all_projects,
+        ..shot("real-dark-1440-all-projects", "dark", Source::File)
+    },
+    Shot {
         mode: ViewMode::Board,
         ..shot("real-dark-1440-board", "dark", Source::File)
     },
@@ -923,9 +928,13 @@ fn main() -> gpui::Result<()> {
             .or(fixture.issues.first())
             .map(|i| i.id.clone());
         let selected = match (s.source, chosen) {
-            (Source::File, Some(key)) => Some(key),
+            (Source::File, Some(key)) if s.selected.is_some() => Some(key),
             _ => s.selected.map(str::to_string),
         };
+        if matches!((s.screen)(), Screen::Projects { .. }) {
+            let all = temet_work_view::follow::Snapshot::of(&fixture, 0);
+            fixture = all.heard_by(&Default::default()).view();
+        }
         let path = std::path::Path::new(SOCKET);
         let window = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
             let page = cx.new(|_| {
@@ -2149,7 +2158,7 @@ fn in_the_shell(cx: &App) -> AnyElement {
                 },
             ],
         ));
-    let need = |id: &str, issue: &str, took: &str, cost| NeedsYouDecision {
+    let need = |id: &str, issue: &str, took: &str, cost| IssueDecision {
         id: st(id),
         decision: Decision {
             question: None,
@@ -2166,6 +2175,9 @@ fn in_the_shell(cx: &App) -> AnyElement {
             overturned_to: None,
             overturn_reason: None,
         },
+        draft: None,
+        pending: false,
+        error: None,
     };
     let issue = |key: &str, title: &str, stage, agent: &str, updated: &str| IssueSummary {
         squares: Vec::new(),

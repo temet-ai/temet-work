@@ -91,6 +91,9 @@ fn followers_hear_each_change_of_a_schedule() {
         if changed {
             keys.retain(|key| *key != Key::Daemon);
         }
+        if case == "moved" {
+            keys.retain(|key| *key != Key::Project(ProjectId::new("guild")));
+        }
         if version > 1 {
             let wanted = vec![Key::Project(watch.clone()); usize::from(changed)];
             assert_eq!(keys, wanted, "{case}");

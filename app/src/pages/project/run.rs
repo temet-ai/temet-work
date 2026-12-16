@@ -24,6 +24,7 @@ use crate::composites::milestones::milestone_panel::progress;
 use crate::composites::milestones::run_menu::{RunMenu, RunPick, picks};
 use crate::list_state::{self, number_of, order_apply};
 use crate::pages::part::Build;
+use crate::repo_state::ClosedIssue;
 use crate::runs::{self, QueueIssue};
 
 /// What a milestone's card draws of its run: the state the button shows, and its tooltip.
@@ -718,35 +719,41 @@ impl Project {
 
     /// The issues the repository closed this week in the milestone `m`, as list rows.
     pub(super) fn closed_issues(&self, m: &Milestone, number: Option<u64>) -> Vec<IssueSummary> {
-        let project = self.view.project.as_ref();
-        self.list
-            .repo
-            .done
-            .iter()
+        let closed = self.list.repo.done.iter();
+        closed
             .filter(|d| number.is_some() && d.milestone == number)
-            .map(|d| IssueSummary {
-                key: format!("{project}#{}", d.number).into(),
-                title: d.title.clone().into(),
-                stage: Stage::Done,
-                squares: self
-                    .view
-                    .columns
-                    .iter()
-                    .flatten()
-                    .map(|column| crate::components::lists::issue_line::LineSquare {
-                        name: column.name.clone(),
-                        look: crate::components::labels::stage_square::SquareLook::Done,
-                        color: column.color,
-                    })
-                    .collect(),
-                group: None,
-                milestone: Some(m.name.clone()),
-                agents: Vec::new(),
-                updated: SharedString::default(),
-                decisions: 0,
-                status: list_state::IssueStatus::Done,
-            })
+            .map(|d| self.closed_row(d, Some(m.name.clone())))
             .collect()
+    }
+
+    /// The row of the issue `key`, when the repository closed it this week.
+    pub(super) fn closed_issue(&self, key: &str) -> Option<IssueSummary> {
+        let (project, number) = key.rsplit_once('#')?;
+        let number: u64 = number.parse().ok()?;
+        let closed = self.list.repo.done.iter().find(|d| d.number == number)?;
+        (project == self.view.project.as_ref()).then(|| self.closed_row(closed, None))
+    }
+
+    fn closed_row(&self, d: &ClosedIssue, milestone: Option<SharedString>) -> IssueSummary {
+        let columns = self.view.columns.iter().flatten();
+        IssueSummary {
+            key: format!("{}#{}", self.view.project, d.number).into(),
+            title: d.title.clone().into(),
+            stage: Stage::Done,
+            squares: columns
+                .map(|column| crate::components::lists::issue_line::LineSquare {
+                    name: column.name.clone(),
+                    look: crate::components::labels::stage_square::SquareLook::Done,
+                    color: column.color,
+                })
+                .collect(),
+            group: None,
+            milestone,
+            agents: Vec::new(),
+            updated: SharedString::default(),
+            decisions: 0,
+            status: list_state::IssueStatus::Done,
+        }
     }
 
     /// The run menu, while one is open.

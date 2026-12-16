@@ -18,6 +18,7 @@ use crate::composites::projects::project_card::{ProjectCard, ProjectCardFacts};
 use crate::composites::projects::project_cards::ProjectCards;
 use crate::pages::part::{Build, Part, Slot};
 use crate::view_map;
+use temet_work_view::attention::Attention;
 
 /// Which page the main column shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -42,6 +43,9 @@ pub struct AllView {
     pub agents: Vec<temet_work_view::view::Agent>,
     /// The decisions that wait on the person, for the pane of the agent that took them.
     pub decisions: Vec<IssueDecision>,
+    /// What each project's summary lists, with the project: the issues that need the person and
+    /// the one to start next.
+    pub attention: Vec<(SharedString, Attention)>,
 }
 
 /// The head of a page across every project: its title and, for all of them, which page is on.
@@ -183,6 +187,7 @@ impl Project {
         } else {
             self.parts.world = None;
         }
+        self.sync_needs(page, projects, drawing, cx);
         let cards: Vec<(SharedString, ProjectCardFacts)> = if projects {
             let cards = self.placed_cards();
             cards.into_iter().map(|c| (c.id.clone(), c)).collect()
@@ -241,6 +246,8 @@ impl Project {
             .children(parts.all_header.as_ref().map(|p| Part::view(p, cx)))
             .children(parts.problems.as_ref().map(|p| Part::view(p, cx)))
             .children(parts.world.as_ref().map(|p| Part::view(p, cx)))
+            .children(parts.needs.as_ref().map(|p| Part::view(p, cx)))
+            .children(parts.next.as_ref().map(|p| Part::view(p, cx)))
             .children(parts.machines.as_ref().map(|p| Part::view(p, cx)));
         if !parts.project_order.is_empty() {
             let cards = parts

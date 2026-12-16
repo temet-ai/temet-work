@@ -9,6 +9,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::controls::fold_toggle::{FoldBody, FoldToggle};
 use crate::components::controls::workflow_switch::{SwitchLook, WorkflowSwitch};
 use crate::components::labels::heading::Heading;
@@ -88,8 +89,17 @@ type OnClick = Rc<dyn Fn(&mut Window, &mut App)>;
 type OnPull = Rc<dyn Fn(&RowPull, &mut Window, &mut App)>;
 type OnNote = Rc<dyn Fn(Option<&SharedString>, &mut Window, &mut App)>;
 
+/// What starts the issue's stage: why it can't now, whether it is on its way, and what it calls.
+#[derive(Clone)]
+pub struct StartStage {
+    pub barred: Option<SharedString>,
+    pub pending: bool,
+    pub on_start: OnClick,
+}
+
 #[derive(IntoElement)]
 pub struct StagesCard {
+    start: Option<StartStage>,
     id: SharedString,
     facts: StagesCardFacts,
     view: StagesView,
@@ -118,6 +128,7 @@ impl StagesCard {
     pub fn new(id: impl Into<SharedString>, facts: StagesCardFacts) -> Self {
         Self {
             id: id.into(),
+            start: None,
             facts,
             view: StagesView::Stages,
             open: None,
@@ -132,6 +143,12 @@ impl StagesCard {
             on_session: None,
             editor: None,
         }
+    }
+
+    /// Draws Start in the head.
+    pub fn start(mut self, start: Option<StartStage>) -> Self {
+        self.start = start;
+        self
     }
 
     pub fn editor(mut self, stage: SharedString, editor: impl IntoElement) -> Self {
@@ -325,6 +342,19 @@ impl RenderOnce for StagesCard {
             }
             link
         });
+        let start = self.start.map(|start| {
+            let mut button = Button::new("stages-start")
+                .size(Size::Small)
+                .variant(Variant::Outlined)
+                .text("Start")
+                .disabled(start.barred.is_some())
+                .loading(start.pending);
+            if let Some(why) = start.barred {
+                button = button.tooltip(why);
+            }
+            let on_start = start.on_start;
+            button.on_click(move |_, window, cx| on_start(window, cx))
+        });
         let head =
             div()
                 .flex()
@@ -340,6 +370,7 @@ impl RenderOnce for StagesCard {
                 ))
                 .child(div().flex_1())
                 .children(link.filter(|_| !folded))
+                .children(start.filter(|_| !folded))
                 .children(self.fold);
         let selector = format!("stages-card-{id}");
         let card = div()
