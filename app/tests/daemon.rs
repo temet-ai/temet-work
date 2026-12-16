@@ -96,14 +96,6 @@ fn view(problem: &str) -> View {
     View::new(&world, &problems)
 }
 
-/// One connection as the socket saw it.
-struct Seen {
-    /// The first line, with its line end.
-    request: String,
-    /// What came after the first line, up to the end of the connection.
-    rest: String,
-}
-
 /// A socket served on a thread. It answers the n-th connection with the n-th answer, and every
 /// connection after the last with the last.
 struct Socket {
@@ -113,7 +105,12 @@ struct Socket {
     asks: Arc<AtomicUsize>,
     /// A message for each request read, sent once it is counted.
     heard: mpsc::Receiver<()>,
-    seen: mpsc::Receiver<Seen>,
+    /// The first line of each connection, with its line end, in the order read; sent before the
+    /// answer is written.
+    requests: mpsc::Receiver<String>,
+    /// For each connection answered with a line or a close, what came after its first line, sent
+    /// once the app has closed it. Connections closed together come in any order.
+    closed: mpsc::Receiver<String>,
     /// The connections held open for followers.
     followers: Arc<Mutex<Vec<UnixStream>>>,
     /// How many followers' connections the app has closed.
@@ -133,7 +130,8 @@ impl Socket {
         let listener = UnixListener::bind(&path).expect("bind the socket");
         let asks = Arc::new(AtomicUsize::new(0));
         let (hear, heard) = mpsc::channel();
-        let (tx, seen) = mpsc::channel();
+        let (ask, requests) = mpsc::channel();
+        let (close, closed) = mpsc::channel();
         let counted = asks.clone();
         let followers: Arc<Mutex<Vec<UnixStream>>> = Arc::default();
         let ended = Arc::new(AtomicUsize::new(0));
@@ -151,6 +149,7 @@ impl Socket {
                 }
                 counted.fetch_add(1, Ordering::SeqCst);
                 let _ = hear.send(());
+                let _ = ask.send(request);
                 let answer = answers[n.min(answers.len() - 1)].clone();
                 match answer {
                     Answer::Line(text) => {
@@ -170,10 +169,6 @@ impl Socket {
                         for text in lines {
                             let _ = writeln!(reader.get_mut(), "{text}");
                         }
-                        let _ = tx.send(Seen {
-                            request,
-                            rest: String::new(),
-                        });
                         let (ends, later) = (counted_ends.clone(), read_later.clone());
                         std::thread::spawn(move || {
                             for line in reader.lines().map_while(Result::ok) {
@@ -184,11 +179,11 @@ impl Socket {
                         continue;
                     }
                 }
-                let tx = tx.clone();
+                let close = close.clone();
                 std::thread::spawn(move || {
                     let mut rest = String::new();
                     let _ = reader.read_to_string(&mut rest);
-                    let _ = tx.send(Seen { request, rest });
+                    let _ = close.send(rest);
                 });
             }
         });
@@ -196,7 +191,8 @@ impl Socket {
             path,
             asks,
             heard,
-            seen,
+            requests,
+            closed,
             followers,
             ended,
             later,
@@ -260,11 +256,19 @@ impl Socket {
         }
     }
 
-    /// The next connection the socket finished with.
-    fn next_seen(&self) -> Seen {
-        self.seen
+    /// The first line of the next connection, in the order the socket read them.
+    fn next_request(&self) -> String {
+        self.requests
             .recv_timeout(WAIT)
-            .expect("the socket saw a connection")
+            .expect("the socket read a request")
+    }
+
+    /// Waits until the app has closed a connection the socket answered, and gives what the app
+    /// wrote on it after the first line.
+    fn next_closed(&self) -> String {
+        self.closed
+            .recv_timeout(WAIT)
+            .expect("the app closed a connection")
     }
 }
 
@@ -282,13 +286,12 @@ fn start(cx: &mut TestAppContext, path: PathBuf) -> Entity<Daemon> {
     daemon
 }
 
-/// Waits for the socket to finish with its next connection, then runs what the answer woke. The
-/// app hands its answer over before it closes the connection, so the entity has taken the answer
-/// when this returns.
-fn answered(cx: &mut TestAppContext, socket: &Socket) -> Seen {
-    let seen = socket.next_seen();
+/// Waits for the app to close its next connection, then runs what the answer woke. The app hands
+/// its answer over before it closes the connection, so the entity has taken the answer when this
+/// returns.
+fn answered(cx: &mut TestAppContext, socket: &Socket) {
+    socket.next_closed();
     cx.run_until_parked();
-    seen
 }
 
 /// Runs what is ready until `done` holds. Between tries the test's thread parks, at most [`WAIT`]
@@ -334,12 +337,12 @@ fn holds_the_view_the_socket_sends(cx: &mut TestAppContext) {
     let socket = Socket::serve(vec![follow(&[&sent])]);
     let daemon = start(cx, socket.path.clone());
 
-    let seen = socket.next_seen();
+    let line = socket.next_request();
     until(cx, |cx| state(cx, &daemon).0.is_some());
     assert_eq!(state(cx, &daemon), (Some(sent), None, false));
     assert_eq!(recovery(cx, &daemon), Recovery::default(), "nothing to say");
-    assert!(seen.request.ends_with('\n'), "{:?}", seen.request);
-    let request: Request = serde_json::from_str(&seen.request).expect("a request");
+    assert!(line.ends_with('\n'), "{line:?}");
+    let request: Request = serde_json::from_str(&line).expect("a request");
     assert_eq!(
         request,
         Request::new(None, Command::WatchSummary),
@@ -485,7 +488,7 @@ fn an_unreadable_reply_says_why(cx: &mut TestAppContext) {
     assert!(why.contains("watch#1 is ready"), "{why}");
 
     wait(cx, RECONNECT_FROM * 2);
-    socket.next_seen();
+    socket.next_closed();
     until(cx, |cx| {
         state(cx, &daemon).1
             == Some(Problem::Unreadable {
@@ -869,8 +872,7 @@ fn a_board_from_another_build_is_read_whole_or_without_what_this_app_does_not_kn
             "{name}"
         );
         for feed in feeds {
-            let seen = socket.next_seen();
-            let request: Request = serde_json::from_str(&seen.request).expect("a request");
+            let request: Request = serde_json::from_str(&socket.next_request()).expect("a request");
             assert_eq!(request, Request::new(None, feed), "{name}");
         }
         wait(cx, RECONNECT_UP_TO * 4);
@@ -1189,12 +1191,12 @@ fn a_move_goes_as_a_persons_request_and_a_refusal_comes_back_as_its_reason(
         stage: "ready".into(),
     };
     let refused = sent(cx, socket.path.clone(), back.clone());
-    let seen = socket.next_seen();
-    let json: serde_json::Value = serde_json::from_str(&seen.request).expect("json");
+    let line = socket.next_request();
+    let json: serde_json::Value = serde_json::from_str(&line).expect("json");
     assert_eq!(json["by"], serde_json::Value::Null, "a person's request");
     assert_eq!(json["command"]["command"], "move");
     assert_eq!(json["command"]["stage"], "ready");
-    let request: Request = serde_json::from_str(&seen.request).expect("a request");
+    let request: Request = serde_json::from_str(&line).expect("a request");
     assert_eq!(request, Request::new(None, back.clone()));
     assert_eq!(
         refused.as_ref().map_err(Problem::reason),
@@ -1229,7 +1231,7 @@ fn a_command_carries_the_person_token_read_from_the_daemons_file(cx: &mut TestAp
         stage: "new".into(),
     };
     let done = sent_as(cx, socket.path.clone(), back.clone(), person);
-    let request: Request = serde_json::from_str(&socket.next_seen().request).expect("a request");
+    let request: Request = serde_json::from_str(&socket.next_request()).expect("a request");
     assert_eq!(request.person.as_deref(), Some("nobby-nobbs-person-token"));
     assert_eq!(request.by, None);
     assert_eq!(done, Ok("watch#12 is new".into()));
@@ -1270,10 +1272,13 @@ fn a_command_is_sent_as_a_persons_request_and_done_is_its_answer(cx: &mut TestAp
     })]);
     let answer = sent(cx, socket.path.clone(), refine_command());
     assert_eq!(answer, Ok("refined watch#WATCH-12".into()));
-    let seen = socket.next_seen();
-    let request: Request = serde_json::from_str(&seen.request).expect("a request");
+    let request: Request = serde_json::from_str(&socket.next_request()).expect("a request");
     assert_eq!(request, Request::new(None, refine_command()));
-    assert_eq!(seen.rest, "", "the send wrote more than one line");
+    assert_eq!(
+        socket.next_closed(),
+        "",
+        "the send wrote more than one line"
+    );
 }
 
 #[gpui::test]
@@ -1355,6 +1360,6 @@ fn repo_and_write_answers_reach_the_window_as_json(cx: &mut TestAppContext) {
     for (command, reply) in commands.into_iter().zip(replies) {
         let text = sent(cx, socket.path.clone(), command).unwrap();
         assert_eq!(serde_json::from_str::<Reply>(&text).unwrap(), reply);
-        socket.next_seen();
+        socket.next_closed();
     }
 }
