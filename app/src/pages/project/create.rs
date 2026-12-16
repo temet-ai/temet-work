@@ -36,6 +36,11 @@ impl Creation {
     pub(super) fn issue_open(&self) -> bool {
         self.issue.is_some()
     }
+    /// Whether a form for a new issue or milestone is open, or a closed one kept its text.
+    pub(super) fn unsent(&self) -> bool {
+        let typed = |d: &Draft| !d.title.is_empty() || !d.body.is_empty();
+        self.issue.is_some() || self.milestone || self.drafts.values().any(typed)
+    }
     pub(super) fn close(&mut self) {
         self.issue = None;
         self.milestone = false;

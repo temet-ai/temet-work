@@ -70,6 +70,23 @@ When the daemon runs, compare PATH with the socket in its line `temet-workd: lis
 
 When the daemon keeps stopping, systemd stops restarting it after 5 starts in 10 minutes. `temet-work health` exits 1 then and names why its last start failed.
 
+### In the desktop app
+
+The window says what is wrong and puts the action to take first. It also keeps trying on its own, at most 30 seconds apart, and keeps the last board on screen meanwhile. **Details** shows the socket, both builds and the exact problem.
+
+- **Start daemon** starts the installed systemd service and waits up to a minute for the board. The daemon can then put agents on waiting issues, unless you left it held. It does not change what starts at login.
+- **Try again** connects now instead of waiting for the next try.
+- **Check setup** lists what this machine has: both programs, the machine file, the database, the service, and why the last start failed. Each missing part has its command to copy. The check installs and changes nothing.
+- **Open the installed app** appears when another version of the app is installed, and the window says when that one matches the daemon. This window closes once the new one shows a board, and stays open when you have typed something that is not sent.
+
+**Start daemon** needs the systemd units from [Run the daemon](install.md#run-the-daemon). Without them, as on a Mac, **Check setup** gives the command that starts the daemon. A window on a socket from `TEMET_WORK_SOCKET` offers **Try again** only.
+
+### The daemon and the app are different builds
+
+The desktop app still shows the board when the daemon sends kinds of item that the app does not know. A notice names what is left out. When the daemon is older, or sends a known item in another form, the app asks for the whole board instead, and some details and stage settings are missing until both are the same build.
+
+`This app is older than the daemon and can't read every setting of this workflow` means that saving the issue's stages from this window would remove a setting. Nothing was sent, and your edit is still in the window. Update the app, then make the change there.
+
 ## No database is started or selected
 
 | Message | Next step |

@@ -111,6 +111,117 @@ fn last_click(vcx: &mut VisualTestContext, selector: &'static str) {
 }
 
 #[test]
+fn a_connection_notice_fits_the_window_and_each_button_does_its_one_thing() {
+    use std::path::Path;
+    use temet_work_app::daemon::{Action, Limits, Place, Problem, Recovery, Start};
+    use temet_work_app::setup::{Setup, State, Step};
+
+    let (page, vcx) = page();
+    let path = Path::new("/run/user/1000/temet-work/daemon.sock");
+    let problem = Problem::NoSocket { path: path.into() };
+    let pressed = Rc::new(RefCell::new(Vec::new()));
+    let into = pressed.clone();
+    let show = |vcx: &mut VisualTestContext, start: Start, setup: Option<Setup>| {
+        let recovery = Recovery {
+            place: Place::Local,
+            start,
+            setup,
+            ..Recovery::default()
+        };
+        page.update(vcx, |p, cx| {
+            view_map::show_with(p, None, None, Some(&problem), path, 0, &recovery);
+            p.apply(cx);
+        });
+        draw(vcx);
+    };
+    page.update(vcx, |p, cx| {
+        *p = Project::blank(None);
+        p.set_on_notice(move |action, _| into.borrow_mut().push(action));
+        p.changed(cx);
+    });
+    let command = "temet-work database start";
+    let setup = Setup {
+        service: true,
+        steps: vec![Step {
+            name: "Database",
+            state: State::Missing,
+            found: "No database is chosen.".into(),
+            command: Some(command.into()),
+        }],
+        ..Setup::default()
+    };
+    for width in [1440., 600., 400.] {
+        vcx.simulate_resize(gpui::size(px(width), px(700.)));
+        show(vcx, Start::Ready, Some(setup.clone()));
+        assert_eq!(vcx.debug_bounds("shell-edge").is_some(), width >= 600.);
+        for selector in [
+            "notice-start",
+            "notice-retry",
+            "notice-details",
+            "setup-again",
+            "setup-close",
+            "setup-copy-Database",
+        ] {
+            let at = vcx.debug_bounds(selector).expect(selector);
+            assert!(
+                at.left() >= px(0.) && at.right() <= px(width) && at.bottom() <= px(700.),
+                "{selector} at {width}: {at:?}"
+            );
+        }
+    }
+    for (selector, want) in [
+        ("notice-start", Action::Start),
+        ("notice-retry", Action::Retry),
+        ("setup-again", Action::Setup),
+        ("setup-close", Action::CloseSetup),
+        ("setup-copy-Database", Action::Copy(command.into())),
+    ] {
+        click(vcx, selector);
+        assert_eq!(pressed.take(), [want], "{selector}");
+    }
+    let closed = vcx.debug_bounds("setup-again").expect("the setup").top();
+    click(vcx, "notice-details");
+    let open = vcx.debug_bounds("setup-again").expect("the setup").top();
+    assert!(open > closed, "the details take room over the setup");
+    assert!(
+        pressed.borrow().is_empty(),
+        "the details are the page's own"
+    );
+
+    show(vcx, Start::Starting, None);
+    last_click(vcx, "notice-start");
+    assert!(pressed.borrow().is_empty(), "nothing while it starts");
+    assert!(vcx.debug_bounds("setup-again").is_none());
+    assert!(vcx.debug_bounds("hold-button").is_none(), "nothing to hold");
+    let mut empty = sample::world();
+    empty.projects.clear();
+    let partial = Recovery {
+        limits: Limits {
+            left_out: ["semaphore".to_string()].into(),
+            ..Limits::default()
+        },
+        ..Recovery::default()
+    };
+    page.update(vcx, |p, cx| {
+        view_map::show_with(p, Some(&empty), None, None, path, 0, &partial);
+        assert!(!p.unsent());
+        p.apply(cx);
+    });
+    draw(vcx);
+    assert!(vcx.debug_bounds("hold-button").is_some(), "it answers");
+    assert!(
+        vcx.debug_bounds("notice-details").is_some(),
+        "both are told"
+    );
+    last_click(vcx, "projects-add-project");
+    page.update(vcx, |p, _| {
+        assert!(p.adding().is_some());
+        assert!(p.unsent(), "an open form keeps the window");
+    });
+    assert!(pressed.borrow().is_empty(), "the dialog is the page's own");
+}
+
+#[test]
 fn the_pane_has_cards_and_no_tabs() {
     use temet_work_app::composites::issues::pane_parts::Action;
     let (page, vcx) = page();

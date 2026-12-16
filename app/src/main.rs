@@ -86,26 +86,13 @@ fn main() {
                     page.update(cx, |page, _| page.show_projects(None));
                     let daemon = cx.new(Daemon::new);
                     page.update(cx, |page, cx| view_map::sync(page, daemon.read(cx)));
-                    let socket = daemon.read(cx).path().to_path_buf();
-                    let reads = socket.clone();
+                    let (sends, reads) = (daemon.clone(), daemon.clone());
+                    let recovers = daemon.downgrade();
                     page.update(cx, |page, _| {
-                        page.set_sender(move |command, cx| {
-                            let path = socket.clone();
-                            let executor = cx.background_executor().clone();
-                            cx.spawn(async move |_| {
-                                daemon::send(path, command, &executor)
-                                    .await
-                                    .map_err(|problem| problem.reason())
-                            })
-                        });
-                        page.set_reader(move |command, cx| {
-                            let path = reads.clone();
-                            let executor = cx.background_executor().clone();
-                            cx.spawn(async move |_| {
-                                daemon::read(path, command, &executor)
-                                    .await
-                                    .map_err(|problem| problem.reason())
-                            })
+                        page.set_sender(move |command, cx| sends.read(cx).send(command, cx));
+                        page.set_reader(move |command, cx| reads.read(cx).read(command, cx));
+                        page.set_on_notice(move |action, cx| {
+                            recovers.update(cx, |d, cx| d.recover(action, cx)).ok();
                         });
                     });
                     let followed = daemon.downgrade();
@@ -117,9 +104,12 @@ fn main() {
                         })
                     });
                     let shown = page.clone();
-                    let reader = daemon.clone();
+                    let mut said = false;
                     cx.observe(&daemon, move |daemon, cx| {
-                        let _ = &reader;
+                        if !said && daemon.read(cx).view().is_some() {
+                            said = true;
+                            install::say_board_shown();
+                        }
                         shown.update(cx, |page, cx| {
                             view_map::sync(page, daemon.read(cx));
                             page.follow_shown(cx);
@@ -142,6 +132,11 @@ fn main() {
                             }
                             daemon::DaemonEvent::Reconnected => {
                                 news.update(cx, |page, cx| page.reconcile_label_write(cx));
+                            }
+                            daemon::DaemonEvent::Replaced => {
+                                if !news.read(cx).unsent() {
+                                    cx.quit();
+                                }
                             }
                             daemon::DaemonEvent::Touched(_) => {}
                         },
@@ -169,9 +164,9 @@ fn main() {
                     })
                     .detach();
                     if let Some(exe) = install::started_from() {
-                        match install::watch_installed(&exe) {
+                        match install::watch_file(&exe) {
                             Ok(mut watch) => {
-                                let shown = page.downgrade();
+                                let shown = daemon.downgrade();
                                 cx.spawn(async move |cx| {
                                     loop {
                                         let changed = std::future::poll_fn(|task| {
@@ -191,17 +186,14 @@ fn main() {
                                             .background_executor()
                                             .spawn(async move { install::installed_build(&path) })
                                             .await;
-                                        let update =
-                                            installed.filter(|b| b != install::BUILD).map(|b| {
-                                                install::newer_build_notice(&b, install::BUILD)
-                                            });
+                                        let app = installed.filter(|b| b != install::BUILD).map(
+                                            |build| daemon::NewerApp {
+                                                path: exe.clone(),
+                                                build,
+                                            },
+                                        );
                                         if shown
-                                            .update(cx, |page, cx| {
-                                                if page.newer_build() != update.as_ref() {
-                                                    page.set_newer_build(update.clone());
-                                                    cx.notify();
-                                                }
-                                            })
+                                            .update(cx, |d, cx| d.set_newer_app(app, cx))
                                             .is_err()
                                         {
                                             return;

@@ -38,8 +38,9 @@ pub struct Px(pub f32);
 pub struct Curve(pub f32, pub f32, pub f32, pub f32);
 
 /// The intents a part can take.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Intent {
+    #[default]
     None,
     Primary,
     Success,
