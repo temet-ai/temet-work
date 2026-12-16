@@ -1,4 +1,3 @@
-use crate::command::Commands as _;
 use std::sync::{Arc, Mutex};
 
 use super::*;

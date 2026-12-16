@@ -1,7 +1,7 @@
 //! Bring an issue's own branch up to date, with a lease on the fetched head.
 
-use temet_work_core::launch::Program;
-use temet_work_core::stage_check::{ResultOf, Update};
+use temet_work_world::launch::Program;
+use temet_work_world::stage_check::{ResultOf, Update};
 
 pub(crate) const SCRIPT: &str = include_str!("rebase.sh");
 

@@ -11,8 +11,8 @@ mod shared_fake;
 pub mod wire;
 pub use publish::{Document, LineEdit};
 pub use shared_fake::{Lists, SharedTracker};
-pub use temet_work_core::schedule_report;
-pub use temet_work_core::schedule_report::{Comment, FakeThreads, Item, Recent};
+pub use temet_work_world::schedule_report;
+pub use temet_work_world::schedule_report::{Comment, FakeThreads, Item, Recent};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -21,15 +21,15 @@ use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use temet_work_core::ids::{IssueId, MilestoneId, ProjectId};
-use temet_work_core::model::{Addresses, Channel as ChannelState, Issue, Stage};
-use temet_work_core::settings::Scope;
-use temet_work_core::{Due, Effect, Event, IssueText, Note, Outcome, Part, Stream, Work, World};
+use temet_work_world::ids::{IssueId, MilestoneId, ProjectId};
+use temet_work_world::model::{Addresses, Channel as ChannelState, Issue, Stage};
+use temet_work_world::settings::Scope;
+use temet_work_world::{Due, Effect, Event, IssueText, Note, Outcome, Part, Stream, Work, World};
 
-pub use temet_work_core::pane::{IssueMeta, Label};
-pub use temet_work_core::repository_change as feed;
-pub use temet_work_core::schedule::{Draft, DraftMilestone};
-use temet_work_core::schedule_milestone::OpenIssues;
+pub use temet_work_world::pane::{IssueMeta, Label};
+pub use temet_work_world::repository_change as feed;
+pub use temet_work_world::schedule::{Draft, DraftMilestone};
+use temet_work_world::schedule_milestone::OpenIssues;
 
 /// Label names and creation time reported by a tracker that returns a list of names.
 pub fn listing_meta(
@@ -60,7 +60,7 @@ pub fn listing_meta(
 }
 
 pub use channel::{Channel, FakeChannel, Heard, Wake};
-pub use temet_work_core::cases::TextFrom;
+pub use temet_work_world::cases::TextFrom;
 
 impl TrackedIssue {
     pub fn observation(&self) -> feed::Listed {
@@ -85,7 +85,7 @@ impl TrackedIssue {
 pub struct TrackedIssue {
     /// Metadata supplied by the tracker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub meta: Option<temet_work_core::pane::IssueMeta>,
+    pub meta: Option<temet_work_world::pane::IssueMeta>,
     /// The tracker's key for it (`516`, `ENG-41`).
     pub key: String,
     /// Its title.
@@ -1643,7 +1643,7 @@ impl BlockingTracker for FakeTracker {
 /// closes merged issues, and gives the address of each project's and area's issues.
 #[derive(Default)]
 pub struct Trackers {
-    reports: temet_work_core::schedule_report::Deliveries,
+    reports: temet_work_world::schedule_report::Deliveries,
     publishing: BTreeMap<IssueId, Arc<AtomicBool>>,
     plan_errors: BTreeMap<IssueId, String>,
     adapters: Vec<Adapter>,
@@ -1700,7 +1700,7 @@ pub struct Trackers {
     reopening: BTreeSet<IssueId>,
     commented_closes: BTreeSet<IssueId>,
     /// The issues whose finding is being posted, or whose close after it runs.
-    closing_findings: BTreeMap<IssueId, temet_work_core::finding::Closing>,
+    closing_findings: BTreeMap<IssueId, temet_work_world::finding::Closing>,
     /// The cases whose issue text is being read, by project and key.
     reading_cases: BTreeSet<(ProjectId, String)>,
     /// The issues schedules are opening.
@@ -1780,7 +1780,7 @@ fn work<T: std::any::Any + Send>(
     lost: impl FnOnce(String) -> T + Send + 'static,
 ) -> Work {
     if blocks {
-        Work::blocking_or(move || temet_work_core::work::block_on(f), lost)
+        Work::blocking_or(move || temet_work_world::work::block_on(f), lost)
     } else {
         Work::future_or(f, lost)
     }
@@ -1826,8 +1826,8 @@ enum Called {
     Filed {
         source: ProjectId,
         name: String,
-        group: temet_work_core::ids::GroupId,
-        agent: temet_work_core::ids::AgentId,
+        group: temet_work_world::ids::GroupId,
+        agent: temet_work_world::ids::AgentId,
         part_of: Option<IssueId>,
         unlabelled: Vec<String>,
         created: Result<TrackedIssue, TrackerError>,
@@ -1889,7 +1889,7 @@ type Listing = Arc<BTreeMap<String, Kept>>;
 #[derive(Clone)]
 struct Kept {
     title: String,
-    meta: Option<temet_work_core::pane::IssueMeta>,
+    meta: Option<temet_work_world::pane::IssueMeta>,
     text: String,
     /// Whether the last sync that worked listed the issue; if not, an earlier one did.
     listed_last: bool,
@@ -1931,12 +1931,12 @@ pub fn changes(world: &World, project: &ProjectId, open: &[TrackedIssue]) -> Vec
                             .iter()
                             .filter(|on| {
                                 !i.publication.confirming.contains(
-                                    &temet_work_core::plans::Entry::Blocker((*on).clone()),
+                                    &temet_work_world::plans::Entry::Blocker((*on).clone()),
                                 ) || depends_on.contains(on)
                             })
                             .eq(depends_on.iter().filter(|on| {
                                 !i.publication.removed.contains(
-                                    &temet_work_core::plans::Entry::Blocker((*on).clone()),
+                                    &temet_work_world::plans::Entry::Blocker((*on).clone()),
                                 )
                             })))
                 && i.order == t.order
@@ -2024,7 +2024,7 @@ pub fn synced(world: &World, project: &ProjectId, t: &TrackedIssue) -> Event {
         labels: t
             .meta
             .as_ref()
-            .map(|m| temet_work_core::history::names(m.labels.iter().map(|l| l.name.clone()))),
+            .map(|m| temet_work_world::history::names(m.labels.iter().map(|l| l.name.clone()))),
         issue: IssueId::new(project.0.clone(), t.key.as_str()),
         title: t.title.clone(),
         milestone: t.milestone.clone().map(MilestoneId::new),
@@ -2493,7 +2493,7 @@ impl Part for Trackers {
         "tracker"
     }
 
-    fn schedule_history(&mut self, read: temet_work_core::schedule_run::Read) {
+    fn schedule_history(&mut self, read: temet_work_world::schedule_run::Read) {
         self.opening.history = Some(read);
     }
 
@@ -2518,7 +2518,7 @@ impl Part for Trackers {
     fn reloaded(&mut self, _was: &World, now: &World) {
         self.opening.reload();
         self.closing_findings.retain(|id, sent| {
-            sent.comment == temet_work_core::finding::Comment::Sent
+            sent.comment == temet_work_world::finding::Comment::Sent
                 && now
                     .issues
                     .get(id)
@@ -2527,7 +2527,7 @@ impl Part for Trackers {
     }
 
     /// Each service's answers kept with their ETags, under `tracker ID`.
-    fn kept(&mut self) -> Vec<temet_work_core::Fact> {
+    fn kept(&mut self) -> Vec<temet_work_world::Fact> {
         let mut out = Vec::new();
         for a in &self.adapters {
             let kind = format!("tracker {}", a.id);
@@ -2535,7 +2535,7 @@ impl Part for Trackers {
                 a.tracker
                     .kept()
                     .into_iter()
-                    .map(|(key, body)| temet_work_core::Fact {
+                    .map(|(key, body)| temet_work_world::Fact {
                         kind: kind.clone(),
                         key,
                         body,
@@ -2545,7 +2545,7 @@ impl Part for Trackers {
         out
     }
 
-    fn seed(&mut self, facts: &[temet_work_core::Fact]) {
+    fn seed(&mut self, facts: &[temet_work_world::Fact]) {
         for a in &self.adapters {
             let kind = format!("tracker {}", a.id);
             let kept: Vec<(String, String)> = facts
@@ -2562,8 +2562,8 @@ impl Part for Trackers {
     fn tracker_reads(
         &self,
         world: &World,
-    ) -> BTreeMap<ProjectId, temet_work_core::view::TrackerState> {
-        use temet_work_core::view::{ReadFailure, TrackerState};
+    ) -> BTreeMap<ProjectId, temet_work_world::view::TrackerState> {
+        use temet_work_world::view::{ReadFailure, TrackerState};
         world
             .projects
             .values()
@@ -2713,11 +2713,11 @@ impl Part for Trackers {
         due
     }
 
-    fn schedule_texts(&mut self, read: temet_work_core::schedule_report::TextOf) {
+    fn schedule_texts(&mut self, read: temet_work_world::schedule_report::TextOf) {
         self.reports.texts = Some(read);
     }
 
-    fn schedule_finder(&self) -> Option<temet_work_core::schedule_report::Finder> {
+    fn schedule_finder(&self) -> Option<temet_work_world::schedule_report::Finder> {
         Some(self.finder())
     }
 
@@ -2748,7 +2748,7 @@ impl Part for Trackers {
     }
 
     fn settled(&mut self, note: Note, world: &World, now_ms: u64) -> Outcome {
-        let note = match note.downcast::<temet_work_core::schedule_report::Ended>() {
+        let note = match note.downcast::<temet_work_world::schedule_report::Ended>() {
             Ok(ended) => return self.reports.settled(*ended, world),
             Err(note) => note,
         };
@@ -2796,9 +2796,9 @@ impl Part for Trackers {
     fn read(
         &mut self,
         world: &World,
-        command: &temet_work_core::Command,
-    ) -> Option<Result<temet_work_core::Answer, String>> {
-        use temet_work_core::{
+        command: &temet_work_world::Command,
+    ) -> Option<Result<temet_work_world::Answer, String>> {
+        use temet_work_world::{
             Answer, Command,
             search::{ListedIssue, matching_issues},
         };
@@ -2923,8 +2923,8 @@ impl Part for Trackers {
             _ => (
                 source.clone(),
                 name.clone(),
-                temet_work_core::ids::GroupId::new(""),
-                temet_work_core::ids::AgentId::new(""),
+                temet_work_world::ids::GroupId::new(""),
+                temet_work_world::ids::AgentId::new(""),
             ),
         };
         let work = match effect.clone() {

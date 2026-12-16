@@ -1,8 +1,8 @@
 //! Conditional deletion of verified source branches. One batch per repository.
 use super::{Arc, BTreeMap, CodeHostError, CodeHosts, Mutex, Pull, PullState, World};
-pub use temet_work_core::tidy::Permit;
-pub use temet_work_core::tidy::{Action, Checked, Source};
-use temet_work_core::tidy::{Checks, Request, Write, full_oid};
+pub use temet_work_world::tidy::Permit;
+pub use temet_work_world::tidy::{Action, Checked, Source};
+use temet_work_world::tidy::{Checks, Request, Write, full_oid};
 
 #[derive(Clone, Default)]
 pub enum Lease {

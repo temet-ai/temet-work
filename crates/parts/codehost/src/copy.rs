@@ -416,7 +416,7 @@ impl Copy<'_> {
                     .ok_or_else(|| format!("{what} has no pull request {number} to read"))
             }
             Point::Commit(id) => {
-                if !temet_work_core::At::commit_id(id) {
+                if !temet_work_world::At::commit_id(id) {
                     return Err(format!(
                         "{id} is not a commit id: give its hexadecimal id or at least its first 4 \
                          characters, an issue as project#key for its pull request's head, or \

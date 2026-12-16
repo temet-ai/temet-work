@@ -2,34 +2,34 @@
 //! it text, reads its screen, stops it, and reports how each terminal's status
 //! changes through its [`Feed`]. The part calls runners only from [`Work`].
 
-use temet_work_core::Commands as _;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+#[cfg(test)]
+use temet_work_core::Commands as _;
 
-use temet_work_core::brief;
-use temet_work_core::corpus::{Dir, Rule, Subject};
-use temet_work_core::ids::{AgentId, FolderId, IssueId, MachineId, ProjectId};
-use temet_work_core::launch::{AGENT_VAR, InputCheck, Launch, PERSON_VAR, ResumeRun, SECRET_VAR};
-use temet_work_core::model::{
+use temet_work_world::brief;
+use temet_work_world::corpus::{Dir, Rule, Subject};
+use temet_work_world::ids::{AgentId, FolderId, IssueId, MachineId, ProjectId};
+use temet_work_world::launch::{AGENT_VAR, InputCheck, Launch, PERSON_VAR, ResumeRun, SECRET_VAR};
+use temet_work_world::model::{
     Account, AgentState, BranchHold, DiskReading, FolderKind, Reading, Role,
 };
-use temet_work_core::records::TEXT_BYTES;
-use temet_work_core::review_requests::ReviewRead;
-use temet_work_core::sender::Digest;
-use temet_work_core::settings::{Choice, Scope};
-use temet_work_core::tests_changed::BugRun;
-use temet_work_core::unheld::Observation;
-use temet_work_core::work_health::{TreeSample, Worktree};
-use temet_work_core::world::LOCAL;
-use temet_work_core::{Answer, Due, Effect, Event, Note, Outcome, Part, Work, World};
+use temet_work_world::records::TEXT_BYTES;
+use temet_work_world::review_requests::ReviewRead;
+use temet_work_world::sender::Digest;
+use temet_work_world::settings::{Choice, Scope};
+use temet_work_world::tests_changed::BugRun;
+use temet_work_world::unheld::Observation;
+use temet_work_world::work_health::{TreeSample, Worktree};
+use temet_work_world::world::LOCAL;
+use temet_work_world::{Answer, Due, Effect, Event, Note, Outcome, Part, Work, World};
 
 /// The core types this contract uses, re-exported so services need no other crate.
-pub use temet_work_core::launch::Program;
-pub use temet_work_core::work::Wake;
+pub use temet_work_world::launch::Program;
+pub use temet_work_world::work::Wake;
 
 mod after_merge;
 pub mod bug_test;
@@ -57,7 +57,7 @@ mod warm;
 pub mod wire;
 
 /// What the daemon types into an agent whose turn ended on a usage limit, once
-/// its wait is over ([`temet_work_core::model::Agent::continue_ms`]).
+/// its wait is over ([`temet_work_world::model::Agent::continue_ms`]).
 pub const CONTINUE: &str = "continue";
 
 /// How long the runner part waits after a failed stop before it tries again,
@@ -301,7 +301,7 @@ pub trait Runner: Send + Sync {
     fn tidy_terminals(
         &self,
         _on: Option<&str>,
-        _terminals: &[temet_work_core::tidy::Terminal],
+        _terminals: &[temet_work_world::tidy::Terminal],
         _dry_run: bool,
     ) -> Result<tidy::Terminals, RunnerError> {
         Err(RunnerError::Other("terminal cleanup is not offered".into()))
@@ -497,7 +497,7 @@ struct Message {
     sending: bool,
     /// A verdict request expires with its review step.
     review: Option<ReviewRead>,
-    prompt: Option<Box<temet_work_core::prompt::Prompt>>,
+    prompt: Option<Box<temet_work_world::prompt::Prompt>>,
     reminder: bool,
 }
 
@@ -671,8 +671,8 @@ enum Called {
     },
     Opened {
         events: Vec<Event>,
-        reviewer: temet_work_core::ids::AgentId,
-        heads: BTreeMap<temet_work_core::ids::ProjectId, String>,
+        reviewer: temet_work_world::ids::AgentId,
+        heads: BTreeMap<temet_work_world::ids::ProjectId, String>,
         result: Result<String, RunnerError>,
     },
     /// What the program that checks an account's sign-in printed, or why it
@@ -830,7 +830,7 @@ fn default_probe(account: &Account) -> Program {
 }
 
 /// What an account's sign-in check found, from what its program printed: one
-/// [`temet_work_core::launch::SignIn`] as JSON. Only that answer saying no is
+/// [`temet_work_world::launch::SignIn`] as JSON. Only that answer saying no is
 /// "not signed in"; anything else is a check that could not be made.
 fn sign_in_found(result: Result<String, RunnerError>) -> Result<Option<Vec<String>>, String> {
     let out = result.map_err(|e| format!("cannot check the sign-in: {e}"))?;
@@ -839,7 +839,7 @@ fn sign_in_found(result: Result<String, RunnerError>) -> Result<Option<Vec<Strin
         .rev()
         .find(|l| !l.trim().is_empty())
         .unwrap_or("");
-    match serde_json::from_str::<temet_work_core::launch::SignIn>(line.trim()) {
+    match serde_json::from_str::<temet_work_world::launch::SignIn>(line.trim()) {
         Ok(s) if s.signed_in => Ok(s.plugins),
         Ok(s) => Err(s.why.map_or_else(
             || "not signed in".to_string(),
@@ -971,7 +971,7 @@ impl Terminals {
 #[derive(Default)]
 pub struct Runners {
     /// Which machines this daemon runs programs on, from the world the part last saw.
-    reach: temet_work_core::here::Reach,
+    reach: temet_work_world::here::Reach,
     observations: Vec<Observation>,
     schedules: schedule::Schedules,
     warms: warm::Warms,
@@ -1086,7 +1086,7 @@ pub struct Runners {
     sign_ins: BTreeMap<Account, SignInCheck>,
     plugin_accounts: BTreeSet<Account>,
     plugin_waits:
-        BTreeMap<temet_work_core::admission::Key, temet_work_core::admission::ReadinessWait>,
+        BTreeMap<temet_work_world::admission::Key, temet_work_world::admission::ReadinessWait>,
     /// The accounts whose sign-in a check's work is checking.
     sign_in_reads: BTreeSet<Account>,
     /// The work folders whose preparation is running. A folder is prepared
@@ -1477,7 +1477,7 @@ impl Runners {
     fn remind_one(
         &mut self,
         world: &World,
-        a: &temet_work_core::model::Agent,
+        a: &temet_work_world::model::Agent,
         before: Option<Count>,
         seen: &BTreeMap<AgentId, AgentState>,
         now_ms: u64,
@@ -1612,7 +1612,7 @@ impl Runners {
     fn stop_reminded(
         &mut self,
         world: &World,
-        a: &temet_work_core::model::Agent,
+        a: &temet_work_world::model::Agent,
         count: Count,
         now_ms: u64,
         next: &mut Next,
@@ -1654,7 +1654,7 @@ impl Runners {
     fn stall_read(
         &mut self,
         world: &World,
-        a: &temet_work_core::model::Agent,
+        a: &temet_work_world::model::Agent,
         count: &mut Count,
         saw: Saw,
         moved: u64,
@@ -1716,7 +1716,7 @@ impl Runners {
             .map(|(s, issue)| {
                 (
                     issue.clone(),
-                    temet_work_core::question::stalled_text(a.role, &a.id, issue, &s),
+                    temet_work_world::question::stalled_text(a.role, &a.id, issue, &s),
                 )
             });
         let Some((issue, text)) = text else {
@@ -1752,7 +1752,7 @@ impl Runners {
         self.counts.remove(&agent);
         Outcome::Done {
             events: vec![Event::QuestionAsked {
-                question: temet_work_core::model::Question {
+                question: temet_work_world::model::Question {
                     n: world.question_number(&issue),
                     from: a.id.clone(),
                     from_role: a.role,
@@ -2209,7 +2209,7 @@ impl Runners {
     }
 
     /// Starts typing [`CONTINUE`] into each agent whose turn ended on a usage
-    /// limit, once its wait is over ([`temet_work_core::model::Agent::continue_ms`]),
+    /// limit, once its wait is over ([`temet_work_world::model::Agent::continue_ms`]),
     /// and returns the sends' work. Notes in `next` when the next one is due.
     fn continue_after_wait(
         &mut self,
@@ -2332,7 +2332,7 @@ impl Runners {
                 .and_then(|r| world.continued_review_start(r))
             {
                 program.env.push((
-                    temet_work_core::review_requests::REVIEW_STARTED_MS.into(),
+                    temet_work_world::review_requests::REVIEW_STARTED_MS.into(),
                     start.to_string(),
                 ));
             }
@@ -2353,7 +2353,7 @@ impl Runners {
     }
 
     fn plugins_missing(&mut self, w: &World, launch: &Launch, runtime: &str) -> bool {
-        use temet_work_core::admission::{Key, ReadinessWait};
+        use temet_work_world::admission::{Key, ReadinessWait};
         let key = Key::for_launch(launch);
         self.plugin_waits.remove(&key);
         let required = w
@@ -2413,10 +2413,10 @@ impl Runners {
         self.plugin_waits.retain(|key, _| {
             world.decides(&key.stream())
                 && match key.stream() {
-                    temet_work_core::Stream::Issue(id) => world
+                    temet_work_world::Stream::Issue(id) => world
                         .issues
                         .get(&id)
-                        .is_some_and(|i| i.stage != temet_work_core::model::Stage::Done),
+                        .is_some_and(|i| i.stage != temet_work_world::model::Stage::Done),
                     _ => true,
                 }
         });
@@ -2688,7 +2688,7 @@ impl Runners {
         }
         if self.plugins_missing(world, launch, runtime) {
             if launch.discussion.is_some() || launch.cut.is_some() {
-                let key = temet_work_core::admission::Key::for_launch(launch);
+                let key = temet_work_world::admission::Key::for_launch(launch);
                 let wait = self.plugin_waits.remove(&key).expect("missing plugins");
                 return Outcome::Failed(wait.reason);
             }
@@ -2711,7 +2711,7 @@ impl Runners {
         let seat = launch.execution.map(|execution| {
             format!(
                 " for {} execution {execution}",
-                temet_work_core::admission::Key::for_launch(launch)
+                temet_work_world::admission::Key::for_launch(launch)
             )
         });
         if let Some(f) = self
@@ -2723,7 +2723,7 @@ impl Runners {
                 "{}; the {} runner{}{place} until {} ms after {} failures ({} minute wait)",
                 f.why,
                 self.adapters[chosen].id,
-                temet_work_core::admission::RESTS,
+                temet_work_world::admission::RESTS,
                 f.next(START_AGAIN_MS),
                 f.failures,
                 retry_delay(START_AGAIN_MS, f.failures) / 60_000
@@ -2743,7 +2743,7 @@ impl Runners {
             }
         };
         let readers = match world.readers_checkout(launch) {
-            Some(temet_work_core::placement::ReadersCheckout {
+            Some(temet_work_world::placement::ReadersCheckout {
                 project,
                 checkout,
                 in_use: true,
@@ -2767,7 +2767,7 @@ impl Runners {
                     in_use: true,
                 })
             }
-            Some(temet_work_core::placement::ReadersCheckout {
+            Some(temet_work_world::placement::ReadersCheckout {
                 project, checkout, ..
             }) => {
                 let Some(path) = brief.folder.clone() else {
@@ -2989,7 +2989,7 @@ impl Runners {
             .as_ref()
             .zip(launch.execution)
             .map(|(stage, execution)| Event::AgentStage {
-                location: Some(temet_work_core::transcript::Location {
+                location: Some(temet_work_world::transcript::Location {
                     cwd: start.cwd.clone(),
                     home: launch.config_home.clone(),
                 }),
@@ -3000,7 +3000,7 @@ impl Runners {
             });
         let variant = launch.variant.as_ref().map(|v| Event::AgentVariant {
             agent: launch.agent.clone(),
-            variant: temet_work_core::variants::VariantUsed::of(v),
+            variant: temet_work_world::variants::VariantUsed::of(v),
         });
         let events = std::iter::once(started)
             .chain(by_person.then(|| Event::AgentByPerson {
@@ -4577,10 +4577,10 @@ impl Runners {
     }
 
     /// The runner of adapter `index` for a request that reads through its call `method`, or
-    /// why the read-only run being answered ([`temet_work_core::reading`]) may not make it.
+    /// why the read-only run being answered ([`temet_work_world::reading`]) may not make it.
     fn reader(&self, index: usize, method: &str) -> Result<Held, String> {
         let adapter = &self.adapters[index];
-        if temet_work_core::reading::read_only() && adapter.acts.contains(method) {
+        if temet_work_world::reading::read_only() && adapter.acts.contains(method) {
             return Err(format!(
                 "the runner {} lists runner.{method} in its acts, the calls that change \
                  something, and this run is read only",
@@ -4789,14 +4789,14 @@ fn start_now(held: &Held, agent: &str, start: &Start, place: &str, how: &str) ->
 
 /// Whether `agent`'s turn ended on a usage limit, by the state this `due` has
 /// seen for it, else the state on record.
-fn on_limit(agent: &temet_work_core::model::Agent, seen: &BTreeMap<AgentId, AgentState>) -> bool {
+fn on_limit(agent: &temet_work_world::model::Agent, seen: &BTreeMap<AgentId, AgentState>) -> bool {
     seen.get(&agent.id).unwrap_or(&agent.state).on_limit()
 }
 
 /// When `agent`, whose turn ended on a usage limit, is sent [`CONTINUE`]: by the
 /// record, once the world holds the error, and while this `due` has seen nothing else.
 fn continue_due(
-    agent: &temet_work_core::model::Agent,
+    agent: &temet_work_world::model::Agent,
     seen: &BTreeMap<AgentId, AgentState>,
 ) -> Option<u64> {
     if !on_limit(agent, seen) {
@@ -4832,7 +4832,7 @@ fn daemon_env(
         let path = std::env::var("PATH").unwrap_or_default();
         env.push(("PATH".to_string(), format!("{}:{path}", dir.display())));
         env.push((
-            temet_work_core::launch::BIN_VAR.to_string(),
+            temet_work_world::launch::BIN_VAR.to_string(),
             dir.join("temet-work").to_string_lossy().into_owned(),
         ));
     }
@@ -4873,7 +4873,7 @@ fn clone_program(
     if !world.project_files.contains_key(project) {
         return Err(format!(
             "{who} waits for {project}'s {} to be read before it may clone {checkout}{}",
-            temet_work_core::files::File::Project.path(),
+            temet_work_world::files::File::Project.path(),
             world.reached().place(machine)
         ));
     }
@@ -4972,22 +4972,22 @@ impl Part for Runners {
         std::mem::take(&mut self.observations)
     }
 
-    fn set_schedule_builders(&mut self, builders: &temet_work_core::launch::Builders) {
+    fn set_schedule_builders(&mut self, builders: &temet_work_world::launch::Builders) {
         self.schedules.builders = builders.clone();
     }
-    fn set_warm_builders(&mut self, builders: &temet_work_core::launch::WarmBuilders) {
+    fn set_warm_builders(&mut self, builders: &temet_work_world::launch::WarmBuilders) {
         self.warms.builders = builders.clone();
     }
-    fn set_schedule_finders(&mut self, finders: &[temet_work_core::schedule_report::Finder]) {
+    fn set_schedule_finders(&mut self, finders: &[temet_work_world::schedule_report::Finder]) {
         self.schedules.finders = finders.to_vec();
     }
-    fn schedule_history(&mut self, read: temet_work_core::schedule_run::Read) {
+    fn schedule_history(&mut self, read: temet_work_world::schedule_run::Read) {
         self.schedules.read = Some(read);
     }
     fn schedule_candidate(
         &mut self,
         w: &World,
-        t: &temet_work_core::schedule_run::Target,
+        t: &temet_work_world::schedule_run::Target,
         now: u64,
     ) -> Result<(), String> {
         self.check_candidate(w, t, now)
@@ -4995,8 +4995,8 @@ impl Part for Runners {
 
     fn tidy(
         &mut self,
-        request: &temet_work_core::tidy::Request,
-        checks: &mut Option<temet_work_core::tidy::Checks>,
+        request: &temet_work_world::tidy::Request,
+        checks: &mut Option<temet_work_world::tidy::Checks>,
     ) -> Outcome {
         self.start_tidy(request, checks)
     }
@@ -5029,7 +5029,7 @@ impl Part for Runners {
     fn read_session(
         &self,
         world: &World,
-        source: &temet_work_core::transcript::Source,
+        source: &temet_work_world::transcript::Source,
         program: &Program,
     ) -> Option<Result<Answer, String>> {
         Some(
@@ -5058,16 +5058,16 @@ impl Part for Runners {
         &self,
         world: &World,
         project: &ProjectId,
-    ) -> Option<temet_work_core::project_reads::LocalDocuments> {
+    ) -> Option<temet_work_world::project_reads::LocalDocuments> {
         self.documents(world, project)
     }
 
     fn read(
         &mut self,
         world: &World,
-        command: &temet_work_core::Command,
+        command: &temet_work_world::Command,
     ) -> Option<Result<Answer, String>> {
-        use temet_work_core::Command;
+        use temet_work_world::Command;
         match command {
             Command::ProjectOf { machine, path } => Some(self.project_of(world, machine, path)),
             Command::Sessions { project } => Some(self.sessions(world, project)),
@@ -5110,7 +5110,7 @@ impl Part for Runners {
         self.checks.withdraw(world);
     }
 
-    fn readiness_waits(&self) -> Vec<temet_work_core::admission::ReadinessWait> {
+    fn readiness_waits(&self) -> Vec<temet_work_world::admission::ReadinessWait> {
         self.checks
             .waits()
             .into_iter()
@@ -5617,7 +5617,7 @@ impl Part for Runners {
                 result,
             } => {
                 if !self.after_merges.remove(&(project.clone(), key.clone()))
-                    || !world.decides(&temet_work_core::Stream::Project(project.clone()))
+                    || !world.decides(&temet_work_world::Stream::Project(project.clone()))
                     || world.projects.get(&project).is_none_or(|p| {
                         p.after_merge.execution_key(&project).as_ref() != Some(&key)
                             || p.after_merge
@@ -5675,28 +5675,23 @@ impl Part for Runners {
                     _ => return Outcome::done(),
                 };
                 let mut verdict = verdict.clone();
-                if let temet_work_core::Verdict::Block { points } = &mut verdict {
+                if let temet_work_world::Verdict::Block { points } = &mut verdict {
                     points.truncate(points.len().saturating_sub(open.len()));
                 }
-                let command = temet_work_core::Command::Review {
+                let command = temet_work_world::Command::Review {
                     issue: issue.clone(),
                     verdict,
                     failed,
                     open,
                 };
-                let Ok(mut current) = world.events(Some(&reviewer), &command) else {
-                    return Outcome::done();
-                };
-                for e in &mut current {
-                    e.set_review_time(elapsed);
-                }
-                if current != events || world.issues.get(issue).is_none_or(|i| i.heads != heads) {
+                if world.issues.get(issue).is_none_or(|i| i.heads != heads) {
                     return Outcome::done();
                 }
+                let given = events.clone();
                 for event in &mut events {
                     if let Event::ReviewFinished { opened, .. }
                     | Event::SeatReviewRecorded {
-                        report: Some(temet_work_core::event::ReviewReport { opened, .. }),
+                        report: Some(temet_work_world::event::ReviewReport { opened, .. }),
                         ..
                     } = event
                     {
@@ -5713,7 +5708,7 @@ impl Part for Runners {
                                     .into_iter()
                                     .map(|p| {
                                         p.chars()
-                                            .take(temet_work_core::tests_changed::TEXT_CHARS)
+                                            .take(temet_work_world::tests_changed::TEXT_CHARS)
                                             .collect::<String>()
                                     })
                                     .filter(|p| !p.is_empty() && seen.insert(p.clone()))
@@ -5722,10 +5717,13 @@ impl Part for Runners {
                             });
                     }
                 }
-                Outcome::Done {
+                Outcome::Finish(temet_work_world::host::Finish::Verdict {
+                    by: reviewer,
+                    command: Box::new(command),
+                    took_ms: elapsed,
+                    given,
                     events,
-                    effects: Vec::new(),
-                }
+                })
             }
             Called::Followed { runner } => {
                 if let Some(a) = self.adapters.get_mut(runner) {
@@ -5847,7 +5845,7 @@ impl Part for Runners {
                             Err(why) => Event::SessionNotForked {
                                 agent: id,
                                 warm,
-                                why: temet_work_core::warm::reason(&why),
+                                why: temet_work_world::warm::reason(&why),
                             },
                         };
                         Outcome::Done {
@@ -6163,8 +6161,8 @@ impl Part for Runners {
             Effect::RunSchedule { project, run }
                 if matches!(
                     run.work.action,
-                    temet_work_core::schedule::Action::Run(_)
-                        | temet_work_core::schedule::Action::Session { .. }
+                    temet_work_world::schedule::Action::Run(_)
+                        | temet_work_world::schedule::Action::Session { .. }
                 ) =>
             {
                 self.schedule(world, project, run, now_ms)

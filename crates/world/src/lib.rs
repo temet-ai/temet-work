@@ -113,7 +113,6 @@ pub mod work_health;
 pub mod workflow;
 pub mod world;
 pub mod write;
-pub use host::Reported;
 pub use world::World;
 
 /// A part of temet-work: one job of the loop, such as the tracker, the runner

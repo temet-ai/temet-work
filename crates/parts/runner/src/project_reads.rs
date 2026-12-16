@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
-use temet_work_core::project_reads::{Document, Documents, History, LocalDocuments};
+use temet_work_world::project_reads::{Document, Documents, History, LocalDocuments};
 
 mod checkout;
 
@@ -159,7 +159,7 @@ fn probe(
 
 fn collect(
     runner: Held,
-    reach: temet_work_core::here::Reach,
+    reach: temet_work_world::here::Reach,
     jobs: BTreeMap<MachineId, Probe>,
     mut accept: impl FnMut(&MachineId, Output) -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
@@ -356,8 +356,8 @@ impl Runners {
 #[test]
 fn project_reads_call_only_eligible_machines() {
     use super::fake::{Call, FakeRunner};
-    use temet_work_core::ids::FolderId;
-    use temet_work_core::{Command, Event, Part};
+    use temet_work_world::ids::FolderId;
+    use temet_work_world::{Command, Event, Part};
     let project = ProjectId::new("watch");
     let mut world = World::default();
     let fake = FakeRunner::default().offline("quirm");
@@ -390,14 +390,14 @@ fn project_reads_call_only_eligible_machines() {
     }
     world.slots.insert(
         MachineId::new("lancre"),
-        temet_work_core::machine::Limits {
+        temet_work_world::machine::Limits {
             accept: Some(vec![]),
             ..Default::default()
         },
     );
     let _ = temet_work_core::host::due_here(&mut part, &world, 0);
     world.apply(&Event::IssueSynced {
-        issue: temet_work_core::ids::IssueId::new("watch", "12"),
+        issue: temet_work_world::ids::IssueId::new("watch", "12"),
         title: "Night watch".into(),
         labels: None,
         milestone: None,
@@ -433,7 +433,7 @@ fn project_reads_call_only_eligible_machines() {
     };
     assert!(part.read(&world, &show("sto")).unwrap().is_err());
     let file = part.read(&world, &show("ankh")).unwrap().unwrap();
-    let held = temet_work_core::reading::within(|| {
+    let held = temet_work_world::reading::within(|| {
         let shown = part.read(&world, &show("ankh")).unwrap();
         let documents = part.local_documents(&world, &project).unwrap();
         (shown.unwrap_err(), documents)

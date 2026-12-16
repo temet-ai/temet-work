@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use temet_work_core::launch::{InputBox, InputCheck};
+use temet_work_world::launch::{InputBox, InputCheck};
 
 use crate::{Delivery, Runner, RunnerError, TerminalId};
 

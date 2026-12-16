@@ -2,7 +2,7 @@ use super::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use temet_work_core::plans::{Entries, Entry, Published};
+use temet_work_world::plans::{Entries, Entry, Published};
 
 pub struct Document {
     pub issue: TrackedIssue,

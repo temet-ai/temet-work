@@ -170,5 +170,7 @@ pub fn answer(adapter: &dyn Runner, request: Request) -> Result<Reply, RunnerErr
 
 /// The contract as one JSON Schema document.
 pub fn schema() -> serde_json::Value {
-    temet_work_core::wire::document::<Request, Reply, RunnerError>(FAMILY, MAJOR, MINOR, IN_PROCESS)
+    temet_work_world::wire::document::<Request, Reply, RunnerError>(
+        FAMILY, MAJOR, MINOR, IN_PROCESS,
+    )
 }

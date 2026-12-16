@@ -4,8 +4,8 @@ use super::{
     Outcome, PoisonError, Program, Role, Runners, Scope, TerminalId, Work, World,
 };
 use std::time::Duration;
-pub use temet_work_core::tidy::{Action, Item, Terminal};
-use temet_work_core::tidy::{Answers, Branch, Checks, Proof, Request, Retire, proof};
+pub use temet_work_world::tidy::{Action, Item, Terminal};
+use temet_work_world::tidy::{Answers, Branch, Checks, Proof, Request, Retire, proof};
 
 pub(super) fn created(
     world: &World,
@@ -89,7 +89,7 @@ impl Runners {
                 runner: adapter.id.into(),
                 terminal: terminal.0.clone(),
                 closed: false,
-                ended: a.state == temet_work_core::model::AgentState::Ended,
+                ended: a.state == temet_work_world::model::AgentState::Ended,
             }),
         ))
     }
@@ -127,7 +127,7 @@ impl Runners {
             work: Work::blocking_or(
                 move || {
                     let answers = checks
-                        .map(temet_work_core::work::block_on)
+                        .map(temet_work_world::work::block_on)
                         .unwrap_or_default();
                     Progress::Checked(request, answers)
                 },
@@ -333,7 +333,7 @@ fn run(
     mut answers: Answers,
     jobs: Vec<Job>,
     locks: RepositoryLocks,
-    reach: &temet_work_core::here::Reach,
+    reach: &temet_work_world::here::Reach,
 ) -> Vec<Event> {
     if !request.dry_run {
         for (source, answer) in &mut answers {

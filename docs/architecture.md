@@ -80,7 +80,10 @@ holds `World`, its loop and the `Part` contract, and the core holds what works o
 outside: commands, views, scores and the host. A method of `World` is in the world crate. Code
 above it that takes a world is a function of its module, except `check`, `events` and
 `versioned_events`, which are the trait `Commands`. Each crate gives the names of the ones below
-it under the same paths. Every rule about
+it under the same paths. A part's shipped code builds with `temet-work-world`, and only its tests,
+which run it on a host, use `temet-work-core`. Two parts still ship with the core: `mirror`, for
+the contract its services run, and `store`, for the names its services' tests take from it. Every
+rule about
 the core holds for each of them: no I/O, no tool or service name, no dependency on a part. A
 core crate is the package `temet-work-<name>` in `crates/<name>`. `scripts/check-changed` and
 `tests/parts.rs` read the same list.
@@ -1085,7 +1088,9 @@ on the runtime, or, when it blocks, on the daemon's pool of blocking threads, at
 at once, which a read of code a socket request asks for (`change`, `show`, `search`, `screen`,
 and `ci` on a code host whose calls block) shares; a `ci` on GitHub is a future. What it
 brings back goes to the same part's `settled`, which says what it leads to against the world
-as it is then. A command that waits on a part, such as filing an issue or a person's refine,
+as it is then. A part decides no command: it hands back the role files a workflow command
+names, or what a reviewer opened before its verdict (`Outcome::Finish`), and the host finishes
+that command at once against the same world (`host::finish`). A command that waits on a part, such as filing an issue or a person's refine,
 gets a ticket that `Host::settle` answers when the work comes back; the loop answers other
 requests meanwhile. Tests and `temet-workd --once` use a host made with `Host::new`, which runs
 each piece of work in place, depth first, as it is decided; `--once` commits its one batch
@@ -1362,6 +1367,7 @@ analyst as another user or in a sandbox would stop that.
 | Rule | Test |
 |---|---|
 | A part depends on no other part, and a core crate only on the core crates `[workspace.metadata.core]` lets it. | `tests/parts.rs` `no_part_depends_on_another_and_core_depends_on_none`, and on made-up crates `the_rules_hold_for_every_crate_of_a_core_of_several` |
+| A part builds with the host's crate in its tests only, but for the two in `HOST_USERS`. | `a_parts_shipped_code_builds_without_the_host` |
 | Every core crate is listed there and is in `crates/<name>`. Every other crate is a part in `crates/parts/<name>`, a service in `crates/services/<name>`, or the conformance crate in `crates/conformance`. | `every_crate_is_the_core_a_part_or_a_service_in_its_folder` |
 | The conformance crate depends on the core and the parts, dev-depends on the core, the parts and the services, and nothing but the root package, for `temet-work ext test`, depends on it; the root `Cargo.toml` turns on no service's `fixture` feature. | `the_conformance_crate_tests_the_parts_and_services_and_nothing_uses_it` |
 | The desktop app, `app/`, is a workspace of its own and depends on the core's crates only. | `the_app_depends_on_the_core_only` |

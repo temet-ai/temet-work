@@ -1,13 +1,13 @@
 //! Run a command in a detached worktree shared by visits to one flow stage.
 
 use crate::{Called, RunnerError, Runners, START_AGAIN_MS, remember_failure};
-use temet_work_core::corpus::hash_of;
-use temet_work_core::ids::IssueId;
-use temet_work_core::model::Role;
-use temet_work_core::settings::Scope;
-use temet_work_core::stage_run::{Pending, Report};
-use temet_work_core::tests_changed::{RUN_TAIL_BYTES, RUN_TAIL_LINES, tail, tail_lines};
-use temet_work_core::{Event, Outcome, World};
+use temet_work_world::corpus::hash_of;
+use temet_work_world::ids::IssueId;
+use temet_work_world::model::Role;
+use temet_work_world::settings::Scope;
+use temet_work_world::stage_run::{Pending, Report};
+use temet_work_world::tests_changed::{RUN_TAIL_BYTES, RUN_TAIL_LINES, tail, tail_lines};
+use temet_work_world::{Event, Outcome, World};
 
 pub(crate) type Key = (IssueId, u32);
 pub(crate) fn pending<'a>(w: &'a World, key: &Key) -> Option<&'a Pending> {

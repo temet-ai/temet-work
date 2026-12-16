@@ -8,6 +8,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+temet-work-world.workspace = true
+
+[dev-dependencies]
+# The tests run the part on a host, which is above what it builds with.
 temet-work-core.workspace = true
 
 [lints]

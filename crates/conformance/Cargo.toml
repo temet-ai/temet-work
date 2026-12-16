@@ -14,7 +14,7 @@ live = []
 # The checks themselves, which a bridge to an outside adapter can run, need the
 # core and the four families only.
 [dependencies]
-temet-work-core.workspace = true
+temet-work-world.workspace = true
 tracker.workspace = true
 codehost.workspace = true
 runner.workspace = true
@@ -25,6 +25,7 @@ serde_json.workspace = true
 # (its `fixture` feature). No crate depends on this one, so no build of
 # temet-work has a stand-in in it.
 [dev-dependencies]
+temet-work-core.workspace = true
 github = { workspace = true, features = ["tracker", "codehost", "fixture"] }
 jira = { workspace = true, features = ["tracker", "fixture"] }
 gitlab = { workspace = true, features = ["codehost", "tracker", "fixture"] }

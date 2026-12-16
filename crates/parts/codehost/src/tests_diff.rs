@@ -4,8 +4,8 @@
 
 use std::collections::BTreeSet;
 
-use temet_work_core::ids::ProjectId;
-use temet_work_core::tests_changed::{TestChange, TestChangeKind, cut_text, is_test_path};
+use temet_work_world::ids::ProjectId;
+use temet_work_world::tests_changed::{TestChange, TestChangeKind, cut_text, is_test_path};
 
 /// One file's part of a unified diff.
 #[derive(Default)]

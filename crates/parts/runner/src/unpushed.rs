@@ -4,7 +4,7 @@ use super::{
     AgentId, AgentState, BTreeMap, Called, Duration, IssueId, Message, Next, Outcome, Program,
     ProjectId, Role, RunnerError, Runners, Scope, Status, Stop, Work, World, brief,
 };
-use temet_work_core::model::Agent;
+use temet_work_world::model::Agent;
 
 /// The name passed to the shell in place of a script file.
 pub const SCRIPT_NAME: &str = "check-unpushed";

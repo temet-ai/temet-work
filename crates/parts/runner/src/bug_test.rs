@@ -1,10 +1,10 @@
 //! The program that runs a plan's bug test in an issue's work folder at the
 //! merge base and at the head of a review round's change, and how the runner
-//! part reads what it prints ([`temet_work_core::Effect::RunBugTest`]).
+//! part reads what it prints ([`temet_work_world::Effect::RunBugTest`]).
 
 use std::time::Duration;
 
-use temet_work_core::tests_changed::{BugRun, RunOutcome, TestRun, tail};
+use temet_work_world::tests_changed::{BugRun, RunOutcome, TestRun, tail};
 
 use crate::Program;
 
@@ -103,7 +103,7 @@ if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
 	git cat-file -e "$base^{commit}" 2>/dev/null || notrun "the merge base $base is not in $path"
 fi
 # The test files the change adds or edits, which go to the merge base with it:
-# those temet_work_core::tests_changed::is_test_path accepts.
+# those temet_work_world::tests_changed::is_test_path accepts.
 is_test() {
 	case /$1 in
 	*/tests/*) return 0 ;;

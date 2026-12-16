@@ -5,10 +5,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use temet_work_core::corpus::{self, CorpusFile, Rule};
-use temet_work_core::files::{File, parse_project};
-use temet_work_core::ids::ProjectId;
-use temet_work_core::records::TEXT_BYTES;
+use temet_work_world::corpus::{self, CorpusFile, Rule};
+use temet_work_world::files::{File, parse_project};
+use temet_work_world::ids::ProjectId;
+use temet_work_world::records::TEXT_BYTES;
 
 use crate::copy::{Copies, Copy, Point};
 use crate::{CheckRun, RunState};
@@ -166,7 +166,7 @@ pub fn change(
 
 /// Changed paths and line counts, with the same exclusions as the text diff.
 pub fn files(copies: Arc<Copies>, pulls: Vec<Pull>, hide: Vec<String>) -> Result<String, String> {
-    use temet_work_core::pane::{ChangedFile, FilesRead, PullFiles};
+    use temet_work_world::pane::{ChangedFile, FilesRead, PullFiles};
     let excluded = excluded(&hide);
     let mut out = FilesRead::default();
     for pull in pulls {
@@ -233,7 +233,7 @@ pub struct Pushed {
     /// Whether the commit asked for is no longer on the branch.
     pub rewritten: bool,
     /// The commits since, oldest first, at most the most asked for.
-    pub commits: Vec<temet_work_core::handover::HandoverCommit>,
+    pub commits: Vec<temet_work_world::handover::HandoverCommit>,
     /// How many more commits there are than `commits` lists.
     pub more: u64,
 }
@@ -290,13 +290,15 @@ pub fn pushed_since(
             &max,
             &range,
         ])?);
-        let commits: Vec<temet_work_core::handover::HandoverCommit> = listed
+        let commits: Vec<temet_work_world::handover::HandoverCommit> = listed
             .lines()
             .filter_map(|l| l.split_once('\x1f'))
-            .map(|(sha, subject)| temet_work_core::handover::HandoverCommit {
-                sha: sha.to_string(),
-                subject: subject.to_string(),
-            })
+            .map(
+                |(sha, subject)| temet_work_world::handover::HandoverCommit {
+                    sha: sha.to_string(),
+                    subject: subject.to_string(),
+                },
+            )
             .collect();
         Ok(Pushed {
             now,
@@ -332,7 +334,7 @@ enum FlowFile {
 /// Reads the stage file at `commit`, in as many git calls as [`file_at`]. The error is a
 /// failure to look the path up, which says nothing of the file.
 fn flow_at(copy: &Copy<'_>, commit: &str) -> Result<FlowFile, String> {
-    let path = temet_work_core::flow::FILE;
+    let path = temet_work_world::flow::FILE;
     let listed = text(copy.read(&["ls-tree", "-z", "--full-tree", commit, "--", path])?);
     let mut entry = listed.split(['\t', '\0']).next().unwrap_or("").split(' ');
     let (_, kind, object) = (entry.next(), entry.next(), entry.next());
@@ -470,10 +472,10 @@ pub fn project_file(
             }
         };
         if let Some(flow) = flow {
-            let named = temet_work_core::flow::parse(&flow)
+            let named = temet_work_world::flow::parse(&flow)
                 .map(|f| f.agent_paths())
                 .unwrap_or_default();
-            briefs.insert(temet_work_core::flow::FILE.to_string(), flow);
+            briefs.insert(temet_work_world::flow::FILE.to_string(), flow);
             for path in named {
                 if let Some(agent) = file_at(copy, &commit, &path)? {
                     briefs.insert(path, agent);
@@ -601,7 +603,7 @@ fn list_landed(
             continue;
         }
         let files = (entry.len() <= TEXT_BYTES && !entry.contains('\u{fffd}')).then(|| {
-            temet_work_core::history::names(fields.enumerate().filter_map(|(n, path)| {
+            temet_work_world::history::names(fields.enumerate().filter_map(|(n, path)| {
                 let path = if n == 0 {
                     path.strip_prefix('\n').unwrap_or(path)
                 } else {
@@ -748,7 +750,7 @@ pub fn touched(copies: Arc<Copies>, pull: Pull, folder: &str) -> Result<TouchedA
             found.push((path.to_string(), touch));
         }
         Ok(TouchedAt {
-            paths: paths.map(|p| temet_work_core::history::names(p.into_iter())),
+            paths: paths.map(|p| temet_work_world::history::names(p.into_iter())),
             main,
             head,
             base,
@@ -785,10 +787,10 @@ pub fn test_diff(
 pub fn size(
     copies: Arc<Copies>,
     repo: &Repo,
-    project: &temet_work_core::ids::ProjectId,
+    project: &temet_work_world::ids::ProjectId,
     base: &str,
     head: &str,
-) -> Result<temet_work_core::tests_changed::ChangeSize, String> {
+) -> Result<temet_work_world::tests_changed::ChangeSize, String> {
     repo.with(&copies, |copy| {
         let stats = text(copy.read(&[
             "diff",
@@ -801,7 +803,7 @@ pub fn size(
             head,
             "--",
         ])?);
-        let mut size = temet_work_core::tests_changed::ChangeSize {
+        let mut size = temet_work_world::tests_changed::ChangeSize {
             repo: project.clone(),
             added: 0,
             removed: 0,
@@ -858,8 +860,8 @@ pub fn merged_change(
     head: &str,
     merge: &str,
     most: usize,
-) -> Result<MergedChange, temet_work_core::cases::Refusal> {
-    use temet_work_core::cases::Refusal;
+) -> Result<MergedChange, temet_work_world::cases::Refusal> {
+    use temet_work_world::cases::Refusal;
     let what = pull.repo.what();
     let read = pull.repo.with(copies, |copy| {
         let fetched = copy.resolve(
@@ -909,7 +911,7 @@ pub fn merged_change(
         ])?);
         let tests = names
             .split('\0')
-            .filter(|p| !p.is_empty() && temet_work_core::tests_changed::is_test_path(p))
+            .filter(|p| !p.is_empty() && temet_work_world::tests_changed::is_test_path(p))
             .map(str::to_string)
             .collect();
         Ok(Some(MergedChange {
@@ -1022,11 +1024,11 @@ fn tidy(path: &str) -> String {
 pub fn offers(
     copies: Arc<Copies>,
     repo: Repo,
-    runtimes: Vec<temet_work_core::role_choice::Offer>,
+    runtimes: Vec<temet_work_world::role_choice::Offer>,
     hide: Vec<String>,
 ) -> Result<String, String> {
-    use temet_work_core::flow;
-    use temet_work_core::offering::is_hidden;
+    use temet_work_world::flow;
+    use temet_work_world::offering::is_hidden;
     let what = repo.what();
     repo.with(&copies, |copy| {
         let commit = copy.resolve(&Point::Default, &what)?;
@@ -1283,9 +1285,9 @@ pub fn ci(what: &str, number: &str, merged: bool, runs: &[CheckRun]) -> String {
 pub(crate) fn workflow_agents(
     copies: Arc<Copies>,
     repo: Repo,
-    read: &temet_work_core::workflow::RoleRead,
+    read: &temet_work_world::workflow::RoleRead,
 ) -> Result<BTreeMap<String, String>, String> {
-    use temet_work_core::workflow::{ROLE_BYTES, ROLES_BYTES};
+    use temet_work_world::workflow::{ROLE_BYTES, ROLES_BYTES};
     repo.with(&copies, |copy| {
         let commit = copy.resolve(&Point::Commit(read.commit.clone()), &repo.what())?;
         let mut remaining = ROLES_BYTES;
@@ -1329,8 +1331,8 @@ fn pinned(copy: &Copy<'_>, what: &str, sha: &str) -> Result<String, String> {
 pub(crate) fn gather(
     copies: &Copies,
     pull: &Pull,
-    request: &temet_work_core::prompt::Request,
-) -> Result<temet_work_core::prompt::Change, String> {
+    request: &temet_work_world::prompt::Request,
+) -> Result<temet_work_world::prompt::Change, String> {
     let project = &pull.repo.project;
     let what = pull.repo.what();
     pull.repo.with(copies, |copy| {
@@ -1387,7 +1389,7 @@ pub(crate) fn gather(
                 let functions =
                     function_reads::changes_at(copy, base.clone(), head.clone(), &[], &mut files)
                         .and_then(|touched| excerpts(copy, &touched));
-                temet_work_core::prompt::Change {
+                temet_work_world::prompt::Change {
                     files,
                     project: project.clone(),
                     head: head.clone(),
@@ -1498,7 +1500,7 @@ pub(crate) fn docs(
     repo: Repo,
     deadline: std::time::Instant,
 ) -> Result<String, String> {
-    use temet_work_core::project_reads::{Document, Documents};
+    use temet_work_world::project_reads::{Document, Documents};
     copies.with_deadline(&repo.host, &repo.name, &repo.url, Some(deadline), |copy| {
         let head = copy.resolve(&Point::Default, &repo.what())?;
         let tree = copy.bounded_read(&["ls-tree", "-r", "-z", &head], None, 32 * 1024 * 1024)?;

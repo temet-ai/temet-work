@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
-use temet_work_core::ids::AgentId;
-use temet_work_core::quota::RUNS_MS;
-use temet_work_core::{Event, Outcome, Work, World};
+use temet_work_world::ids::AgentId;
+use temet_work_world::quota::RUNS_MS;
+use temet_work_world::{Event, Outcome, Work, World};
 
 use crate::{
     Called, Feed, Next, RunnerError, Runners, Seen, Status, TerminalId, Update, retry_delay,

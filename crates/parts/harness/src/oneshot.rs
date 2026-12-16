@@ -10,8 +10,8 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use temet_work_core::summary::{Failed, Request, START_WINDOW_MS};
-use temet_work_core::transcript::first_line;
+use temet_work_world::summary::{Failed, Request, START_WINDOW_MS};
+use temet_work_world::transcript::first_line;
 
 use crate::{Failure, Harness};
 

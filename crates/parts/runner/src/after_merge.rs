@@ -2,10 +2,10 @@
 
 use crate::{Called, Program, RunnerError, Runners};
 use std::time::Duration;
-use temet_work_core::ids::ProjectId;
-use temet_work_core::model::Role;
-use temet_work_core::settings::Scope;
-use temet_work_core::{Event, Outcome, World};
+use temet_work_world::ids::ProjectId;
+use temet_work_world::model::Role;
+use temet_work_world::settings::Scope;
+use temet_work_world::{Event, Outcome, World};
 
 pub(crate) const COMMAND: &str = r#"check=
 matches_result() {
@@ -128,7 +128,7 @@ fn program(
     path: &str,
     commit: &str,
     key: &str,
-    run: &temet_work_core::flow::Run,
+    run: &temet_work_world::flow::Run,
 ) -> Program {
     let mut program = crate::prepare::script(
         &format!("{COMMAND}{SCRIPT}"),
@@ -154,22 +154,22 @@ pub(crate) fn result(result: Result<String, RunnerError>) -> (bool, String) {
     match result {
         Ok(text) => match text.rsplit_once("\n@@after-merge-exit ") {
             Some((tail, code)) if code.trim() == "0" => {
-                (true, temet_work_core::tests_changed::tail(tail))
+                (true, temet_work_world::tests_changed::tail(tail))
             }
             Some((tail, code)) => (
                 false,
-                temet_work_core::tests_changed::tail(&format!("{tail}\nExit: {}", code.trim())),
+                temet_work_world::tests_changed::tail(&format!("{tail}\nExit: {}", code.trim())),
             ),
-            None => (false, temet_work_core::tests_changed::tail(&text)),
+            None => (false, temet_work_world::tests_changed::tail(&text)),
         },
         Err(error) => (
             false,
-            temet_work_core::tests_changed::tail(&error.to_string()),
+            temet_work_world::tests_changed::tail(&error.to_string()),
         ),
     }
 }
 
-pub(crate) fn limit(run: &temet_work_core::flow::Run) -> Duration {
+pub(crate) fn limit(run: &temet_work_world::flow::Run) -> Duration {
     Duration::from_secs(
         run.timeout_minutes
             .saturating_mul(if run.check.is_some() { 120 } else { 60 })
@@ -182,7 +182,7 @@ impl Runners {
         let Some(q) = world.projects.get(project).map(|p| &p.after_merge) else {
             return Outcome::done();
         };
-        if !world.decides(&temet_work_core::Stream::Project(project.clone()))
+        if !world.decides(&temet_work_world::Stream::Project(project.clone()))
             || self.after_merges.iter().any(|(p, _)| p == project)
         {
             return Outcome::done();
@@ -198,7 +198,7 @@ impl Runners {
                 project: project.clone(),
                 commit: commit.clone(),
                 passed: false,
-                tail: temet_work_core::tests_changed::tail(&why),
+                tail: temet_work_world::tests_changed::tail(&why),
             }],
             effects: Vec::new(),
         };
@@ -239,7 +239,7 @@ impl Runners {
         let held = std::sync::Arc::clone(&self.adapters[runner].runner);
         let project = project.clone();
         let lost = (project.clone(), commit.clone(), key.clone());
-        Outcome::later(temet_work_core::Work::blocking_or(
+        Outcome::later(temet_work_world::Work::blocking_or(
             move || Called::AfterMerge {
                 key,
                 project,

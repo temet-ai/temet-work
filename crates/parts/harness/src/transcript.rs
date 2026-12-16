@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-pub use temet_work_core::transcript::{Kind, Location, Row, Source, line};
+pub use temet_work_world::transcript::{Kind, Location, Row, Source, line};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum Action {
@@ -390,7 +390,7 @@ fn publish(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[test]
 fn step_session_unsupported() {
     use crate::{Brief, Harnesses, MachineId, Role};
-    use temet_work_core::Part;
+    use temet_work_world::Part;
     struct Unsupported(&'static str);
     impl Harness for Unsupported {
         fn id(&self) -> &'static str {

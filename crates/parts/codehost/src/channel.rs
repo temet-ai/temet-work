@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 
-pub use temet_work_core::work::Wake;
+pub use temet_work_world::work::Wake;
 
 /// What a channel holds for one repository, as [`Channel::take`] gives it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,7 +55,7 @@ pub trait Channel: Send + Sync {
     fn wake_with(&self, wake: Wake);
 
     /// Whether this part reports `repo`'s channel state to the loop
-    /// ([`temet_work_core::Event::ChannelChanged`]). Of the parts that follow
+    /// ([`temet_work_world::Event::ChannelChanged`]). Of the parts that follow
     /// one channel, only one reports it.
     fn reports(&self, repo: &str) -> bool {
         let _ = repo;

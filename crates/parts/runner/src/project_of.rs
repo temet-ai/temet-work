@@ -104,7 +104,7 @@ impl Runners {
 #[test]
 fn project_of_probes_the_requested_machine_once() {
     use crate::fake::{Call, FakeRunner};
-    use temet_work_core::{Command, Event, Part};
+    use temet_work_world::{Command, Event, Part};
     let watch = ProjectId::new("watch");
     let mut w = World::default();
     let register = |w: &mut World, id: ProjectId| {
@@ -152,7 +152,7 @@ fn project_of_probes_the_requested_machine_once() {
         };
         let held = part.read(&w, &command).expect("runner").expect("deferred");
         assert!(matches!(held, Answer::Later(_)));
-        let refused = temet_work_core::reading::within(|| part.read(&w, &command));
+        let refused = temet_work_world::reading::within(|| part.read(&w, &command));
         assert_eq!(
             refused.expect("runner").expect_err("read only"),
             "the runner fake lists runner.exec in its acts, the calls that change something, and \

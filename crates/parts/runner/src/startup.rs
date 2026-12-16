@@ -2,7 +2,7 @@
 
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
-use temet_work_core::launch::InputBox;
+use temet_work_world::launch::InputBox;
 
 pub(super) fn directory(log: Option<&str>) -> PathBuf {
     log.map(|p| Path::new(p).with_added_extension("prompts"))

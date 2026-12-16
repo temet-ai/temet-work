@@ -640,7 +640,8 @@ pub fn created(stdout: &str) -> Option<String> {
     let fields: Vec<_> = stdout.split_whitespace().collect();
     match fields.as_slice() {
         ["done", head, "created", origin]
-            if temet_work_core::tidy::full_oid(head) && temet_work_core::tidy::full_oid(origin) =>
+            if temet_work_world::tidy::full_oid(head)
+                && temet_work_world::tidy::full_oid(origin) =>
         {
             Some((*origin).into())
         }

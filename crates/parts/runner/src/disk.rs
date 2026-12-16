@@ -1,11 +1,11 @@
 //! The program that reads the free space on the disks holding a machine's
 //! work folders, and what it printed, read against the machine's
-//! `disk_free_min` by [`temet_work_core::World::disk_short`].
+//! `disk_free_min` by [`temet_work_world::World::disk_short`].
 
 use std::time::Duration;
 
-use temet_work_core::launch::Program;
-use temet_work_core::work_health::Worktree;
+use temet_work_world::launch::Program;
+use temet_work_world::work_health::Worktree;
 
 /// How long a read may take before it is given up; a machine that hangs keeps
 /// its last reading.

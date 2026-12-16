@@ -2,7 +2,7 @@
 //! gives the names of the model and the world under its own paths. It does no I/O, names no
 //! tool or service, and holds no UI type.
 
-pub use temet_work_world::{Part, Reported, World};
+pub use temet_work_world::{Part, World};
 
 pub use temet_work_model::{
     AfterLoad, Answer, At, Batch, Changes, Claims, Command, Digest, Due, Effect, Event, Fact,
@@ -117,7 +117,7 @@ pub mod workflow;
 pub mod world;
 pub mod write;
 pub use command::{Commands, Request};
-pub use host::{Host, Performed};
+pub use host::{Host, Performed, Reported};
 pub use public::PublicView;
 pub use reply::Reply;
 pub use sender::{Peer, Sender};

@@ -2,12 +2,12 @@
 
 use crate::{Called, PREPARE_AGAIN_MS, RunnerError, Runners, remember_failure};
 use std::time::Duration;
-use temet_work_core::ids::{IssueId, ProjectId};
-use temet_work_core::model::{FolderKind, Role};
-use temet_work_core::settings::Scope;
-use temet_work_core::stage_check::{Action, ResultOf};
-use temet_work_core::tests_changed::tail;
-use temet_work_core::{Event, Outcome, World};
+use temet_work_world::ids::{IssueId, ProjectId};
+use temet_work_world::model::{FolderKind, Role};
+use temet_work_world::settings::Scope;
+use temet_work_world::stage_check::{Action, ResultOf};
+use temet_work_world::tests_changed::tail;
+use temet_work_world::{Event, Outcome, World};
 
 const SCRIPT: &str = r#"cd "$1" || fail 'cannot enter the issue worktree'
 command=$2
@@ -34,7 +34,7 @@ pub fn program(
     command: &str,
     seconds: u64,
     expected: &str,
-) -> temet_work_core::launch::Program {
+) -> temet_work_world::launch::Program {
     crate::prepare::script(
         &format!("{}{SCRIPT}", crate::after_merge::COMMAND),
         &[path, command, &seconds.to_string(), expected],
@@ -63,7 +63,7 @@ fn read(output: &str) -> Option<ResultOf> {
 
 pub(crate) type Key = (IssueId, ProjectId, u64);
 
-fn action<'a>(world: &'a World, key: &Key) -> Option<&'a temet_work_core::stage_check::Job> {
+fn action<'a>(world: &'a World, key: &Key) -> Option<&'a temet_work_world::stage_check::Job> {
     let i = world.issues.get(&key.0)?;
     let job = i.preparing()?;
     (i.preparation.sequence == key.2 && job.repo == key.1).then_some(job)
