@@ -1246,6 +1246,11 @@ the same fields as the row. `SessionForked` and `SessionNotForked` record on the
 agent forked which session, or why it could not, and the agent's row keeps the id as
 `forked_from`. These events stay with the log.
 
+When an agent could not fork a session, `facts` also keeps, under the kind `fork_failures` and
+the issue's id, the session's id, the reason as above and the time. A daemon that was stopped
+then reads it at its next start and leaves the session unused. The issue's daemon removes the
+row once the stage has a newer warm session. The row of an issue that is done can stay.
+
 The view, `status` and the project summary carry each stage's state, the time it goes cold, why
 it failed and its version. They leave out the session's id, folder, terminal and account.
 A stop that fails is listed under Problems and on standard error with the session's id.

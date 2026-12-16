@@ -202,6 +202,8 @@ pub struct World {
     pub schedule_zones: crate::schedule::Resolved,
     /// The warm session of each session stage ([`crate::warm`]).
     pub warm: BTreeMap<crate::warm::Key, crate::warm::Warm>,
+    /// The warm sessions in [`World::warm`] that agents of an issue could not fork.
+    pub fork_failures: BTreeMap<IssueId, Vec<crate::warm::ForkFailure>>,
     /// The log's id, once the log has one.
     pub log: Option<String>,
     /// Projects by id.
@@ -1959,6 +1961,7 @@ impl World {
                 }
             }
             Event::AgentNotStarted { agent, why } => {
+                let mut warm = None;
                 if let Some(a) = self.agents.get_mut(agent)
                     && a.state != AgentState::Ended
                 {
@@ -1966,9 +1969,10 @@ impl World {
                     a.ended_waited_on = false;
                     a.lost_waited_on = false;
                     a.not_started = true;
+                    warm.clone_from(&a.forked_from);
                 }
-                if let Some(warm) = self.agents.get(agent).and_then(|a| a.forked_from.clone()) {
-                    self.fail_warm(&warm, why, at);
+                if let Some(warm) = warm {
+                    self.fork_failed(agent, &warm, why, at);
                 }
                 if let Some(a) = self.agents.get(agent)
                     && let Some(i) = a.issue.as_ref().and_then(|id| self.issues.get_mut(id))
@@ -2012,7 +2016,9 @@ impl World {
                     a.forked_from = Some(warm.clone());
                 }
             }
-            Event::SessionNotForked { warm, why, .. } => self.fail_warm(warm, why, at),
+            Event::SessionNotForked { agent, warm, why } => {
+                self.fork_failed(agent, warm, why, at);
+            }
             Event::WarmAsked { .. } | Event::WarmChanged { .. } => self.apply_warm(event),
             Event::AgentResumeAsked { agent, at } => out.push(Effect::ResumeAgent {
                 at: at.clone(),
@@ -4250,6 +4256,7 @@ impl World {
             if let Some(left) = self.projects.remove(&p) {
                 self.milestone_runs.retain(|(project, _), _| *project != p);
                 self.warm.retain(|(project, _), _| *project != p);
+                self.fork_failures.retain(|id, _| id.project != p);
                 self.schedule_plans.remove(&p);
                 self.schedule_queues.remove(&p);
                 self.schedule_runs.retain(|(project, _), _| project != &p);

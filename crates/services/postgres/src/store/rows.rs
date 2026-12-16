@@ -88,6 +88,7 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ObjectKey::Milestones(p) => fact("milestones", p),
         ObjectKey::Channel(p) => fact("channel", p),
         ObjectKey::MilestoneRun(p, m) => fact("milestone_run", format!("{p} {m}")),
+        ObjectKey::ForkFailures(i) => fact("fork_failures", i),
         ObjectKey::Warm(p, stage) => fact("warm", format!("{p} {stage}")),
         ObjectKey::Issue(i) => row("issues", i),
         ObjectKey::Plan(i) => row("plans", i),
@@ -245,6 +246,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Channel(v) => to(v)?,
         Object::MilestoneRun(v) => to(v)?,
         Object::Warm(v) => to(v)?,
+        Object::ForkFailures(v) => to(v)?,
         Object::Issue {
             issue,
             updated,
@@ -385,6 +387,10 @@ pub(crate) fn get(
                 Object::MilestoneRun(from(v)?),
             )
         }
+        ("facts", "fork_failures") => (
+            ObjectKey::ForkFailures(issue_id(key)?),
+            Object::ForkFailures(from(v)?),
+        ),
         ("facts", "warm") => {
             let (project, stage) = key.split_once(' ').ok_or_else(bad)?;
             (
@@ -883,6 +889,14 @@ mod tests {
                     )]
                     .into(),
                 }),
+            ),
+            (
+                ObjectKey::ForkFailures(IssueId::new("ankh", "12")),
+                Object::ForkFailures(vec![::store::core::warm::ForkFailure {
+                    warm: "0b1c".into(),
+                    why: "no transcript".into(),
+                    at_ms: 1_700_000_000_000,
+                }]),
             ),
             (
                 ObjectKey::Warm(ankh.clone(), "plan review".into()),

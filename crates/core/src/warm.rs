@@ -1,12 +1,13 @@
 //! Warm sessions: one for each session stage of a project with `warm` on. It has
 //! read the project, and the stage's agents start as forks of it.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::flow::{Kind, Stage};
-use crate::ids::{MachineId, ProjectId};
+use crate::ids::{AgentId, MachineId, ProjectId};
 use crate::launch::{Launch, WarmBrief};
 use crate::model::{Account, AgentAccount, Role, Step};
 use crate::placement::Checkout;
@@ -209,6 +210,16 @@ pub struct Line {
     pub why: Option<String>,
     /// The version a `warm` command sends.
     pub version: u64,
+}
+
+/// That an agent could not start as a fork of a warm session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkFailure {
+    /// The warm session's id.
+    pub warm: String,
+    /// Why not, as [`reason`] gives it.
+    pub why: String,
+    pub at_ms: u64,
 }
 
 /// The session a fresh agent starts as a fork of.
@@ -519,7 +530,7 @@ impl World {
 
     /// When the first session of `agent`'s own work started, for one whose session began as a
     /// fork: what its transcript holds from before that is the warm session's.
-    pub fn forked_ms(&self, agent: &crate::ids::AgentId) -> Option<u64> {
+    pub fn forked_ms(&self, agent: &AgentId) -> Option<u64> {
         let mut a = self.agents.get(agent)?;
         let mut left = self.agents.len();
         while a.forked_from.is_none() && left > 0 {
@@ -613,17 +624,68 @@ impl World {
         })
     }
 
-    /// Takes the warm session `id` out of use from `at`, as no agent can fork it.
-    pub(crate) fn fail_warm(&mut self, id: &str, why: &str, at: u64) {
+    /// Keeps on the issue of `agent` that it could not fork the warm session `warm`, while that
+    /// is its stage's, and takes the session out of use.
+    pub(crate) fn fork_failed(&mut self, agent: &AgentId, warm: &str, why: &str, at_ms: u64) {
+        let current = self.current_warms().contains(warm);
+        let issue = self.agents.get(agent).and_then(|a| a.issue.clone());
+        let Some(issue) = issue.filter(|_| current) else {
+            return;
+        };
+        let failure = ForkFailure {
+            warm: warm.to_string(),
+            why: reason(why),
+            at_ms,
+        };
+        self.fail_warm(&failure);
+        let kept = self.fork_failures.entry(issue).or_default();
+        if !kept.iter().any(|f| f.warm == failure.warm) {
+            kept.push(failure);
+        }
+    }
+
+    fn current_warms(&self) -> BTreeSet<String> {
+        let sessions = self.warm.values().filter_map(|w| w.session.as_ref());
+        sessions.map(|s| s.id.clone()).collect()
+    }
+
+    /// Drops what is kept of a session that another took the place of.
+    fn forget_forks(&mut self) {
+        if self.fork_failures.is_empty() {
+            return;
+        }
+        let current = self.current_warms();
+        self.fork_failures.retain(|_, kept| {
+            kept.retain(|f| current.contains(&f.warm));
+            !kept.is_empty()
+        });
+    }
+
+    /// Takes the warm session of `failure` out of use, while it is its stage's and ready.
+    fn fail_warm(&mut self, failure: &ForkFailure) {
         let of_id = |w: &&mut Warm| {
             let last = w.session.as_ref();
-            last.is_some_and(|s| s.id == id && s.phase == Phase::Ready)
+            last.is_some_and(|s| s.id == failure.warm && s.phase == Phase::Ready)
         };
         if let Some(warm) = self.warm.values_mut().find(of_id)
             && let Some(s) = &warm.session
         {
-            warm.session = Some(s.failed(&format!("an agent could not fork it: {why}"), at));
+            let why = format!("an agent could not fork it: {}", failure.why);
+            warm.session = Some(s.failed(&why, failure.at_ms));
             warm.revision += 1;
+        }
+    }
+
+    /// Takes out of use each warm session an issue's kept failure names, for a world loaded from
+    /// a store whose project row was not written since. The earliest failure counts, and a
+    /// session that is not ready stays as it is.
+    pub(crate) fn settle_forks(&mut self) {
+        self.forget_forks();
+        let mut failures: Vec<ForkFailure> =
+            self.fork_failures.values().flatten().cloned().collect();
+        failures.sort_by_key(|f| f.at_ms);
+        for failure in &failures {
+            self.fail_warm(failure);
         }
     }
 
@@ -645,6 +707,9 @@ impl World {
                 warm.revision += 1;
                 warm.asked &= !fresh;
                 warm.session = Some((**session).clone());
+                if fresh {
+                    self.forget_forks();
+                }
             }
             _ => {}
         }

@@ -1656,6 +1656,227 @@ fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts
     assert_eq!(after.version(None, &target).unwrap(), continuous);
 }
 
+/// A warm session that is ready, as the events of its start and end leave it.
+fn warmed(daemon: &mut Daemon, id: &str, at: u64) {
+    use temet_work_core::warm::{Phase, Session, Spec};
+    let starting = Session {
+        spec: Spec {
+            project: watch(),
+            stage: "plan".into(),
+            machine: MachineId::new("morpork"),
+            runtime: "hex".into(),
+            account: None,
+            model: None,
+            effort: None,
+            source: String::new(),
+        },
+        id: id.into(),
+        runner: "clacks".into(),
+        folder: "/srv/watch/readers".into(),
+        started_ms: at,
+        terminal: None,
+        phase: Phase::Starting,
+    };
+    let ready = Session {
+        phase: Phase::Ready,
+        ..starting.clone()
+    };
+    for session in [starting, ready] {
+        daemon.host.handle(at, session.event()).expect("a change");
+    }
+}
+
+/// An agent that cannot fork its stage's warm session, on an issue whose holder is not the
+/// project's, while the project's holder is stopped: every daemon that starts or loads again
+/// finds the session out of use, and only the project's holder writes that, once.
+fn a_fork_that_failed_while_the_projects_holder_is_stopped_retires_its_warm_session() {
+    use temet_work_core::settings::{Scope, Value};
+    use temet_work_core::warm::{Phase, State, Warm};
+
+    let kept = |w: &World| w.warm.values().next().cloned().expect("a warm session");
+    let failed = |warm: &Warm| match warm.session.as_ref().map(|s| &s.phase) {
+        Some(Phase::Failed { why, at_ms }) => Some((why.clone(), *at_ms)),
+        _ => None,
+    };
+    for (at_once, done) in [(false, false), (true, false), (false, true), (true, true)] {
+        let fake = store();
+        let stored = || {
+            kept(&World::from_loaded(
+                block_on(fake.load()).expect("a load"),
+                Default::default(),
+            ))
+        };
+        let (mut vimes, mut carrot) = two(&fake);
+        let on = Event::SettingSet {
+            scope: Scope::Project(watch()),
+            role: None,
+            key: "warm".into(),
+            value: Value::Flag(true),
+            by: "file".into(),
+        };
+        vimes.host.handle(NOW, on).unwrap();
+        vimes.host.handle(NOW, synced_three(true)).unwrap();
+        warmed(&mut vimes, "warm-1", NOW);
+        vimes.commit().expect("the project's holder writes it");
+        carrot.follow(Cursor::default());
+        let ready = stored();
+        assert_eq!(failed(&ready), None);
+        drop(vimes);
+
+        let agent = AgentId::new("refiner-carrot-1");
+        let (why, warm) = ("no transcript".to_string(), "warm-1".to_string());
+        let mut events = vec![refiner(&agent.0, "2")];
+        if at_once {
+            events.extend([
+                Event::SessionForked {
+                    agent: agent.clone(),
+                    warm,
+                },
+                Event::AgentNotStarted {
+                    agent: agent.clone(),
+                    why,
+                },
+            ]);
+        } else {
+            events.push(Event::SessionNotForked {
+                agent: agent.clone(),
+                warm,
+                why,
+            });
+        }
+        if done {
+            events.push(Event::AgentChanged {
+                agent: agent.clone(),
+                state: temet_work_core::model::AgentState::Ended,
+                lost: false,
+            });
+            events.extend([
+                Event::IssueFiled {
+                    unlabelled: Vec::new(),
+                    group: GroupId::new("watch"),
+                    agent: agent.clone(),
+                    issue: issue("3"),
+                    title: "Gaspode's lamp 3".into(),
+                    milestone: None,
+                    unlinked: vec![],
+                    part_of: Some(issue("2")),
+                },
+                Event::PlanWritten {
+                    issue: issue("2"),
+                    plan: temet_work_core::model::Plan::default(),
+                },
+            ]);
+        }
+        for e in events {
+            carrot.host.handle(NOW + 5, e).unwrap();
+        }
+        if done {
+            carrot.host.recover(NOW + 6).unwrap();
+        }
+        let live = kept(carrot.host.world());
+        assert!(failed(&live).is_some_and(|(_, at)| at == NOW + 5));
+        carrot.commit().expect("the issue's holder writes its rows");
+        assert_eq!(stored(), ready, "the project's row is not its to write");
+
+        let mut carrot = Daemon::start(fake.daemon("carrot"), Wants::of);
+        assert!(!carrot.shared.claims().projects.contains(&watch()));
+        assert_eq!(
+            kept(carrot.host.world()),
+            live,
+            "another daemon starts again"
+        );
+        carrot.commit().expect("a commit");
+        assert_eq!(stored(), ready);
+
+        let mut vimes = Daemon::start(fake.daemon("vimes"), Wants::of);
+        assert!(vimes.shared.claims().projects.contains(&watch()));
+        let loaded = World::from_loaded(block_on(fake.load()).unwrap(), Default::default());
+        let stage = loaded.issues[&issue("2")].stage;
+        assert_eq!(stage == temet_work_core::model::Stage::Done, done);
+        assert_eq!(
+            loaded.agents.contains_key(&agent),
+            !done,
+            "a load leaves it out"
+        );
+        assert_eq!(loaded.fork_failures[&issue("2")].len(), 1);
+        let check = |vimes: &Daemon| {
+            let world = vimes.host.world();
+            assert_eq!(kept(world), live, "as if it had followed the failure");
+            assert_eq!(
+                world.agents, loaded.agents,
+                "no agent's end is applied again"
+            );
+            assert_eq!(world.launches, loaded.launches);
+            assert!(vimes.host.logged().is_empty(), "and nothing is logged");
+            assert!(vimes.stops.asked().is_empty());
+            let view = vimes.host.view();
+            let line = view.projects[0].warm.iter().find(|l| l.stage == "plan");
+            assert_eq!(line.expect("a line").state, State::Cold);
+        };
+        check(&vimes);
+        let again = World::from_loaded(block_on(fake.load()).unwrap(), Default::default());
+        assert_eq!(failed(&kept(&again)), None, "the store still says ready");
+        let _ = vimes.host.reload(again);
+        check(&vimes);
+        vimes.commit().expect("the project's holder writes the row");
+        assert_eq!(stored(), live);
+        drop(vimes);
+
+        let mut vimes = Daemon::start(fake.daemon("vimes"), Wants::of);
+        assert_eq!(
+            kept(vimes.host.world()),
+            live,
+            "a second start changes nothing"
+        );
+        warmed(&mut vimes, "warm-2", NOW + 9);
+        vimes.commit().expect("a newer session");
+        assert!(
+            vimes.host.world().fork_failures.is_empty(),
+            "the old one is dropped"
+        );
+        let newer = stored();
+        assert_eq!(failed(&newer), None);
+        drop(vimes);
+        let mut vimes = Daemon::start(fake.daemon("vimes"), Wants::of);
+        assert_eq!(
+            kept(vimes.host.world()),
+            newer,
+            "an old failure is not the newer one's"
+        );
+        let late = [
+            Event::SessionNotForked {
+                agent: agent.clone(),
+                warm: "warm-1".into(),
+                why: "late".into(),
+            },
+            Event::AgentNotStarted {
+                agent: agent.clone(),
+                why: "late".into(),
+            },
+        ];
+        for e in &late {
+            vimes.host.follow(NOW + 10, e).unwrap();
+        }
+        assert_eq!(kept(vimes.host.world()), newer);
+        assert!(vimes.host.world().fork_failures.is_empty());
+        vimes.commit().expect("a commit");
+        let mut carrot = Daemon::start(fake.daemon("carrot"), Wants::of);
+        assert_eq!(kept(carrot.host.world()), newer);
+        assert!(carrot.host.world().fork_failures.is_empty());
+        carrot.commit().expect("a commit");
+        let end = World::from_loaded(block_on(fake.load()).unwrap(), Default::default());
+        assert_eq!(kept(&end), newer);
+        assert_eq!(
+            end.fork_failures.is_empty(),
+            !done,
+            "an open issue's holder drops its row, and a done issue has none"
+        );
+        let host = Host::new(end, Vec::new());
+        assert_eq!(kept(host.world()), newer, "a row left over changes nothing");
+        assert!(host.world().fork_failures.is_empty());
+    }
+}
+
 /// A sync the daemon holding the issue followed is applied again when its next
 /// commit fails and it loads the store again, as `recover` does.
 fn a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload() {
@@ -1986,6 +2207,7 @@ fn two_daemons_on_one_store_follow_each_others_events() {
         a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue,
         a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts_again,
         a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload,
+        a_fork_that_failed_while_the_projects_holder_is_stopped_retires_its_warm_session,
     );
 }
 

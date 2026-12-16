@@ -611,6 +611,7 @@ impl Host {
         world.reads_issue_branches = parts.iter().any(|p| p.reads_issue_branches());
         world.takes_stage_checks = parts.iter().any(|p| p.takes_stage_checks());
         let snapshot = Snapshot::of(&world);
+        world.settle_forks();
         let mut host = Self {
             world,
             parts,
@@ -3561,6 +3562,7 @@ impl Host {
         self.schedules_changed = true;
         world.queue_summary_retries(&self.summary_retries);
         self.snapshot = Snapshot::of(&world);
+        world.settle_forks();
         self.world = world;
         self.unheld = Default::default();
         self.watch.again();

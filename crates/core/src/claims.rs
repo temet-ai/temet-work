@@ -359,6 +359,7 @@ impl World {
             | ObjectKey::Plan(i)
             | ObjectKey::Round(i, _)
             | ObjectKey::StoppedIssue(i)
+            | ObjectKey::ForkFailures(i)
             | ObjectKey::SlotHolder(i)
             | ObjectKey::Workflow(i)
             | ObjectKey::Step(i, _) => issue(i),

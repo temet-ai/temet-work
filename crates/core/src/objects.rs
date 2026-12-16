@@ -63,6 +63,9 @@ pub enum ObjectKey {
     MilestoneRun(ProjectId, MilestoneId),
     /// A session stage's warm session, by project and stage ([`World::warm`]).
     Warm(ProjectId, String),
+    /// The current warm sessions an issue's agents could not fork
+    /// ([`World::fork_failures`]).
+    ForkFailures(IssueId),
     /// An issue without its plan and review rounds, with when it last changed.
     Issue(IssueId),
     /// An issue's plan.
@@ -199,6 +202,8 @@ pub enum Object {
     MilestoneRun(crate::milestone_run::MilestoneRun),
     /// [`ObjectKey::Warm`].
     Warm(Box<crate::warm::Warm>),
+    /// [`ObjectKey::ForkFailures`].
+    ForkFailures(Vec<crate::warm::ForkFailure>),
     /// [`ObjectKey::Issue`]: the issue with no plan and no rounds, and when it
     /// last changed ([`Updated::at`]).
     Issue {
@@ -590,6 +595,7 @@ impl World {
             held_since: _,
             milestone_runs: _,
             warm: _,
+            fork_failures: _,
             fork_runtimes: _,
             personal_schedules: _,
             schedule_runs: _,
@@ -734,6 +740,12 @@ impl World {
         });
         each(&self.channels, &mut o, |k, v| {
             (ObjectKey::Channel(k.clone()), Object::Channel(*v))
+        });
+        each(&self.fork_failures, &mut o, |i, v| {
+            (
+                ObjectKey::ForkFailures(i.clone()),
+                Object::ForkFailures(v.clone()),
+            )
         });
         each(&self.warm, &mut o, |(p, stage), v| {
             (
@@ -1016,6 +1028,9 @@ impl World {
                 }
                 (ObjectKey::Channel(k), Object::Channel(v)) => {
                     w.channels.insert(k, v);
+                }
+                (ObjectKey::ForkFailures(i), Object::ForkFailures(v)) => {
+                    w.fork_failures.insert(i, v);
                 }
                 (ObjectKey::Warm(p, stage), Object::Warm(v)) => {
                     w.warm.insert((p, stage), *v);
@@ -1446,6 +1461,13 @@ impl Snapshot {
             &now.schedule_queues,
             |p| ObjectKey::ScheduleQueue(p.clone()),
             |v| Object::ScheduleQueue(v.clone()),
+        );
+        walk(
+            &mut c,
+            &mut old.fork_failures,
+            &now.fork_failures,
+            |i| ObjectKey::ForkFailures(i.clone()),
+            |v| Object::ForkFailures(v.clone()),
         );
         walk(
             &mut c,

@@ -357,6 +357,13 @@ runs the check, starts the fork or the fresh program, and types the same first p
 either. It reports `SessionForked` or `SessionNotForked`. The second, or a fork whose terminal
 never ran, takes the warm session out of use.
 
+That failure is an event on the issue's stream, and the warm session's row is the project's. The
+issue's daemon therefore keeps the failure in a fact of its own (`World::fork_failures`), which a
+load always reads, also when the issue is done and its ended agents are left out. Each time a
+host takes a loaded world, at a start and after a failed commit, `World::settle_forks` applies the
+kept failures to the ready sessions they name before any event is handled. It replays no event.
+The project's holder writes the changed row with its next commit.
+
 A `tell` records `MessageSent` on the issue. A Claude Code agent of the refiner, author,
 reviewer or arbiter role starts with a `PostToolBatch` hook (`temet-work hook claude`,
 `crates/services/claude/src/harness/hook.rs`): after each batch of tool calls it sends the
