@@ -4610,12 +4610,12 @@ fn failed_summaries_say_why_and_unsent_ones_get_one_more_call() {
             Some(failed(
                 Failure::Exit,
                 false,
-                "no http://vimes:b#d/g@e@proxy.example.com:80 or https://key@watch.example.com/@a",
+                "no http://vimes:b#d/g@e@proxy.invalid:80 or https://key@watch.invalid/@a",
             )),
             false,
             Some(
-                "model process failed: no http://[redacted:login]@proxy.example.com:80 \
-                 or https://[redacted:login]@watch.example.com/@a"
+                "model process failed: no http://[redacted:login]@proxy.invalid:80 \
+                 or https://[redacted:login]@watch.invalid/@a"
                     .into(),
             ),
         ),
