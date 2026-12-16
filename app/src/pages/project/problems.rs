@@ -339,6 +339,16 @@ impl Project {
         }
     }
 
+    /// Lets go of what a person cleared, opened or waits for among another run's problems, and
+    /// says whether any was open. The next reports get numbers no earlier one had.
+    pub(super) fn forget_problems(&mut self) -> bool {
+        self.reports.hear(&mut []);
+        self.cleared_open = false;
+        let before = std::mem::take(&mut self.opened_problem);
+        self.opened_problem.count = before.count;
+        before.details.is_some() || before.awaited.is_some()
+    }
+
     /// Closes the details. The focus goes back to the row they were opened from, or to the count
     /// when the list no longer has that row.
     fn close_details(&mut self, window: &mut Window, cx: &mut App) {

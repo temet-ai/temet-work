@@ -2,15 +2,12 @@
 //! `TEMET_WORK_SAMPLE=1` opens it on made-up sample data with no daemon, and `--theme light` or
 //! `TEMET_WORK_THEME=light` picks the light theme.
 
-use gpui::{AppContext, TitlebarOptions, WindowOptions};
+use gpui::{App, AppContext, TitlebarOptions, WindowOptions};
 use gpui_component::Root;
 use temet_work_app::assets::{self, Assets};
-use temet_work_app::daemon;
 use temet_work_app::pages::project::Project;
-use temet_work_app::{install, launch, live, sample, theme};
-
-/// The window's app id, which the compositor shows as its class.
-const APP_ID: &str = "temet-work";
+use temet_work_app::windows::{self, APP_ID, Ground};
+use temet_work_app::{install, launch, sample, theme};
 
 /// The theme named by `--theme NAME` or `TEMET_WORK_THEME`, else the dark one.
 fn theme_name(args: &[String], env: Option<String>) -> String {
@@ -37,9 +34,24 @@ fn answer(args: &[String]) -> Option<String> {
     }
 }
 
-/// How long after a change of the installed executable the window reads its build: an install
-/// writes the file in steps, and the changes of one install count as one.
-const SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+/// Opens one window on the sample data, with no daemon.
+fn show_sample(cx: &mut App) -> Result<(), String> {
+    cx.on_window_closed(|cx, _| cx.quit()).detach();
+    let options = WindowOptions {
+        app_id: Some(APP_ID.into()),
+        titlebar: Some(TitlebarOptions {
+            title: Some(APP_ID.into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    cx.open_window(options, |window, cx| {
+        let page = cx.new(|_| Project::new(sample::project_view(), sample::selected()));
+        cx.new(|cx| Root::new(page, window, cx))
+    })
+    .map(drop)
+    .map_err(|why| format!("The window did not open: {why}"))
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -69,68 +81,14 @@ fn main() {
                 theme::text::family(cx),
                 theme::text::code_family(cx)
             );
-            cx.on_window_closed(|cx, _| cx.quit()).detach();
-            let options = WindowOptions {
-                app_id: Some(APP_ID.into()),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(APP_ID.into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
+            let opened = if sample {
+                show_sample(cx)
+            } else {
+                windows::start(Ground::of(|name| std::env::var_os(name)), None, cx)
+                    .map(|first| windows::watch_install(&first.daemon, cx))
             };
-            let opened = cx.open_window(options, |window, cx| {
-                let page = if sample {
-                    cx.new(|_| Project::new(sample::project_view(), sample::selected()))
-                } else {
-                    let (page, daemon) = live::page(cx);
-                    if let Some(exe) = install::started_from() {
-                        match install::watch_file(&exe) {
-                            Ok(mut watch) => {
-                                let shown = daemon.downgrade();
-                                cx.spawn(async move |cx| {
-                                    loop {
-                                        let changed = std::future::poll_fn(|task| {
-                                            futures_core::Stream::poll_next(
-                                                std::pin::Pin::new(&mut watch.changes),
-                                                task,
-                                            )
-                                        })
-                                        .await;
-                                        if changed.is_none() {
-                                            return;
-                                        }
-                                        cx.background_executor().timer(SETTLE).await;
-                                        while watch.changes.try_recv().is_ok() {}
-                                        let path = exe.clone();
-                                        let installed = cx
-                                            .background_executor()
-                                            .spawn(async move { install::installed_build(&path) })
-                                            .await;
-                                        let app = installed.filter(|b| b != install::BUILD).map(
-                                            |build| daemon::NewerApp {
-                                                path: exe.clone(),
-                                                build,
-                                            },
-                                        );
-                                        if shown
-                                            .update(cx, |d, cx| d.set_newer_app(app, cx))
-                                            .is_err()
-                                        {
-                                            return;
-                                        }
-                                    }
-                                })
-                                .detach();
-                            }
-                            Err(why) => eprintln!("can't watch the installed build: {why}"),
-                        }
-                    }
-                    page
-                };
-                cx.new(|cx| Root::new(page, window, cx))
-            });
             if let Err(why) = opened {
-                eprintln!("could not open the window: {why}");
+                eprintln!("{why}");
                 cx.quit();
             }
         });

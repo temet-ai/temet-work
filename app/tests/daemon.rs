@@ -15,13 +15,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext, Entity, TestAppContext};
-use temet_work_app::daemon::{Action, Daemon, DaemonEvent, Limits, Problem, Recovery};
+use temet_work_app::daemon::{Action, Daemon, DaemonEvent, Limits, Place, Problem, Recovery, Run};
 use temet_work_view::command::{
     COMMAND_DEADLINE, FIRST_VIEW_DEADLINE, RECONNECT_FROM, RECONNECT_UP_TO,
 };
 use temet_work_view::event::Event;
 use temet_work_view::follow::{Followed, Following, Snapshot};
-use temet_work_view::ids::{IssueId, ProjectId};
+use temet_work_view::ids::{AgentId, IssueId, ProjectId};
 use temet_work_view::{Command, Reply, Request, View, World};
 
 /// A tick of the fake clock.
@@ -111,6 +111,8 @@ struct Socket {
     /// For each connection answered with a line or a close, what came after its first line, sent
     /// once the app has closed it. Connections closed together come in any order.
     closed: mpsc::Receiver<String>,
+    /// The connections that closed after they were told the run, with no request.
+    turned: Arc<AtomicUsize>,
     /// The connections held open for followers.
     followers: Arc<Mutex<Vec<UnixStream>>>,
     /// How many followers' connections the app has closed.
@@ -126,6 +128,12 @@ impl Socket {
     }
 
     fn serve_in(folder: Folder, answers: Vec<Answer>) -> Self {
+        Self::serve_runs(folder, vec![None], answers)
+    }
+
+    /// A socket that says on its n-th connection that it is the n-th of `runs`, and on those
+    /// after the last the last; none for a daemon too old to say.
+    fn serve_runs(folder: Folder, runs: Vec<Option<&'static str>>, answers: Vec<Answer>) -> Self {
         let path = folder.join("daemon.sock");
         let listener = UnixListener::bind(&path).expect("bind the socket");
         let asks = Arc::new(AtomicUsize::new(0));
@@ -138,6 +146,8 @@ impl Socket {
         let (held_followers, counted_ends) = (followers.clone(), ended.clone());
         let later: Arc<Mutex<Vec<String>>> = Arc::default();
         let read_later = later.clone();
+        let turned = Arc::new(AtomicUsize::new(0));
+        let counted_turned = turned.clone();
         std::thread::spawn(move || {
             let mut held = Vec::new();
             for (n, stream) in listener.incoming().enumerate() {
@@ -146,6 +156,22 @@ impl Socket {
                 let mut request = String::new();
                 if reader.read_line(&mut request).is_err() {
                     continue;
+                }
+                if request.trim_end() == r#"{"ask":"run"}"# {
+                    let run = match runs[n.min(runs.len() - 1)] {
+                        Some(run) => Reply::Done { text: run.into() },
+                        None => Reply::Refused {
+                            why: "not a request: missing field `command`".into(),
+                            conflict: None,
+                        },
+                    };
+                    let run = serde_json::to_string(&run).expect("json");
+                    let _ = writeln!(reader.get_mut(), "{run}");
+                    request.clear();
+                    if matches!(reader.read_line(&mut request), Ok(0) | Err(_)) {
+                        counted_turned.fetch_add(1, Ordering::SeqCst);
+                        continue;
+                    }
                 }
                 counted.fetch_add(1, Ordering::SeqCst);
                 let _ = hear.send(());
@@ -193,6 +219,7 @@ impl Socket {
             heard,
             requests,
             closed,
+            turned,
             followers,
             ended,
             later,
@@ -1006,13 +1033,13 @@ fn a_workflow_read_in_part_is_not_written_back(cx: &mut TestAppContext) {
     };
     let done = line(&Reply::Done { text: "set".into() });
     let socket = Socket::serve(vec![
-        Answer::Silent,
+        follow(&[&view("all quiet")]),
         workflow(r#","lantern":"lit""#),
         workflow(""),
         done,
     ]);
     let daemon = start(cx, socket.path.clone());
-    socket.heard(1);
+    until(cx, |cx| state(cx, &daemon).0.is_some());
     let issue = IssueId::new("watch", "14");
     let set = |stages| Command::SetWorkflow {
         force: false,
@@ -1031,22 +1058,13 @@ fn a_workflow_read_in_part_is_not_written_back(cx: &mut TestAppContext) {
         };
         let got: Rc<Cell<bool>> = Rc::default();
         let into = got.clone();
-        let task = daemon.read_with(cx, |d, cx| d.read(command, cx));
+        let task = daemon.update(cx, |d, cx| d.read(command, Some(Run::Unnamed), cx));
         cx.foreground_executor()
             .spawn(async move { into.set(task.await.is_ok()) })
             .detach();
         until(cx, |_| got.get());
     };
-    let send = |cx: &mut TestAppContext, command: Command| {
-        let got: Rc<std::cell::RefCell<Option<Result<String, String>>>> = Rc::default();
-        let into = got.clone();
-        let task = daemon.read_with(cx, |d, cx| d.send(command, cx));
-        cx.foreground_executor()
-            .spawn(async move { *into.borrow_mut() = Some(task.await) })
-            .detach();
-        until(cx, |_| got.borrow().is_some());
-        got.borrow_mut().take().expect("an answer")
-    };
+    let send = |cx: &mut TestAppContext, command| asked(cx, &daemon, command, Some(Run::Unnamed));
 
     read(cx);
     for stages in [None, Some(Vec::new())] {
@@ -1141,6 +1159,82 @@ fn the_first_view_is_awaited_as_long_as_the_command_line_waits(cx: &mut TestAppC
     );
 }
 
+/// Sends `command` from a window that has `seen` a run, and waits for its answer.
+fn asked(
+    cx: &mut TestAppContext,
+    daemon: &Entity<Daemon>,
+    command: Command,
+    seen: Option<Run>,
+) -> Result<String, String> {
+    let got: Rc<std::cell::RefCell<Option<Result<String, String>>>> = Rc::default();
+    let into = got.clone();
+    let task = daemon.update(cx, |d, cx| d.send(command, seen, cx));
+    cx.foreground_executor()
+        .spawn(async move { *into.borrow_mut() = Some(task.await) })
+        .detach();
+    until(cx, |_| got.borrow().is_some());
+    got.borrow_mut().take().expect("an answer")
+}
+
+#[gpui::test]
+fn an_ask_reaches_only_the_run_whose_board_the_window_drew(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (old, new) = (view("the old run"), view("the new run"));
+    let done = line(&Reply::Done {
+        text: "done".into(),
+    });
+    let socket = Socket::serve_runs(
+        Folder::new(),
+        vec![Some("one"), Some("one"), Some("two")],
+        vec![
+            follow(&[&old]),
+            done.clone(),
+            Answer::Close,
+            follow(&[&new]),
+            done,
+        ],
+    );
+    let stop = || Command::Stop {
+        agent: AgentId::new("reader-1"),
+    };
+    let run = |name: &str| Some(Run::Named(name.into()));
+    let daemon = new_strict(cx, &socket);
+    let why = asked(cx, &daemon, stop(), None).expect_err("before a board");
+    assert!(why.contains("No board"), "{why}");
+    until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&old));
+    assert_eq!(daemon.read_with(cx, |d, _| d.run().cloned()), run("one"));
+    assert_eq!(asked(cx, &daemon, stop(), run("one")), Ok("done".into()));
+    assert_eq!(socket.asks(), 2, "the board and the stop");
+
+    const STALE: &str = "The daemon started again after this board was read, so nothing was sent.";
+    assert_eq!(asked(cx, &daemon, stop(), run("one")), Err(STALE.into()));
+    until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&new));
+    assert_eq!(socket.turned.load(Ordering::SeqCst), 1);
+    assert_eq!(socket.asks(), 3, "the new run was asked its board alone");
+    let old_board = asked(cx, &daemon, stop(), run("one"));
+    assert_eq!(old_board, Err(STALE.into()), "a stop from the old board");
+    let screen = Command::Screen {
+        agent: AgentId::new("reader-1"),
+    };
+    let read = daemon.update(cx, |d, cx| d.read(screen, run("one"), cx));
+    let read = cx.foreground_executor().block_on(read);
+    assert_eq!(read, Err(STALE.into()), "a screen from the old board");
+    assert_eq!(socket.asks(), 3, "neither went anywhere");
+    assert_eq!(asked(cx, &daemon, stop(), run("two")), Ok("done".into()));
+
+    let old = Socket::serve(vec![follow(&[&new])]);
+    let daemon = new_strict(cx, &old);
+    until(cx, |cx| state(cx, &daemon).0.is_some());
+    let why = asked(cx, &daemon, stop(), Some(Run::Unnamed)).expect_err("a daemon with no name");
+    assert!(why.contains("Update that daemon"), "{why}");
+    assert_eq!(old.asks(), 1, "its board alone");
+}
+
+/// The entity of a window opened by name.
+fn new_strict(cx: &mut TestAppContext, socket: &Socket) -> Entity<Daemon> {
+    cx.new(|cx| Daemon::open(socket.path.clone(), Place::Custom, true, cx))
+}
+
 /// Sends `command` the way the window sends a person's command, with no person token, and
 /// waits for its answer.
 fn sent(cx: &mut TestAppContext, path: PathBuf, command: Command) -> Result<String, Problem> {
@@ -1160,7 +1254,8 @@ fn sent_as(
     let executor = cx.executor();
     cx.foreground_executor()
         .spawn(async move {
-            let got = temet_work_app::daemon::send_with(path, command, person, &executor).await;
+            let got =
+                temet_work_app::daemon::send_with(path, command, person, None, &executor).await;
             *into.borrow_mut() = Some(got);
         })
         .detach();
@@ -1304,7 +1399,8 @@ fn a_command_waits_the_command_deadline(cx: &mut TestAppContext) {
     cx.foreground_executor()
         .spawn(async move {
             let got =
-                temet_work_app::daemon::send_with(path, refine_command(), None, &executor).await;
+                temet_work_app::daemon::send_with(path, refine_command(), None, None, &executor)
+                    .await;
             *into.borrow_mut() = Some(got);
         })
         .detach();

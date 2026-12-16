@@ -54,6 +54,15 @@ name. The daemon closes a connection with a wrong token without an application r
 and refuses another build as the relay does. Each request then goes through the same
 sender checks as on the socket ("Who sent a command", below).
 
+The desktop app has a window for each daemon a person opened, each with a connection and a page
+of its own, and connects to no other (`app/src/windows.rs`). A person adds a daemon by a name
+and its socket; the name is a label and says nothing of which process answers there. For that
+the app asks `{"ask":"run"}` first on each connection. The page remembers the run whose board it
+drew, and a command made from that board goes out only on a connection where the same run
+answered, so a daemon that took over the socket is sent nothing a person meant for the last one.
+An answer from an earlier run changes nothing on the new board. `app/src/live.rs` is the one
+place that wires a page to a daemon, for the app's windows and for `app/examples/drive.rs`.
+
 A local agent gets the absolute path of its daemon's listening socket in
 `TEMET_WORK_SOCKET` and an empty `TEMET_WORK_DAEMON`. The daemon resolves a relative
 socket path in its startup directory, before the agent changes to a worktree. For a

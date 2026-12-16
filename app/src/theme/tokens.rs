@@ -3505,7 +3505,7 @@ impl Tokens {
 }
 
 /// StatusTag's statuses, in the design system's order.
-pub const STATUS: [StatusView; 9] = [
+pub const STATUS: [StatusView; 10] = [
     StatusView {
         name: "passed",
         word: "Passed",
@@ -3559,6 +3559,12 @@ pub const STATUS: [StatusView; 9] = [
         word: "Failed",
         icon: "cross-circle",
         intent: Intent::Danger,
+    },
+    StatusView {
+        name: "unknown",
+        word: "Not known",
+        icon: "minus",
+        intent: Intent::None,
     },
 ];
 

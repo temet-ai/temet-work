@@ -4082,7 +4082,11 @@ The daemon listens at `$TEMET_WORK_SOCKET`, else `$XDG_RUNTIME_DIR/temet-work/da
 else `~/.local/state/temet-work/daemon.sock`, one JSON request per line and one JSON reply
 per line. The line `{"ask":"build"}` asks the daemon its build. It replies at once with
 `{"reply":"done","text":"BUILD"}`, naming the build it is running, and the same connection
-takes requests as before.
+takes requests as before. The line `{"ask":"run"}` asks which run of the daemon's process
+answers, and the reply's `text` is that run's id: random, made when the daemon starts and kept
+nowhere, so a daemon that starts again on the same socket and database has another. Every
+request sent on that connection afterwards reaches that run and no other. A daemon from before
+this question replies `refused`, and the connection goes on.
 
 `TEMET_WORK_DAEMON` picks how a command reaches the daemon: unset or empty is the local
 socket above; `ssh://[USER@]HOST[:PORT][/SOCKET/PATH]` runs `ssh -o BatchMode=yes

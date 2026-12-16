@@ -12,7 +12,7 @@ use crate::components::labels::heading_title::HeadingTitle;
 use crate::components::labels::icon::{Icon, IconName};
 use crate::components::surfaces::cut_panel::CutPanel;
 use crate::components::surfaces::head_row::{HeadRow, HeadRowKind};
-use crate::composites::decisions::decision_row::{DecisionRow, OverturnChoice};
+use crate::composites::decisions::decision_row::{DecisionRow, OverturnChoice, OverturnDraft};
 use crate::composites::decisions::work_row::{OnWork, WorkRow, WorkRowFacts};
 use crate::composites::issues::issue_pane::IssueDecision;
 
@@ -20,13 +20,14 @@ use crate::composites::issues::issue_pane::IssueDecision;
 pub const FIRST: usize = 5;
 
 type OnOverturn = Rc<dyn Fn(&SharedString, &OverturnChoice, &mut Window, &mut App)>;
-
+type OnDraft = Rc<dyn Fn(&SharedString, Option<OverturnDraft>, &mut App)>;
 type OnToggle = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct NeedsYou {
     decisions: Vec<IssueDecision>,
     on_overturn: Option<OnOverturn>,
+    on_draft: Option<OnDraft>,
     work: Vec<(WorkRowFacts, OnWork, OnWork)>,
     open: bool,
     on_open: Option<OnToggle>,
@@ -38,6 +39,7 @@ impl NeedsYou {
         Self {
             decisions,
             on_overturn: None,
+            on_draft: None,
             work: Vec::new(),
             open: false,
             on_open: None,
@@ -66,6 +68,15 @@ impl NeedsYou {
         self.on_overturn = Some(Rc::new(handler));
         self
     }
+
+    /// Called with a decision's id and what its overturn's confirm holds, as `draft` takes it.
+    pub fn on_draft(
+        mut self,
+        handler: impl Fn(&SharedString, Option<OverturnDraft>, &mut App) + 'static,
+    ) -> Self {
+        self.on_draft = Some(Rc::new(handler));
+        self
+    }
 }
 
 impl RenderOnce for NeedsYou {
@@ -82,12 +93,17 @@ impl RenderOnce for NeedsYou {
             .work
             .into_iter()
             .map(|(row, open, act)| WorkRow::new(row, open, act).into_any_element());
-        let on_overturn = self.on_overturn;
+        let (on_overturn, on_draft) = (self.on_overturn, self.on_draft);
         let decisions = self.decisions.into_iter().map(|d| {
-            let row = DecisionRow::new(d.id.clone(), d.decision)
+            let mut row = DecisionRow::new(d.id.clone(), d.decision)
                 .inset(true)
+                .default_draft(d.draft)
                 .pending(d.pending)
                 .error(d.error);
+            if let Some(handler) = on_draft.clone() {
+                let id = d.id.clone();
+                row = row.on_draft(move |draft, cx| handler(&id, draft, cx));
+            }
             match on_overturn.clone() {
                 Some(handler) => {
                     let id = d.id;

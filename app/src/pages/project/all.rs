@@ -171,7 +171,7 @@ impl Project {
         } else {
             self.parts.all_header = None;
         }
-        if projects && whole {
+        if projects && whole && self.view.daemon.answering {
             let facts = self.view.all.line;
             let build = || -> Build<WorldFacts> {
                 std::rc::Rc::new(|f, _, _| WorldLine::new(*f).into_any_element())
@@ -218,7 +218,7 @@ impl Project {
         } else {
             self.parts.machines = None;
         }
-        match self.agent_pane.clone().filter(|_| agents) {
+        match self.agent_pane().filter(|_| agents) {
             Some(pane) => {
                 let facts = AgentSideFacts {
                     pane,

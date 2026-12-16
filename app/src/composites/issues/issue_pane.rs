@@ -70,6 +70,7 @@ pub struct IssueDecision {
 }
 
 type OnOverturn = Rc<dyn Fn(&SharedString, &OverturnChoice, &mut Window, &mut App)>;
+type OnDraft = Rc<dyn Fn(&SharedString, Option<OverturnDraft>, &mut App)>;
 type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
 type OnActions = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
@@ -87,6 +88,7 @@ pub struct IssuePane {
     folded: BTreeSet<SharedString>,
     on_read: super::pane_parts::Handler,
     on_overturn: Option<OnOverturn>,
+    on_draft: Option<OnDraft>,
     on_close: Option<OnClose>,
     actions: Option<IssueActions>,
     actions_open: bool,
@@ -113,6 +115,7 @@ impl IssuePane {
             folded: BTreeSet::new(),
             on_read: Rc::new(|_, _, _| {}),
             on_overturn: None,
+            on_draft: None,
             on_close: None,
             actions: None,
             actions_open: false,
@@ -180,15 +183,15 @@ impl IssuePane {
         self
     }
 
-    /// The titles of the sections folded to their heads. The pane's handler folds and opens them.
-    pub fn folded(mut self, folded: BTreeSet<SharedString>) -> Self {
-        self.folded = folded;
-        self
-    }
-
     /// What starts the issue's stage, in the head of its Stages card.
     pub fn start(mut self, start: Option<StartStage>) -> Self {
         self.stages = self.stages.map(|stages| stages.start(start));
+        self
+    }
+
+    /// The titles of the sections folded to their heads. The pane's handler folds and opens them.
+    pub fn folded(mut self, folded: BTreeSet<SharedString>) -> Self {
+        self.folded = folded;
         self
     }
 
@@ -199,6 +202,15 @@ impl IssuePane {
         handler: impl Fn(&SharedString, &OverturnChoice, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_overturn = Some(Rc::new(handler));
+        self
+    }
+
+    /// Called with a decision's id and what its overturn's confirm holds, as `draft` takes it.
+    pub fn on_draft(
+        mut self,
+        handler: impl Fn(&SharedString, Option<OverturnDraft>, &mut App) + 'static,
+    ) -> Self {
+        self.on_draft = Some(Rc::new(handler));
         self
     }
 
@@ -367,15 +379,20 @@ impl RenderOnce for IssuePane {
             });
             let shared = shared.is_some();
             let on_overturn = self.on_overturn;
+            let on_draft = self.on_draft;
             let rows = decisions.into_iter().map(|d| {
                 let mut decision = d.decision;
                 if shared {
                     decision.overturn_before = None;
                 }
-                let row = DecisionRow::new(d.id.clone(), decision)
+                let mut row = DecisionRow::new(d.id.clone(), decision)
                     .default_draft(d.draft)
                     .pending(d.pending)
                     .error(d.error);
+                if let Some(handler) = on_draft.clone() {
+                    let id = d.id.clone();
+                    row = row.on_draft(move |draft, cx| handler(&id, draft, cx));
+                }
                 match on_overturn.clone() {
                     Some(handler) => {
                         let id = d.id;

@@ -100,10 +100,13 @@ pub struct Decision {
 }
 
 type OnOverturn = Rc<dyn Fn(&OverturnChoice, &mut Window, &mut App)>;
+type OnDraft = Rc<dyn Fn(Option<OverturnDraft>, &mut App)>;
 
-/// The row's confirm between frames: what it holds while open, none while closed.
+/// The row's confirm between frames: what it holds while open, none while closed, and who is
+/// told of each change to that.
 struct Confirm {
     draft: Option<OverturnDraft>,
+    on_draft: Option<OnDraft>,
 }
 
 #[derive(IntoElement)]
@@ -112,6 +115,7 @@ pub struct DecisionRow {
     decision: Decision,
     inset: bool,
     on_overturn: Option<OnOverturn>,
+    on_draft: Option<OnDraft>,
     default_draft: Option<OverturnDraft>,
     pending: bool,
     error: Option<SharedString>,
@@ -126,6 +130,7 @@ impl DecisionRow {
             decision,
             inset: false,
             on_overturn: None,
+            on_draft: None,
             default_draft: None,
             pending: false,
             error: None,
@@ -156,6 +161,13 @@ impl DecisionRow {
         self
     }
 
+    /// Called with what the confirm holds each time the person changes it, and with none once
+    /// they close it.
+    pub fn on_draft(mut self, handler: impl Fn(Option<OverturnDraft>, &mut App) + 'static) -> Self {
+        self.on_draft = Some(Rc::new(handler));
+        self
+    }
+
     /// Set while the app sends the overturn: the confirm stays open with its controls disabled
     /// and Overturn busy.
     pub fn pending(mut self, pending: bool) -> Self {
@@ -181,12 +193,16 @@ fn start(mut draft: OverturnDraft, options: &[DecisionOption]) -> OverturnDraft 
     draft
 }
 
-/// Changes the confirm and draws again.
+/// Changes the confirm, draws again and tells `on_draft`.
 fn change(confirm: &Entity<Confirm>, cx: &mut App, f: impl FnOnce(&mut Confirm)) {
-    confirm.update(cx, |c, cx| {
+    let (draft, on_draft) = confirm.update(cx, |c, cx| {
         f(c);
         cx.notify();
+        (c.draft.clone(), c.on_draft.clone())
     });
+    if let Some(tell) = on_draft {
+        tell(draft, cx);
+    }
 }
 
 /// The confirm under a decision: the other options, the reason, why the last send failed, then
@@ -281,6 +297,7 @@ impl Form<'_> {
             .as_ref()
             .map(|r| SharedString::from(r.trim().to_string()))
             .filter(|r| !r.is_empty());
+        let typed = reason.is_some();
         let confirm_id = SharedString::from(format!("{prefix}-confirm"));
         let overturn: AnyElement = match (option, reason, on_overturn) {
             (Some(option), Some(reason), Some(handler)) => {
@@ -305,7 +322,9 @@ impl Form<'_> {
             .on_key_down(move |event, _, cx| {
                 if event.keystroke.key == "escape" && !pending {
                     cx.stop_propagation();
-                    change(&escaping, cx, |c| c.draft = None);
+                    if !typed {
+                        change(&escaping, cx, |c| c.draft = None);
+                    }
                 }
             })
             .child(div().mb(space::s4(cx)).child(fields))
@@ -333,8 +352,12 @@ impl RenderOnce for DecisionRow {
         let confirm: Entity<Confirm> = window.use_keyed_state(
             SharedString::from(format!("decision-{id}-confirm")),
             cx,
-            |_, _| Confirm { draft: first },
+            |_, _| Confirm {
+                draft: first,
+                on_draft: None,
+            },
         );
+        confirm.update(cx, |c, _| c.on_draft = self.on_draft);
         let detailed = d.question.is_some() || !d.weighed.is_empty() || d.why.is_some();
         let can = d.overturned.is_none() && self.on_overturn.is_some() && !d.options.is_empty();
         let draft = confirm.read(cx).draft.clone().filter(|_| can);

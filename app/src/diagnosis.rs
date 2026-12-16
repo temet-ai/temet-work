@@ -186,7 +186,7 @@ fn failed(problem: &Problem, r: &Recovery) -> Notice {
             )],
             [retry(r)].into_iter().chain(check).collect(),
         ),
-        Problem::Unreadable { .. } => (
+        Problem::Unreadable { .. } | Problem::OtherRun => (
             "The connection to the daemon was lost",
             vec!["It may be restarting. The window keeps trying.".into()],
             [retry(r)].into_iter().chain(check).collect(),

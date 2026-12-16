@@ -42,6 +42,18 @@ An issue's line ends with its latest escalation, such as an author stepping up a
 
 Run `temet-work` with no arguments at a desktop, or open `temet-work-app` from your launcher ([Install](install.md) says how it is installed). The window draws each project's issues on a board of stages or as milestone lists, the agents of each group, and the selected issue with its stages, notes and decisions. It sends the same commands as the command line, including adding a project and managing agents and groups.
 
+### More than one daemon
+
+Each window follows one daemon. The button after **Daemon** in the status bar names it: `Default` is your own daemon at its usual socket. Daemons that share a database already show the same agents, so one window is enough for them. A daemon with a database of its own, such as one started to try a branch, needs its own window:
+
+1. Click the name in the status bar.
+2. Under **Name**, type what to call the daemon. Under **Socket**, give the path from its line `temet-workd: listening at ...`.
+3. Press **Add**, then **Open** beside it.
+
+The daemon opens in a second window on its Agents page, with each agent's issue and state, and the blocked ones first. Click an agent to read its screen, and press **Stop** there to stop it. What you do in a window goes to that window's daemon only.
+
+The app does not look for daemons and connects to one only while its window is open. The remove button takes a daemon off the list and leaves the daemon running. When a daemon stops, its window shows its agents' states as not known. When it starts again, the window shows the new board and closes the session you had open, because the new daemon may hold other agents. Problems you cleared are listed again. A reason you typed to overturn a decision is cleared, because the new daemon may give that number to another decision, and the window says how many it cleared. Anything else you typed and did not send stays.
+
 ## The status page
 
 For people who filed the issues and have no terminal, the daemon can serve a read-only page. Turn it on in the machine file with an address and port, read when the daemon starts:

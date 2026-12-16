@@ -308,7 +308,7 @@ impl Daemon {
     }
 
     /// Replaces the loop of connections with one that connects now. The board stays.
-    fn reconnect(&mut self, backoff: Backoff, cx: &mut Context<Self>) {
+    pub(super) fn reconnect(&mut self, backoff: Backoff, cx: &mut Context<Self>) {
         self.lines = None;
         self._follows = Self::watching(self.path.clone(), self.partial.clone(), backoff, cx);
         self.watch.update(cx, |watch, cx| {

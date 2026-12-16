@@ -7,13 +7,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, AppContext, HeadlessAppContext, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
-    ScrollEvent, TouchPhase, point, px, size,
+    AnyWindowHandle, Bounds, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent,
+    TouchPhase, WindowBounds, point, px, size,
 };
-use gpui_component::Root;
 use temet_work_app::assets::{self, Assets};
-use temet_work_app::{launch, live, theme};
+use temet_work_app::windows::{self, Ground};
+use temet_work_app::{launch, theme};
 
 const HELP: &str = "click X Y | double X Y | hover X Y | drag X Y X Y | scroll X Y LINES | key KEY | type TEXT | wait MS";
 
@@ -162,12 +162,16 @@ fn main() -> gpui::Result<()> {
         cx.text_system().add_fonts(assets::faces())?;
         theme::apply(cx, "dark").map_err(|why| std::io::Error::other(why).into())
     })?;
-    let window = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
-        window.activate_window();
-        let (page, _) = live::page(cx);
-        cx.new(|cx| Root::new(page, window, cx))
-    })?;
-    let window: AnyWindowHandle = window.into();
+    let bounds = Bounds {
+        origin: point(px(0.), px(0.)),
+        size: size(px(1440.), px(900.)),
+    };
+    let ground = Ground::of(|name| std::env::var_os(name));
+    let window = cx
+        .update(|cx| windows::start(ground, Some(WindowBounds::Windowed(bounds)), cx))
+        .map_err(std::io::Error::other)?
+        .window;
+    cx.update_window(window, |_, window, _| window.activate_window())?;
     cx.simulate_window_scale_factor_change(window, 1.);
     pass(&mut cx, window, 3_000)?;
     let mut lines = std::io::stdin().lock().lines();

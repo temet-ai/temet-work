@@ -50,6 +50,10 @@ impl Creation {
         self.issue = None;
         self.milestone = false;
     }
+    /// Lets go of what was sent and is not on the board yet.
+    pub(super) fn forget_sent(&mut self) {
+        self.local.clear();
+    }
     pub(super) fn reconcile(&mut self, view: &ProjectView) {
         self.local
             .retain(|w| !view.writes.iter().any(|line| line.id == w.id));

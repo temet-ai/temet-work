@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use futures_channel::{mpsc, oneshot};
 use gpui::{
-    App, AppContext, AsyncApp, BackgroundExecutor, Context, Entity, EventEmitter, FutureExt, Task,
+    AppContext, AsyncApp, BackgroundExecutor, Context, Entity, EventEmitter, FutureExt, Task,
     Timeout, WeakEntity,
 };
 use temet_work_view::command::{
@@ -28,9 +28,11 @@ use temet_work_view::{Command, Reply, Request, View};
 
 mod decode;
 mod recovery;
+mod run;
 mod start;
 use decode::{Line, Mismatch};
 pub use recovery::{Action, Limits, NewerApp, OPEN_DEADLINE, Opening, Place, Recovery, Start};
+pub use run::{LATE, Run, STALE, Seen};
 
 /// Why the entity has no view, or why the one it holds is stale.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +74,8 @@ pub enum Problem {
         /// The parser's message.
         why: String,
     },
+    /// Another run of the daemon answers than the one the window drew, so nothing was sent.
+    OtherRun,
 }
 
 impl Problem {
@@ -125,6 +129,7 @@ impl fmt::Display for Problem {
                     "this app is too old for the daemon: {why}. Update the app"
                 )
             }
+            Self::OtherRun => f.write_str(STALE),
         }
     }
 }
@@ -169,6 +174,10 @@ pub struct Daemon {
     lines: Option<Lines>,
     /// Issues whose workflow lost a field when this app read it.
     partial: Partial,
+    /// The run the board came from.
+    run: Option<Run>,
+    /// Whether the window only acts on a daemon that names its run.
+    strict: bool,
     local: recovery::Local,
     /// The loop that follows the state. Dropping it closes its connection.
     _follows: Task<()>,
@@ -202,18 +211,12 @@ enum Ended {
 impl EventEmitter<DaemonEvent> for Daemon {}
 
 impl Daemon {
-    /// Asks the daemon at the socket this process's environment names, by the core's rule
-    /// ([`temet_work_view::socket::path`]).
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let var = |name: &str| std::env::var_os(name);
-        let path = temet_work_view::socket::path(
-            var("TEMET_WORK_SOCKET"),
-            var("XDG_RUNTIME_DIR"),
-            var("HOME"),
-        );
-        let place = Place::of(&path, var);
+    /// [`Daemon::at`] for a window in `place`. A `strict` one, for a daemon a person added by
+    /// name, sends nothing to a daemon that does not name its run.
+    pub fn open(path: PathBuf, place: Place, strict: bool, cx: &mut Context<Self>) -> Self {
         let mut daemon = Self::at(path, cx);
         daemon.local = recovery::Local::new(place);
+        daemon.strict = strict;
         daemon
     }
 
@@ -235,6 +238,8 @@ impl Daemon {
             wants: BTreeSet::new(),
             lines: None,
             partial,
+            run: None,
+            strict: false,
             local: recovery::Local::new(Place::Custom),
         }
     }
@@ -308,10 +313,15 @@ impl Daemon {
                 Ok(followed) => followed,
                 Err(problem) => return fail(problem, Ended::Failed, cx),
             };
-        let first = match next(&mut views)
-            .with_timeout(FIRST_VIEW_DEADLINE, &executor)
-            .await
-        {
+        let mut run = None;
+        let opening = async {
+            match next(&mut views).await {
+                Some(Ok(Heard::Run(named))) => run = Some(named),
+                other => return other,
+            }
+            next(&mut views).await
+        };
+        let first = match opening.with_timeout(FIRST_VIEW_DEADLINE, &executor).await {
             Err(Timeout) => Err(Trouble::Problem(Problem::NoAnswer {
                 within: FIRST_VIEW_DEADLINE,
             })),
@@ -328,6 +338,7 @@ impl Daemon {
         let begun = this.update(cx, |d, cx| {
             d.lines = lines;
             d.local.limits = limits;
+            d.run = run;
             d.take(Ok(first), true, cx);
             d.ask_again();
         });
@@ -366,6 +377,11 @@ impl Daemon {
     /// first answer.
     pub fn view(&self) -> Option<&View> {
         self.view.as_ref()
+    }
+
+    /// The run the view came from.
+    pub fn run(&self) -> Option<&Run> {
+        self.run.as_ref()
     }
 
     /// The items the daemon last sent.
@@ -438,6 +454,7 @@ impl Daemon {
                 cx.emit(DaemonEvent::Progress(progress));
                 return;
             }
+            Ok(Heard::Run(_)) => return,
             Ok(Heard::News(issues)) => {
                 if !issues.is_empty() {
                     cx.emit(DaemonEvent::News(issues));
@@ -496,10 +513,15 @@ impl Daemon {
 }
 
 impl Daemon {
-    /// Sends `command` as a person's request, and gives the daemon's text when it did it, or why
-    /// it was not done. `set_workflow` replaces the whole record, so
-    /// it is not sent for a workflow this app read in part.
-    pub fn send(&self, command: Command, cx: &App) -> Task<Result<String, String>> {
+    /// Sends `command` as a person's request to the run the window has `seen` and to no other,
+    /// and gives the daemon's text when it did it, or why it was not done. A workflow this app
+    /// read in part is not sent.
+    pub fn send(
+        &mut self,
+        command: Command,
+        seen: Option<Run>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String, String>> {
         if let Command::SetWorkflow { issue, .. } = &command
             && self
                 .partial
@@ -509,35 +531,87 @@ impl Daemon {
         {
             return Task::ready(Err(PARTIAL_WORKFLOW.into()));
         }
+        let run = match self.may_ask(seen) {
+            Ok(run) => run,
+            Err(why) => return Task::ready(Err(why.into())),
+        };
         let path = self.path.clone();
         let executor = cx.background_executor().clone();
-        cx.spawn(async move |_| {
-            send_with(path, command, own_token(), &executor)
-                .await
-                .map_err(|problem| problem.reason())
+        cx.spawn(async move |this, cx| {
+            let token = own_token(&path);
+            let answer = send_with(path, command, token, Some(run.clone()), &executor).await;
+            Self::settled(&this, &run, answer, cx)
         })
     }
 
-    /// Sends `command`, a read, as a person's request, and gives the daemon's reply as it came,
-    /// or why there is none.
-    pub fn read(&self, command: Command, cx: &App) -> Task<Result<Reply, String>> {
+    /// Sends `command`, a read, as [`Daemon::send`] does, and gives the daemon's reply as it
+    /// came, or why there is none.
+    pub fn read(
+        &mut self,
+        command: Command,
+        seen: Option<Run>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Reply, String>> {
+        let run = match self.may_ask(seen) {
+            Ok(run) => run,
+            Err(why) => return Task::ready(Err(why.into())),
+        };
         let (path, partial) = (self.path.clone(), self.partial.clone());
         let executor = cx.background_executor().clone();
-        cx.spawn(async move |_| {
+        cx.spawn(async move |this, cx| {
+            let token = own_token(&path);
             let reply = over_socket(
                 path,
                 command,
-                own_token(),
+                token,
+                Some(run.clone()),
                 partial,
                 COMMAND_DEADLINE,
                 &executor,
             );
-            match reply.await {
-                Ok(Reply::Refused { why, .. }) => Err(why),
-                Ok(reply) => Ok(reply),
-                Err(problem) => Err(problem.reason()),
+            match Self::settled(&this, &run, reply.await, cx)? {
+                Reply::Refused { why, .. } => Err(why),
+                reply => Ok(reply),
             }
         })
+    }
+
+    /// The run to ask, when the window has `seen` the one it holds now.
+    fn may_ask(&self, seen: Option<Run>) -> Result<Run, &'static str> {
+        let seen = seen.ok_or(run::NO_BOARD)?;
+        if self.run.as_ref() != Some(&seen) {
+            return Err(run::STALE);
+        }
+        self.only_shown().map_or(Ok(seen), Err)
+    }
+
+    /// Why the window only shows this daemon's board, when it sends nothing to its run.
+    pub fn only_shown(&self) -> Option<&'static str> {
+        (self.strict && self.run == Some(Run::Unnamed)).then_some(run::UNNAMED)
+    }
+
+    /// `answer` from `run`, told as [`LATE`] when the window holds another run by now, whatever
+    /// it says: the command was sent. One that was not sent says so, and the run that answers
+    /// there is looked for at once, unless the window looks already.
+    fn settled<T>(
+        this: &WeakEntity<Self>,
+        run: &Run,
+        answer: Result<T, Problem>,
+        cx: &mut AsyncApp,
+    ) -> Result<T, String> {
+        let gone = matches!(answer, Err(Problem::OtherRun));
+        let held = this.update(cx, |d, cx| {
+            let held = d.run.as_ref() == Some(run);
+            if gone && held && !d.watch.read(cx).reading {
+                d.reconnect(Backoff::new(), cx);
+            }
+            held
+        });
+        match answer {
+            Err(Problem::OtherRun) => Err(run::STALE.into()),
+            _ if !held.unwrap_or(false) => Err(LATE.into()),
+            answer => answer.map_err(|problem| problem.reason()),
+        }
     }
 }
 
@@ -545,21 +619,32 @@ impl Daemon {
 const PARTIAL_WORKFLOW: &str = "This app is older than the daemon and can't read every setting of \
      this workflow. Saving it here would remove them. Nothing was sent. Update this app first.";
 
-/// The token of the person who runs this app.
-fn own_token() -> Option<String> {
-    person_token(&person_token_path(
+/// The token of the person who runs this app, for the daemon at `socket`.
+fn own_token(socket: &Path) -> Option<String> {
+    let file = person_token_path(
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
-    ))
+    );
+    same_owner(&file, socket)
+        .then(|| person_token(&file))
+        .flatten()
 }
 
-/// Sends `command` to the daemon at `path` with `person` as its person token, and gives the
-/// daemon's text, or why it was not done: its refusal, no socket, or no answer once
-/// [`COMMAND_DEADLINE`] has passed on `executor`'s clock.
+/// Whether one user owns both files, so a token stays with the user whose token it is.
+fn same_owner(token: &Path, socket: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let owner = |path: &Path| std::fs::metadata(path).map(|meta| meta.uid()).ok();
+    owner(token).is_some_and(|user| owner(socket) == Some(user))
+}
+
+/// Sends `command` to the daemon at `path` with `person` as its person token, only to the run
+/// `run` when given, and gives the daemon's text, or why it was not done: its refusal, another
+/// run, no socket, or no answer once [`COMMAND_DEADLINE`] has passed on `executor`'s clock.
 pub async fn send_with(
     path: PathBuf,
     command: Command,
     person: Option<String>,
+    run: Option<Run>,
     executor: &BackgroundExecutor,
 ) -> Result<String, Problem> {
     let editor = matches!(
@@ -567,7 +652,16 @@ pub async fn send_with(
         Command::Set { .. } | Command::Unset { .. } | Command::SetWorkflow { .. }
     );
     let partial = Partial::default();
-    let reply = over_socket(path, command, person, partial, COMMAND_DEADLINE, executor).await?;
+    let reply = over_socket(
+        path,
+        command,
+        person,
+        run,
+        partial,
+        COMMAND_DEADLINE,
+        executor,
+    )
+    .await?;
     match reply {
         Reply::Applied { .. } if editor => {
             serde_json::to_string(&reply).map_err(|e| Problem::Unreadable { why: e.to_string() })
@@ -631,6 +725,8 @@ impl From<Problem> for Trouble {
 
 /// What the follower's reading thread heard.
 enum Heard {
+    /// Which run answers, the first thing heard on a connection.
+    Run(Run),
     /// Changes to the board, and the kinds of item left out of them.
     Changes(Vec<Change>, BTreeSet<String>),
     /// Records the daemon kept.
@@ -761,26 +857,33 @@ fn read_views(
         }
         _ => Problem::Unreadable { why: e.to_string() },
     };
-    let ask = || -> Result<(), Problem> {
+    let mut reader = BufReader::new(stream);
+    let ask = |reader: &mut BufReader<&UnixStream>| -> Result<Run, Problem> {
         stream.set_write_timeout(Some(deadline)).map_err(failed)?;
         stream.set_read_timeout(Some(deadline)).map_err(failed)?;
+        let run = run::ask(reader, failed)?;
         let command = match feed {
             Feed::Summary => Command::WatchSummary,
             Feed::Full => Command::Watch,
         };
         let line = serde_json::to_string(&Request::new(None, command))
             .map_err(|e| Problem::Unreadable { why: e.to_string() })?;
-        writeln!(&*stream, "{line}").map_err(failed)
+        writeln!(&*stream, "{line}").map_err(failed)?;
+        Ok(run)
     };
     let end = |answer: Sent| {
         let _ = sent.unbounded_send(answer);
         let _ = stream.shutdown(Shutdown::Both);
     };
-    if let Err(problem) = ask() {
-        end(Err(problem.into()));
-        return;
+    match ask(&mut reader) {
+        Ok(run) => {
+            let _ = sent.unbounded_send(Ok(Heard::Run(run)));
+        }
+        Err(problem) => {
+            end(Err(problem.into()));
+            return;
+        }
     }
-    let mut reader = BufReader::new(stream);
     let mut first = true;
     let mut board = Mirror::default();
     loop {
@@ -926,11 +1029,13 @@ fn note_partial(partial: &Partial, line: &str, reply: &Reply) {
 }
 
 /// One request: `command` as a person's to the socket at `path`, and the reply line read, or
-/// [`Problem::NoAnswer`] once `deadline` has passed on `executor`'s clock.
+/// [`Problem::NoAnswer`] once `deadline` has passed on `executor`'s clock. With `run`, the
+/// connection is asked its run first, and another one is sent nothing more.
 async fn over_socket(
     path: PathBuf,
     command: Command,
     person: Option<String>,
+    run: Option<Run>,
     partial: Partial,
     deadline: Duration,
     executor: &BackgroundExecutor,
@@ -943,6 +1048,7 @@ async fn over_socket(
                 &path,
                 &command,
                 person.as_deref(),
+                run.as_ref(),
                 &partial,
                 deadline,
                 answer,
@@ -967,6 +1073,7 @@ fn ask_once(
     path: &Path,
     command: &Command,
     person: Option<&str>,
+    run: Option<&Run>,
     partial: &Partial,
     deadline: Duration,
     answer: oneshot::Sender<Result<Reply, Problem>>,
@@ -979,7 +1086,7 @@ fn ask_once(
             };
             let reply = serde_json::to_string(&request)
                 .map_err(|e| Problem::Unreadable { why: e.to_string() })
-                .and_then(|line| exchange(&stream, &line, partial, deadline));
+                .and_then(|line| exchange(&stream, &line, run, partial, deadline));
             let _ = answer.send(reply);
             drop(stream);
         }
@@ -989,11 +1096,12 @@ fn ask_once(
     }
 }
 
-/// Writes the request `line` to `stream` and reads the reply, waiting at most `deadline` on each
-/// write and read.
+/// Writes the request `line` to `stream`, once the daemon has said it is `run` when given, and
+/// reads the reply, waiting at most `deadline` on each write and read.
 fn exchange(
     stream: &UnixStream,
     line: &str,
+    run: Option<&Run>,
     partial: &Partial,
     deadline: Duration,
 ) -> Result<Reply, Problem> {
@@ -1005,11 +1113,15 @@ fn exchange(
     };
     stream.set_write_timeout(Some(deadline)).map_err(failed)?;
     stream.set_read_timeout(Some(deadline)).map_err(failed)?;
+    let mut reader = BufReader::new(stream);
+    if let Some(run) = run
+        && run::ask(&mut reader, failed)? != *run
+    {
+        return Err(Problem::OtherRun);
+    }
     writeln!(&*stream, "{line}").map_err(failed)?;
     let mut text = String::new();
-    let read = BufReader::new(stream)
-        .read_line(&mut text)
-        .map_err(failed)?;
+    let read = reader.read_line(&mut text).map_err(failed)?;
     if read == 0 {
         return Err(Problem::Unreadable {
             why: "the socket closed without a reply".into(),
@@ -1028,7 +1140,13 @@ fn exchange(
 /// Asks the daemon at `path` for its build, waiting at most `deadline`.
 fn build_of(path: &Path, deadline: Duration) -> Option<String> {
     let stream = UnixStream::connect(path).ok()?;
-    match exchange(&stream, r#"{"ask":"build"}"#, &Partial::default(), deadline) {
+    match exchange(
+        &stream,
+        r#"{"ask":"build"}"#,
+        None,
+        &Partial::default(),
+        deadline,
+    ) {
         Ok(Reply::Done { text }) => Some(text).filter(|t| !t.is_empty()),
         _ => None,
     }

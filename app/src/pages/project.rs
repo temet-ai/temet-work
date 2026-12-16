@@ -45,6 +45,7 @@ use crate::composites::board::stage_board::{
 };
 use crate::composites::daemon::connection_notice::{ConnectionNotice, OnAction};
 pub use crate::composites::daemon::connection_notice::{Notice, NoticeAction};
+use crate::composites::daemon::daemons_dialog::DaemonsEvent;
 use crate::composites::daemon::hold_control::{HoldCommand, HoldControl};
 use crate::composites::daemon::problem_list::Problem;
 use crate::composites::daemon::status_items::{self, StatusData, StatusLights};
@@ -87,6 +88,9 @@ pub use all::{AllView, Screen};
 mod card;
 mod create;
 use create::Creation;
+mod daemons;
+use daemons::DaemonsUi;
+pub use daemons::OnDaemons;
 mod editor;
 mod list;
 mod needs;
@@ -577,6 +581,8 @@ pub struct Project {
     nav_collapsed: bool,
     /// The person's stops of agents, by agent id, while on their way or after they failed.
     stops: HashMap<SharedString, StopState>,
+    /// The agents whose stop this run of the daemon took, also while its board does not say so.
+    stopped: HashSet<SharedString>,
     asked: needs::Asked,
     /// The person's last hold or resume.
     hold: HoldState,
@@ -603,6 +609,8 @@ pub struct Project {
     /// view does, the menu, the milestone in the right column and the times being typed.
     run: RunUi,
     room: Room,
+    /// The daemon the page follows, its run and the dialog that lists the others.
+    daemons: DaemonsUi,
 }
 
 /// Tells the daemon to follow a project or an issue (true), or to stop (false).
@@ -684,6 +692,7 @@ impl Project {
             nav_width: None,
             nav_collapsed: false,
             stops: HashMap::new(),
+            stopped: HashSet::new(),
             asked: Default::default(),
             hold: HoldState::default(),
             watch: None,
@@ -698,6 +707,7 @@ impl Project {
             list: ListState::default(),
             run: RunUi::default(),
             room: Room::default(),
+            daemons: DaemonsUi::default(),
         };
         if let Some(key) = selected {
             page.select(&key);
@@ -749,6 +759,7 @@ impl Project {
         self.problems_open = self.problems_open && !moved;
         self.settle_problems();
         self.creation.reconcile(&self.view);
+        self.asked.reconcile(&self.view);
         if let Some(pane) = &mut self.agent_pane {
             let agents = if self.screen == Screen::Agents {
                 Some(&self.view.all.agents)
@@ -900,16 +911,18 @@ impl Project {
             ..HoldState::default()
         };
         self.dirty = true;
-        let task = sender(
-            match command {
-                HoldCommand::Hold => Command::Hold,
-                HoldCommand::Resume => Command::Resume,
-            },
-            cx,
-        );
+        let asked = match command {
+            HoldCommand::Hold => Command::Hold,
+            HoldCommand::Resume => Command::Resume,
+        };
+        let to = self.sent_to(&asked);
+        let task = sender(asked, cx);
         cx.spawn(async move |page, cx| {
             let answer = task.await;
             page.update(cx, |page, cx| {
+                if page.drop_late(&to, &answer, cx) {
+                    return;
+                }
                 page.hold_answered(command, answer);
                 page.apply(cx);
             })
@@ -963,16 +976,18 @@ impl Project {
             },
         );
         self.dirty = true;
-        let task = sender(
-            Command::Stop {
-                agent: AgentId::new(id.to_string()),
-            },
-            cx,
-        );
+        let command = Command::Stop {
+            agent: AgentId::new(id.to_string()),
+        };
+        let to = self.sent_to(&command);
+        let task = sender(command, cx);
         let id = id.clone();
         cx.spawn(async move |page, cx| {
             let answer = task.await;
             page.update(cx, |page, cx| {
+                if page.drop_late(&to, &answer, cx) {
+                    return;
+                }
                 page.stop_answered(&id, answer);
                 page.apply(cx);
             })
@@ -998,6 +1013,7 @@ impl Project {
                 for agent in agents.filter(|a| &a.id == id) {
                     agent.stopped = true;
                 }
+                self.stopped.insert(id.clone());
             }
             Err(why) => {
                 self.stops.insert(
@@ -1106,6 +1122,7 @@ impl Project {
             || self.refining.is_some()
             || self.creation.unsent()
             || self.run.typing()
+            || self.asked.unsent()
             || self.cards.values().any(|card| card.edits.unsent())
     }
 
@@ -1386,11 +1403,13 @@ impl Project {
             self.sent(Err(prefix(SAMPLE_DATA.into())));
             return;
         };
+        let to = self.sent_to(&command);
         let task = sender(command, cx);
         cx.spawn(async move |page, cx| {
-            let answer = task.await.map_err(prefix);
+            let answer = task.await;
             page.update(cx, |page, cx| {
-                page.sent(answer);
+                let answer = page.late(&to, &answer).map_or(answer, Err);
+                page.sent(answer.map_err(prefix));
                 cx.notify();
             })
             .ok();
@@ -1613,10 +1632,14 @@ impl Project {
             });
             r.not_done = None;
         }
+        let to = self.sent_to(&command);
         let task = sender(command, cx);
         cx.spawn_in(window, async move |page, cx| {
             let answer = task.await;
             page.update_in(cx, |page, window, cx| {
+                if page.drop_late(&to, &answer, cx) {
+                    return;
+                }
                 page.refine_answered(answer, window, cx);
                 cx.notify();
             })
@@ -1797,10 +1820,14 @@ impl Project {
         };
         d.sending = Some(sending);
         d.not_done = None;
+        let to = self.sent_to(&command);
         let task = sender(command, cx);
         cx.spawn(async move |page, cx| {
             let answer = task.await;
             page.update(cx, |page, cx| {
+                if page.drop_late(&to, &answer, cx) {
+                    return;
+                }
                 page.add_answered(sending, answer);
                 cx.notify();
             })
@@ -2028,6 +2055,8 @@ struct HeaderFacts {
 /// The status row: the daemon's line, whether it answers, and the person's hold or resume.
 #[derive(Clone, PartialEq)]
 struct StatusFacts {
+    /// What the daemon is called; none on sample data.
+    name: Option<SharedString>,
     lights: Entity<StatusLights>,
     machines_open: bool,
     daemon: DaemonView,
@@ -2138,6 +2167,7 @@ struct PageFacts {
     creations: Vec<temet_work_view::view::WriteLine>,
     options: Option<(Vec<String>, Vec<temet_work_view::pane::Label>)>,
     manage: Option<(MachineView, Option<SharedString>)>,
+    run: Option<crate::daemon::Run>,
 }
 
 /// The board's layout and where a drag takes hold, which its cards draw in.
@@ -2402,6 +2432,7 @@ impl Project {
                 .manage
                 .as_ref()
                 .map(|m| (self.view.machine.clone(), m.focus.clone())),
+            run: self.daemons.run.clone(),
         }
     }
 
@@ -2444,6 +2475,7 @@ impl Project {
         });
         lights.update(cx, |lights, cx| lights.sync(&view.daemon.status, cx));
         let status = StatusFacts {
+            name: self.daemons.name.clone(),
             lights: lights.clone(),
             machines_open: self.machines_open,
             daemon: view.daemon.clone(),
@@ -2533,19 +2565,18 @@ impl Project {
     /// The pane's facts now, while an issue is open in it.
     fn pane_facts(&self, cx: &App) -> Option<PaneFacts> {
         let now_ms = clock::epoch_ms(cx);
-        let of = |issue: Cow<'_, IssueSummary>| PaneIssue {
-            detail: self.with_overturns(
-                self.detail_of(&issue.key)
-                    .map(Cow::into_owned)
-                    .unwrap_or_default(),
-            ),
-            card: self.pane_card(&issue.key, now_ms),
-            summary: issue.into_owned(),
+        let of = |issue: Cow<'_, IssueSummary>| {
+            let detail = self.detail_of(&issue.key).map(Cow::into_owned);
+            PaneIssue {
+                detail: self.with_overturns(&issue.key, detail.unwrap_or_default()),
+                card: self.pane_card(&issue.key, now_ms),
+                summary: issue.into_owned(),
+            }
         };
         let issue = of(self.shown()?);
         let before = self.previous.as_ref().and_then(|key| self.summary(key));
         Some(PaneFacts {
-            agent: self.agent_pane.clone(),
+            agent: self.agent_pane(),
             starting: self.starting(&issue.summary.key),
             issue,
             reads: self.pane_reads.clone(),
@@ -3222,7 +3253,15 @@ fn status_build(page: WeakEntity<Project>) -> Build<StatusFacts> {
                 .ok();
             }
         };
+        let name = f.name.as_ref().map(|name| {
+            let page = page.clone();
+            status_items::daemon(name, move |_, cx| {
+                page.update(cx, |p, cx| p.ask_daemons(DaemonsEvent::List, cx))
+                    .ok();
+            })
+        });
         let hold = HoldControl::new(d.held)
+            .name(name)
             .held_since(d.held_since.clone())
             .held_for(d.held_for.clone())
             .answering(f.answering)
@@ -3685,6 +3724,18 @@ fn groups_build(page: WeakEntity<Project>) -> Build<Vec<GroupListGroup>> {
     )
 }
 
+/// A handler that stops the agent `id`.
+fn stopper(page: &WeakEntity<Project>, id: &AgentId) -> impl Fn(&mut Window, &mut App) + 'static {
+    let (page, id) = (page.clone(), SharedString::from(id.0.clone()));
+    move |_, cx| {
+        page.update(cx, |p, cx| {
+            p.stop_agent(&id, cx);
+            p.changed(cx);
+        })
+        .ok();
+    }
+}
+
 /// The pane of the agent open beside the Agents page.
 fn agent_pane_build(page: WeakEntity<Project>) -> Build<AgentSideFacts> {
     Rc::new(move |f: &AgentSideFacts, _: &mut Window, cx: &mut App| {
@@ -3697,6 +3748,7 @@ fn agent_pane_build(page: WeakEntity<Project>) -> Build<AgentSideFacts> {
                 move |window, cx| {
                     close.update(cx, |p, cx| p.close_pane(window, cx)).ok();
                 },
+                stopper(&page, &f.pane.agent.id),
                 cx,
             )
             .into_any_element()
@@ -3723,17 +3775,28 @@ fn pane_build(page: WeakEntity<Project>, focus: FocusHandle) -> Build<PaneFacts>
                     move |window, cx| {
                         close.update(cx, |p, cx| p.close_pane(window, cx)).ok();
                     },
+                    stopper(&page, &agent.agent.id),
                     cx,
                 )
                 .into_any_element();
         }
         let pane = issue_pane(&page, f, &f.issue, true, &focus)
             .on_overturn({
-                let page = page.clone();
+                let (page, key) = (page.clone(), f.issue.summary.key.clone());
                 move |id, choice, _, cx| {
                     page.update(cx, |p, cx| {
-                        p.overturn(id, choice, cx);
+                        p.overturn(&key, id, choice, cx);
                         p.changed(cx);
+                    })
+                    .ok();
+                }
+            })
+            .on_draft({
+                let (page, key) = (page.clone(), f.issue.summary.key.clone());
+                move |id, draft, cx| {
+                    page.update(cx, |p, cx| {
+                        p.draft_overturn(&key, id, draft);
+                        p.apply(cx);
                     })
                     .ok();
                 }
@@ -3971,6 +4034,7 @@ impl Render for Project {
         RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.fit(window.viewport_size());
         let leaving = self.pane_leaving(cx);
+        self.daemons.seen.draw();
         self.card_reads(cx);
         self.read_pane(cx);
         if self.dirty || self.parts.nav.is_none() {
@@ -3994,7 +4058,15 @@ impl Render for Project {
         let parts = &self.parts;
         let nav = parts.nav.as_ref().map(|p| Part::view(p, cx));
         let status = parts.status.as_ref().map(|p| Part::view(p, cx));
-        let add = self.add_dialog(&page);
+        let add: Vec<AnyElement> = self
+            .add_dialog(&page)
+            .map(IntoElement::into_any_element)
+            .into_iter()
+            .chain(
+                self.daemons_dialog(&page)
+                    .map(IntoElement::into_any_element),
+            )
+            .collect();
         let nav = nav.unwrap_or_else(|| gpui::div().into_any_element());
         if self.blank {
             return self

@@ -26,12 +26,12 @@ impl WorldFacts {
         format!("{} at work", self.at_work)
     }
 
-    /// "1 waits on you", "3 wait on you"; nothing when none does.
+    /// "1 decision pending", "3 decisions pending"; nothing when none waits.
     pub fn waiting_words(&self) -> Option<String> {
         match self.waiting {
             0 => None,
-            1 => Some("1 waits on you".into()),
-            n => Some(format!("{n} wait on you")),
+            1 => Some("1 decision pending".into()),
+            n => Some(format!("{n} decisions pending")),
         }
     }
 

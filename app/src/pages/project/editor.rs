@@ -44,6 +44,16 @@ impl Edits {
         !self.pending.is_empty() || !self.drafts.is_empty() || self.sending.is_some()
     }
 
+    /// Keeps what waits to be sent as a draft, which only a person sends, and lets go of what was
+    /// read and saved.
+    pub(super) fn hold_back(&mut self) {
+        self.timer = None;
+        self.refreshing = false;
+        self.saved = None;
+        self.texts.clear();
+        self.drafts.append(&mut self.pending);
+    }
+
     pub(super) fn baseline<'a>(
         &'a self,
         followed: Option<&'a EditableWorkflow>,
@@ -146,16 +156,18 @@ impl Project {
             return;
         }
         state.edits.texts.insert(text_key.clone(), None);
-        let read = reader(
-            Command::Text {
-                project: issue.project,
-                key: text_key.clone(),
-            },
-            cx,
-        );
+        let command = Command::Text {
+            project: issue.project,
+            key: text_key.clone(),
+        };
+        let to = self.sent_to(&command);
+        let read = reader(command, cx);
         cx.spawn(async move |page, cx| {
             let reply = read.await;
             page.update(cx, |p, cx| {
+                if p.drop_late(&to, &reply, cx) {
+                    return;
+                }
                 match reply {
                     Ok(temet_work_view::Reply::Text {
                         key: returned,
@@ -305,6 +317,7 @@ impl Project {
                 .remove(&(edit.stage.clone(), edit.field.clone()));
         }
         state.edits.sending = Some((command.clone(), edits));
+        let to = self.sent_to(&command);
         let task = self
             .sender
             .as_ref()
@@ -313,6 +326,7 @@ impl Project {
         cx.spawn(async move |page, cx| {
             let answer = task.await;
             page.update(cx, |p, cx| {
+                let answer = p.late(&to, &answer).map_or(answer, Err);
                 p.edits_answered(&key, answer, cx);
                 p.flush_edits(key, cx);
                 p.changed(cx);
@@ -391,12 +405,11 @@ impl Project {
         let key = key.clone();
         let state = self.cards.get_mut(&key).expect("editor card");
         state.edits.refreshing = true;
-        let task = reader(
-            Command::Follow {
-                what: Followed::Issue(issue.clone()),
-            },
-            cx,
-        );
+        let command = Command::Follow {
+            what: Followed::Issue(issue.clone()),
+        };
+        let to = self.sent_to(&command);
+        let task = reader(command, cx);
         cx.spawn(async move |page, cx| {
             let answer = task.await.and_then(|reply| {
                 if let Reply::Changed { changes, .. } = reply {
@@ -413,6 +426,9 @@ impl Project {
                 Err("No current workflow in the issue detail".into())
             });
             page.update(cx, |p, cx| {
+                if p.drop_late(&to, &answer, cx) {
+                    return;
+                }
                 let Some(state) = p.cards.get_mut(&key) else {
                     return;
                 };

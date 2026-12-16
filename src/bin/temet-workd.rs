@@ -244,6 +244,7 @@ fn run() -> Result<(), String> {
         }
     }
     let socket_path = local_socket.expect("the daemon has a listener pathname");
+    let run = socket::fresh_run()?;
     let listener = match passed {
         Some(listener) => {
             if socket_path == configured_socket {
@@ -298,6 +299,7 @@ fn run() -> Result<(), String> {
         tcp,
         daemon.views(),
         &person,
+        Some(&run),
     ));
     runtime.block_on(daemon.run())
 }

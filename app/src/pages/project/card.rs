@@ -35,6 +35,17 @@ pub(super) struct CardState {
     pub(super) switching: Option<Box<EditableWorkflow>>,
 }
 
+impl CardState {
+    /// Lets go of what the card read, so that it reads again.
+    pub(super) fn forget_reads(&mut self) {
+        self.read = None;
+        self.problem = None;
+        self.reads = Reads::default();
+        self.seen = None;
+        self.switching = None;
+    }
+}
+
 /// What the pane's card draws: its facts, its view and the stage open.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PaneCard {
@@ -219,13 +230,12 @@ impl Project {
         ) else {
             return;
         };
-        let first = reader(
-            Command::Workflow {
-                issue: Some(issue.clone()),
-                project: None,
-            },
-            cx,
-        );
+        let command = Command::Workflow {
+            issue: Some(issue.clone()),
+            project: None,
+        };
+        let to = self.sent_to(&command);
+        let first = reader(command, cx);
         cx.spawn(async move |page, cx| {
             let other = |_| Err("the daemon sent another kind of reply".to_string());
             let answer = match first.await {
@@ -261,6 +271,9 @@ impl Project {
                 Ok(reply) => other(reply),
             };
             page.update(cx, |page, cx| {
+                if page.drop_late(&to, &answer, cx) {
+                    return;
+                }
                 page.card_read(&key, answer);
                 page.flush_edits(key.clone(), cx);
                 page.apply(cx);
@@ -332,10 +345,14 @@ impl Project {
             self.workflow_answered(&key, Err(SAMPLE_DATA.into()));
             return;
         };
+        let to = self.sent_to(&command);
         let task = sender(command, cx);
         cx.spawn(async move |page, cx| {
             let answer = task.await;
             page.update(cx, |page, cx| {
+                if page.drop_late(&to, &answer, cx) {
+                    return;
+                }
                 page.workflow_answered(&key, answer);
                 page.flush_edits(key, cx);
                 page.changed(cx);
@@ -396,20 +413,22 @@ impl Project {
             || SharedString::from("Notes"),
             |s| SharedString::from(format!("Notes of {s}")),
         );
-        let task = reader(
-            Command::Notes {
-                issue: Some(issue),
-                kind: None,
-                stage: stage.map(|s| s.to_string()),
-                search: None,
-                project: None,
-                after: None,
-            },
-            cx,
-        );
+        let command = Command::Notes {
+            issue: Some(issue),
+            kind: None,
+            stage: stage.map(|s| s.to_string()),
+            search: None,
+            project: None,
+            after: None,
+        };
+        let to = self.sent_to(&command);
+        let task = reader(command, cx);
         cx.spawn(async move |page, cx| {
             let answer = task.await;
             page.update(cx, |page, cx| {
+                if page.drop_late(&to, &answer, cx) {
+                    return;
+                }
                 page.toast = Some(match answer {
                     Ok(Reply::Done { text }) => Toasted {
                         title: Some(title),

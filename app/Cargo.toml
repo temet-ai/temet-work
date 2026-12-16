@@ -78,6 +78,11 @@ required-features = ["shots"]
 name = "status"
 required-features = ["shots"]
 
+[[test]]
+# A window for each of two daemons on sockets of their own.
+name = "windows"
+required-features = ["shots"]
+
 [dev-dependencies]
 # gpui's fake clock and test app (`TestAppContext`), so the tests wait no real second and
 # open no window.

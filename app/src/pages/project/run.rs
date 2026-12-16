@@ -76,6 +76,17 @@ pub(super) struct RunUi {
 }
 
 impl RunUi {
+    /// Lets go of the milestone runs asked for, the open menu, and what the times typed were read
+    /// against. The times stay for a person to send.
+    pub(super) fn forget_asks(&mut self) {
+        self.asks.clear();
+        self.menu = None;
+        for field in self.fields.values_mut() {
+            field.version = None;
+            field.why = None;
+        }
+    }
+
     /// Whether a time is typed that no command took.
     pub(super) fn typing(&self) -> bool {
         self.fields.values().any(|f| !f.text.is_empty())
@@ -294,11 +305,15 @@ impl Project {
             self.run_answered(name, verb, Err(SAMPLE_DATA.into()));
             return;
         };
+        let to = self.sent_to(&command);
         let task = sender(command, cx);
         let name = name.clone();
         cx.spawn(async move |page, cx| {
             let answer = task.await;
             page.update(cx, |page, cx| {
+                if page.drop_late(&to, &answer, cx) {
+                    return;
+                }
                 if let Some((key, original)) = field.zip(original)
                     && let Some(field) = page.run.fields.get_mut(&key)
                     && field.text == original

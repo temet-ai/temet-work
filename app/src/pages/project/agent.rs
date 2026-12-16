@@ -8,6 +8,9 @@ use temet_work_view::ids::AgentId;
 use temet_work_view::view::{Agent, StateWord};
 use temet_work_view::{Command, Reply};
 
+/// Why a session can be neither read nor stopped while the daemon is away.
+const AWAY: &str = "The daemon does not answer, so this session can't be read or stopped now.";
+
 impl Project {
     /// Opens a live agent's screen and reads it while this pane remains open.
     pub fn go_to_session(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -27,23 +30,18 @@ impl Project {
         self.open_session(agent, cx);
     }
 
-    /// Opens `agent`'s pane and reads its screen each second while the pane is open; an ended
-    /// agent has no screen to read.
+    /// Opens `agent`'s pane and reads its screen each second while the pane is open and there is
+    /// one to read ([`Project::screen_read`]).
     pub(super) fn open_session(&mut self, agent: Agent, cx: &mut Context<Self>) {
         self.back_to_issue();
         if agent.state == StateWord::Ended {
-            self.agent_pane = Some(AgentPane {
-                agent,
-                screen: "The session has ended".into(),
-                problem: None,
-            });
+            self.agent_pane = Some(AgentPane::new(agent, "The session has ended"));
             self.changed(cx);
             return;
         }
         self.agent_pane = Some(AgentPane {
-            agent,
-            screen: "Reading screen…".into(),
-            problem: None,
+            read: false,
+            ..AgentPane::new(agent, "Reading screen…")
         });
         let generation = self.screen_generation;
         self.screen_timer = Some(cx.spawn(async move |page, cx| {
@@ -55,7 +53,7 @@ impl Project {
                     let answer = task.await;
                     if page
                         .update(cx, |page, cx| {
-                            if generation != page.screen_generation {
+                            if generation != page.screen_generation || !page.session_open() {
                                 return;
                             }
                             let Some(pane) = page.agent_pane.as_mut() else {
@@ -64,6 +62,7 @@ impl Project {
                             match answer {
                                 Ok(Reply::Done { text }) => {
                                     pane.screen = text.into();
+                                    pane.read = true;
                                     pane.problem = None;
                                 }
                                 Ok(Reply::Refused { why, .. }) | Err(why) => {
@@ -92,19 +91,40 @@ impl Project {
         self.dirty = true;
     }
 
-    /// The open agent's screen, including its last read failure.
-    pub fn agent_pane(&self) -> Option<&AgentPane> {
-        self.agent_pane.as_ref()
-    }
-
     /// Shows a screen supplied by the screenshot fixture.
     pub fn show_agent_screen(&mut self, agent: temet_work_view::view::Agent, screen: SharedString) {
         self.back_to_issue();
-        self.agent_pane = Some(AgentPane {
-            agent,
-            screen,
-            problem: None,
-        });
+        self.agent_pane = Some(AgentPane::new(agent, screen));
+    }
+
+    /// The open agent's pane as it is drawn, with what became of a person's stop of it, and why
+    /// its last read failed or why it can be neither read nor stopped now.
+    pub fn agent_pane(&self) -> Option<AgentPane> {
+        let mut pane = self.agent_pane.clone()?;
+        let stop = self.stop_state(&pane.agent.id.0);
+        pane.stopping = stop.is_some_and(|stop| stop.pending);
+        pane.stop_error = stop.and_then(|stop| stop.error.clone());
+        pane.agent.stopped_by_person |= self.stopped.contains(pane.agent.id.0.as_str());
+        let away = self.session_away();
+        pane.open = pane.runs() && away.is_none();
+        if !pane.open {
+            pane.problem = away.filter(|_| pane.runs()).map(Into::into);
+        }
+        Some(pane)
+    }
+
+    /// Why no session of this board can be read or stopped now.
+    fn session_away(&self) -> Option<&'static str> {
+        if self.view.daemon.answering {
+            self.daemons.only_shown
+        } else {
+            Some(AWAY)
+        }
+    }
+
+    /// Whether the open agent runs, and the window can read its screen and stop it.
+    fn session_open(&self) -> bool {
+        self.agent_pane().is_some_and(|pane| pane.open)
     }
 
     /// Sends a person's resume and shows the daemon's answer in a toast.
@@ -120,15 +140,14 @@ impl Project {
         self.changed(cx);
     }
 
+    /// Reads the open agent's screen: nothing while the window is not active, the agent has ended
+    /// or was stopped, or the daemon can't be asked.
     fn screen_read(&self, cx: &mut Context<Self>) -> Option<gpui::Task<Result<Reply, String>>> {
-        if !self.window_active {
+        if !self.window_active || !self.session_open() {
             return None;
         }
         let pane = self.agent_pane.as_ref()?;
         let reader = self.reader.as_ref()?;
-        if pane.agent.state == StateWord::Ended {
-            return None;
-        }
         Some(reader(
             Command::Screen {
                 agent: pane.agent.id.clone(),
