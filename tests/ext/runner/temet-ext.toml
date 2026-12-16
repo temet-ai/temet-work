@@ -1,4 +1,6 @@
-# What colon is and what it asks for (docs/extensions.md, "Manifests and grants").
+# What colon is and what it asks for (docs/extensions.md, "Manifests and grants"). Its
+# commands are the programs the runner contract has it start, and no more: a runner used for
+# work asks for the programs its agents and the daemon run through it.
 id = "colon"
 version = "0.1.0"
 family = "runner"
@@ -7,4 +9,4 @@ run = ["colon"]
 acts = ["runner.start", "runner.exec", "runner.send", "runner.enter", "runner.stop"]
 
 [grants]
-commands = [["cat"], ["sh", "*"]]
+commands = [["cat"], ["true"], ["false"]]
