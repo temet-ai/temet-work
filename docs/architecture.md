@@ -219,6 +219,13 @@ one issue, pull head and merge attempt. A move of the default branch invalidates
 a pass. The code host reads the merge commit when the issue has commands to run
 afterwards, including when a person merged.
 
+`StageModelsKept` marks where an author at the end of its ladder began to keep its stage's or
+experiment's model. A send-back logged before it goes back to the group's agent from any other
+model or runtime, as it did then, so a replay gives the steps the store holds. A daemon records
+it at its start, or in its first round after it takes the global stream over
+(`Host::keep_stage_models`). On a shared database an older build cannot read it and pauses its
+work until it is upgraded.
+
 After `AfterMergeStagesEnabled`, the project queue selects one named stage at
 each merge or settlement that leaves the runner free. Issues with matching next
 stages share the newest commit they cover. Each keeps its own progress. The

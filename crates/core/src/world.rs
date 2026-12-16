@@ -102,6 +102,9 @@ pub struct Counters {
     pub issue_flows: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub after_merge_stages: bool,
+    /// Whether [`Event::StageModelsKept`] has been applied.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stage_models_kept: bool,
     /// The review rounds each scope was given before [`Event::LoopRulesChanged`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub old_rounds: Vec<(Scope, u64)>,
@@ -1060,6 +1063,7 @@ impl World {
             Event::LoopRulesChanged => self.counters.one_round = true,
             Event::IssueFlowsEnabled => self.enable_issue_flows(&mut out),
             Event::AfterMergeStagesEnabled => self.counters.after_merge_stages = true,
+            Event::StageModelsKept => self.counters.stage_models_kept = true,
             Event::ProjectAdded {
                 project,
                 tracker,

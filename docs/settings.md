@@ -394,10 +394,14 @@ changes, so its author steps up a ladder, one step for each send-back from the s
    that names no effort steps straight to the cap.
 2. Once the effort is at the cap, or above it, or the runtime takes no effort, the agent its
    agent's `escalate_to` names (`docs/configuration.md`, "Agents"), with that agent's runtime,
-   model and effort, which may be another runtime and provider. Where a plan gave the author
-   a lighter model than its group's agent, the step goes to that agent all the same; only
-   when the group's agent names no `escalate_to` does the author go back to the group's
-   agent itself.
+   model and effort, which may be another runtime and provider. This is the same where a plan
+   gave the author a lighter model. When the group's agent names no `escalate_to`, an author
+   running a plan's model goes back to the group's agent itself. A model from the stage, a
+   workflow or an experiment stays, even when it differs from that agent's, and the ladder
+   ends there. The same holds when the plan names the model the author would run without it.
+   Builds before this rule sent an author back to its group's agent from any other model or
+   runtime. A step one of them took stays on its issue after the upgrade, until a person's
+   move or a reopen starts the ladder again.
 
 Then the effort climbs again on the new agent, and so on up the ladder. Where it ends, with
 no `escalate_to` left, nothing changes: the author fixes the issue as it runs.

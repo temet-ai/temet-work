@@ -189,6 +189,17 @@ impl Run {
             by: by.into(),
         });
     }
+
+    /// Puts `values` in the author's stage of the project's stage file.
+    fn set_stage(&mut self, values: &str) {
+        let stage = "name = \"implement\"";
+        self.set(
+            Scope::Project(ProjectId::new("ankh")),
+            crate::flow::FLOW_SETTING,
+            &crate::flow::DEFAULT_FLOW.replace(stage, &format!("{stage}\n{values}")),
+            "file",
+        );
+    }
 }
 
 /// ankh#44 being refined by refiner-1 in group watch, whose author is `author`,
@@ -350,6 +361,7 @@ fn a_persons_setting_holds_the_ladder_and_a_plans_lighter_setting_runs_first_the
     a_persons_effort_for_every_role_over_a_plans_effort_runs_and_holds_the_ladder();
     a_plans_lighter_model_climbs_to_the_cap_then_steps_to_escalate_to();
     a_plan_runs_its_lighter_setting_first_then_climbs_and_gives_way_to_the_groups_agent();
+    only_a_model_the_plan_changed_gives_way_to_the_groups_agent();
 
     let mut run = refining(climber());
     run.apply(Event::SettingSet {
@@ -446,6 +458,8 @@ fn an_arbiters_send_back_escalates_a_move_restarts_the_ladder_and_a_replay_keeps
     an_arbiters_send_back_escalates_even_on_the_first_round();
     a_move_by_a_person_starts_the_ladder_again();
     a_replay_of_the_log_gives_the_same_steps_runtime_model_effort_and_text();
+    a_step_before_the_model_rule_stays_and_a_later_author_keeps_its_stages_model();
+    a_daemon_records_the_model_rule_once_while_it_decides_the_global_stream();
 }
 
 #[test]
@@ -727,6 +741,142 @@ fn a_plan_runs_its_lighter_setting_first_then_climbs_and_gives_way_to_the_groups
     assert_eq!(run.w.issues[&watch44()].escalations.len(), 3);
 }
 
+/// The steps ankh#44's author takes from here, one for each send-back a judge
+/// makes, until the ladder ends.
+fn climb(run: &mut Run) -> Vec<String> {
+    let mut steps = Vec::new();
+    while let Some(step) = run.w.escalation(&watch44(), 1, "arbiter ruling", true) {
+        assert!(steps.len() < 5, "the ladder has no end: {steps:?}");
+        steps.push(match (&step.agent, &step.effort) {
+            (Some(agent), _) => format!("agent {}", agent.id),
+            (None, effort) => format!("effort {}", effort.as_deref().unwrap_or("none")),
+        });
+        let issue = run.w.issues.get_mut(&watch44()).expect("known");
+        issue.escalations.push(step);
+    }
+    steps
+}
+
+fn only_a_model_the_plan_changed_gives_way_to_the_groups_agent() {
+    type Case<'a> = (
+        &'a str,
+        AgentSpec,
+        &'a str,
+        &'a [(&'a str, &'a str)],
+        &'a [&'a str],
+        (&'a str, &'a str),
+    );
+    let coder = || spec("coder", "alpha", "sonnet", Some("high"));
+    let deep = || spec("deep", "beta", "gpt-5", Some("high"));
+    let opus = "model = 'opus'\neffort = 'high'";
+    let cases: [Case<'_>; 8] = [
+        ("the stage's", coder(), opus, &[], &[], ("alpha", "opus")),
+        (
+            "the stage's, below the cap",
+            coder(),
+            "model = 'opus'\neffort = 'medium'",
+            &[],
+            &["effort high"],
+            ("alpha", "opus"),
+        ),
+        (
+            "the stage's, with a plan's effort",
+            coder(),
+            opus,
+            &[("effort", "medium")],
+            &["effort high"],
+            ("alpha", "opus"),
+        ),
+        (
+            "the stage's, with a plan's model for another runtime",
+            coder(),
+            "program = 'beta'\nmodel = 'gpt-5'\neffort = 'high'",
+            &[("model", "haiku")],
+            &[],
+            ("beta", "gpt-5"),
+        ),
+        (
+            "the stage's, named again by the plan",
+            coder(),
+            opus,
+            &[("model", "opus")],
+            &[],
+            ("alpha", "opus"),
+        ),
+        (
+            "the stage's, with an escalate_to",
+            escalating(coder(), deep()),
+            opus,
+            &[],
+            &["agent deep"],
+            ("beta", "gpt-5"),
+        ),
+        (
+            "the plan's, over the stage's",
+            coder(),
+            opus,
+            &[("model", "haiku"), ("effort", "medium")],
+            &["effort high", "agent coder"],
+            ("alpha", "sonnet"),
+        ),
+        ("an experiment's", coder(), "", &[], &[], ("alpha", "haiku")),
+    ];
+    let mut wrong = Vec::new();
+    for (case, author, stage, planned, steps, (runtime, model)) in cases {
+        let mut run = worked(author, planned);
+        run.apply(Event::StageModelsKept);
+        if stage.is_empty() {
+            let id = crate::ids::ExperimentId(1);
+            run.w.experiments.insert(id, haiku_authors(id));
+        } else {
+            run.set_stage(stage);
+        }
+        let got = (climb(&mut run), run.author());
+        let due = (
+            steps.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            runs(runtime, model, Some("high")),
+        );
+        if got != due {
+            wrong.push(format!("{case}: {got:?}, not {due:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An experiment whose variant, haiku for authors, ankh#44 is in.
+fn haiku_authors(id: crate::ids::ExperimentId) -> crate::experiment::Experiment {
+    use crate::experiment::{Arm, Better, Experiment, Judge, Member, Origin, State, Variant};
+    Experiment {
+        id,
+        project: ProjectId::new("ankh"),
+        variant: Variant::Agent {
+            role: Role::Author,
+            runtime: None,
+            model: Some("haiku".into()),
+            effort: None,
+        },
+        share: 50,
+        judge: Judge {
+            score: "rounds".into(),
+            better: Better::Lower,
+        },
+        size: 5,
+        budget: Default::default(),
+        origin: Origin::Person("person".into()),
+        replay: Vec::new(),
+        started_ms: 1,
+        members: vec![Member {
+            issue: watch44(),
+            arm: Arm::Variant,
+        }],
+        spent_cents: 0,
+        state: State::Running,
+        result: None,
+        decision: None,
+        ended_ms: None,
+    }
+}
+
 fn an_arbiters_send_back_escalates_even_on_the_first_round() {
     let mut run = worked(climber(), &[]);
     run.apply(Event::SettingSet {
@@ -842,6 +992,70 @@ fn a_replay_of_the_log_gives_the_same_steps_runtime_model_effort_and_text() {
         effort,
         Some(Some("escalation at round 2 (review block)".into()))
     );
+}
+
+fn a_step_before_the_model_rule_stays_and_a_later_author_keeps_its_stages_model() {
+    let counters = serde_json::to_string(&World::default().counters).expect("counters");
+    assert!(!counters.contains("stage_models_kept"), "{counters}");
+    let mut run = worked(spec("coder", "alpha", "sonnet", Some("high")), &[]);
+    run.set_stage("model = 'opus'");
+    assert_eq!(run.author(), runs("alpha", "opus", Some("high")));
+    run.ci_fails();
+    run.ci_fails();
+    let step = run.w.issues[&watch44()].escalations.last().cloned();
+    assert_eq!(
+        step.and_then(|e| e.agent).map(|a| a.id),
+        Some("coder".into())
+    );
+    run.apply(Event::StageModelsKept);
+    assert_eq!(run.author(), runs("alpha", "sonnet", Some("high")));
+    let replayed = |run: &Run| {
+        let empty = World {
+            catalog: catalog(),
+            ..World::default()
+        };
+        let (w, _) = empty.replay_onto(&run.log);
+        assert_eq!(w.issues, run.w.issues);
+        assert!(w.counters.stage_models_kept);
+    };
+    replayed(&run);
+    run.apply(Event::Moved {
+        issue: watch44(),
+        stage: Stage::Ready,
+    });
+    replayed(&run);
+    let steps = climb(&mut run);
+    assert!(steps.is_empty(), "{steps:?}");
+    assert_eq!(run.author(), runs("alpha", "opus", Some("high")));
+}
+
+fn a_daemon_records_the_model_rule_once_while_it_decides_the_global_stream() {
+    let claims = |global| {
+        Some(crate::Claims {
+            daemon: "vimes".into(),
+            global,
+            ..Default::default()
+        })
+    };
+    let recorded = |host: &crate::Host| {
+        host.logged()
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::StageModelsKept))
+            .count()
+    };
+    let mut host = crate::Host::new(World::default(), Vec::new());
+    host.set_claims(claims(false));
+    host.keep_stage_models(1).expect("a start");
+    host.recover(2).expect("a round");
+    assert_eq!(recorded(&host), 0, "another daemon decides the stream");
+    host.set_claims(claims(true));
+    host.recover(3).expect("a round");
+    host.recover(4).expect("a round");
+    assert_eq!(recorded(&host), 1, "it took the stream over");
+    host.reload(World::default());
+    host.recover(5).expect("a round");
+    host.recover(6).expect("a round");
+    assert_eq!(recorded(&host), 1, "the commit that held it failed");
 }
 
 /// ankh#44 worked on by author-1, with `starts` at 1 so an end that counted

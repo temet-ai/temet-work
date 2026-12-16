@@ -99,7 +99,9 @@ fn hold_starts_the_daemon_held_and_its_store_keeps_one_hold_and_the_new_review_r
         assert!(status.starts_with("Held since "), "hold {hold}: {status}");
     }
     assert_eq!(db.events_of("Held"), 1);
-    assert_eq!(db.events_of("LoopRulesChanged"), 1);
+    for kind in ["LoopRulesChanged", "StageModelsKept"] {
+        assert_eq!(db.events_of(kind), 1, "{kind}");
+    }
     #[cfg(target_os = "linux")]
     a_daemon_with_no_machine_file_starts_from_the_database_it_is_given(&db);
 }

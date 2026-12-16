@@ -927,6 +927,127 @@ fn a_start_refused_for_its_machine_file_leaves_no_claim() {
     assert!(held.is_empty(), "{held:?}");
 }
 
+/// An author switched before the store holds [`Event::StageModelsKept`] stays switched
+/// when a newer build starts on it; one sent back after that keeps its stage's model.
+fn a_newer_build_records_the_model_rule_once_and_keeps_the_steps_taken_before_it() {
+    use temet_work_core::flow::{DEFAULT_FLOW, FLOW_SETTING};
+    use temet_work_core::model::{AgentSpec, Check, Plan, Stage};
+    use temet_work_core::settings::{Scope, Value};
+
+    let fails = |host: &mut Host, key: &str| {
+        let ready = Event::PullRequestReady {
+            issue: issue(key),
+            pull: Some(format!("7{key}")),
+            pulls: Default::default(),
+            replies: Vec::new(),
+            tests: None,
+        };
+        let failed = Event::ChecksFinished {
+            issue: issue(key),
+            passed: false,
+            failing: Vec::new(),
+            on_main: Vec::new(),
+        };
+        for e in [ready, failed] {
+            host.handle(NOW, e).expect("an event");
+        }
+    };
+    let fake = Fake::default();
+    let mut older = Host::new(World::default(), Vec::new());
+    for mut e in setup() {
+        if let Event::GroupCreated { agents, .. } = &mut e {
+            let coder = AgentSpec {
+                id: "coder".into(),
+                runtime: "claude".into(),
+                model: "sonnet".into(),
+                effort: Some("high".into()),
+                escalate_to: None,
+            };
+            agents.insert(Role::Author, coder);
+        }
+        older.handle(NOW, e).expect("an event");
+    }
+    for key in ["1", "2"] {
+        let yard = FolderId::new(format!("yard-{key}"));
+        let mut author = refiner(&format!("author-{key}"), key);
+        if let Event::AgentStarted {
+            role,
+            machine,
+            folder,
+            ..
+        } = &mut author
+        {
+            *role = Role::Author;
+            *machine = MachineId::new("local");
+            *folder = Some(yard.clone());
+        }
+        for e in [
+            Event::FolderAdded {
+                folder: yard,
+                project: watch(),
+                machine: MachineId::new("local"),
+                path: format!("/srv/yard-{key}"),
+                kind: Default::default(),
+            },
+            refiner(&format!("refiner-{key}"), key),
+            Event::PlanWritten {
+                issue: issue(key),
+                plan: Plan {
+                    checks: vec![Check::new("the lamp burns", "a look at midnight")],
+                    ..Plan::default()
+                },
+            },
+            author,
+        ] {
+            older.handle(NOW, e).expect("an event");
+        }
+        assert_eq!(older.world().issues[&issue(key)].stage, Stage::Working);
+    }
+    let implement = "name = \"implement\"";
+    let flow = DEFAULT_FLOW.replace(implement, &format!("{implement}\nmodel = 'opus'"));
+    older
+        .handle(
+            NOW,
+            Event::SettingSet {
+                scope: Scope::Project(watch()),
+                role: None,
+                key: FLOW_SETTING.into(),
+                value: Value::Text(flow),
+                by: "file".into(),
+            },
+        )
+        .expect("an event");
+    for key in ["1", "1", "2"] {
+        fails(&mut older, key);
+    }
+    block_on(fake.commit(vec![older.take_batch()])).expect("a commit");
+
+    for start in 0..2 {
+        let mut newer = Daemon::start(fake.daemon("vimes"), Wants::of);
+        newer.host.keep_stage_models(NOW).expect("a start");
+        if start == 1 {
+            fails(&mut newer.host, "2");
+        }
+        newer.commit().expect("a commit");
+    }
+
+    let kept = block_on(fake.events_after(Cursor::default(), vec!["StageModelsKept".into()], 10))
+        .expect("a read");
+    assert_eq!(kept.events.len(), 1);
+    let found = block_on(store::history::verify(&fake, Default::default())).expect("a replay");
+    assert!(found.agrees(), "{:?}", found.differs);
+    let world = World::from_loaded(block_on(fake.load()).expect("a load"), Default::default());
+    for (key, steps, model) in [("1", 1, "sonnet"), ("2", 0, "opus")] {
+        let i = &world.issues[&issue(key)];
+        let runs = world.chosen(&GroupId::new("watch"), Role::Author, Some(&i.id));
+        assert_eq!(
+            (i.send_backs, i.escalations.len(), runs.model.as_deref()),
+            (2, steps, Some(model)),
+            "watch#{key}"
+        );
+    }
+}
+
 /// A person's command about an issue another daemon holds is refused first
 /// for want of the person token, naming no daemon; with the token, it is
 /// refused naming the holder, and so is a stop of an agent on that issue.
@@ -2217,6 +2338,7 @@ fn daemons_on_several_machines_each_work_what_their_own_file_lists() {
         machines::both_hold_what_either_file_lists_whichever_starts_first_or_again,
         machines::a_project_on_both_machines_is_shared_and_worked_where_it_is_claimed,
         machines::an_older_store_goes_on_under_the_machines_name_and_is_written_once,
+        a_newer_build_records_the_model_rule_once_and_keeps_the_steps_taken_before_it,
         machines::a_lone_daemon_records_no_home_and_keeps_its_checkout_over_ssh,
     );
 }

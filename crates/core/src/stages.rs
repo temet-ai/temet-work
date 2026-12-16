@@ -45,6 +45,8 @@ pub(crate) struct Selection {
     pub model: Option<(String, Pick)>,
     pub effort: Option<(String, Pick)>,
     pub agent: Option<AgentSpec>,
+    /// Whether the issue's own model setting changes which model the agent runs.
+    pub model_changed: bool,
 }
 
 impl From<Selection> for Chosen {
@@ -414,10 +416,10 @@ impl World {
             experiment("model")
                 .filter(|_| experiment("runtime").is_none_or(|(r, _)| runs == Some(&r)))
         };
-        let model = runs
+        let set = runs
             .and_then(|r| task(&format!("model.{r}")))
-            .or_else(|| task("model"))
-            .or_else(variant_model)
+            .or_else(|| task("model"));
+        let unset = variant_model()
             .or_else(|| {
                 reviewer
                     .and_then(|r| model_of(&reviewer_program, &r.model))
@@ -429,6 +431,10 @@ impl World {
                     .map(from_stage)
             })
             .or_else(|| own.map(|a| from_agent(a.model.clone())));
+        let model_changed = set
+            .as_ref()
+            .is_some_and(|(v, _)| unset.as_ref().is_none_or(|(u, _)| u != v));
+        let model = set.or(unset);
         let effort = match step {
             Some(e) => {
                 given("effort", true).or_else(|| e.effort.clone().map(|v| (v, Pick::Escalation)))
@@ -444,6 +450,7 @@ impl World {
             model,
             effort,
             agent,
+            model_changed,
         }
     }
 
