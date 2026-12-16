@@ -6853,6 +6853,11 @@ mod accounts;
 #[path = "daemon/corpus.rs"]
 mod corpus;
 
+/// Antigravity CLI agents told apart by their launches, in a file of its own.
+#[cfg(feature = "harness-agy")]
+#[path = "daemon/agy.rs"]
+mod agy_launches;
+
 /// Agents on the fake runner and on tmux at once, in a file of its own.
 #[cfg(feature = "runner-tmux")]
 #[path = "daemon/runners.rs"]
@@ -7049,6 +7054,8 @@ fn agents_start_on_their_runner_and_account_and_wait_out_a_usage_limit() {
         accounts::with_no_account_set_agents_start_on_the_daemons_own_sign_in,
         #[cfg(feature = "harness-claude")]
         corpus::an_agents_manifest_lists_the_files_its_fixture_holds,
+        #[cfg(feature = "harness-agy")]
+        agy_launches::each_agy_agent_of_a_folder_is_read_by_its_own_launch,
         #[cfg(feature = "runner-tmux")]
         runners::a_runner_set_to_tmux_globally_starts_every_agent_in_tmux,
         #[cfg(feature = "runner-tmux")]

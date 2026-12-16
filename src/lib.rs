@@ -323,6 +323,8 @@ fn harnesses_with(extensions: &ext::Extensions) -> Result<harness::Harnesses, St
     );
     #[cfg(feature = "harness-agy")]
     part.add_checked(Box::new(agy::harness::Agy), agy::harness::readiness());
+    #[cfg(feature = "harness-agy")]
+    part.add_status_lines(Box::new(agy::harness::Agy));
     #[cfg(feature = "harness-bridge")]
     for r in &extensions.runtimes {
         let id = harness::Harness::id(r);
@@ -531,6 +533,8 @@ pub struct AgentSession {
     pub started_ms: Option<u64>,
     /// The SHA-256 of its task, as 64 lower-case hex digits.
     pub task_sha256: Option<String>,
+    /// The SHA-256 of the secret its launch was given, as 64 lower-case hex digits.
+    pub launch_sha256: Option<String>,
     /// The id its runtime was told to give its session.
     pub session_id: Option<String>,
 }
@@ -550,6 +554,7 @@ pub fn agent_usage(
             folder: session.folder.clone(),
             started_ms: session.started_ms,
             task_sha256: session.task_sha256.clone(),
+            launch_sha256: session.launch_sha256.clone(),
             session_id: session.session_id.clone(),
         };
         let part = harnesses();

@@ -2560,7 +2560,10 @@ authors = 2  # how many authors work there at once, each in a worktree of that c
 
 `temet-work` must be on the `PATH` of the other machine, as an agent's own commands run
 there. A Claude Code agent's status line runs `temet-work statusline claude` there too, which
-keeps the session's cost; without it the agent shows no cost.
+keeps the session's cost; without it the agent shows no cost. An Antigravity CLI agent's status
+line runs `temet-work statusline agy` there, which keeps the id of its conversation. With no
+`temet-work` on the `PATH`, or one too old to know that command, an agent whose program was
+lost starts fresh instead of carrying on its conversation.
 
 A person who works on the other machine too runs a person's commands from there (`hold`,
 `move` and the rest) with a copy of the daemon's person-token file,
@@ -2657,9 +2660,10 @@ daemon starts a fresh one; the line goes once a start succeeds.
 Once a minute the daemon also reads each live agent's session on its machine the same way:
 herdr-core runs `temet-work agent-usage RUNTIME ...` there, which reads the agent's Claude Code
 transcript or Codex rollout in that machine's own user files and prints the agent's context
-and usage. A `temet-work` there without the command, or a machine that cannot be reached,
-leaves the agent's last reading as it was, or its context and usage cells empty, and lists no
-problem: the reading is shown, and the loop decides nothing on it.
+and usage. For an Antigravity CLI agent it prints only the conversation's id, from the record
+its status line kept there, and it stops once that id is found. A `temet-work` there without the
+command, or a machine that cannot be reached, leaves the agent's last reading as it was, or its
+context and usage cells empty, and is listed under Problems as `read usage of AGENT`.
 
 A refiner, reviewer, arbiter or investigator on another machine runs in the readers' folder of
 its project on that machine: `readers` in the worktrees folder of its checkout there, else the

@@ -419,6 +419,7 @@ mod tests {
             folder: Some(FOLDER.into()),
             started_ms: Some(STARTED),
             task_sha256: task.map(::harness::task_sha256),
+            launch_sha256: None,
             session_id: None,
         }
     }

@@ -106,6 +106,7 @@ pub fn check(runtime: &dyn Harness) -> Result<(), String> {
         folder: Some(folder.into()),
         started_ms: Some(1_795_000_000_000),
         task_sha256: None,
+        launch_sha256: None,
         session_id: Some("contract-session".into()),
     };
     if let Some(read) = runtime.usage_program(&session)

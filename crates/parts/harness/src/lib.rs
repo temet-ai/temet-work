@@ -27,8 +27,8 @@ pub use temet_work_core::variants::{Do, Piece, Place, Variant};
 pub use temet_work_core::corpus::{Ask, Dir, Rule, Spec, Subject};
 pub use temet_work_core::ids::{AgentId, IssueId, MachineId, ProjectId};
 pub use temet_work_core::launch::{
-    BIN_VAR, Brief, InputBox, InputCheck, Program, Resume, ResumeRun, Sandbox, ScheduleBrief,
-    ScheduleProgram,
+    BIN_VAR, Brief, InputBox, InputCheck, Program, Resume, ResumeRun, SECRET_VAR, Sandbox,
+    ScheduleBrief, ScheduleProgram,
 };
 
 pub mod history;
@@ -54,6 +54,10 @@ pub struct Session {
     /// hex digits ([`task_sha256`]); none for an agent this daemon did not
     /// start, as after a restart.
     pub task_sha256: Option<String>,
+    /// The digest of its launch's secret ([`launch_sha256`]); none when it had none. A
+    /// runtime outside this process is not sent it, and [`usage_program`] leaves it out.
+    #[serde(skip)]
+    pub launch_sha256: Option<String>,
     /// The id its runtime was told to give its session, for a runtime that
     /// takes one.
     pub session_id: Option<String>,
@@ -62,8 +66,18 @@ pub struct Session {
 /// The SHA-256 of `task` with the white space at its ends left out, as 64
 /// lower-case hex digits: how [`Session::task_sha256`] names a task.
 pub fn task_sha256(task: &str) -> String {
+    sha256(task.trim())
+}
+
+/// The SHA-256 of an agent's secret ([`SECRET_VAR`]) as it is, as 64 lower-case hex
+/// digits: how the log and [`Session::launch_sha256`] name one launch of an agent.
+pub fn launch_sha256(secret: &str) -> String {
+    sha256(secret)
+}
+
+fn sha256(text: &str) -> String {
     use sha2::Digest as _;
-    sha2::Sha256::digest(task.trim().as_bytes())
+    sha2::Sha256::digest(text.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
@@ -1353,6 +1367,7 @@ impl Part for Harnesses {
                     folder: world.agent_folder(a),
                     started_ms: world.activity.started_ms(&a.id),
                     task_sha256: self.tasks.get(&a.id).cloned(),
+                    launch_sha256: a.secret_digest.as_ref().map(|d| d.0.clone()),
                     session_id: a.session_id.clone(),
                 };
                 let mut program = runtime.usage_program(&session)?;
@@ -2106,7 +2121,10 @@ mod tests {
             true
         }
         fn usage_program(&self, session: &Session) -> Option<Program> {
-            Some(usage_program(Harness::id(self), session))
+            let mut program = usage_program(Harness::id(self), session);
+            let launch = session.launch_sha256.clone();
+            program.env.extend(launch.map(|l| ("LAUNCH".into(), l)));
+            Some(program)
         }
     }
 
@@ -2197,10 +2215,11 @@ mod tests {
                 base: None,
                 issue_text: None,
             };
-        world.apply_at(
-            1_795_000_000_000,
-            &started(&vimes.agent.0, "reads", vimes.brief.session_id.clone()),
-        );
+        let mut first = started(&vimes.agent.0, "reads", vimes.brief.session_id.clone());
+        if let Event::AgentStarted { secret_digest, .. } = &mut first {
+            *secret_digest = Some(temet_work_core::Digest(launch_sha256("octarine")));
+        }
+        world.apply_at(1_795_000_000_000, &first);
         world.apply_at(1_795_000_060_000, &started("refiner-9", "fake", None));
         world.apply_at(1_795_000_120_000, &started("refiner-10", "reads", None));
         world.apply_at(
@@ -2241,6 +2260,12 @@ mod tests {
             "{:?}",
             again[&vimes.agent].argv
         );
+        for read in [&programs[&vimes.agent], &again[&vimes.agent]] {
+            let launch = ("LAUNCH".to_string(), launch_sha256("octarine"));
+            assert!(read.env.contains(&launch), "{read:?}");
+            assert!(!read.argv.contains(&launch.1), "{read:?}");
+            assert!(!read.argv.iter().any(|a| a == "--launch-sha256"));
+        }
     }
 
     /// A runtime that resumes sessions, as Claude's does: `resumes-agent

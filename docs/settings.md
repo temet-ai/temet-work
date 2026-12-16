@@ -233,7 +233,11 @@ The program each runtime starts, with the task as the first prompt:
 | `codex` | `codex FLAGS [--model M] [-c model_reasoning_effort=E] TASK` |
 | `gemini` | `gemini --approval-mode MODE --skip-trust [--model M] [--session-id ID] --prompt-interactive TASK` |
 | `opencode` | `opencode mini --standalone [--agent plan] [--model M[#E]] --prompt TASK` |
-| `agy` | `agy [PERMISSION FLAGS] [--model M] [--effort E] [--settings JSON] --prompt-interactive TASK` |
+| `agy` | `agy [PERMISSION FLAGS] [--model M] [--effort E] --settings JSON --prompt-interactive TASK` |
+
+The `agy` program's `--settings` trusts the agent's folder and sets temet-work's status line,
+which keeps the id of the agent's conversation (`docs/commands.md`); a scheduled session gets
+only the trusted folder.
 
 The `claude` program's `--settings` sets temet-work's status line. For a refiner, reviewer,
 arbiter, investigator or analyst it also denies each command that puts a copy of a repository's code

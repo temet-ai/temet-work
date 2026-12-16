@@ -140,6 +140,7 @@ fn every_runtime_passes_the_runtime_contract() {
     selection.effort = Some("tower".into());
     assert!(builders["codex"](&selection).unwrap_err().contains("tower"));
     assert_eq!(check(&Agy), Ok(()));
+    assert!(Agy.resumes());
     let runtimes: [&dyn Harness; 5] = [&FakeHarness, &Claude, &Codex, &Gemini, &Opencode];
     for runtime in runtimes {
         assert_eq!(check(runtime), Ok(()), "{}", runtime.id());
