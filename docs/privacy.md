@@ -367,7 +367,11 @@ it, or put it in a reply, the view or `events.jsonl`.
 
 Once a minute, for each live agent whose runtime has a reader (Claude Code and Codex), the
 daemon runs `temet-work agent-usage` on the agent's machine through herdr-core's
-`machine.exec`. The daemon itself opens no session file. On that machine the command reads the
+`machine.exec`. Its arguments hold the agent's work folder, its start time, the SHA-256 digest of
+its task and its session id, each where the daemon knows it. For an Antigravity CLI agent they hold
+only the work folder and the SHA-256 digest of the agent's secret; the command for another
+runtime leaves that digest out, and a runtime from outside the repository is not sent it. The daemon itself opens no session
+file. On that machine the command reads the
 agent's own session file: a Claude Code agent's transcript, `projects/*/SESSION.jsonl` under
 `CLAUDE_CONFIG_DIR` or else `~/.claude`, found by the session id the agent was started with;
 or a Codex agent's rollout, under `sessions/` in `CODEX_HOME` or else `~/.codex`, found by the
@@ -380,7 +384,7 @@ all, request counts when known, a cost where the runtime reports one, and that s
 it found one. Claude Code's cost is the one its status line last kept for the session (below);
 Codex reports none (`docs/findings/session-usage.md`). For an Antigravity CLI agent whose
 conversation's id the daemon does not hold yet, the same once-a-minute command reads the records
-its status line kept (below) and prints only that id. The daemon logs the
+its status line kept (below), finds the one with the digest of that agent's secret, and prints only that id. The daemon logs the
 id once (`SessionFound`), so a lost Codex or Antigravity CLI agent's session can be resumed. The daemon keeps each live agent's latest line in memory
 until the agent ends or the daemon stops, and reads them again after a restart. The command
 writes nothing. When an agent ends, the daemon logs its last observed request counts,
@@ -428,13 +432,14 @@ what it saw before; nothing of those files is kept. The running cost it keeps pe
 holds an analyst to its budget (`docs/commands.md`, "The analyst and its offerings").
 
 Each Antigravity CLI agent starts with `--settings` naming `temet-work statusline agy` as its
-status line, and with the SHA-256 digest of its task in `TEMET_WORK_TASK_SHA256` in its
-environment. Antigravity CLI runs that command with JSON on standard input, which holds the
+status line. Antigravity CLI runs that command with JSON on standard input, which holds the
 conversation's id and folder and also the account's e-mail address, its quota and the path of
-the transcript. The command keeps three values for a conversation, in
+the transcript. The command also reads the agent's secret from `TEMET_WORK_AGENT_TOKEN` in its
+environment, which it inherits from the agent. It keeps two values for a conversation, in
 `sessions/agy-CONVERSATION.json` under `~/.local/state/temet-work/` on the agent's machine:
-`folder`, `task_sha256` and `at_ms`, the time it first saw the conversation. It writes the file
-once and keeps nothing else of the input. A file unchanged for 30 days is removed when the next
+`folder`, and `launch_sha256`, the SHA-256 digest of that secret, which the daemon already logs
+when the agent starts. The secret itself is not written. The command writes the file once and keeps
+nothing else of the input. A file unchanged for 30 days is removed when the next
 conversation's is written. The command then reads `statusLine.command` from
 `~/.gemini/antigravity-cli/settings.json` and runs it with the same input; nothing of that file
 is kept. Before a lost agent's conversation is resumed, `temet-work has-session` reads the

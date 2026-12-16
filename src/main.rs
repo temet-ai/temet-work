@@ -785,11 +785,12 @@ fn has_session(args: &[String]) -> ExitCode {
 }
 
 /// `temet-work agent-usage RUNTIME [--folder PATH] [--started MS] [--task-sha256 HEX]
-/// [--session-id ID]` (hidden): prints the latest reading of an agent's session as one
+/// [--launch-sha256 HEX] [--session-id ID]` (hidden): prints an agent's latest reading as one
 /// line of JSON, or nothing. Exits 2 on bad arguments, 1 for a runtime this build lacks.
 fn agent_usage(args: &[String]) -> ExitCode {
     const USAGE: &str = "temet-work agent-usage RUNTIME [--folder PATH] [--started MS] \
-                         [--task-sha256 HEX] [--session-id ID] [--opened] [--since MS]";
+                         [--task-sha256 HEX] [--launch-sha256 HEX] [--session-id ID] [--opened] \
+                         [--since MS]";
     let Some((runtime, mut rest)) = args.split_first() else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -824,6 +825,7 @@ fn agent_usage(args: &[String]) -> ExitCode {
                 }
             },
             "--task-sha256" => session.task_sha256 = Some(value.clone()),
+            "--launch-sha256" => session.launch_sha256 = Some(value.clone()),
             "--session-id" => session.session_id = Some(value.clone()),
             _ => {
                 eprintln!("{USAGE}");

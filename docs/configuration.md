@@ -2563,9 +2563,7 @@ there. A Claude Code agent's status line runs `temet-work statusline claude` the
 keeps the session's cost; without it the agent shows no cost. An Antigravity CLI agent's status
 line runs `temet-work statusline agy` there, which keeps the id of its conversation. With no
 `temet-work` on the `PATH`, or one too old to know that command, an agent whose program was
-lost starts fresh instead of carrying on its conversation. So does one on a machine whose clock
-is behind the daemon's by more than the agent took to open its conversation, as the record then
-looks older than the agent.
+lost starts fresh instead of carrying on its conversation.
 
 A person who works on the other machine too runs a person's commands from there (`hold`,
 `move` and the rest) with a copy of the daemon's person-token file,

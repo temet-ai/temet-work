@@ -862,6 +862,7 @@ mod tests {
             folder: Some(folder.into()),
             started_ms: Some(1_796_190_000_000),
             task_sha256: None,
+            launch_sha256: Some("5e".repeat(32)),
             session_id: None,
         };
         assert_eq!(
@@ -870,6 +871,12 @@ mod tests {
                 .as_deref(),
             Some(SESSION),
             "the id of a session started with none is read from its rollout"
+        );
+        let read = Codex.usage_program(&session).expect("a reader").argv;
+        assert_eq!(read[..3], ["temet-work", "agent-usage", "codex"]);
+        assert_eq!(
+            read[3..],
+            ["--folder", "/srv/watch/w1", "--started", "1796190000000"]
         );
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&other);

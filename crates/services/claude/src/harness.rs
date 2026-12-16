@@ -1258,6 +1258,7 @@ mod tests {
             folder: Some("/srv/pseudopolis-yard/watch".into()),
             started_ms: Some(1_795_000_000_000),
             task_sha256: None,
+            launch_sha256: Some("5e".repeat(32)),
             session_id: None,
         };
         assert_eq!(Claude.usage_program(&session), None);

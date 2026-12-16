@@ -65,17 +65,12 @@ impl Agy {
     fn fresh(brief: &Brief) -> Program {
         let mut settings = trusted(brief.folder.as_deref());
         settings.insert("statusLine".into(), statusline::settings());
-        let mut program = Self::base(
+        Self::base(
             &brief.permission,
             brief.model.as_deref(),
             brief.effort.as_deref(),
             Some(serde_json::Value::Object(settings).to_string()),
-        );
-        program.env.push((
-            statusline::TASK_VAR.into(),
-            ::harness::task_sha256(&brief.task),
-        ));
-        program
+        )
     }
 
     fn prompted(mut program: Program, task: &str) -> Program {
@@ -164,19 +159,25 @@ impl Harness for Agy {
         Some(Self::prompted(program, &resume.message))
     }
 
-    /// The id in the record its status line kept ([`session::find`]).
+    /// The id in the record its launch's status line kept ([`session::find`]).
     fn found_session_id(&self, session: &Session) -> Option<String> {
         session::find(&state_folder()?, session)
     }
 
-    /// `temet-work agent-usage agy ...`, which finds the session's id, for a session
-    /// whose id is not known and whose folder, start and task are.
+    /// `temet-work agent-usage agy --folder PATH --launch-sha256 HEX`, which finds the
+    /// session's id, for a session whose id is not known and whose folder and launch are.
     fn usage_program(&self, session: &Session) -> Option<Program> {
-        let findable = session.session_id.is_none()
-            && session.folder.is_some()
-            && session.started_ms.is_some()
-            && session.task_sha256.is_some();
-        findable.then(|| ::harness::usage_program(self.id(), session))
+        if session.session_id.is_some() {
+            return None;
+        }
+        let launch = session.launch_sha256.clone()?;
+        let place = Session {
+            folder: Some(session.folder.clone()?),
+            ..Session::default()
+        };
+        let mut program = ::harness::usage_program(self.id(), &place);
+        program.argv.extend(["--launch-sha256".into(), launch]);
+        Some(program)
     }
 
     /// Whether its record names `folder` and its file is there ([`session::has_session`]).
@@ -219,14 +220,13 @@ impl ::harness::StatusLines for Agy {
         &self,
         input: &[u8],
         state: &Path,
-        now_ms: u64,
+        _now_ms: u64,
     ) -> Option<::harness::StatusLine> {
-        let task = std::env::var(statusline::TASK_VAR).ok();
+        let secret = std::env::var(::harness::SECRET_VAR).ok();
         let at = statusline::At {
             state,
             home: &home()?,
-            task: task.as_deref(),
-            now_ms,
+            secret: secret.as_deref(),
             nested: std::env::var_os(statusline::NESTED_VAR).is_some(),
         };
         Some(statusline::run(input, &at, &mut statusline::Machine))
@@ -365,7 +365,6 @@ mod tests {
                 ),
                 (Agy.schedule_program(&schedule).unwrap(), &trusted, &start),
             ];
-            let digest = ::harness::task_sha256("Mend the clock");
             for (program, settings, last) in programs {
                 let mut argv = program.argv;
                 if let Some(at) = argv.iter().position(|a| a == "--settings") {
@@ -376,9 +375,6 @@ mod tests {
                     assert_eq!(*settings, serde_json::json!({}), "{case}");
                 }
                 assert_eq!(argv, [&["agy"][..], &args, last].concat(), "{case}");
-                let task = program.env.iter().find(|(k, _)| k == statusline::TASK_VAR);
-                let kept = settings.get("statusLine").map(|_| &digest);
-                assert_eq!(task.map(|(_, v)| v), kept, "{case}");
             }
         }
         let takes = Agy.takes();

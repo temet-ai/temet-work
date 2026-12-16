@@ -323,7 +323,9 @@ the start; Codex is not, so the runner part logs the id its reader finds in the 
 once (`SessionFound`), and a Codex agent lost before that starts fresh. Antigravity CLI is not
 given one either, and opens a new conversation for an id it does not have and another folder's
 without asking. Its status line (`agy::harness::statusline`) keeps a record of each
-conversation's folder, task digest and time; the id is found from that record, and the check
+conversation's folder and the digest of its launch's secret. The daemon logs that digest with the
+start (`AgentStarted`), so the id is found from the one record with the launch's digest, also after
+a daemon restart. With no such record, or two, the next start is fresh (`Fresh::NoSession`). The check
 passes only when the record names the agent's folder and the conversation's file is there.
 
 A `tell` records `MessageSent` on the issue. A Claude Code agent of the refiner, author,

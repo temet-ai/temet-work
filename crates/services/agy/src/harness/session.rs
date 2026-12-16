@@ -11,26 +11,24 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
-/// The id of `session`'s conversation: the earliest record under `state` from its start
-/// on, with its folder and its task. None when one of the three is not known.
+/// The id of `session`'s conversation: that of the one record under `state` its launch
+/// kept in its folder. None when either is not known, or its launch kept no record
+/// there or more than one.
 pub fn find(state: &Path, session: &Session) -> Option<String> {
     let folder = session.folder.as_ref()?;
-    let started = session.started_ms?;
-    let task = session.task_sha256.as_ref()?;
-    std::fs::read_dir(state.join("sessions"))
+    let launch = session.launch_sha256.as_ref()?;
+    let mut kept = std::fs::read_dir(state.join("sessions"))
         .ok()?
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name();
             let id = name.to_str()?.strip_prefix("agy-")?.strip_suffix(".json")?;
             let record = Record::read(&record_file(state, id)?)?;
-            let fits = record.at_ms >= started
-                && record.task_sha256 == *task
+            let fits = record.launch_sha256.as_ref() == Some(launch)
                 && same_folder(&record.folder, folder);
-            fits.then(|| (record.at_ms, id.to_string()))
-        })
-        .min()
-        .map(|(_, id)| id)
+            fits.then(|| id.to_string())
+        });
+    kept.next().filter(|_| kept.next().is_none())
 }
 
 /// Whether the conversation `id` can be resumed in `folder`: its record under `state`
@@ -63,7 +61,6 @@ pub fn has_session(home: &Path, state: &Path, folder: &Path, id: &str) -> Result
 mod tests {
     use super::super::{scratch, statusline};
     use super::*;
-    use ::harness::task_sha256;
     use std::path::PathBuf;
 
     const CARROT: &str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
@@ -98,15 +95,13 @@ mod tests {
             yard
         }
 
-        /// agy shows its status line for the conversation `id` of an agent with `task`.
-        fn line(&self, id: &str, task: Option<&str>, now_ms: u64) {
+        /// agy shows its status line for the conversation `id` of the launch `secret`.
+        fn line(&self, id: &str, secret: &str) {
             let input = serde_json::json!({"cwd": self.watch, "conversation_id": id});
-            let task = task.map(task_sha256);
             let at = statusline::At {
                 state: &self.state,
                 home: &self.home,
-                task: task.as_deref(),
-                now_ms,
+                secret: Some(secret),
                 nested: false,
             };
             statusline::run(input.to_string().as_bytes(), &at, &mut statusline::Machine);
@@ -114,78 +109,54 @@ mod tests {
     }
 
     #[test]
-    fn each_agent_of_a_folder_is_found_by_its_folder_start_and_task() {
+    fn each_launch_of_one_task_in_one_folder_is_found_whichever_shows_its_line_first() {
         let yard = Yard::new("find");
-        const LATER: &str = "3d604adc-4bc3-43f4-aa5b-2238f5eec649";
-        const NO_TASK: &str = "4e715bed-5cd4-4405-bb6c-334906ffd75a";
-        yard.line(CARROT, Some("Mend the clock"), 100);
-        yard.line(ANGUA, Some("Walk the wall"), 101);
-        yard.line(LATER, Some("Mend the clock"), 200);
-        yard.line("", Some("Wind the clock"), 100);
-        yard.line(NO_TASK, None, 100);
-        assert!(!record_file(&yard.state, NO_TASK).unwrap().exists());
+        const CHEERY: &str = "3d604adc-4bc3-43f4-aa5b-2238f5eec649";
+        const DETRITUS: &str = "4e715bed-5cd4-4405-bb6c-334906ffd75a";
+        const UNNAMED: &str = "60937d0f-7ef6-4627-9d8e-556b28119f7c";
         const TORN: &str = "5f826cfe-6de5-4516-8c7d-445a17008e6b";
-        std::fs::write(record_file(&yard.state, TORN).unwrap(), "{").expect("torn");
         let cases = [
+            ("the first launch", &yard.watch, Some("first"), Some(CARROT)),
             (
-                "the first agent",
+                "the second launch",
                 &yard.watch,
-                100,
-                Some("Mend the clock"),
-                Some(CARROT),
-            ),
-            (
-                "the other agent",
-                &yard.watch,
-                100,
-                Some("Walk the wall"),
+                Some("second"),
                 Some(ANGUA),
-            ),
-            (
-                "a later start",
-                &yard.watch,
-                101,
-                Some("Mend the clock"),
-                Some(LATER),
-            ),
-            (
-                "started after all",
-                &yard.watch,
-                201,
-                Some("Mend the clock"),
-                None,
-            ),
-            (
-                "another folder",
-                &yard.other,
-                100,
-                Some("Mend the clock"),
-                None,
             ),
             (
                 "a link to the folder",
                 &yard.link,
-                100,
-                Some("Mend the clock"),
+                Some("first"),
                 Some(CARROT),
             ),
-            (
-                "no conversation yet",
-                &yard.watch,
-                100,
-                Some("Wind the clock"),
-                None,
-            ),
-            ("no digest", &yard.watch, 100, None, None),
+            ("another folder", &yard.other, Some("first"), None),
+            ("no conversation yet", &yard.watch, Some("third"), None),
+            ("two conversations", &yard.watch, Some("fourth"), None),
+            ("a launch not known", &yard.watch, None, None),
         ];
-        for (case, folder, started, task, found) in cases {
+        let find_as = |folder: &PathBuf, secret: Option<&str>| {
             let session = Session {
                 folder: Some(folder.clone()),
-                started_ms: Some(started),
-                task_sha256: task.map(task_sha256),
+                started_ms: Some(100),
+                task_sha256: Some(::harness::task_sha256("Mend the clock")),
+                launch_sha256: secret.map(::harness::launch_sha256),
                 session_id: None,
             };
-            assert_eq!(find(&yard.state, &session).as_deref(), found, "{case}");
+            find(&yard.state, &session)
+        };
+        yard.line("", "first");
+        yard.line(ANGUA, "second");
+        assert_eq!(find_as(&yard.watch, Some("first")), None, "only the second");
+        yard.line(CARROT, "first");
+        yard.line(ANGUA, "first");
+        yard.line("", "third");
+        yard.line(CHEERY, "fourth");
+        yard.line(DETRITUS, "fourth");
+        std::fs::write(record_file(&yard.state, TORN).unwrap(), "{").expect("torn");
+        let unnamed = serde_json::json!({"folder": yard.watch}).to_string();
+        std::fs::write(record_file(&yard.state, UNNAMED).unwrap(), unnamed).expect("no launch");
+        for (case, folder, secret, found) in cases {
+            assert_eq!(find_as(folder, secret).as_deref(), found, "{case}");
         }
         let _ = std::fs::remove_dir_all(&yard.dir);
     }
@@ -193,7 +164,7 @@ mod tests {
     #[test]
     fn a_conversation_that_cannot_be_resumed_is_refused_with_the_reason() {
         let yard = Yard::new("check");
-        yard.line(CARROT, Some("Mend the clock"), 100);
+        yard.line(CARROT, "octarine");
         let check = |folder: &Path, id: &str| has_session(&yard.home, &yard.state, folder, id);
         let gone = yard.dir.join("gone");
         let cases = [
@@ -216,6 +187,9 @@ mod tests {
         std::fs::write(file, "").expect("conversation");
         assert_eq!(check(&yard.watch, CARROT), Ok(()));
         assert_eq!(check(&yard.link, CARROT), Ok(()));
+        let unnamed = serde_json::json!({"folder": yard.watch}).to_string();
+        std::fs::write(record_file(&yard.state, CARROT).unwrap(), unnamed).expect("record");
+        assert_eq!(check(&yard.watch, CARROT), Ok(()), "a record of no launch");
         let _ = std::fs::remove_dir_all(&yard.dir);
     }
 }

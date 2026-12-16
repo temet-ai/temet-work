@@ -251,6 +251,7 @@ impl Sessions for LiveSessions {
                 folder: Some(launch.folder.clone()),
                 started_ms: Some(crate::daemon::now_ms()),
                 task_sha256: Some(harness::task_sha256(&launch.task)),
+                launch_sha256: None,
                 session_id: Some(session_id),
             },
         );

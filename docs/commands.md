@@ -4044,14 +4044,18 @@ not be asked, or the build lacks it, it exits 1 with the reason on standard erro
 runs it every ten minutes for each `[[account]]`, on the account's machine through
 herdr-core, with the account's folder in that variable.
 The hidden command `temet-work agent-usage RUNTIME [--folder PATH] [--started MS]
-[--task-sha256 HEX] [--session-id ID]` reads an agent's session from the runtime's own files
-on the machine it runs on and prints one line of JSON: `context_tokens`, `context_window` when
+[--task-sha256 HEX] [--launch-sha256 HEX] [--session-id ID]` reads an agent's session from the
+runtime's own files on the machine it runs on and prints one line of JSON: `context_tokens`, `context_window` when
 it is known, `total_tokens`, and `cost_cents` where the runtime reports a cost. For a session
 given no `--session-id`, as a Codex or Antigravity CLI agent's, the line also holds
 `session_id`, the id the runtime's files give the session, when they give one. For `agy` the
-line holds nothing else, and the id is that of the earliest record its status line kept (below)
-at or after `--started` with the same folder and task digest; without all three it finds none,
-and the daemon then does not run the command. It prints
+line holds nothing else. `--launch-sha256`, which the daemon gives for `agy` only, is the digest of
+the secret it gave that one start of the agent, and the id is that of the one record its status line kept (below) with that
+digest and folder, so two agents started on the same task in the same folder are told apart. When
+there is no such record, or the same start opened more than one conversation, it finds none. The
+daemon does not run the command for an `agy` agent with no folder or digest. An agent whose id was
+not found when it ended starts fresh, and `temet-work runs` gives its successor's `start` as
+`{"fresh":"no_session"}`. It prints
 nothing when the files say nothing about the session, and exits 0 either way; a runtime the
 build lacks exits 1 with the reason on standard error. The daemon runs it once a minute on
 each live agent's machine through herdr-core, for `agy` only until the agent's id is found, and
@@ -4071,9 +4075,9 @@ with its code, so the person's line looks as before; with no command of the pers
 writes nothing and exits 0. Run with `TEMET_WORK_STATUSLINE` set, it does nothing.
 Each Antigravity CLI agent starts with `"${TEMET_WORK_BIN:-temet-work}" statusline agy` in the
 same way, shown below Antigravity CLI's own line (`stack_with_default`). On the first line that
-names a conversation the command keeps its folder, the digest of the agent's task, which the
-agent's environment holds in `TEMET_WORK_TASK_SHA256`, and the time in
-`sessions/agy-CONVERSATION.json` under the same state folder; it never changes that file. It
+names a conversation the command keeps its folder and the SHA-256 digest of the agent's secret,
+which it reads from `TEMET_WORK_AGENT_TOKEN`, in `sessions/agy-CONVERSATION.json` under the same
+state folder; it never changes that file, and writes none when that variable is missing or empty. It
 then runs `statusLine.command` from `~/.gemini/antigravity-cli/settings.json` as above. A record
 that cannot be written is reported on standard error, and the person's command still runs.
 The hidden command `temet-work has-session RUNTIME FOLDER ID` says whether the runtime can

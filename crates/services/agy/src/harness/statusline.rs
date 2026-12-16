@@ -11,9 +11,6 @@ use serde_json::Value;
 /// `temet-work` through `TEMET_WORK_BIN` ([`::harness::BIN_VAR`]).
 pub const COMMAND: &str = r#""${TEMET_WORK_BIN:-temet-work}" statusline agy"#;
 
-/// The variable that holds the digest of an agent's task ([`::harness::task_sha256`]).
-pub const TASK_VAR: &str = "TEMET_WORK_TASK_SHA256";
-
 /// The variable set for the person's own command, so a command that runs
 /// temet-work's again runs nothing.
 pub const NESTED_VAR: &str = "TEMET_WORK_STATUSLINE";
@@ -50,10 +47,9 @@ pub fn record_file(state: &Path, id: &str) -> Option<PathBuf> {
 pub struct Record {
     /// The folder it runs in, as agy names it.
     pub folder: PathBuf,
-    /// The digest of its agent's task.
-    pub task_sha256: String,
-    /// When it was first seen, in milliseconds since 1970.
-    pub at_ms: u64,
+    /// The digest of the launch that opened it ([`::harness::launch_sha256`]); none in a
+    /// record that names no launch, which is found for no agent.
+    pub launch_sha256: Option<String>,
 }
 
 impl Record {
@@ -62,16 +58,14 @@ impl Record {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
         Some(Record {
             folder: v["folder"].as_str()?.into(),
-            task_sha256: v["task_sha256"].as_str()?.into(),
-            at_ms: v["at_ms"].as_u64()?,
+            launch_sha256: v["launch_sha256"].as_str().map(String::from),
         })
     }
 
     fn text(&self) -> String {
         serde_json::json!({
             "folder": self.folder.to_string_lossy(),
-            "task_sha256": self.task_sha256,
-            "at_ms": self.at_ms,
+            "launch_sha256": self.launch_sha256,
         })
         .to_string()
     }
@@ -132,20 +126,20 @@ impl System for Machine {
 
 /// Writes the record of `input`'s conversation under `state` when it has none, and
 /// first removes the records unchanged for [`KEPT`]. An input with no conversation
-/// yet, or a `task` that is no digest, writes nothing.
+/// yet, or a launch with no `secret`, writes nothing.
 fn keep(
     input: &Value,
     state: &Path,
-    task: Option<&str>,
-    now_ms: u64,
+    secret: Option<&str>,
     system: &mut dyn System,
 ) -> Result<(), String> {
     let text = |key: &str| input.get(key).and_then(Value::as_str);
-    let (Some(id), Some(folder), Some(task)) = (text("conversation_id"), text("cwd"), task) else {
+    let secret = secret.filter(|s| !s.is_empty());
+    let (Some(id), Some(folder), Some(secret)) = (text("conversation_id"), text("cwd"), secret)
+    else {
         return Ok(());
     };
-    let digest = task.len() == 64 && task.bytes().all(|b| b.is_ascii_hexdigit());
-    let Some(file) = record_file(state, id).filter(|f| digest && !f.exists()) else {
+    let Some(file) = record_file(state, id).filter(|f| !f.exists()) else {
         return Ok(());
     };
     let dir = state.join("sessions");
@@ -153,8 +147,7 @@ fn keep(
     remove_old(&dir);
     let record = Record {
         folder: folder.into(),
-        task_sha256: task.into(),
-        at_ms: now_ms,
+        launch_sha256: Some(::harness::launch_sha256(secret)),
     };
     system.write(&file, &record.text())
 }
@@ -184,15 +177,14 @@ fn person_command(home: &Path) -> Option<String> {
 }
 
 /// Where a status line runs and what it knows of its agent.
+#[derive(Clone, Copy)]
 pub struct At<'a> {
     /// temet-work's state folder.
     pub state: &'a Path,
     /// agy's own folder.
     pub home: &'a Path,
-    /// The digest of the agent's task ([`TASK_VAR`]).
-    pub task: Option<&'a str>,
-    /// The time, in milliseconds since 1970.
-    pub now_ms: u64,
+    /// The secret the agent's launch was given ([`::harness::SECRET_VAR`]).
+    pub secret: Option<&'a str>,
     /// Whether [`NESTED_VAR`] is set.
     pub nested: bool,
 }
@@ -207,7 +199,7 @@ pub fn run(input: &[u8], at: &At, system: &mut dyn System) -> StatusLine {
     let Ok(parsed) = serde_json::from_slice::<Value>(input) else {
         return StatusLine::default();
     };
-    if let Err(e) = keep(&parsed, at.state, at.task, at.now_ms, system) {
+    if let Err(e) = keep(&parsed, at.state, at.secret, system) {
         eprintln!("temet-work statusline: {e}");
     }
     let Some(command) = person_command(at.home) else {
@@ -226,7 +218,7 @@ pub fn run(input: &[u8], at: &At, system: &mut dyn System) -> StatusLine {
 mod tests {
     use super::super::{Agy, scratch};
     use super::*;
-    use ::harness::{Harness as _, Session, task_sha256};
+    use ::harness::{Harness as _, Session, launch_sha256, task_sha256};
 
     const ID: &str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
 
@@ -275,12 +267,10 @@ mod tests {
             let line = serde_json::json!({"statusLine": {"type": "command", "command": command}});
             std::fs::write(home.join("settings.json"), line.to_string()).expect("settings");
         };
-        let task = task_sha256("Mend the clock");
-        let at = |now_ms| At {
+        let at = At {
             state: &state,
             home: &home,
-            task: Some(&task),
-            now_ms,
+            secret: Some("octarine"),
             nested: false,
         };
         let input = serde_json::json!({
@@ -294,11 +284,16 @@ mod tests {
             full: true,
             ..Default::default()
         };
-        let line = run(&input, &at(1), &mut system);
+        let line = run(&input, &at, &mut system);
         assert_eq!((system.writes, line.code), (1, 3), "a write that fails");
+        for secret in [None, Some("")] {
+            let mut system = Counted::default();
+            let line = run(&input, &At { secret, ..at }, &mut system);
+            assert_eq!((system.writes, line.code), (0, 3), "{secret:?}");
+        }
         let mut system = Counted::default();
-        for now_ms in [10, 20, 30] {
-            let line = run(&input, &at(now_ms), &mut system);
+        for _ in 0..3 {
+            let line = run(&input, &at, &mut system);
             assert_eq!(line.output, b"Vimes on the night watch\n");
             assert_eq!(line.code, 3);
         }
@@ -308,36 +303,39 @@ mod tests {
         let kept = std::fs::read_to_string(record_file(&state, ID).unwrap()).expect("the record");
         assert_eq!(
             serde_json::from_str::<Value>(&kept).expect("json"),
-            serde_json::json!({"folder": watch, "task_sha256": task, "at_ms": 10})
+            serde_json::json!({"folder": watch, "launch_sha256": launch_sha256("octarine")})
         );
         let left = |name: &str| sessions.join(name).exists();
         assert!(!left("agy-old.json") && left("agy-new.json") && left("claude-old.json"));
 
-        let nested = At {
-            nested: true,
-            ..at(40)
-        };
+        let nested = At { nested: true, ..at };
         assert_eq!(run(&ran.2, &nested, &mut system), StatusLine::default());
         for ours in [COMMAND, "temet-work statusline agy", " "] {
             says(ours);
-            let line = run(&ran.2, &at(50), &mut system);
+            let line = run(&ran.2, &at, &mut system);
             assert_eq!(line, StatusLine::default(), "{ours}");
         }
         assert_eq!((system.writes, system.commands.len()), (1, 3));
 
         let unknown = Session {
-            folder: Some(watch),
+            folder: Some(watch.clone()),
             started_ms: Some(5),
-            task_sha256: Some(task),
+            task_sha256: Some(task_sha256("Mend the clock")),
+            launch_sha256: Some(launch_sha256("octarine")),
             session_id: None,
         };
         let read = Agy.usage_program(&unknown).expect("read until it is found");
-        assert_eq!(read.argv[..3], ["temet-work", "agent-usage", "agy"]);
-        let mut unread = [(); 4].map(|()| unknown.clone());
+        let launch = launch_sha256("octarine");
+        assert_eq!(
+            read.argv[..4],
+            ["temet-work", "agent-usage", "agy", "--folder"]
+        );
+        assert_eq!(read.argv[4], watch.to_string_lossy());
+        assert_eq!(read.argv[5..], ["--launch-sha256", &launch]);
+        let mut unread = [(); 3].map(|()| unknown.clone());
         unread[0].session_id = Some(ID.into());
         unread[1].folder = None;
-        unread[2].started_ms = None;
-        unread[3].task_sha256 = None;
+        unread[2].launch_sha256 = None;
         for session in unread {
             assert_eq!(Agy.usage_program(&session), None, "{session:?}");
         }
