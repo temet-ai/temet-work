@@ -609,7 +609,8 @@ impl Project {
     pub(super) fn plan(&self, now_ms: u64) -> Plan {
         let hidden = self.list.kept.hidden();
         let query = self.list.query.as_str();
-        let filtering = !query.trim().is_empty() || !hidden.is_empty();
+        let filtering =
+            !query.trim().is_empty() || (self.list.kept.filters() && !hidden.is_empty());
         let mut counts: Vec<(IssueStatus, usize)> =
             IssueStatus::ALL.iter().map(|s| (*s, 0)).collect();
         let mut total = 0;
@@ -750,7 +751,7 @@ impl Project {
     pub(super) fn nothing(&self) -> &'static str {
         if !self.list.query.trim().is_empty() {
             "No issue matches the filter."
-        } else if !self.list.kept.hidden().is_empty() {
+        } else if self.list.kept.filters() && !self.list.kept.hidden().is_empty() {
             "No issue has a status the list shows."
         } else {
             "No open issues."

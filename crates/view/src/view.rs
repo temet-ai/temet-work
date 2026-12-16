@@ -356,6 +356,9 @@ pub struct Project {
     /// Each session stage's warm session; empty for a project that keeps none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warm: Vec<crate::warm::Line>,
+    /// What holds its work up and what it can start next.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attention: Vec<crate::attention::Attention>,
 }
 
 /// A stage declared in the project's flow.
@@ -1137,7 +1140,7 @@ impl View {
             .collect();
         let mut work = world.work_health();
         let roster = world.roster();
-        Self {
+        let mut view = Self {
             machines: machines(world),
             accounts: accounts(world),
             projects: world
@@ -1192,7 +1195,16 @@ impl View {
                 outcomes: outcomes(world),
             }),
             machine: Box::new(crate::machine::MachineView::of(world)),
+        };
+        let attention: Vec<_> = view
+            .projects
+            .iter()
+            .map(|p| crate::attention::of(&view, &p.id))
+            .collect();
+        for (project, attention) in view.projects.iter_mut().zip(attention) {
+            project.attention = attention;
         }
+        view
     }
 }
 
@@ -1297,6 +1309,7 @@ fn project(
         channel: world.channels.get(&p.id).copied(),
         schedules: Vec::new(),
         warm: world.warm_lines(&p.id),
+        attention: Vec::new(),
         stages: flow
             .stages
             .iter()

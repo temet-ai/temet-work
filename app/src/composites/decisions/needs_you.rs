@@ -1,55 +1,67 @@
-//! NeedsYou: the agents' decisions for the person to read, in one attention
-//! panel at the top of the middle column, costliest to undo first. Nothing waits on them; each
-//! can be overturned until its deadline. It draws nothing when there are no decisions.
+//! NeedsYou: what waits on the person, in one attention panel: the issues nothing moves on until
+//! they act, the one holding most others up first, then the agents' decisions that are costly to
+//! undo, each with its Overturn. It draws nothing when there is none.
 
 use std::rc::Rc;
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
+use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::labels::heading::Heading;
 use crate::components::labels::heading_title::HeadingTitle;
 use crate::components::labels::icon::{Icon, IconName};
 use crate::components::surfaces::cut_panel::CutPanel;
 use crate::components::surfaces::head_row::{HeadRow, HeadRowKind};
-use crate::composites::decisions::decision_row::{Decision, DecisionRow};
+use crate::composites::decisions::decision_row::{DecisionRow, OverturnChoice};
+use crate::composites::decisions::work_row::{OnWork, WorkRow, WorkRowFacts};
+use crate::composites::issues::issue_pane::IssueDecision;
 
-/// A decision in the list, with an id to tell it apart.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NeedsYouDecision {
-    pub id: SharedString,
-    pub decision: Decision,
-}
+/// The rows drawn until the person asks for all of them.
+pub const FIRST: usize = 5;
 
-type OnOverturn = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+type OnOverturn = Rc<dyn Fn(&SharedString, &OverturnChoice, &mut Window, &mut App)>;
+
+type OnToggle = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct NeedsYou {
-    decisions: Vec<NeedsYouDecision>,
-    note: Option<SharedString>,
+    decisions: Vec<IssueDecision>,
     on_overturn: Option<OnOverturn>,
+    work: Vec<(WorkRowFacts, OnWork, OnWork)>,
+    open: bool,
+    on_open: Option<OnToggle>,
 }
 
 impl NeedsYou {
-    /// The decisions, in the order given: the costliest to undo first.
-    pub fn new(decisions: Vec<NeedsYouDecision>) -> Self {
+    /// The decisions, in the order given.
+    pub fn new(decisions: Vec<IssueDecision>) -> Self {
         Self {
             decisions,
-            note: None,
             on_overturn: None,
+            work: Vec::new(),
+            open: false,
+            on_open: None,
         }
     }
 
-    /// Muted text beside the heading, such as "4, costliest to undo first"; the count when
-    /// left out.
-    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
-        self.note = Some(note.into());
+    /// The issues nothing moves on, over the decisions: a press opens one, and its button acts.
+    pub fn work(mut self, rows: Vec<WorkRowFacts>, open: OnWork, act: OnWork) -> Self {
+        let rows = rows.into_iter();
+        self.work = rows.map(|r| (r, open.clone(), act.clone())).collect();
         self
     }
 
-    /// Called with a decision's id by its Overturn button.
+    /// Whether every row is drawn, and what asks for that or for the first rows again.
+    pub fn open(mut self, open: bool, toggle: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.open = open;
+        self.on_open = Some(Rc::new(toggle));
+        self
+    }
+
+    /// Called with a decision's id, the option chosen and the reason.
     pub fn on_overturn(
         mut self,
-        handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+        handler: impl Fn(&SharedString, &OverturnChoice, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_overturn = Some(Rc::new(handler));
         self
@@ -58,33 +70,59 @@ impl NeedsYou {
 
 impl RenderOnce for NeedsYou {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        if self.decisions.is_empty() {
+        let count = self.decisions.len() + self.work.len();
+        if count == 0 {
             return div().hidden().into_any_element();
         }
-        let note = self
-            .note
-            .unwrap_or_else(|| self.decisions.len().to_string().into());
         let title = HeadingTitle::new()
             .attention(true)
             .child(Icon::new(IconName::Notifications))
             .child("Needs you");
-        let rows = self.decisions.into_iter().map(|n| {
-            let row = DecisionRow::new(n.id.clone(), n.decision).inset(true);
-            match self.on_overturn.clone() {
+        let work = self
+            .work
+            .into_iter()
+            .map(|(row, open, act)| WorkRow::new(row, open, act).into_any_element());
+        let on_overturn = self.on_overturn;
+        let decisions = self.decisions.into_iter().map(|d| {
+            let row = DecisionRow::new(d.id.clone(), d.decision)
+                .inset(true)
+                .pending(d.pending)
+                .error(d.error);
+            match on_overturn.clone() {
                 Some(handler) => {
-                    let id = n.id;
-                    row.on_overturn(move |_, window, cx| handler(&id, window, cx))
+                    let id = d.id;
+                    row.on_overturn(move |choice, window, cx| handler(&id, choice, window, cx))
                 }
                 None => row,
             }
+            .into_any_element()
+        });
+        let shown = if self.open || self.on_open.is_none() {
+            count
+        } else {
+            FIRST
+        };
+        let rows: Vec<_> = work.chain(decisions).take(shown).collect();
+        let more = self.on_open.filter(|_| count > FIRST).map(|toggle| {
+            let words = if self.open {
+                format!("Show the first {FIRST}")
+            } else {
+                format!("Show all {count}")
+            };
+            Button::new("needs-you-all")
+                .variant(Variant::Minimal)
+                .size(Size::Small)
+                .text(words)
+                .on_click(move |_, window, cx| toggle(window, cx))
         });
         CutPanel::new()
             .attention(true)
             .child(
                 HeadRow::new(HeadRowKind::Panel)
-                    .child(Heading::new(title).note(note).icon_title(true)),
+                    .child(Heading::new(title).note(count.to_string()).icon_title(true)),
             )
             .children(rows)
+            .children(more)
             .into_any_element()
     }
 }

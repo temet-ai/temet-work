@@ -249,7 +249,7 @@ impl RenderOnce for MilestoneCard {
                 code(div(), cx)
                     .flex_none()
                     .text_size(small)
-                    .text_color(accent)
+                    .text_color(colour::intent_text(cx, Intent::Primary))
                     .child(self.words.clone()),
             );
         }

@@ -124,6 +124,49 @@
           "why": "no runtime is named for watch's stage implement",
           "version": 0
         }
+      ],
+      "attention": [
+        {
+          "kind": "stopped",
+          "version": 1,
+          "issue": "watch#2",
+          "title": "Light the lamps",
+          "milestone": "The Clacks",
+          "stage": "plan",
+          "refusal": "a person stopped this issue",
+          "agent": "refiner-1",
+          "holds": 0
+        },
+        {
+          "kind": "blocked",
+          "version": 1,
+          "issue": "watch#4",
+          "title": "Ring the bells",
+          "milestone": "The Clacks",
+          "stage": "review",
+          "refusal": "watch pull request 41 readiness is unknown",
+          "agent": "reviewer-3",
+          "holds": 0
+        },
+        {
+          "kind": "errored",
+          "version": 1,
+          "issue": "watch#5",
+          "title": "Sweep the yard",
+          "stage": "implement",
+          "refusal": "no group covers this session",
+          "agent": "author-4",
+          "holds": 0
+        },
+        {
+          "kind": "next",
+          "version": 1,
+          "issue": "watch#1",
+          "title": "Count the spoons",
+          "milestone": "The Clacks",
+          "stage": "plan",
+          "holds": 0
+        }
       ]
     }
   ],

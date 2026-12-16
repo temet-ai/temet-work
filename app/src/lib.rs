@@ -10,6 +10,7 @@ pub mod diagnosis;
 pub mod install;
 pub mod launch;
 pub mod list_state;
+pub mod live;
 pub mod pages;
 pub mod problem_key;
 pub mod repo_state;

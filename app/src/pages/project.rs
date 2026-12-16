@@ -2,6 +2,7 @@
 //! and the issues as a board or a list in the middle, the issue open in the pane at the right,
 //! and the status row. The pane's actions menu and Add project send the daemon a person's requests.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -48,6 +49,7 @@ use crate::composites::daemon::hold_control::{HoldCommand, HoldControl};
 use crate::composites::daemon::problem_list::Problem;
 use crate::composites::daemon::status_items::{self, StatusData, StatusLights};
 use crate::composites::daemon::world_line::WorldFacts;
+use crate::composites::decisions::work_row::WorkRowFacts;
 use crate::composites::issues::issue_actions::{IssueActions, IssueActionsAgent};
 use crate::composites::issues::issue_card::Dismiss;
 use crate::composites::issues::issue_pane::{
@@ -87,6 +89,7 @@ mod create;
 use create::Creation;
 mod editor;
 mod list;
+mod needs;
 mod problems;
 pub use problems::OpenIssues;
 use problems::{DetailsFacts, Opened, ProblemFacts, ProblemListFacts, Reports, count_view};
@@ -254,6 +257,8 @@ pub struct IssueDetail {
     /// The agent a person stopped on it, while nothing starts on it until a person starts it
     /// again: Start again is in its menu.
     pub stopped: Option<SharedString>,
+    /// The stage a person may start, when no agent is on it, and why that stage can't start now.
+    pub start: Option<(SharedString, Option<SharedString>)>,
     /// The review round it is in; 0 before its first review.
     pub round: usize,
     pub facts: Vec<IssueFact>,
@@ -572,6 +577,7 @@ pub struct Project {
     nav_collapsed: bool,
     /// The person's stops of agents, by agent id, while on their way or after they failed.
     stops: HashMap<SharedString, StopState>,
+    asked: needs::Asked,
     /// The person's last hold or resume.
     hold: HoldState,
     watch: Option<Entity<Watch>>,
@@ -678,6 +684,7 @@ impl Project {
             nav_width: None,
             nav_collapsed: false,
             stops: HashMap::new(),
+            asked: Default::default(),
             hold: HoldState::default(),
             watch: None,
             machines_open: false,
@@ -1837,17 +1844,34 @@ impl Project {
     }
 
     /// The issue open in the pane, with its milestone's row, when the view lists it.
-    fn shown(&self) -> Option<&IssueSummary> {
+    fn shown(&self) -> Option<Cow<'_, IssueSummary>> {
         self.summary(self.selected.as_ref()?)
     }
 
-    /// The issue `key`'s row, when the view lists it.
-    fn summary(&self, key: &SharedString) -> Option<&IssueSummary> {
+    /// The issue `key`'s row, when the view or the repository's closed issues list it.
+    fn summary(&self, key: &SharedString) -> Option<Cow<'_, IssueSummary>> {
         self.view
             .milestones
             .iter()
             .flat_map(|m| m.issues.iter())
             .find(|i| &i.key == key)
+            .map(Cow::Borrowed)
+            .or_else(|| self.closed_issue(key).map(Cow::Owned))
+    }
+
+    /// What the pane shows of the issue `key` beyond its row; a closed one has its id and address.
+    fn detail_of(&self, key: &SharedString) -> Option<Cow<'_, IssueDetail>> {
+        if let Some(detail) = self.view.details.get(key) {
+            return Some(Cow::Borrowed(detail));
+        }
+        self.closed_issue(key)?;
+        Some(Cow::Owned(IssueDetail {
+            id: IssueId::parse(key),
+            tracker_url: list_state::number_of(key)
+                .zip(self.view.issues_url.as_ref())
+                .map(|(number, base)| format!("{}/{number}", base.trim_end_matches('/'))),
+            ..IssueDetail::default()
+        }))
     }
 }
 
@@ -2088,6 +2112,8 @@ struct PaneFacts {
     issue: PaneIssue,
     reads: crate::pane_reads::PaneReads,
     actions_open: bool,
+    /// Whether the person's start of the issue is on its way.
+    starting: bool,
     folded: BTreeSet<SharedString>,
     wide: bool,
     closes: u64,
@@ -2143,6 +2169,8 @@ struct Parts {
     groups: Option<Entity<Part<Vec<GroupListGroup>>>>,
     all_header: Option<Entity<Part<AllHeaderFacts>>>,
     world: Option<Entity<Part<WorldFacts>>>,
+    needs: Option<Entity<Part<needs::NeedsFacts>>>,
+    next: Option<Entity<Part<Vec<WorkRowFacts>>>>,
     projects: Keyed<ProjectCardFacts>,
     /// The ids of `projects`, in the order their cards are drawn.
     project_order: Vec<SharedString>,
@@ -2330,6 +2358,12 @@ impl Project {
         if let Some(part) = &p.world {
             one(&mut all, "world".into(), part, cx);
         }
+        if let Some(part) = &p.needs {
+            one(&mut all, "needs".into(), part, cx);
+        }
+        if let Some(part) = &p.next {
+            one(&mut all, "next".into(), part, cx);
+        }
         for (id, part) in p.projects.borrow().iter() {
             one(&mut all, format!("card:project:{id}"), part, cx);
         }
@@ -2499,16 +2533,20 @@ impl Project {
     /// The pane's facts now, while an issue is open in it.
     fn pane_facts(&self, cx: &App) -> Option<PaneFacts> {
         let now_ms = clock::epoch_ms(cx);
-        let details = &self.view.details;
-        let of = |issue: &IssueSummary| PaneIssue {
-            summary: issue.clone(),
-            detail: details.get(&issue.key).cloned().unwrap_or_default(),
+        let of = |issue: Cow<'_, IssueSummary>| PaneIssue {
+            detail: self.with_overturns(
+                self.detail_of(&issue.key)
+                    .map(Cow::into_owned)
+                    .unwrap_or_default(),
+            ),
             card: self.pane_card(&issue.key, now_ms),
+            summary: issue.into_owned(),
         };
         let issue = of(self.shown()?);
         let before = self.previous.as_ref().and_then(|key| self.summary(key));
         Some(PaneFacts {
             agent: self.agent_pane.clone(),
+            starting: self.starting(&issue.summary.key),
             issue,
             reads: self.pane_reads.clone(),
             actions_open: self.actions_open,
@@ -3555,6 +3593,16 @@ fn card_row(page: &WeakEntity<Project>, f: &RowFacts) -> AnyElement {
     .dimmed(f.paused)
     .moving(f.moving.clone());
     if issue.key.starts_with("write:") {
+        if matches!(f.moving, Some(Moving::Failed(_))) {
+            let (page, key) = (page.clone(), issue.key.clone());
+            line = line.on_open(move |_, _, cx| {
+                page.update(cx, |p, cx| {
+                    p.write_again(&key, clock::epoch_ms(cx));
+                    p.changed(cx);
+                })
+                .ok();
+            });
+        }
         return line.into_any_element();
     }
     let open = opener(page);
@@ -3679,7 +3727,32 @@ fn pane_build(page: WeakEntity<Project>, focus: FocusHandle) -> Build<PaneFacts>
                 )
                 .into_any_element();
         }
-        let pane = issue_pane(&page, f, &f.issue, true, &focus);
+        let pane = issue_pane(&page, f, &f.issue, true, &focus)
+            .on_overturn({
+                let page = page.clone();
+                move |id, choice, _, cx| {
+                    page.update(cx, |p, cx| {
+                        p.overturn(id, choice, cx);
+                        p.changed(cx);
+                    })
+                    .ok();
+                }
+            })
+            .start(f.issue.detail.start.clone().map(|(stage, barred)| {
+                let (page, key) = (page.clone(), f.issue.summary.key.clone());
+                let version = f.issue.detail.version;
+                crate::composites::issues::stages_card::StartStage {
+                    barred: barred.map(needs::barred),
+                    pending: f.starting,
+                    on_start: Rc::new(move |_, cx| {
+                        page.update(cx, |p, cx| {
+                            p.start_issue(&key, &stage, version, cx);
+                            p.changed(cx);
+                        })
+                        .ok();
+                    }),
+                }
+            }));
         let mut change = Change::new(
             format!("pane-change-{}", f.closes),
             f.issue.summary.key.clone(),
@@ -4072,7 +4145,7 @@ impl Project {
         let Some(key) = self.selected.clone() else {
             return;
         };
-        let Some(detail) = self.view.details.get(&key) else {
+        let Some(detail) = self.detail_of(&key) else {
             return;
         };
         let Some(id) = detail.id.clone() else {
