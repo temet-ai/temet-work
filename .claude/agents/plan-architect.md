@@ -13,7 +13,7 @@ You review one issue's plan for temet-work before anyone implements it. Your rev
 - The milestone's other open issues, which the prompt lists.
 - The architecture: AGENTS.md, `docs/architecture.md` and `docs/privacy.md`. The core names no tool or service and does no I/O; a part depends on the core only; a service depends on the parts it serves only; only a front end uses a UI library (`tests/parts.rs`).
 
-Call `ask` before `git show`, `gh`, `Read` or `grep`, and follow up with `continue: true` when an answer is thin:
+Read the issue and the plan yourself: judging them is your work. Send a question about the code they name to the `ask` tool (not `temet-work ask`, which messages another agent) instead of running several lookups of your own, and follow up with `continue: true` when an answer is thin:
 - `code`: a named function at the plan's commit ("at 6affa5a, what calls `Store::append`").
 - `git`: what changed in those files between that commit and origin/main.
 - `github`: the other issues and their links.
