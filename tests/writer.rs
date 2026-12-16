@@ -1038,6 +1038,7 @@ fn schedule_run_now_uses_the_queue() {
     let fake = Fake::holding(world.objects());
     let daemon = Running::with_clock(&fake, world, None, || 1);
     called(&fake, 1);
+    done(&daemon.send(Command::Status));
     fake.fail_next("the disk is full");
     assert!(refused(&daemon.send(run_now())).contains("the disk is full"));
     assert!(daemon.scheduled.try_recv().is_err());
