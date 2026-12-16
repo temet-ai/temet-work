@@ -550,6 +550,7 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
             does.join(", "),
         );
     }
+    warm(&mut out, world);
     leaving(&mut out, world);
     switching_back(&mut out, world);
     let _ = writeln!(out, "Issues");
@@ -836,6 +837,23 @@ fn switching_back(out: &mut String, world: &World) {
     let _ = writeln!(out, "Switching back");
     for line in lines {
         let _ = writeln!(out, "{line}");
+    }
+}
+
+/// Each session stage's warm session with when it goes cold; no section when no project keeps
+/// any.
+fn warm(out: &mut String, world: &World) {
+    let mut heading = "Warm sessions\n";
+    for p in world.projects.keys() {
+        for l in world.warm_lines(p) {
+            let until = match (l.cold_at_ms.map(crate::investigation::utc), l.state) {
+                (Some(at), crate::warm::State::Cold) => format!(" since {at}"),
+                (Some(at), _) => format!(" until {at}"),
+                (None, _) => l.why.map_or_else(String::new, |why| format!(": {why}")),
+            };
+            let _ = writeln!(out, "{heading}  {p} {}: {}{until}", l.stage, l.state.word());
+            heading = "";
+        }
     }
 }
 
@@ -1840,6 +1858,10 @@ pub(crate) fn event_detail(event: &crate::Event) -> String {
             session_id,
         } => format!("{agent} from {from}; session {session_id}"),
         Event::SessionNotResumed { agent, from, why } => format!("{agent} from {from}: {why}"),
+        Event::SessionForked { agent, warm } => format!("{agent} from warm session {warm}"),
+        Event::SessionNotForked { agent, warm, why } => {
+            format!("{agent} from warm session {warm}: {why}")
+        }
         Event::SessionFound { agent, session_id } => format!("{agent}; session {session_id}"),
         Event::Continued { agent, due_ms } => format!("{agent}; due {due_ms}"),
         Event::NoteWritten { note } => format!(

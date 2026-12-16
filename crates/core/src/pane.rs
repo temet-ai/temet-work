@@ -114,6 +114,8 @@ impl Entry {
             | Event::SessionFound { agent, .. }
             | Event::SessionResumed { agent, .. }
             | Event::SessionNotResumed { agent, .. }
+            | Event::SessionForked { agent, .. }
+            | Event::SessionNotForked { agent, .. }
             | Event::Continued { agent, .. }
             | Event::QuotaTurnRan { agent }
             | Event::MessageHeard { agent, .. } => {

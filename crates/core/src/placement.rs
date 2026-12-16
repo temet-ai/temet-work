@@ -280,7 +280,9 @@ impl World {
         machine: &MachineId,
         except: Option<&AgentId>,
     ) -> bool {
-        self.schedule_readers(project, machine, "") || self.other_reader(project, machine, except)
+        self.schedule_readers(project, machine, "")
+            || self.warm_reader(project, machine)
+            || self.other_reader(project, machine, except)
     }
 
     pub fn readers_folder_in_use_except(
@@ -289,7 +291,9 @@ impl World {
         machine: &MachineId,
         run: &str,
     ) -> bool {
-        self.schedule_readers(project, machine, run) || self.other_reader(project, machine, None)
+        self.schedule_readers(project, machine, run)
+            || self.warm_reader(project, machine)
+            || self.other_reader(project, machine, None)
     }
 
     fn schedule_readers(&self, project: &ProjectId, machine: &MachineId, run: &str) -> bool {

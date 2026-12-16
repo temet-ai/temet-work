@@ -1146,6 +1146,13 @@ pub enum Command {
         #[serde(flatten)]
         guard: crate::version::Guard,
     },
+    /// A person has a session stage's warm session made now ([`crate::warm`]).
+    Warm {
+        project: ProjectId,
+        stage: String,
+        #[serde(flatten)]
+        guard: crate::version::Guard,
+    },
     /// A person moves a running refiner, reviewer or arbiter onto an issue whose
     /// stage needs that role now ([`World::assignment`]).
     Assign {
@@ -1394,6 +1401,7 @@ impl Command {
             | Self::BriefParts { .. }
             | Self::OverturnOffering { .. }
             | Self::ReadTracker { .. }
+            | Self::Warm { .. }
             | Self::Tidy { .. }
             | Self::Hold
             | Self::Schedule { .. }
@@ -3617,6 +3625,12 @@ impl World {
                 Event::AgentStoppedByPerson {
                     agent: agent.clone(),
                 }
+            }
+            Command::Warm { project, stage, .. } => {
+                if by.is_some() {
+                    return Err("warming a stage is a person's command".into());
+                }
+                self.warm_events(project, stage)?
             }
             Command::StartStage { issue, stage, .. } => {
                 if by.is_some() {
@@ -6299,7 +6313,7 @@ mod plan_settings {
         );
         assert!(
             task.contains(
-                "Only a person sets runtime, runner, account, variant, permission, ci, merged_by, worktree_cap, effort_cap, \
+                "Only a person sets runtime, runner, account, variant, permission, ci, merged_by, worktree_cap, warm, warm_life, effort_cap, \
                  compact_at, subagent_model, sandbox, sandbox_hosts, context_budget, fresh_at, review_requests, \
                  trial_issues, replay_budget, analyse_every, analyst_budget, eval_main_score, \
                  eval_cost_ratio, case_test, investigate, setup, brief, webhook_channel, notify, \

@@ -754,11 +754,12 @@ fn variant(command: &Command) -> usize {
         Command::Schedule { .. } => 114,
         Command::Notices { .. } => 115,
         Command::DismissNotice { .. } => 116,
+        Command::Warm { .. } => 117,
     }
 }
 
 /// How many variants [`variant`] numbers.
-const VARIANTS: usize = 117;
+const VARIANTS: usize = 118;
 
 /// One command of each variant, in [`variant`]'s order, each answered the same way
 /// when sent twice: a read, or a change refiner-1 may not make or that is incomplete.
@@ -1340,6 +1341,11 @@ fn one_of_each() -> Vec<Command> {
         Command::Notices { json: false },
         Command::DismissNotice {
             id: "c0ffee-1".into(),
+            guard: Default::default(),
+        },
+        Command::Warm {
+            project: ProjectId::new("ankh"),
+            stage: "plan".into(),
             guard: Default::default(),
         },
     ];

@@ -110,6 +110,20 @@
           "next_ms": 23400000,
           "decided_by": "this daemon"
         }
+      ],
+      "warm": [
+        {
+          "stage": "plan",
+          "state": "ready",
+          "cold_at_ms": 1795003600000,
+          "version": 4
+        },
+        {
+          "stage": "implement",
+          "state": "cold",
+          "why": "no runtime is named for watch's stage implement",
+          "version": 0
+        }
       ]
     }
   ],

@@ -470,10 +470,7 @@ pub fn parse(text: &str) -> Result<Flow, String> {
                 "workflow",
                 "use [[stage]] for stages and [[group]] for the roles that run them",
             ),
-            (
-                "warm",
-                "set sessions in [[machine]] and authors on the checkout",
-            ),
+            ("warm", "set warm and warm_life in the project's settings"),
             ("shepherd", "shepherd configuration has been dropped"),
         ]
         .into_iter()

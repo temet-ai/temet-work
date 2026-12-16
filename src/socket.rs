@@ -2678,6 +2678,14 @@ fn answer_here(
                         text: stopped_reply(host, agent),
                     });
                 }
+                temet_work_core::Command::Warm { project, stage, .. } => {
+                    return Ok(applied(
+                        host,
+                        format!(
+                            "a new warm session is asked for {stage} of {project}; status shows it"
+                        ),
+                    ));
+                }
                 temet_work_core::Command::StartStage { issue, stage, .. } => {
                     return Ok(applied(host, format!("requested {stage} on {issue}")));
                 }

@@ -132,6 +132,11 @@ pub enum Target {
         project: ProjectId,
         name: String,
     },
+    /// A session stage's warm session.
+    Warm {
+        project: ProjectId,
+        stage: String,
+    },
 }
 
 /// An editable object in a repository.
@@ -247,6 +252,10 @@ impl Command {
                 key: key.clone(),
             }),
             Self::DismissNotice { id, .. } => Some(Target::Notice { id: id.clone() }),
+            Self::Warm { project, stage, .. } => Some(Target::Warm {
+                project: project.clone(),
+                stage: stage.clone(),
+            }),
             Self::StartStage { issue, .. } | Self::Move { issue, .. } => Some(Target::Issue {
                 issue: issue.clone(),
             }),
@@ -397,6 +406,7 @@ impl Command {
             | Self::Set { guard, .. }
             | Self::Unset { guard, .. }
             | Self::StartStage { guard, .. }
+            | Self::Warm { guard, .. }
             | Self::Move { guard, .. }
             | Self::RunMilestone { guard, .. }
             | Self::PauseMilestone { guard, .. }
@@ -431,6 +441,7 @@ impl Command {
             | Self::Set { guard, .. }
             | Self::Unset { guard, .. }
             | Self::StartStage { guard, .. }
+            | Self::Warm { guard, .. }
             | Self::Move { guard, .. }
             | Self::RunMilestone { guard, .. }
             | Self::PauseMilestone { guard, .. }
@@ -556,6 +567,9 @@ impl World {
                 Version::Revision(self.updated.revision(issue))
             }
             Target::Schedule { project, name } => self.schedule_version(project, name)?,
+            Target::Warm { project, stage } => {
+                Version::Revision(self.warm_version(project, stage)?)
+            }
             Target::Order { project, milestone } => self.order_version(by, project, *milestone)?,
             Target::Workflow { issue } => {
                 if !self.issues.contains_key(issue) {

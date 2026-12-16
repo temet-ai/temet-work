@@ -68,6 +68,14 @@ impl World {
         if let RunSchedule { project, run } = e {
             return Some(run.slot(project, machine));
         }
+        if let Warm { spec } = e {
+            return Some(Slot {
+                owner: Stream::Project(spec.project.clone()),
+                machine,
+                command: false,
+                job: format!("{} warm {}", spec.project, spec.stage),
+            });
+        }
         let (owner, role) = match e {
             Discuss { issue, role, .. } | StartAgent { issue, role, .. } => {
                 (Stream::Issue(issue.clone()), Some(*role))
@@ -234,6 +242,10 @@ impl World {
                         format!("{who} {} ({})", a.role.name(), a.id)
                     }),
             );
+            holders.extend(
+                self.live_warms(machine)
+                    .map(|s| format!("{} warm {}", s.spec.project, s.spec.stage)),
+            );
         }
         holders
     }
@@ -257,6 +269,7 @@ impl World {
                 .held_slots()
                 .filter(|s| s.machine == *machine && !s.command)
                 .count()
+            + self.live_warms(machine).count()
     }
 
     pub fn slot_free(&self, machine: &MachineId) -> bool {

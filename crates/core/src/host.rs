@@ -600,6 +600,12 @@ impl Host {
         world.instruction_rules = parts.iter().flat_map(|p| p.instruction_rules()).collect();
         world.cost_runtimes = parts.iter().flat_map(|p| p.cost_runtimes()).collect();
         world.native_agents = parts.iter().flat_map(|p| p.native_agents()).collect();
+        let builders: crate::launch::WarmBuilders =
+            parts.iter().flat_map(|p| p.warm_builders()).collect();
+        for part in &mut parts {
+            part.set_warm_builders(&builders);
+        }
+        world.fork_runtimes = builders.into_keys().collect();
         world.takes_lessons = parts.iter().any(|p| p.takes_lessons());
         world.takes_replays = parts.iter().any(|p| p.takes_replays());
         world.reads_issue_branches = parts.iter().any(|p| p.reads_issue_branches());
@@ -1642,7 +1648,7 @@ impl Host {
         if let Outcome::Later { events, .. } = outcome
             && !events
                 .iter()
-                .any(|e| matches!(e, Event::AgentStarted { .. }))
+                .any(|e| matches!(e, Event::AgentStarted { .. } | Event::WarmChanged { .. }))
         {
             self.world.active_slots.insert(s.clone());
             return ((self.world.claims.is_some() || s.limit(&self.world).is_some())
@@ -1720,7 +1726,9 @@ impl Host {
             let at = match &change {
                 Event::SlotReleased { slot, .. } if !slot.command => events
                     .iter()
-                    .position(|e| matches!(e, Event::AgentStarted { .. }))
+                    .position(|e| {
+                        matches!(e, Event::AgentStarted { .. } | Event::WarmChanged { .. })
+                    })
                     .map_or(0, |i| i + 1),
                 _ => 0,
             };
@@ -3523,6 +3531,7 @@ impl Host {
         world.instruction_rules = now.instruction_rules.clone();
         world.cost_runtimes = now.cost_runtimes.clone();
         world.native_agents = now.native_agents.clone();
+        world.fork_runtimes = now.fork_runtimes.clone();
         world.takes_lessons = now.takes_lessons;
         world.takes_replays = now.takes_replays;
         world.reads_issue_branches = now.reads_issue_branches;

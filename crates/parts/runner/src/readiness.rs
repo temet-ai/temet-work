@@ -156,6 +156,8 @@ pub(super) struct Attempt {
     pub before: Option<Program>,
     pub resume: Option<(Program, Program)>,
     pub fresh: bool,
+    /// Whether `resume` is a fork, which still gets the first prompt.
+    pub forks: bool,
 }
 
 pub(super) enum ResultOfCheck {
@@ -168,6 +170,7 @@ pub(super) enum ResultOfCheck {
 pub(super) struct Ready {
     start: Start,
     request: Option<prompt::Request>,
+    forks: bool,
     resumed: Option<Result<(), String>>,
     readers_ready: Option<(MachineId, String)>,
     old_readers: Option<Result<(), String>>,
@@ -245,6 +248,7 @@ impl Attempt {
         ResultOfCheck::Ready(Box::new(Ready {
             start,
             request: self.request,
+            forks: self.forks,
             resumed,
             readers_ready: self.readers.filter(|r| !r.in_use).map(|r| r.key),
             old_readers: old,
@@ -364,6 +368,7 @@ impl Runners {
             || world.launch_wait(launch, &target.runtime, now).is_some()
         {
             self.resuming.remove(&agent);
+            self.forking.remove(&agent);
             return cleanup.map_or_else(Outcome::done, |c| {
                 Outcome::later(self.clean(launch.agent.clone(), c, None))
             });
@@ -371,6 +376,7 @@ impl Runners {
         match result {
             ResultOfCheck::Failed(why) if launch.cut.is_some() || launch.discussion.is_some() => {
                 self.resuming.remove(&agent);
+                self.forking.remove(&agent);
                 match cleanup {
                     Some(c) => Outcome::later(self.clean(launch.agent.clone(), c, Some(why))),
                     None => Outcome::Failed(why),
@@ -378,6 +384,7 @@ impl Runners {
             }
             ResultOfCheck::Failed(why) => {
                 self.resuming.remove(&agent);
+                self.forking.remove(&agent);
                 remember_failure(&mut self.checks.failures, key.clone(), now, &why);
                 let agent = launch.agent.clone();
                 self.checks.waiting.insert(key, target);
@@ -387,11 +394,13 @@ impl Runners {
             }
             ResultOfCheck::Unprepared(checkout, why) => {
                 self.resuming.remove(&agent);
+                self.forking.remove(&agent);
                 remember_failure(&mut self.readers_unprepared, checkout, now, &why);
                 Outcome::Failed(why)
             }
             ResultOfCheck::CannotResume(why) => {
                 self.resuming.remove(&agent);
+                self.forking.remove(&agent);
                 if let (Some(issue), Some(r)) = (&launch.brief.issue, &launch.resume)
                     && !r.messages.is_empty()
                 {
@@ -406,6 +415,7 @@ impl Runners {
                 let Ready {
                     start,
                     request,
+                    forks,
                     resumed,
                     readers_ready,
                     old_readers,
@@ -425,7 +435,7 @@ impl Runners {
                             &held,
                             &agent,
                             Ok(start),
-                            resumed == Some(Ok(())),
+                            !forks && resumed == Some(Ok(())),
                             request,
                         );
                         Called::Started {

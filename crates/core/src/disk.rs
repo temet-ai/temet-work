@@ -205,6 +205,7 @@ impl World {
             }
             Effect::ResumeAgent { agent, .. } => Some(self.agents.get(agent)?.machine.clone()),
             Effect::Run { launch, .. } => Some(launch.machine.clone()),
+            Effect::Warm { spec } => Some(spec.machine.clone()),
             Effect::RunSchedule { run, .. } if run.work.action.on_machine() => {
                 let named = run.work.options.get("machine").and_then(|v| v.as_str());
                 Some(named.map_or_else(

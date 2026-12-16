@@ -210,6 +210,10 @@ temet-work move ISSUE STAGE [--expect VERSION|--force]
                                             The words new and ready also work.
 temet-work stop AGENT                       a person's: stop one agent's terminal; no agent starts
                                             on its issue until temet-work start ISSUE
+temet-work warm PROJECT STAGE [--expect VERSION|--force]
+                                            a person's: make the stage's warm session now
+temet-work warm PROJECT --off [--expect VERSION|--force]
+                                            a person's: keep no warm sessions for the project
 temet-work start ISSUE --stage STAGE [--expect VERSION|--force]
                                             a person starts that stage: a session, its fix,
                                             a review, a command, or the merge
@@ -1242,7 +1246,7 @@ pub fn request(
     }
     let (args, guard, client_id) = if matches!(
         args.first().map(String::as_str),
-        Some("set" | "unset" | "move" | "milestone" | "machine")
+        Some("set" | "unset" | "move" | "milestone" | "machine" | "warm")
     ) || args.starts_with(&["notices".into(), "dismiss".into()])
         || (args.first().is_some_and(|s| s == "start") && args.iter().any(|s| s == "--stage"))
         || (args.first().is_some_and(|s| s == "schedule")
@@ -1685,6 +1689,27 @@ pub fn request(
         "resume" => Command::Resume,
         "project" | "group" | "agent" | "machine" => machine_command(name, args)?,
         "milestone" => milestone_command(args, crate::now_ms(), local_offset_secs)?,
+        "warm" => match &args[1..] {
+            [project, off] if off == "--off" => Command::Set {
+                guard: Default::default(),
+                target: Target::Id(project.clone()),
+                role: None,
+                key: temet_work_core::warm::WARM.into(),
+                value: "false".into(),
+            },
+            [project, stage] if !stage.starts_with('-') && !stage.trim().is_empty() => {
+                Command::Warm {
+                    project: ProjectId::new(project.as_str()),
+                    stage: stage.clone(),
+                    guard: Default::default(),
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "warm takes PROJECT STAGE or PROJECT --off\n\n{USAGE}"
+                ));
+            }
+        },
         "start"
             if args.len() == 4
                 && args[2] == "--stage"
@@ -3084,6 +3109,33 @@ pub(crate) mod tests {
             })
         );
         assert_eq!(read("resume"), Ok(Command::Resume));
+        assert_eq!(
+            read("warm watch plan"),
+            Ok(Command::Warm {
+                project: ProjectId::new("watch"),
+                stage: "plan".into(),
+                guard: Default::default(),
+            })
+        );
+        assert_eq!(read("warm watch --off"), read("set watch warm false"));
+        for line in ["warm watch plan", "warm watch --off"] {
+            let guard = |rest: &str| read(&format!("{line} {rest}")).unwrap().guard().unwrap();
+            assert_eq!(
+                guard("--expect 4").expect,
+                Some(temet_work_core::version::Version::Revision(4))
+            );
+            assert!(guard("--force").force);
+            assert!(read(&format!("{line} --force --expect 4")).is_err());
+        }
+        for wrong in [
+            "warm",
+            "warm watch",
+            "warm watch --on",
+            "warm watch plan now",
+        ] {
+            let why = read(wrong).expect_err(wrong);
+            assert!(why.contains("PROJECT STAGE or PROJECT --off"), "{why}");
+        }
         assert!(
             read("hold --json").is_err(),
             "--json goes with status, replay, brief print, issue, ci, change, settings and timeline only"

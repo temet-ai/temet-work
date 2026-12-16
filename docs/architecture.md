@@ -339,6 +339,24 @@ start (`AgentStarted`), so the id is found from the one record with the launch's
 a daemon restart. With no such record, or two, the next start is fresh (`Fresh::NoSession`). The check
 passes only when the record names the agent's folder and the conversation's file is there.
 
+A fresh agent can start as a fork of its stage's warm session (`crates/core/src/warm.rs`). The
+warm session is an object on the project's stream, run in a labelled terminal with no agent. The
+loop asks for one (`Effect::Warm`) when a stage has had none, when a person asked, and when a
+launch attempt shows that an agent of the stage started fresh after the last one went cold or
+failed. Expiry is compared with the clock when an agent starts, so no timer runs for it. The
+harness part supplies the program through a trait of its own beside `Harness`
+(`harness::Warm`), so the harness contract and its schema are unchanged. The runner part
+(`crates/parts/runner/src/warm.rs`) prepares the readers' folder, checks again that the session is
+still wanted as it was asked for, starts the terminal, stops it once its turn ends and reports
+each step as `WarmChanged`. A reply or an update for any session but the stage's current one
+changes nothing. A failed stop is tried again with the runner's growing wait.
+
+`World::warm_fork` names the session in `Launch::fork` when it matches the launch. The harness part
+adds the fork program and the check that its transcript is there (`ResumeRun::Fork`). The runner
+runs the check, starts the fork or the fresh program, and types the same first prompt into
+either. It reports `SessionForked` or `SessionNotForked`. The second, or a fork whose terminal
+never ran, takes the warm session out of use.
+
 A `tell` records `MessageSent` on the issue. A Claude Code agent of the refiner, author,
 reviewer or arbiter role starts with a `PostToolBatch` hook (`temet-work hook claude`,
 `crates/services/claude/src/harness/hook.rs`): after each batch of tool calls it sends the

@@ -88,6 +88,7 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ObjectKey::Milestones(p) => fact("milestones", p),
         ObjectKey::Channel(p) => fact("channel", p),
         ObjectKey::MilestoneRun(p, m) => fact("milestone_run", format!("{p} {m}")),
+        ObjectKey::Warm(p, stage) => fact("warm", format!("{p} {stage}")),
         ObjectKey::Issue(i) => row("issues", i),
         ObjectKey::Plan(i) => row("plans", i),
         ObjectKey::Round(i, n) => Place {
@@ -243,6 +244,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::Milestones(v) => to(v)?,
         Object::Channel(v) => to(v)?,
         Object::MilestoneRun(v) => to(v)?,
+        Object::Warm(v) => to(v)?,
         Object::Issue {
             issue,
             updated,
@@ -381,6 +383,13 @@ pub(crate) fn get(
             (
                 ObjectKey::MilestoneRun(ProjectId::new(project), MilestoneId::new(milestone)),
                 Object::MilestoneRun(from(v)?),
+            )
+        }
+        ("facts", "warm") => {
+            let (project, stage) = key.split_once(' ').ok_or_else(bad)?;
+            (
+                ObjectKey::Warm(ProjectId::new(project), stage.to_string()),
+                Object::Warm(Box::new(from(v)?)),
             )
         }
         ("facts", "stopped_issue") => (
@@ -874,6 +883,33 @@ mod tests {
                     )]
                     .into(),
                 }),
+            ),
+            (
+                ObjectKey::Warm(ankh.clone(), "plan review".into()),
+                Object::Warm(Box::new(::store::core::warm::Warm {
+                    revision: 3,
+                    asked: true,
+                    session: Some(::store::core::warm::Session {
+                        spec: ::store::core::warm::Spec {
+                            project: ankh.clone(),
+                            stage: "plan review".into(),
+                            machine: MachineId::new("pseudopolis"),
+                            runtime: "hex".into(),
+                            account: None,
+                            model: Some("opus".into()),
+                            effort: None,
+                            source: "sha256:ab".into(),
+                        },
+                        id: "0b1c".into(),
+                        runner: "clacks".into(),
+                        folder: "/srv/watch/readers".into(),
+                        started_ms: 1_700_000_000_000,
+                        terminal: Some("t1".into()),
+                        phase: ::store::core::warm::Phase::Stopping {
+                            failed: Some("it timed out".into()),
+                        },
+                    }),
+                })),
             ),
             (
                 ObjectKey::ProjectFile(ankh.clone()),

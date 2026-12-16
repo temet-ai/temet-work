@@ -101,6 +101,11 @@ impl World {
             n.id(&mut e.slot.machine);
             e.target.name_local(&n);
         }
+        for w in self.warm.values_mut() {
+            if let Some(s) = &mut w.session {
+                n.id(&mut s.spec.machine);
+            }
+        }
         for q in self.schedule_queues.values_mut() {
             for e in q.entries.values_mut() {
                 if let Some(t) = &mut e.target {

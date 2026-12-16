@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use temet_work_core::model::AgentState;
 use temet_work_core::settings::Choice;
-use temet_work_core::{Note, Outcome, Part, Work, World};
+use temet_work_core::{Note, Outcome, Work, World};
 
 pub mod corpus;
 pub mod oneshot;
@@ -16,19 +16,19 @@ pub use temet_work_core::summary::Failure;
 
 pub mod wire;
 
+pub use temet_work_core::launch::Launch;
+pub use temet_work_core::variants::{Do, Piece, Place, Variant};
 /// What a service that builds a variant's config folder, and its tests, name
 /// without a dependency on the core: the variant and its pieces, the launch a
 /// start carries and the effect it comes to.
-pub use temet_work_core::Effect;
-pub use temet_work_core::launch::Launch;
-pub use temet_work_core::variants::{Do, Piece, Place, Variant};
+pub use temet_work_core::{Effect, Part};
 
 /// The core types this contract uses, re-exported so services need no other crate.
 pub use temet_work_core::corpus::{Ask, Dir, Rule, Spec, Subject};
 pub use temet_work_core::ids::{AgentId, IssueId, MachineId, ProjectId};
 pub use temet_work_core::launch::{
-    BIN_VAR, Brief, InputBox, InputCheck, Program, Resume, ResumeRun, SECRET_VAR, Sandbox,
-    ScheduleBrief, ScheduleProgram,
+    BIN_VAR, Brief, InitialInput, InputBox, InputCheck, Program, Resume, ResumeRun, SECRET_VAR,
+    Sandbox, ScheduleBrief, ScheduleProgram, WarmBrief,
 };
 
 pub mod history;
@@ -297,6 +297,21 @@ pub trait Corpus: Send {
     }
 }
 
+/// A runtime whose agents can start as forks of a warm session, beside its [`Harness`] and
+/// registered with [`Harnesses::add_warm`]. A runtime with none starts every agent fresh.
+pub trait Warm: Send + Sync {
+    /// The runtime it serves, as its [`Harness::id`].
+    fn id(&self) -> &'static str;
+
+    /// A terminal whose session reads the project as `brief` says and can do nothing else: no
+    /// commands, edits, agents or outside tools.
+    fn warm_program(&self, brief: &WarmBrief) -> Program;
+
+    /// [`Harness::interactive`] as a fork of the session `warm`, with the same model, effort,
+    /// permission, settings and session id of its own, and nothing of the warm session's setup.
+    fn fork_program(&self, brief: &Brief, warm: &str) -> Program;
+}
+
 /// A runtime's status line command, beside its [`Harness`]. It runs only
 /// inside `temet-work statusline` on the agent's machine.
 pub trait StatusLines: Send {
@@ -444,6 +459,15 @@ pub fn is_uuid(id: &str) -> bool {
             .iter()
             .zip([8, 4, 4, 4, 12])
             .all(|(g, n)| g.len() == n && g.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// The variable that gives the usage program the start of a forked session's own work, in
+/// milliseconds since 1970.
+pub const FORKED_MS: &str = "TEMET_WORK_FORKED_MS";
+
+/// The start [`FORKED_MS`] gives.
+pub fn forked_ms() -> Option<u64> {
+    std::env::var(FORKED_MS).ok()?.parse().ok()
 }
 
 /// The continued review step whose requests the usage program counts.
@@ -735,6 +759,8 @@ pub struct Harnesses {
     status_lines: Vec<Box<dyn StatusLines>>,
     /// The builders of variants' config folders, by runtime.
     corpora: Vec<Box<dyn Corpus>>,
+    /// The runtimes that can fork a session.
+    warms: Vec<std::sync::Arc<dyn Warm>>,
     /// Where the harnesses' user files are, for [`Harness::trust`], when a test
     /// gives one; each runtime's own [`Harness::home`] otherwise.
     home: Option<PathBuf>,
@@ -826,6 +852,12 @@ impl Harnesses {
     /// calls this for each compiled-in service that has one.
     pub fn add_corpus(&mut self, corpus: Box<dyn Corpus>) {
         self.corpora.push(corpus);
+    }
+
+    /// Adds a runtime's warm sessions. The root package calls this for each compiled-in
+    /// service that has them.
+    pub fn add_warm(&mut self, warm: Box<dyn Warm>) {
+        self.warms.push(warm.into());
     }
 
     /// The builder of the runtime `id`, when it has one.
@@ -1221,7 +1253,69 @@ fn scheduled(
     })
 }
 
+/// The program of a warm session, the one that trusts its folder and the check run before it.
+fn warmed(
+    runtime: &dyn Harness,
+    warm: &dyn Warm,
+    brief: &WarmBrief,
+    checked: bool,
+) -> Result<ScheduleProgram, String> {
+    let id = runtime.id();
+    if !is_uuid(&brief.session) {
+        return Err("a warm session needs a session id".into());
+    }
+    if let Some(model) = &brief.model {
+        runtime.takes().check_model(id, model)?;
+    }
+    if let Some(effort) = &brief.effort {
+        runtime.takes().check_effort(id, effort)?;
+    }
+    let account = brief.account.as_ref();
+    if account.is_some() && runtime.account_var().is_none() {
+        return Err(format!("{id} does not support accounts"));
+    }
+    let mut program = warm.warm_program(brief);
+    put_account(runtime, account, &mut program);
+    let mut trust = (account.is_some() || !runtime.trusts_only_accounts())
+        .then(|| runtime.trust_program(&brief.folder))
+        .flatten();
+    if let Some(trust) = &mut trust {
+        put_account(runtime, account, trust);
+    }
+    let readiness = checked.then(|| {
+        let brief = ScheduleBrief {
+            folder: brief.folder.clone(),
+            model: brief.model.clone(),
+            ..ScheduleBrief::default()
+        };
+        session::schedule_check(id, &brief, &program)
+    });
+    Ok(ScheduleProgram {
+        program,
+        trust,
+        readiness,
+    })
+}
+
 impl Part for Harnesses {
+    fn warm_builders(&self) -> temet_work_core::launch::WarmBuilders {
+        let mut map = temet_work_core::launch::WarmBuilders::new();
+        for warm in &self.warms {
+            let Some(runtime) = self.adapters.iter().find(|a| a.id() == warm.id()) else {
+                continue;
+            };
+            let checked = self.checks.contains_key(runtime.id());
+            let (runtime, warm) = (runtime.clone(), warm.clone());
+            map.insert(
+                runtime.id().into(),
+                std::sync::Arc::new(move |brief| {
+                    warmed(runtime.as_ref(), warm.as_ref(), brief, checked)
+                }),
+            );
+        }
+        map
+    }
+
     fn schedule_builders(&self) -> temet_work_core::launch::Builders {
         let mut map = temet_work_core::launch::Builders::new();
         for runtime in &self.adapters {
@@ -1372,6 +1466,9 @@ impl Part for Harnesses {
                 };
                 let mut program = runtime.usage_program(&session)?;
                 self.under_account(id, a.account.as_ref(), &mut program);
+                let forked = world.forked_ms(&a.id);
+                let since = forked.map(|at| (FORKED_MS.to_string(), at.to_string()));
+                program.env.extend(since);
                 Some((a.id.clone(), program))
             })
             .collect()
@@ -1668,6 +1765,9 @@ impl Part for Harnesses {
             runtime.program(&launch.brief)
         };
         let mut effect = run(runtime.as_ref(), self.corpus(id), program, launch);
+        if let Some(warm) = self.warms.iter().find(|w| w.id() == id) {
+            fork(runtime.as_ref(), warm.as_ref(), &mut effect);
+        }
         if let Some(adapter) = adapter
             && let Err(why) = adapter.attach(&mut effect, table.cloned().zip(selected), || {
                 self.ids.next()
@@ -1937,6 +2037,30 @@ fn resume_run(runtime: &dyn Harness, launch: &Launch, resume: &Resume) -> Resume
         },
         _ => skipped(format!("{} resumes no session", runtime.id())),
     }
+}
+
+/// Makes the fresh run `effect` start as a fork of the warm session its launch names, when
+/// the check that the session's file is there passes. A run whose launch names none, or whose
+/// first prompt is not typed in, stays as it is.
+pub fn fork(runtime: &dyn Harness, warm: &dyn Warm, effect: &mut Effect) {
+    let Effect::Run { launch, resume, .. } = effect else {
+        return;
+    };
+    let (Some(fork), Some(_), None) = (&launch.fork, &launch.initial, &resume) else {
+        return;
+    };
+    let Some(mut check) = runtime.has_session_program(&fork.folder, &fork.session) else {
+        return;
+    };
+    let mut program = warm.fork_program(&launch.brief, &fork.session);
+    for p in [&mut check, &mut program] {
+        put_account(runtime, launch.account.as_ref(), p);
+    }
+    *resume = Some(Box::new(ResumeRun::Fork {
+        warm: fork.session.clone(),
+        check,
+        program,
+    }));
 }
 
 #[cfg(test)]

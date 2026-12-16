@@ -135,6 +135,7 @@ fn replayed(host: &Host) -> World {
 fn parts_put_in(world: &mut World, from: &World) {
     world.instruction_rules = from.instruction_rules.clone();
     world.cost_runtimes = from.cost_runtimes.clone();
+    world.fork_runtimes = from.fork_runtimes.clone();
     world.reads_issue_branches = from.reads_issue_branches;
     world.takes_lessons = from.takes_lessons;
     world.takes_replays = from.takes_replays;
@@ -6853,6 +6854,11 @@ mod accounts;
 #[cfg(feature = "harness-claude")]
 #[path = "daemon/corpus.rs"]
 mod corpus;
+
+/// Warm sessions on Claude Code, in a file of their own.
+#[cfg(feature = "harness-claude")]
+#[path = "daemon/warm.rs"]
+mod warm;
 
 /// Antigravity CLI agents told apart by their launches, in a file of its own.
 #[cfg(feature = "harness-agy")]

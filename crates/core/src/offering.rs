@@ -1300,6 +1300,7 @@ impl World {
             account,
             variant: None,
             cut: None,
+            fork: None,
             config_home: None,
             variant_folder: None,
             stage: None,

@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use ::harness::{Brief, Harness, Program, Reading, Session, Takes};
+use ::harness::{Brief, Harness, Program, Reading, Session, Takes, WarmBrief};
 
 pub mod hook;
 pub mod input;
@@ -292,6 +292,54 @@ impl Harness for Claude {
         Ok(result.with_plugins(session::installed(&home)?))
     }
 }
+
+/// Claude Code forks a session by its id, from any folder.
+impl ::harness::Warm for Claude {
+    fn id(&self) -> &'static str {
+        "claude"
+    }
+
+    /// `claude --safe-mode --tools Read,Glob,Grep --strict-mcp-config --permission-mode dontAsk
+    /// ... TASK`, on the machine's or the account's sign-in. It records no system prompt, which
+    /// a fork would take over, and is given no GitHub token.
+    fn warm_program(&self, brief: &WarmBrief) -> Program {
+        let mut argv = vec!["claude".to_string()];
+        argv.extend(["--safe-mode", "--tools", WARM_TOOLS, "--strict-mcp-config"].map(Into::into));
+        argv.extend(SNAPSHOT_OFF.map(Into::into));
+        let base = Self::base("dontAsk", &brief.model, &brief.effort);
+        argv.extend(base.into_iter().skip(1));
+        argv.extend(["--session-id".into(), brief.session.clone()]);
+        let settings = serde_json::json!({
+            "promptCacheTtl": "5m",
+            "permissions": { "deny": ["mcp__*"] },
+        });
+        argv.extend(["--settings".into(), settings.to_string()]);
+        argv.push(brief.task.clone());
+        let mut env = ::harness::passed_on_env();
+        env.retain(|(key, _)| !TOKENS.contains(&key.as_str()));
+        env.extend(TOKENS.map(|key| (key.to_string(), String::new())));
+        Program { argv, env }
+    }
+
+    /// `claude --resume WARM --fork-session ...` with the flags, settings and session id the
+    /// agent would start with on its own, and a system prompt of its own.
+    fn fork_program(&self, brief: &Brief, warm: &str) -> Program {
+        let mut program = Self::fresh(brief);
+        let mut fork: Vec<String> = ["--resume", warm, "--fork-session"].map(Into::into).into();
+        fork.extend(SNAPSHOT_OFF.map(Into::into));
+        program.insert_options(fork);
+        program
+    }
+}
+
+/// The only tools a warm session has.
+const WARM_TOOLS: &str = "Read,Glob,Grep";
+
+/// Builds the system prompt anew, in place of the one the first session recorded.
+const SNAPSHOT_OFF: [&str; 2] = ["--system-prompt-snapshot", "off"];
+
+/// The credentials [`::harness::PASSED_ON`] gives an agent that a warm session goes without.
+const TOKENS: [&str; 2] = ["GITHUB_TOKEN", "GH_TOKEN"];
 
 /// The variable that names the folder Claude Code keeps a sign-in in.
 pub const ACCOUNT_VAR: &str = "CLAUDE_CONFIG_DIR";
@@ -1354,6 +1402,195 @@ mod tests {
         let dir = usage::project_dir(home, folder);
         std::fs::create_dir_all(&dir).expect("project folder");
         std::fs::write(dir.join(format!("{SESSION}.jsonl")), "{}\n").expect("transcript");
+    }
+
+    #[test]
+    fn a_fork_keeps_its_own_flags_and_settings_and_falls_back_to_the_same_fresh_start() {
+        use ::harness::{Effect, InitialInput, ResumeRun, Role, Sandbox};
+        const OWN: &str = "0f0e0d0c-0b0a-4908-8706-050403020100";
+        let sandbox = Sandbox {
+            write: vec!["/srv/watch/w1".into()],
+            hosts: vec!["watch.invalid".into()],
+        };
+        for (role, permission, account) in [
+            (Role::Author, "acceptEdits", None),
+            (Role::Refiner, "plan", Some("/srv/vimes")),
+            (Role::Author, "bypassPermissions", None),
+        ] {
+            let brief = Brief {
+                role,
+                permission: permission.into(),
+                model: Some("opus".into()),
+                effort: Some("high".into()),
+                session_id: Some(OWN.into()),
+                folder: Some("/srv/watch/w1".into()),
+                compact_at: Some(300_000),
+                sandbox: Some(sandbox.clone()),
+                ..brief()
+            };
+            let account = account.map(|f| serde_json::json!({"name": "vimes", "folder": f}));
+            let start = |fork: bool| {
+                let mut launch: ::harness::Launch = serde_json::from_value(serde_json::json!({
+                    "agent": "author-1", "group": "watch", "machine": "local", "brief": brief,
+                    "account": account,
+                    "fork": fork.then_some(
+                        serde_json::json!({"session": SESSION, "folder": "/srv/watch/readers"})
+                    ),
+                }))
+                .expect("a launch");
+                launch.initial = Some(InitialInput {
+                    check: ::harness::InputCheck(input::input_box),
+                    definition: None,
+                });
+                let fresh = Claude.interactive(&brief).expect("a terminal");
+                let mut effect = ::harness::run(&Claude, None, fresh, launch);
+                ::harness::fork(&Claude, &Claude, &mut effect);
+                match effect {
+                    Effect::Run {
+                        program, resume, ..
+                    } => (program, resume.map(|r| *r)),
+                    other => panic!("{other:?}"),
+                }
+            };
+            let (alone, none) = start(false);
+            assert_eq!(none, None);
+            let (fallback, fork) = start(true);
+            assert_eq!(
+                fallback, alone,
+                "the start it falls back to is the ordinary one"
+            );
+            let Some(ResumeRun::Fork {
+                warm,
+                check,
+                program,
+            }) = fork
+            else {
+                panic!("a fork: {fork:?}");
+            };
+            assert_eq!(warm, SESSION);
+            assert_eq!(
+                check.argv[1..],
+                ["has-session", "claude", "/srv/watch/readers", SESSION]
+            );
+            let added = ["--resume", SESSION, "--fork-session"];
+            assert_eq!(program.argv[1..4], added);
+            assert_eq!(program.argv[4..6], SNAPSHOT_OFF);
+            assert_eq!(program.argv[6..], alone.argv[1..], "{role:?}");
+            assert_eq!(program.env, alone.env);
+            let modes = program
+                .argv
+                .windows(2)
+                .filter(|w| w[0] == "--permission-mode");
+            assert_eq!(
+                modes.map(|w| w[1].as_str()).collect::<Vec<_>>(),
+                [permission]
+            );
+            let words = program.argv.join(" ");
+            for own in [permission, "--model opus", "--effort high", OWN] {
+                assert!(words.contains(own), "{own} in {words}");
+            }
+            for of_warm in ["--safe-mode", "--tools", "dontAsk", "do it"] {
+                assert!(!words.contains(of_warm), "{of_warm} in {words}");
+            }
+            let folder = account.as_ref().and_then(|a| a["folder"].as_str());
+            let signed = |p: &Program| {
+                let var = p.env.iter().rev().find(|(k, _)| k == ACCOUNT_VAR);
+                var.map(|(_, v)| v.clone())
+            };
+            if folder.is_some() {
+                assert_eq!(signed(&program).as_deref(), folder);
+            }
+            assert_eq!(signed(&check), signed(&program));
+        }
+    }
+
+    #[test]
+    fn a_warm_session_only_reads_files_on_the_ordinary_sign_in() {
+        let mut part = ::harness::Harnesses::default();
+        part.add_checked(Box::new(Claude), readiness());
+        assert!(::harness::Part::warm_builders(&part).is_empty());
+        part.add_warm(Box::new(Claude));
+        let builders = ::harness::Part::warm_builders(&part);
+        assert_eq!(builders.keys().collect::<Vec<_>>(), ["claude"]);
+        let own = WarmBrief {
+            task: "Read the watch's books".into(),
+            folder: "/srv/watch/readers".into(),
+            model: Some("opus".into()),
+            effort: None,
+            account: None,
+            session: SESSION.into(),
+        };
+        let built = builders["claude"](&own).expect("a warm session");
+        assert_eq!(
+            built.program.argv,
+            [
+                "claude",
+                "--safe-mode",
+                "--tools",
+                "Read,Glob,Grep",
+                "--strict-mcp-config",
+                "--system-prompt-snapshot",
+                "off",
+                "--permission-mode",
+                "dontAsk",
+                "--model",
+                "opus",
+                "--session-id",
+                SESSION,
+                "--settings",
+                r#"{"permissions":{"deny":["mcp__*"]},"promptCacheTtl":"5m"}"#,
+                "Read the watch's books",
+            ]
+        );
+        for flag in ["--bare", "--restricted", "--setting-sources"] {
+            assert!(!built.program.argv.iter().any(|a| a == flag), "{flag}");
+        }
+        for token in TOKENS {
+            let given = built.program.env.iter().filter(|(k, _)| k == token);
+            assert_eq!(given.map(|(_, v)| v.as_str()).collect::<Vec<_>>(), [""]);
+        }
+        let signed = |p: &Program| {
+            let var = p.env.iter().rev().find(|(k, _)| k == ACCOUNT_VAR);
+            var.map(|(_, v)| v.clone())
+        };
+        let ordinary = Claude.interactive(&brief()).expect("a terminal");
+        assert_eq!(signed(&built.program), signed(&ordinary));
+        let account = ::harness::AgentAccount {
+            name: "vimes".into(),
+            folder: "/srv/vimes".into(),
+        };
+        let under = builders["claude"](&WarmBrief {
+            account: Some(account),
+            ..own.clone()
+        })
+        .expect("a warm session");
+        for p in [
+            Some(&under.program),
+            under.trust.as_ref(),
+            under.readiness.as_ref(),
+        ] {
+            let p = p.expect("a program");
+            assert_eq!(signed(p).as_deref(), Some("/srv/vimes"), "{:?}", p.argv);
+        }
+        for (wrong, why) in [
+            (
+                WarmBrief {
+                    model: Some("imp".into()),
+                    ..own.clone()
+                },
+                "not a model",
+            ),
+            (
+                WarmBrief {
+                    session: "../vimes".into(),
+                    ..own
+                },
+                "session id",
+            ),
+        ] {
+            let refused = builders["claude"](&wrong).expect_err("refused");
+            assert!(refused.contains(why), "{refused}");
+        }
     }
 
     #[test]

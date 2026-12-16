@@ -364,6 +364,7 @@ impl Shared {
         }
         if let Command::ReadTracker { project }
         | Command::BuildCases { project }
+        | Command::Warm { project, .. }
         | Command::Emit { project, .. }
         | Command::RunMilestone { project, .. }
         | Command::PauseMilestone { project, .. }

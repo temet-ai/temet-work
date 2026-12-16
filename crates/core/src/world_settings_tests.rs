@@ -1636,6 +1636,8 @@ fn a_setting_is_accepted_at_the_levels_that_read_it() {
             "notify",
             "case_test",
             "worktree_cap",
+            "warm",
+            "warm_life",
             "image_branch",
         ]
         .contains(&spec.key)
