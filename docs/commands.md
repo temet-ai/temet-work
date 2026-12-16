@@ -70,6 +70,8 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work milestone PROJECT MILESTONE --cancel run\|pause\|resume\|stop` | a person only: takes back the time set for that action | no issue: while a time is set for it |
 | `temet-work move ISSUE STAGE [--expect VERSION \| --force]` | A person selects a name from the issue’s `moves` list (see “Moving an issue”). | An open issue before a merge write or any merged pull request. |
 | `temet-work stop AGENT` | a person only: the terminal stops. For a workflow agent, no agent starts on its issue until a person runs `temet-work start ISSUE` (see "Stopping one agent") | no issue: while the agent runs, if this daemon started it and no person has stopped it |
+| `temet-work warm PROJECT STAGE [--expect VERSION \| --force]` | a person only: makes the stage's warm session now, in place of the one it has (`docs/settings.md`, "Warm sessions") | no issue: while the project has `warm` on and none is being made for the stage |
+| `temet-work warm PROJECT --off [--expect VERSION \| --force]` | a person only: sets the project's `warm` setting to false | no issue |
 | `temet-work start ISSUE --stage STAGE` | A person starts a session, sends a fix, requests a review, runs a command, starts a merge or opens a discussion on a closed issue. | Any due stage of an open issue, or a session stage on a closed issue |
 | `temet-work start ISSUE` | a person only: agents start on the issue again; the agent a person stopped stays stopped | any, while a person has stopped an agent of it and not started it since |
 | `temet-work assign ISSUE AGENT` | a person only: moves AGENT, a running refiner, reviewer or arbiter of the issue's group now on another issue of the same project, onto ISSUE; the agent of that role ISSUE had is unassigned and stopped, and the issue AGENT left gets a fresh one (see "Assigning an agent") | refining for a refiner, in review with no approval in for a reviewer, with the arbiter with no ruling in for an arbiter; not while paused |
@@ -931,17 +933,18 @@ field beside `id` and `write`. Copy the JSON value as returned by the read.
 | `move` | The issue’s `stage_version` in `list`, or its `version` in `view`, `issue` or a followed issue line or detail. |
 | `run_milestone`, `pause_milestone`, `resume_milestone`, `stop_milestone`, `cancel_milestone_at` | The milestone's `run.version` in `view` or the project summary. Setting a time, taking it back and running its scheduled action each advances it. |
 | `schedule` with the verb `switch` | The schedule's `version` in the project's `schedules` in `view` or the project summary. |
+| `warm` | The stage's `version` in the project's `warm` list in `view` or the project summary, `0` before its first warm session. |
 | `set_workflow`, `plan_stages`, each member of `apply_workflow` | The workflow's `at_ms`, or `0` when the read found none. |
 | `write` of kind `labels`, `move`, `issue_edit` | The matching issue's `version` in `list` or `repo`. |
 | `write` of kind `milestone_edit` | The milestone's `version` in `list` or `repo`. |
 | `write` of kind `label` with action `rename`, `recolour` or `delete` | The label's `version` in the `repo` answer, matched by numeric id. |
 
 A `version` request also reads the current version of a setting, issue, milestone run,
-workflow or schedule. Its `target.kind` is `setting`, `issue`, `milestone`, `workflow` or
-`schedule`. For a
+workflow, schedule or warm session. Its `target.kind` is `setting`, `issue`, `milestone`,
+`workflow`, `schedule` or `warm`. For a
 setting, name its `target` as in `set`, its `role` or null, and its `key`. The issue
 and workflow targets take `issue`. The milestone target takes `project` and `milestone`, the schedule target
-`project` and `name`.
+`project` and `name`, and the warm target `project` and `stage`.
 
 ```json
 {"by":null,"command":{"command":"version","target":{"kind":"milestone","project":"watch","milestone":"Night Watch"}}}
@@ -1942,6 +1945,26 @@ A move that keeps implementation’s result also keeps its pull requests.
 Holds, workflow settings, dependencies, stops and machine capacity still govern
 starts. Skipped stages supply no approval, successful check or pull request. The issue
 shows missing inputs. To supply one, return to the stage that produces it.
+
+## Warming a stage
+
+A project with `warm` on keeps a warm session for each of its session stages, which the stage's
+agents start as forks of (`docs/settings.md`, "Warm sessions"). `temet-work status` lists them:
+
+```
+Warm sessions
+  watch plan: ready until 2026-12-16 11:40 UTC
+  watch implement: cold since 2026-12-16 09:05 UTC
+```
+
+`view` carries the same in each project's `warm` list: the `stage`, its `state` (`warming`,
+`ready` or `cold`), `cold_at_ms`, the time it goes or went cold, and its `version`. A stage whose
+session failed, or that can have none, has `why` instead of the time.
+
+`temet-work warm watch plan` makes the stage's warm session again now. The command is refused
+for a project that keeps none, for a stage that is not a session stage, while one is being made,
+and from an agent. The MCP tool `warm` under `--allow act` takes `project` and `stage`, or
+`project` and `off: true`.
 
 ## Starting a named stage
 

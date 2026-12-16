@@ -51,6 +51,7 @@ mod stage_run;
 mod startup;
 pub mod tidy;
 pub mod unpushed;
+mod warm;
 pub mod wire;
 
 /// What the daemon types into an agent whose turn ended on a usage limit, once
@@ -971,6 +972,9 @@ pub struct Runners {
     reach: temet_work_core::here::Reach,
     observations: Vec<Observation>,
     schedules: schedule::Schedules,
+    warms: warm::Warms,
+    /// The warm session each starting agent is to be a fork of.
+    forking: BTreeMap<String, String>,
     tidying: Option<u64>,
     prompt_dir: Option<PathBuf>,
     first: BTreeMap<String, startup::Pending>,
@@ -1783,6 +1787,7 @@ impl Runners {
             .chain(starts)
             .chain(self.retry_problems())
             .chain(self.checks.problems())
+            .chain(self.warms.problems())
             .chain(self.plugin_waits.values().map(|w|w.reason.clone()))
             .chain(self.starting_problems())
             .chain(self.unreadable.iter().cloned())
@@ -2885,7 +2890,9 @@ impl Runners {
             match resume {
                 Some(ResumeRun::Try { .. }) => {}
                 Some(ResumeRun::Skipped { why, .. }) => return Outcome::Failed(why.clone()),
-                None => return Outcome::Failed("the runtime supplied no resume program".into()),
+                Some(ResumeRun::Fork { .. }) | None => {
+                    return Outcome::Failed("the runtime supplied no resume program".into());
+                }
             }
         }
         let fresh = hears.is_empty() && !manual_resume;
@@ -2905,6 +2912,18 @@ impl Runners {
                     (from.clone(), session_id.clone(), hears.clone()),
                 );
                 Some((check, resumed))
+            }
+            Some(ResumeRun::Fork {
+                warm,
+                check,
+                program: forked,
+            }) => {
+                let mut check = check.clone();
+                check.env.extend(path.iter().cloned());
+                let mut forked = forked.clone();
+                forked.env.extend(added);
+                self.forking.insert(launch.agent.0.clone(), warm.clone());
+                Some((check, forked))
             }
             Some(ResumeRun::Skipped { from, why }) => {
                 eprintln!("not resumed: {}: {why}", launch.agent);
@@ -2994,6 +3013,7 @@ impl Runners {
             }])
             .collect();
         let discussion = launch.discussion.is_some();
+        let forks = self.forking.contains_key(&launch.agent.0);
         if let Some(check) = &launch.check {
             let mut pending = launch.clone();
             if let Some(cleanup) = pending.check.as_mut().and_then(|c| c.cleanup.as_mut()) {
@@ -3015,6 +3035,7 @@ impl Runners {
                         before,
                         resume,
                         fresh,
+                        forks,
                     }
                     .run(&check);
                     Called::Checked(id, result)
@@ -3083,7 +3104,7 @@ impl Runners {
                     &held,
                     &agent,
                     chosen_start,
-                    resumed == Some(Ok(())),
+                    !forks && resumed == Some(Ok(())),
                     request,
                 );
                 Called::Started {
@@ -4952,6 +4973,9 @@ impl Part for Runners {
     fn set_schedule_builders(&mut self, builders: &temet_work_core::launch::Builders) {
         self.schedules.builders = builders.clone();
     }
+    fn set_warm_builders(&mut self, builders: &temet_work_core::launch::WarmBuilders) {
+        self.warms.builders = builders.clone();
+    }
     fn set_schedule_finders(&mut self, finders: &[temet_work_core::schedule_report::Finder]) {
         self.schedules.finders = finders.to_vec();
     }
@@ -5075,6 +5099,7 @@ impl Part for Runners {
 
     fn reloaded(&mut self, _: &World, _: &World) {
         self.schedules.reload();
+        self.warms.reload();
         self.tidying = None;
         self.checks.invalidate();
     }
@@ -5122,6 +5147,9 @@ impl Part for Runners {
                 listed.as_deref(),
                 now_ms,
             );
+            let runner = (i, self.adapters[i].id);
+            self.warms
+                .observe(world, runner, &updates, listed.as_deref());
             if let Some(listed) = listed {
                 self.restart_turns(i, now_ms);
                 lists.push((i, listed));
@@ -5537,6 +5565,7 @@ impl Part for Runners {
         self.hold_until.retain(|agent, _| live(agent));
         self.stuck.retain(|agent, _| live(agent));
         self.due_schedules(world, now_ms, &mut events, &mut work, &mut next);
+        self.due_warms(world, now_ms, &mut events, &mut work, &mut next);
         Due {
             events,
             work,
@@ -5548,6 +5577,10 @@ impl Part for Runners {
         self.reach = world.reached();
         let note = match note.downcast::<schedule::Reply>() {
             Ok(answer) => return self.schedule_reply(world, now_ms, *answer),
+            Err(note) => note,
+        };
+        let note = match note.downcast::<warm::Reply>() {
+            Ok(answer) => return self.warm_reply(world, now_ms, *answer),
             Err(note) => note,
         };
         let note = match note.downcast::<schedule::Looked>() {
@@ -5713,6 +5746,7 @@ impl Part for Runners {
                 self.starting.remove(&agent);
                 self.started_here.remove(&agent);
                 self.resuming.remove(&agent);
+                self.forking.remove(&agent);
                 remember_failure(&mut self.readers_unprepared, checkout, now_ms, &why);
                 let id = AgentId::new(agent);
                 if world
@@ -5763,6 +5797,7 @@ impl Part for Runners {
                     }
                 }
                 let resuming = self.resuming.remove(&agent);
+                let forking = self.forking.remove(&agent).zip(resumed.clone());
                 let up = result.is_ok() || self.terminals.contains_key(&agent);
                 let ended = world
                     .agents
@@ -5801,6 +5836,24 @@ impl Part for Runners {
                 } else {
                     self.first.remove(&agent);
                     self.after_start(agent.clone(), runner, machine, result, world, now_ms)
+                };
+                let outcome = match (forking, outcome) {
+                    (Some((warm, forked)), Outcome::Done { events, effects }) if up && !ended => {
+                        let id = AgentId::new(agent.clone());
+                        let told = match forked {
+                            Ok(()) => Event::SessionForked { agent: id, warm },
+                            Err(why) => Event::SessionNotForked {
+                                agent: id,
+                                warm,
+                                why: temet_work_core::warm::reason(&why),
+                            },
+                        };
+                        Outcome::Done {
+                            events: std::iter::once(told).chain(events).collect(),
+                            effects,
+                        }
+                    }
+                    (_, outcome) => outcome,
                 };
                 let issue = world
                     .agents
@@ -6104,6 +6157,7 @@ impl Part for Runners {
             return Outcome::done();
         }
         match effect {
+            Effect::Warm { spec } => self.warm(world, spec, now_ms),
             Effect::RunSchedule { project, run }
                 if matches!(
                     run.work.action,

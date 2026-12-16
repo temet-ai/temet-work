@@ -350,6 +350,7 @@ impl Command {
             Self::Stop { .. } => "stop",
             Self::Start { .. } => "start",
             Self::StartStage { .. } => "start_stage",
+            Self::Warm { .. } => "warm",
             Self::Assign { .. } => "assign",
             Self::Unassign { .. } => "unassign",
         }
@@ -431,6 +432,7 @@ impl Command {
                 | Self::Sessions { .. }
                 | Self::Show { on: Some(_), .. }
                 | Self::StartStage { .. }
+                | Self::Warm { .. }
                 | Self::Called { .. }
                 | Self::Points { .. }
                 | Self::ResumeAgent { .. }

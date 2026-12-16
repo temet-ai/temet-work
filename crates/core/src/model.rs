@@ -1345,6 +1345,9 @@ pub struct Agent {
     /// ([`crate::Event::SessionResumed`]); none for an agent started fresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed_from: Option<AgentId>,
+    /// The warm session it started as a fork of ([`crate::Event::SessionForked`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<String>,
     /// Whether its terminal never ran ([`crate::Event::AgentNotStarted`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_started: bool,

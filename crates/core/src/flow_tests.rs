@@ -451,7 +451,7 @@ merge = true
         ("free_min_gb = 20", "disk_free_min"),
         ("sync_s = 3", "sync_every"),
         ("[workflow]", "[[group]]"),
-        ("[warm]", "sessions"),
+        ("[warm]", "warm_life"),
         ("[shepherd]", "dropped"),
     ] {
         w.apply(&read(&[(FILE.into(), format!("{key}\n{corrected}"))]));

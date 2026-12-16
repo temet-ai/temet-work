@@ -107,6 +107,9 @@ pub mod version;
 mod version_tests;
 pub mod view;
 mod waits;
+pub mod warm;
+#[cfg(test)]
+mod warm_tests;
 pub mod wire;
 pub mod work;
 pub mod work_health;
@@ -181,6 +184,11 @@ pub trait Part: Send {
         Default::default()
     }
     fn set_schedule_builders(&mut self, _builders: &launch::Builders) {}
+    /// How each runtime that can fork a session starts a warm one, by its id.
+    fn warm_builders(&self) -> launch::WarmBuilders {
+        Default::default()
+    }
+    fn set_warm_builders(&mut self, _builders: &launch::WarmBuilders) {}
     fn schedule_history(&mut self, _read: schedule_run::Read) {}
     /// Takes the way to read a run's report from the store.
     fn schedule_texts(&mut self, _read: schedule_report::TextOf) {}

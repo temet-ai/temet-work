@@ -611,6 +611,12 @@ fn tools() -> Vec<Tool> {
             schema: json!({"type":"object","properties":{"step":{"type":"string"}},"required":["step"]}),
         },
         Tool {
+            name: "warm",
+            description: "A person's: make the warm session of a project's session stage now, which the stage's agents start as forks of, or with off set to true keep no warm sessions for the project. The view gives each stage's warm session with its state, when it goes cold and its version. Refused from an agent, for a project that keeps none, and while one is being made.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {"project": project_id_field(), "stage": {"type": "string"}, "off": {"type": "boolean"}}, "required": ["project"]}),
+        },
+        Tool {
             name: "resume_agent",
             description: "A person's: resume an ended agent on its original machine. A session that cannot be resumed starts nothing. Supply at to resume a copy at a listed point.",
             acts: true,
@@ -1382,6 +1388,25 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
         "points" => Command::Points {
             step: text(args, "step")?.parse()?,
         },
+        "warm" => {
+            let project = ProjectId::new(text(args, "project")?);
+            let off = args.get("off").and_then(Value::as_bool).unwrap_or(false);
+            match (off, args.get("stage").filter(|v| !v.is_null())) {
+                (true, None) => Command::Set {
+                    guard: Default::default(),
+                    target: Target::Id(project.0),
+                    role: None,
+                    key: temet_work_core::warm::WARM.into(),
+                    value: "false".into(),
+                },
+                (false, Some(_)) => Command::Warm {
+                    project,
+                    stage: text(args, "stage")?,
+                    guard: Default::default(),
+                },
+                _ => return Err("warm takes a stage, or off set to true".into()),
+            }
+        }
         "resume_agent" => Command::ResumeAgent {
             at: args.get("at").map(|_| text(args, "at")).transpose()?,
             agent: AgentId::new(text(args, "agent")?),
@@ -1803,7 +1828,7 @@ mod tests {
             ]
         );
         let act = names(Level::Act);
-        assert_eq!(act.len(), 74);
+        assert_eq!(act.len(), 75);
         assert_eq!(act.iter().filter(|n| n.contains("schedule")).count(), 6);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
@@ -2465,6 +2490,25 @@ mod tests {
             assert!(c.person_only() && !c.changes());
             assert!(command(name, &json!({"step":"watch#12:0"})).is_err());
         }
+        let warm = command(
+            "warm",
+            &json!({"project": "watch", "stage": "plan", "expect": 3}),
+        );
+        assert!(
+            matches!(&warm, Ok(Command::Warm { stage, guard, .. }) if stage == "plan"
+                && guard.expect == Some(temet_work_core::version::Version::Revision(3))),
+            "{warm:?}"
+        );
+        let off = command("warm", &json!({"project": "watch", "off": true})).unwrap();
+        assert!(
+            matches!(&off, Command::Set { key, value, .. } if key == "warm" && value == "false")
+        );
+        assert!(off.version_target().is_some());
+        for wrong in [json!({"project": "watch"}), json!({"stage": "plan"})] {
+            assert!(command("warm", &wrong).is_err(), "{wrong}");
+        }
+        assert!(names(Level::Act).contains(&"warm".to_string()));
+        assert!(!names(Level::Read).contains(&"warm".to_string()));
         assert!(
             matches!(command("resume_agent",&json!({"agent":"carrot","at":"4-abc"})),Ok(Command::ResumeAgent{at:Some(at),..}) if at=="4-abc")
         );

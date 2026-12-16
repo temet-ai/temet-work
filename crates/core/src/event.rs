@@ -720,6 +720,32 @@ pub enum Event {
         /// The session's id, which it now runs under.
         session_id: String,
     },
+    /// A fresh agent started as a fork of a warm session.
+    SessionForked {
+        /// The agent.
+        agent: AgentId,
+        /// The warm session's id.
+        warm: String,
+    },
+    /// A fresh agent was to start as a fork of a warm session and did not, for the
+    /// reason given.
+    SessionNotForked {
+        /// The agent.
+        agent: AgentId,
+        /// The warm session's id.
+        warm: String,
+        /// Why not.
+        why: String,
+    },
+    /// A person asked for a new warm session for a stage.
+    WarmAsked {
+        project: ProjectId,
+        stage: String,
+    },
+    /// A warm session started or changed.
+    WarmChanged {
+        session: Box<crate::warm::Session>,
+    },
     /// An agent started in place of one whose program was lost was to carry
     /// on that agent's session, and started fresh instead, for the reason
     /// given.
@@ -1902,6 +1928,10 @@ kinds!(
     AgentResumeAsked,
     AgentByPerson,
     SessionResumed,
+    SessionForked,
+    SessionNotForked,
+    WarmAsked,
+    WarmChanged,
     SessionNotResumed,
     SessionFound,
     Continued,

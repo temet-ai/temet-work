@@ -200,6 +200,10 @@ pub struct World {
     pub schedule_queues: BTreeMap<ProjectId, crate::schedule::Queue>,
     pub schedule_plans: BTreeMap<ProjectId, crate::schedule::Plan>,
     pub schedule_zones: crate::schedule::Resolved,
+    /// The warm session of each session stage ([`crate::warm`]).
+    pub warm: BTreeMap<crate::warm::Key, crate::warm::Warm>,
+    /// The warm sessions in [`World::warm`] that agents of an issue could not fork.
+    pub fork_failures: BTreeMap<IssueId, Vec<crate::warm::ForkFailure>>,
     /// The log's id, once the log has one.
     pub log: Option<String>,
     /// Projects by id.
@@ -453,6 +457,8 @@ pub struct World {
     /// The runtimes that report a running cost, from the parts at start; not
     /// stored.
     pub cost_runtimes: std::collections::BTreeSet<String>,
+    /// The runtimes that can fork a session, from the parts at start; not stored.
+    pub fork_runtimes: std::collections::BTreeSet<String>,
     /// Whether a part sends lessons to the session store; not stored.
     pub takes_lessons: bool,
     /// Whether a part runs replays; not stored.
@@ -1489,6 +1495,7 @@ impl World {
                         session_id: session_id.clone(),
                         location: None,
                         resumed_from: None,
+                        forked_from: None,
                         not_started: false,
                         heard: 0,
                         account: None,
@@ -1954,6 +1961,7 @@ impl World {
                 }
             }
             Event::AgentNotStarted { agent, why } => {
+                let mut warm = None;
                 if let Some(a) = self.agents.get_mut(agent)
                     && a.state != AgentState::Ended
                 {
@@ -1961,6 +1969,10 @@ impl World {
                     a.ended_waited_on = false;
                     a.lost_waited_on = false;
                     a.not_started = true;
+                    warm.clone_from(&a.forked_from);
+                }
+                if let Some(warm) = warm {
+                    self.fork_failed(agent, &warm, why, at);
                 }
                 if let Some(a) = self.agents.get(agent)
                     && let Some(i) = a.issue.as_ref().and_then(|id| self.issues.get_mut(id))
@@ -1999,6 +2011,15 @@ impl World {
                     a.session_id = Some(session_id.clone());
                 }
             }
+            Event::SessionForked { agent, warm } => {
+                if let Some(a) = self.agents.get_mut(agent) {
+                    a.forked_from = Some(warm.clone());
+                }
+            }
+            Event::SessionNotForked { agent, warm, why } => {
+                self.fork_failed(agent, warm, why, at);
+            }
+            Event::WarmAsked { .. } | Event::WarmChanged { .. } => self.apply_warm(event),
             Event::AgentResumeAsked { agent, at } => out.push(Effect::ResumeAgent {
                 at: at.clone(),
                 agent: agent.clone(),
@@ -4218,6 +4239,9 @@ impl World {
                     .schedule_runs
                     .values()
                     .any(|e| e.window.project == p.id && !e.cleaned)
+                    && !self.warm.iter().any(|((project, _), w)| {
+                        *project == p.id && w.session.as_ref().is_some_and(|s| s.live())
+                    })
             })
             .filter(|p| {
                 !self.issues.values().any(|i| {
@@ -4231,6 +4255,8 @@ impl World {
         for p in gone {
             if let Some(left) = self.projects.remove(&p) {
                 self.milestone_runs.retain(|(project, _), _| *project != p);
+                self.warm.retain(|(project, _), _| *project != p);
+                self.fork_failures.retain(|id, _| id.project != p);
                 self.schedule_plans.remove(&p);
                 self.schedule_queues.remove(&p);
                 self.schedule_runs.retain(|(project, _), _| project != &p);
@@ -4906,6 +4932,7 @@ impl World {
         self.deliveries_again(&mut out);
         out.start.extend(self.missing_investigators());
         out.start.extend(self.missing_analysts());
+        out.start.extend(self.missing_warms());
         out.start.extend(self.missing_closes());
         out.start.extend(self.after_merge_again());
         out.start.extend(self.missing_cases());
@@ -5641,7 +5668,8 @@ impl World {
         if let (Some(resume), Some(rendered)) = (&mut resume, &prompts.resume) {
             resume.message = rendered.text();
         }
-        Some(Launch {
+        let mut launch = Launch {
+            fork: None,
             discussion: discussion.map(|_| i.selection.requests),
             prompts,
             initial: None,
@@ -5673,7 +5701,9 @@ impl World {
                 ..written
             },
             spans,
-        })
+        };
+        launch.fork = self.warm_fork(&launch);
+        Some(launch)
     }
 
     /// The session the next agent of `role` on `issue` is to carry on: the role's

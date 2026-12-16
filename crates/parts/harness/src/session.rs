@@ -332,7 +332,9 @@ impl Adapter {
             }
         };
         let resuming = match resume.as_deref_mut() {
-            Some(ResumeRun::Try { program, .. }) => Some(make(program)),
+            Some(ResumeRun::Try { program, .. } | ResumeRun::Fork { program, .. }) => {
+                Some(make(program))
+            }
             _ => None,
         };
         let cleanup = id.map(|id| Program {

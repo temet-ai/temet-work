@@ -362,6 +362,9 @@ pub struct Project {
     /// Its schedules and the person's for it, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schedules: Vec<crate::schedule::Summary>,
+    /// Each session stage's warm session; empty for a project that keeps none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warm: Vec<crate::warm::Line>,
 }
 
 /// A stage declared in the project's flow.
@@ -1511,6 +1514,7 @@ fn project(
             .count(),
         channel: world.channels.get(&p.id).copied(),
         schedules: Vec::new(),
+        warm: world.warm_lines(&p.id),
         stages: flow
             .stages
             .iter()
@@ -2663,6 +2667,43 @@ mod tests {
             }
             w.schedule_plans = scheduled.schedule_plans;
             w.schedule_queues = scheduled.schedule_queues;
+            w.settings.insert(
+                (
+                    crate::settings::Scope::Project(ProjectId::new("watch")),
+                    None,
+                    crate::warm::WARM.into(),
+                ),
+                crate::settings::Entry {
+                    value: crate::settings::Value::Flag(true),
+                    by: "person".into(),
+                },
+            );
+            let session = crate::warm::Session {
+                spec: crate::warm::Spec {
+                    project: ProjectId::new("watch"),
+                    stage: "plan".into(),
+                    machine: MachineId::new("pseudopolis"),
+                    runtime: "hex".into(),
+                    account: None,
+                    model: None,
+                    effort: None,
+                    source: String::new(),
+                },
+                id: "0b1c".into(),
+                runner: "clacks".into(),
+                folder: "/srv/watch/readers".into(),
+                started_ms: minute(0),
+                terminal: None,
+                phase: crate::warm::Phase::Ready,
+            };
+            w.warm.insert(
+                session.spec.key(),
+                crate::warm::Warm {
+                    revision: 4,
+                    asked: false,
+                    session: Some(session),
+                },
+            );
             let view = View::new(&w, &problems());
             let [bells] = view.projects[1].schedules.as_slice() else {
                 panic!("one schedule: {:?}", view.projects[1].schedules);

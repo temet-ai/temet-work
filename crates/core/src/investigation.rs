@@ -347,6 +347,7 @@ impl World {
             account,
             variant,
             cut: None,
+            fork: None,
             config_home: None,
             variant_folder,
             stage: None,

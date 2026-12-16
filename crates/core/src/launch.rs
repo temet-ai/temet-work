@@ -122,6 +122,24 @@ pub type Builders = std::collections::BTreeMap<
     std::sync::Arc<dyn Fn(&ScheduleBrief) -> Result<ScheduleProgram, String> + Send + Sync>,
 >;
 
+/// What a warm session is started with ([`crate::warm`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WarmBrief {
+    pub task: String,
+    /// The folder whose files it reads.
+    pub folder: PathBuf,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub account: Option<crate::model::AgentAccount>,
+    /// The id its runtime gives its session.
+    pub session: String,
+}
+
+pub type WarmBuilders = std::collections::BTreeMap<
+    String,
+    std::sync::Arc<dyn Fn(&WarmBrief) -> Result<ScheduleProgram, String> + Send + Sync>,
+>;
+
 /// What an agent is started with.
 #[derive(
     Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
@@ -355,6 +373,9 @@ pub struct Launch {
     /// Why the agent starts fresh when the loop chose no session to resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh: Option<Fresh>,
+    /// The warm session this fresh agent starts as a fork of ([`crate::warm`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<crate::warm::Fork>,
     /// The account it starts under, with the folder its runtime keeps that
     /// sign-in in ([`crate::accounts`]); none for the daemon's own sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -419,6 +440,13 @@ pub enum ResumeRun {
         /// resume will look for it.
         check: Program,
         /// The program that resumes the session.
+        program: Program,
+    },
+    /// Run `check` on the agent's machine first; when it succeeds, start `program`, a fork
+    /// of the warm session `warm`, in place of the fresh program, with the same first prompt.
+    Fork {
+        warm: String,
+        check: Program,
         program: Program,
     },
     /// The session cannot be resumed, for the reason given: the fresh program

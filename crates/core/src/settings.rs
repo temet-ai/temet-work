@@ -389,7 +389,7 @@ const PERMISSIONS: &[&str] = &[
 pub const BRIEF_TEXT_BYTES: usize = 4096;
 
 /// Every setting, in the order they are listed.
-pub const SPECS: [Spec; 43] = [
+pub const SPECS: [Spec; 45] = [
     Spec {
         key: "runtime",
         kind: Kind::Text,
@@ -538,6 +538,23 @@ pub const SPECS: [Spec; 43] = [
         kind: Kind::Count(1),
         about: "issues holding this project's worktrees across all machines",
         agents: Agents::MayNot("it limits the worktrees in use across machines"),
+        per_role: false,
+        levels: ONLY_PROJECT,
+    },
+    Spec {
+        key: crate::warm::WARM,
+        kind: Kind::Flag,
+        about: "whether each session stage keeps a warm session that has read the project, which \
+                the stage's agents start as forks of, for a runtime that can fork a session",
+        agents: Agents::MayNot("it starts sessions that work on no issue, and they cost money"),
+        per_role: false,
+        levels: ONLY_PROJECT,
+    },
+    Spec {
+        key: crate::warm::WARM_LIFE,
+        kind: Kind::Count(1),
+        about: "minutes a warm session is used after it started",
+        agents: Agents::MayNot("it decides how often a warm session is made again"),
         per_role: false,
         levels: ONLY_PROJECT,
     },
@@ -979,6 +996,8 @@ pub fn builtin(key: &str) -> Option<Value> {
         "remind_after" => Value::Number(10),
         "reminders" => Value::Number(2),
         "unpushed_wait" => Value::Number(30),
+        crate::warm::WARM => Value::Flag(false),
+        crate::warm::WARM_LIFE => Value::Number(crate::warm::LIFE_MINUTES),
         "starts" => Value::Number(3),
         "sync_every" => Value::Number(60),
         "ci_every" => Value::Number(30),
@@ -2029,6 +2048,9 @@ mod level {
             assert_eq!(parse_value("worktree_cap", "2"), Ok(Value::Number(2)));
             assert_eq!(spec("worktree_cap").unwrap().levels, &[Level::Project]);
             assert_eq!(builtin("worktree_cap"), None);
+            assert_eq!(builtin("warm"), Some(Value::Flag(false)));
+            assert_eq!(builtin("warm_life"), Some(Value::Number(60)));
+            assert!(parse_value("warm", "yes").is_err() && parse_value("warm_life", "0").is_err());
             let spec = spec("notify").expect("a setting");
             assert_eq!(spec.levels, &[Level::Project]);
             assert!(matches!(spec.agents, Agents::MayNot(_)));
@@ -2073,6 +2095,8 @@ mod level {
                     "summary_model",
                     "trial_issues",
                     "variant",
+                    "warm",
+                    "warm_life",
                     "webhook_channel",
                     "worktree_cap",
                 ]
@@ -2158,6 +2182,8 @@ mod level {
                 "merged_by",
                 "sync_every",
                 "worktree_cap",
+                "warm",
+                "warm_life",
                 "ci_every",
                 "effort_cap",
                 "context_budget",

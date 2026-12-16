@@ -26,7 +26,7 @@ and keeps reading valid stages.
 | `free_min_gb` | Set `disk_free_min` on the machine. |
 | `sync_s` | Set `sync_every` on the project. |
 | `[workflow]` | Define `[[stage]]` entries and select roles in `[[group]]`. |
-| `[warm]` | Set `sessions` on the machine and `authors` on each checkout. |
+| `[warm]` | Set `warm` and `warm_life` on the project ("Warm sessions", below). |
 | `[shepherd]` | This job was dropped. |
 
 ## The chain
@@ -82,6 +82,8 @@ which is the one in effect.
 | `account` | the machine file, `[settings] account`, a list of `[[account]]` ids | yes | every level | none: every agent starts on the daemon's own sign-in | the loop, when an agent starts: the first listed account of the agent's runtime and machine ("Accounts", below) |
 | `variant` | the machine file, `[settings] variant`, the id of a `[[variant]]` | yes | every level | none: the corpus is as it is | the loop, when an agent starts: the brief's passages the variant changes, and the config folder the harness part builds for its session ("Variants", below) |
 | `worktree_cap` | `[project.settings]` in the machine file | no | project | unlimited | the daemon counts issues with worktrees across all machines through review. Give a positive integer |
+| `warm` | `[project.settings]` in the machine file | no | project | `false` | the loop, which keeps a warm session for each session stage of the project ("Warm sessions", below) |
+| `warm_life` | `[project.settings]` in the machine file | no | project | 60 minutes | the loop: how long a warm session is used after it started |
 | `machine` | the machine file, `[settings] machine` | yes | every level | none: an author takes a folder on any machine, any other agent runs on the daemon's | the loop, per issue and role, when it picks an author's folder or where another agent runs (below) |
 | `permission` | the machine file, `[settings] permission` | yes | every level | `auto` (or `default`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`) | the agent's brief; each runtime maps it to its own flags ("What each runtime takes", below) |
 | `sandbox` | the machine file, `[settings] sandbox` | yes | every level | `false` | the `claude` runtime enables its shell sandbox on start and resume when set to `true` |
@@ -151,7 +153,8 @@ group at the level of its first project, else its first area, else the global le
 for every project at once, so they are read at the global level alone, and only a person
 sets them: `temet-work set global keep_writes 90`. `image_branch` belongs to one repository,
 takes valid git branch syntax (including slash-separated names such as `assets/images`), is
-read at the project level alone, and only a person sets it.
+read at the project level alone, and only a person sets it. `warm` and `warm_life` belong to
+one project, and only a person sets them.
 
 ## Issue summaries
 
@@ -553,6 +556,59 @@ when the variant changed, in its id or in any piece's text, the next agent start
 `variant`, nothing changes. An experiment can give a role a variant on a share of a
 project's new issues, at the experiment level, under the issue's own value
 (`docs/commands.md`, "Experiments").
+
+## Warm sessions
+
+With `warm = true` a project keeps one warm session for each session stage of its flow. A warm
+session reads the project's standing documents and stops. The stage's agents then start as forks
+of it, so they do not each read those documents first. It is off unless you set it:
+
+```toml
+[[project]]
+id = "watch"
+repo = "github:ankh-morpork/watch"
+path = "/srv/watch"
+
+[project.settings]
+warm = true
+warm_life = 60
+```
+
+Saving the file applies both settings at once, as does `temet-work set watch warm true`.
+`temet-work warm watch --off` turns warm sessions off. A warm session that is still reading then
+is stopped.
+
+Turning `warm` on starts one warm session for each session stage, each of which costs money.
+After that a stage gets a new one only when:
+
+- an agent of the stage started fresh after the last one went cold or failed, or
+- a person ran `temet-work warm watch plan`.
+
+Age alone starts none. An agent whose stage has no warm session ready starts fresh at once and
+waits for nothing.
+
+A warm session goes cold `warm_life` minutes after it started. An agent forks it only when all
+of these are the same for both: the project, its repository and checkout, its stage file, the
+machine, the runtime, the account and the model. An agent that resumes a session of its own,
+runs a corpus variant, or works on an issue of an area starts without it. So does an agent whose
+issue names another model or runtime.
+
+The agent keeps its own brief, role file, permission, effort, sandbox and settings. It reads the
+files in its own work folder, and may read a file again that changed since the warm session read
+it.
+
+Claude Code is the one runtime that forks a session. Agents of Codex, Gemini CLI, opencode,
+Antigravity CLI and of an `[[extension]]` start fresh, and their stages get no warm session.
+
+The session runs in the project's readers' folder on the machine its stage's agents run on. It
+takes one of the machine's `sessions` while it runs. It does not start while the daemon is held,
+the machine is full or low on disk, or its account is paused. One that has not finished after 15
+minutes is stopped and counts as failed. When an agent cannot fork a warm session, that agent
+starts fresh and the warm session is not used again.
+
+A warm session can read files in its folder and do nothing else. It has no shell, no editing
+tools, no subagents, no web access and no MCP servers, and loads none of your own plugins, hooks
+or instructions. It signs in as the stage's agents do.
 
 ## Which machine an agent runs on
 

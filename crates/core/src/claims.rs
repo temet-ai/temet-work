@@ -169,6 +169,7 @@ impl World {
             | Effect::Lesson { .. }
             | Effect::ForgetLesson { .. } => self.decides(&Stream::Global),
             Effect::Tidy { project, dry_run } => self.allow_tidy(project, *dry_run).is_ok(),
+            Effect::Warm { spec } => self.decides(&Stream::Project(spec.project.clone())),
             Effect::RunSchedule { project, .. } | Effect::RunAfterMerge { project } => {
                 self.decides(&Stream::Project(project.clone()))
             }
@@ -349,6 +350,7 @@ impl World {
             | ObjectKey::ScheduleReport(p, _, _)
             | ObjectKey::ScheduleQueue(p)
             | ObjectKey::MilestoneRun(p, _)
+            | ObjectKey::Warm(p, _)
             | ObjectKey::Lease(p, _, _)
             | ObjectKey::CaseProject(p)
             | ObjectKey::Case(p, _)
@@ -357,6 +359,7 @@ impl World {
             | ObjectKey::Plan(i)
             | ObjectKey::Round(i, _)
             | ObjectKey::StoppedIssue(i)
+            | ObjectKey::ForkFailures(i)
             | ObjectKey::SlotHolder(i)
             | ObjectKey::Workflow(i)
             | ObjectKey::Step(i, _) => issue(i),

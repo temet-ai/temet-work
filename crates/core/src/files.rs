@@ -399,6 +399,20 @@ pub const KEYS: &[Key] = &[
     setting(
         Machine,
         "settings",
+        "warm",
+        "warm",
+        "whether each session stage keeps a warm session its agents start as forks of",
+    ),
+    setting(
+        Machine,
+        "settings",
+        "warm_life",
+        "warm_life",
+        "minutes a warm session is used after it started",
+    ),
+    setting(
+        Machine,
+        "settings",
         "sync_every",
         "sync_every",
         "seconds between reads of a project's issues",

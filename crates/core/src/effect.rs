@@ -20,6 +20,10 @@ pub enum Effect {
         dry_run: bool,
     },
     Summarize(Box<crate::summary::Request>),
+    /// Start a stage's warm session ([`crate::warm`]).
+    Warm {
+        spec: Box<crate::warm::Spec>,
+    },
     RunSchedule {
         project: ProjectId,
         run: Box<crate::schedule::Run>,
@@ -510,6 +514,7 @@ impl Effect {
             Self::RunSchedule { project, run } => {
                 format!("run schedule {} for {project}", run.name)
             }
+            Self::Warm { spec } => format!("warm {} of {}", spec.stage, spec.project),
             Self::StartAgent { role, issue, .. } => format!("start a {} on {issue}", role.name()),
             Self::Investigate { group } => format!("start an investigator for {group}"),
             Self::Analyse { group } => format!("start an analyst for {group}"),

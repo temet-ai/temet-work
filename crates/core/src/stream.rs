@@ -226,6 +226,8 @@ impl World {
             | E::AgentByPerson { agent: a }
             | E::SessionResumed { agent: a, .. }
             | E::SessionNotResumed { agent: a, .. }
+            | E::SessionForked { agent: a, .. }
+            | E::SessionNotForked { agent: a, .. }
             | E::SessionFound { agent: a, .. }
             | E::Continued { agent: a, .. }
             | E::QuotaTurnRan { agent: a }
@@ -236,6 +238,7 @@ impl World {
                 Stream::Global
             }
             E::RepositoryChanged { change } => project(&change.project),
+            E::WarmChanged { session } => project(&session.spec.project),
             E::RepositoryObserved { project: p, .. }
             | E::AfterMergeRan { project: p, .. }
             | E::ProjectFileRead { project: p, .. }
@@ -263,6 +266,7 @@ impl World {
                 ..
             }
             | E::TrackerReadAsked { project: p }
+            | E::WarmAsked { project: p, .. }
             | E::ChannelChanged { project: p, .. } => project(p),
             E::SummaryStarted { .. }
             | E::SummarySettled { .. }

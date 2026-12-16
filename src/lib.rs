@@ -307,6 +307,8 @@ fn harnesses_with(extensions: &ext::Extensions) -> Result<harness::Harnesses, St
     part.add_status_lines(Box::new(claude::harness::Claude));
     #[cfg(feature = "harness-claude")]
     part.add_corpus(Box::new(claude::harness::Claude));
+    #[cfg(feature = "harness-claude")]
+    part.add_warm(Box::new(claude::harness::Claude));
     #[cfg(feature = "harness-codex")]
     part.add_checked(Box::new(codex::harness::Codex), codex::harness::readiness());
     #[cfg(feature = "harness-codex")]

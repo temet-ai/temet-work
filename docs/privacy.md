@@ -1214,6 +1214,47 @@ The app runs none of these programs with a socket you named in `TEMET_WORK_SOCKE
 `TEMET_WORK_DAEMON` set, for an agent, or in the sandbox. There it still runs the app at the path
 it was started from with `--build` when that file changes.
 
+## Warm sessions
+
+A project whose `warm` setting is true has one warm session for each session stage on Claude
+Code. The setting is off by default, and only a person changes it.
+
+A warm session runs in the project's readers' folder and reads files there, such as `README.md`,
+`AGENTS.md`, `.temet/flow.toml` and the documents they name. Claude Code sends what it reads to
+the model provider, on the sign-in the stage's agents use. Each agent that starts as a fork sends
+the same text again with its own requests.
+
+The daemon starts it with a fixed prompt that names no issue. Its program gets no agent id, no
+agent secret, no person token, no address of the daemon and no GitHub token. It runs with
+`--safe-mode`, `--strict-mcp-config`, `--permission-mode dontAsk` and only the tools `Read`,
+`Glob` and `Grep`, so it runs no command, changes no file and calls no MCP server. A read outside
+its folder is refused unless a permission rule of yours allows it.
+
+Claude Code keeps the session's transcript under its own `projects` folder, as for any session.
+A fork copies the transcript into its own. temet-work deletes neither. temet-work reads a fork's
+token counts from its transcript and leaves out the lines from before the agent started.
+
+The database keeps the latest warm session of each stage in `facts`, under the kind `warm`: the
+project and stage, machine, runtime, runner, model, effort, the account's name and folder, the
+session's id and folder, its terminal's id, when it started, how far it is, a revision, whether a
+person asked for a new one, and a SHA-256 digest of the project's repository names, clone
+address, checkout path and stage file. Why one failed is kept as at most 256 characters of the
+runner's words with recognized credentials replaced. The row goes with the project.
+
+`WarmAsked` records a person's `warm` command with the project and stage. `WarmChanged` records
+the same fields as the row. `SessionForked` and `SessionNotForked` record on the issue which
+agent forked which session, or why it could not, and the agent's row keeps the id as
+`forked_from`. These events stay with the log.
+
+When an agent could not fork a session, `facts` also keeps, under the kind `fork_failures` and
+the issue's id, the session's id, the reason as above and the time. A daemon that was stopped
+then reads it at its next start and leaves the session unused. The issue's daemon removes the
+row once the stage has a newer warm session. The row of an issue that is done can stay.
+
+The view, `status` and the project summary carry each stage's state, the time it goes cold, why
+it failed and its version. They leave out the session's id, folder, terminal and account.
+A stop that fails is listed under Problems and on standard error with the session's id.
+
 ## Where it writes files
 
 | Where | What | Moved by |
