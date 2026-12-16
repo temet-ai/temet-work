@@ -33,6 +33,9 @@ pub struct Source {
     /// The group supplying that spec.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// The route supplying that spec.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
     /// The experiment supplying the variant.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub experiment: Option<String>,

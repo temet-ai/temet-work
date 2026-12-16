@@ -136,6 +136,8 @@ fn groups_and_agents_are_held_to_their_roles_runtimes_and_ladders() {
         two_groups_that_do_one_stage_for_one_project_and_milestone_are_refused,
         an_effort_or_model_the_agents_runtime_does_not_take_is_refused_naming_what_it_takes,
         a_permission_an_agents_runtime_does_not_take_is_refused,
+        routes_reach_the_listing_with_their_ladders_and_a_save_changes_them,
+        a_route_that_cannot_be_followed_is_refused_naming_it,
         an_agents_escalate_to_reaches_each_role_it_runs_with_the_ladder_behind_it,
         an_escalate_to_that_names_no_agent_or_comes_back_on_itself_is_refused,
         an_agent_on_a_ladder_is_held_to_its_runtime_and_the_effort_cap_to_an_effort_a_runtime_takes,
@@ -885,6 +887,196 @@ fn apply_sets_the_daemon_host_and_a_file_without_one_takes_it_away() {
     assert_eq!(host.world().daemon_host, None);
 }
 
+/// [`ROTA`] with a second agent on codex, a checkout on quirm and `more`.
+fn routed(more: &str) -> String {
+    let checkout = "\n[[project.checkout]]\nmachine = \"quirm\"\npath = \"/srv/rota\"\n";
+    let rota = ROTA.replacen("\n[[agent]]", &format!("{checkout}\n[[agent]]"), 1);
+    format!(
+        "{rota}\n[[agent]]\nid = \"second\"\nruntime = \"codex\"\nmodel = \"gpt-5-codex\"\n\
+         effort = \"medium\"\nescalate_to = \"deep\"\n{more}"
+    )
+}
+
+fn routes_reach_the_listing_with_their_ladders_and_a_save_changes_them() {
+    let plain = Config::parse(&routed("")).expect("parsed");
+    let bytes = serde_json::to_string(&plain.listing(&world())).expect("json");
+    assert!(
+        !bytes.contains("routes") && !bytes.contains("runtimes"),
+        "{bytes}"
+    );
+    let path = Path::new("config.toml");
+    let mut host = host();
+    let text = routed(
+        "[[machine]]\nid = 'quirm'\nruntimes = ['codex']\n\
+         [[route]]\nid = 'reviews'\npriority = 2\nroles = ['reviewer']\nprojects = ['rota']\n\
+         machines = ['local']\nuse = ['second']\n[[route]]\nid = 'rest'\nuse = ['deep', 'second']\n",
+    );
+    apply(&mut host, path, &format!("{text}{RUNNER}"), 0).expect("applied");
+    let here = host.world().here().clone();
+    let listed = host.world().listings[&here].clone();
+    let ids: Vec<_> = listed.routes.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["reviews", "rest"]);
+    let reviews = &listed.routes[0];
+    assert_eq!(
+        (reviews.priority, &reviews.machines),
+        (2, &vec![here.clone()])
+    );
+    let ladder: Vec<_> = reviews.ladders().map(|a| a.id.as_str()).collect();
+    assert_eq!(ladder, ["second", "deep"]);
+    assert_eq!(
+        listed.limits[&MachineId::new("quirm")].runtimes,
+        Some(vec!["codex".into()])
+    );
+    let bad = text.replace("use = ['second']", "use = ['nobody']");
+    assert!(apply(&mut host, path, &format!("{bad}{RUNNER}"), 1).is_err());
+    assert_eq!(host.world().listings[&here], listed, "the last file stays");
+    apply(&mut host, path, &format!("{}{RUNNER}", routed("")), 2).expect("applied");
+    assert!(host.world().listings[&here].routes.is_empty());
+}
+
+fn a_route_that_cannot_be_followed_is_refused_naming_it() {
+    let route = |id: &str, more: &str| format!("[[route]]\nid = '{id}'\n{more}\n");
+    let use_deep = "use = ['deep']";
+    for (more, why) in [
+        (route("a", ""), "[[route]] a has no use"),
+        (route("a", "use = []"), "[[route]] a use is empty"),
+        (
+            route("a", "use = ['deep', 'deep']"),
+            "use lists a name twice: deep",
+        ),
+        (
+            route("a", "use = ['nobody']"),
+            "route a names an agent that the file does not list: nobody",
+        ),
+        (
+            route("a", "roles = []\nuse = ['deep']"),
+            "[[route]] a roles is empty; leave it out to match everything",
+        ),
+        (
+            route("a", "roles = ['king']\nuse = ['deep']"),
+            "[[route]] a roles names no such role: ",
+        ),
+        (
+            route("a", "projects = ['post']\nuse = ['deep']"),
+            "route a names a project that the file does not list: post",
+        ),
+        (
+            route("a", "areas = ['guild']\nuse = ['deep']"),
+            "route a names an area that the file does not list: guild",
+        ),
+        (
+            route("a", "machines = ['genua']\nuse = ['deep']"),
+            "route a names a machine with no checkout in the file: genua; a machine is local, quirm",
+        ),
+        (
+            route(
+                "a",
+                "roles = ['author']\nreviewers = ['angua']\nuse = ['deep']",
+            ),
+            "so its roles can only be reviewer",
+        ),
+        (
+            route(
+                "a",
+                "roles = ['author', 'schedule']\nuse = ['deep', 'second']",
+            ),
+            "[[route]] a is for schedule, which runs one agent",
+        ),
+        (
+            route(
+                "a",
+                "roles = ['summary']\nstages = ['plan']\nuse = ['deep']",
+            ),
+            "[[route]] a is for summary, which has no stage",
+        ),
+        (
+            route("a", "priority = 'high'\nuse = ['deep']"),
+            "[[route]] a priority takes a whole number",
+        ),
+        (
+            route("a", "model = 'opus'\nuse = ['deep']"),
+            "[[route]] a: ",
+        ),
+        (
+            format!("{}{}", route("a", use_deep), route("a", use_deep)),
+            "[[route]] a is listed twice",
+        ),
+        (
+            format!(
+                "{}{}",
+                route("a", "roles = ['author', 'reviewer']\nuse = ['deep']"),
+                route("b", "projects = ['rota']\nuse = ['second']")
+            ),
+            "routes a and b can both match the same start, and both have priority 0",
+        ),
+        (
+            format!(
+                "[[machine]]\nid = 'quirm'\nruntimes = ['codex']\n{}",
+                route("a", "machines = ['quirm']\nuse = ['deep']")
+            ),
+            "runtimes in their [[machine]]: deep runs claude on quirm",
+        ),
+    ] {
+        let e = Config::parse(&routed(&more)).expect_err(&more);
+        assert!(e.contains(why), "{more}: {e}");
+    }
+    let apart = format!(
+        "{}{}",
+        route("a", "roles = ['author']\nuse = ['deep']"),
+        route("b", "roles = ['reviewer', 'schedule']\nuse = ['second']")
+    ) + &route("c", "roles = ['summary']\nuse = ['second']");
+    Config::parse(&routed(&apart)).expect("no start matches both");
+    let built = |more: &str| {
+        let config = Config::parse(&routed(more)).expect("parsed");
+        config.build_refused(&runtimes()).join("; ")
+    };
+    let gone = built("[[machine]]\nid = 'local'\nruntimes = ['golem']\n");
+    assert!(
+        gone.contains("local runtimes names golem, which is not in this build"),
+        "{gone}"
+    );
+    for (from, to, why) in [
+        (
+            "gpt-5-codex",
+            "opus",
+            "agent second: opus is not a model codex takes",
+        ),
+        ("effort = \"medium\"", "effort = \"max\"", "agent second: "),
+    ] {
+        let text = routed(&route("a", "use = ['second']")).replace(from, to);
+        let path = Path::new("config.toml");
+        let e = prepare(&runtimes(), path, &text).expect_err(to);
+        assert!(e.contains(why), "{e}");
+    }
+    let permission = built(&format!(
+        "{}[settings.author]\npermission = 'acceptEdits'\n",
+        route("a", use_deep)
+    ));
+    assert!(
+        permission.contains("route a lets authors run agent deep"),
+        "{permission}"
+    );
+    let writers = Config::parse(&routed(&route(
+        "a",
+        "roles = ['summary']\nuse = ['second']",
+    )));
+    let mut world = runtimes();
+    assert!(writers.as_ref().unwrap().build_refused(&world).is_empty());
+    world.small_models = [("claude".to_string(), "haiku".to_string())].into();
+    assert_eq!(
+        writers.unwrap().build_refused(&world),
+        ["route a gives summaries to agent second, but codex writes no summaries"]
+    );
+    let permission = built(&format!(
+        "{}[settings]\npermission = 'acceptEdits'\n",
+        route("a", "roles = ['schedule']\nuse = ['deep']")
+    ));
+    assert!(
+        permission.contains("route a lets schedules run agent deep"),
+        "{permission}"
+    );
+}
+
 fn a_machines_disk_free_min_reaches_the_world_and_a_save_without_it_takes_it_away() {
     let path = Path::new("config.toml");
     let mut host = host();
@@ -920,6 +1112,7 @@ fn a_machines_slots_are_logged_first_and_a_save_without_them_takes_them_away() {
         commands: Some(2),
         accept: Some(vec![ProjectId::new("rota")]),
         disk_free_min: Some(50),
+        runtimes: None,
     };
     let events = parsed.events(host.world());
     assert_eq!(

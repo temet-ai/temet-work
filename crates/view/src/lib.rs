@@ -116,6 +116,7 @@ pub use reply::Reply;
 pub use view::View;
 
 pub mod role_choice;
+pub use temet_work_world::route;
 
 #[cfg(test)]
 #[test]

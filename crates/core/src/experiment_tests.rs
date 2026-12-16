@@ -948,6 +948,35 @@ fn each_arm_starts_with_its_setup_and_a_corpus_variant_reaches_its_arm_after_a_r
             .any(|l| l.starts_with("  model") && l.contains(&format!("experiment {}", id.0))),
         "{listed}"
     );
+    let here = run.w.here().clone();
+    run.apply(Event::MachineListed {
+        machine: here,
+        listing: Box::new(crate::listing::Listing {
+            routes: vec![crate::route::Route {
+                id: "golems".into(),
+                agents: vec![crate::model::AgentSpec {
+                    id: "dorfl".into(),
+                    runtime: "golem".into(),
+                    model: "clay".into(),
+                    effort: None,
+                    escalate_to: None,
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    });
+    let held = run.w.selection(&core(), Role::Author, Some(&v[0])).refused;
+    assert!(
+        held.as_ref()
+            .is_some_and(|why| why.contains(&format!("experiment {} runs hex", id.0))),
+        "{held:?}"
+    );
+    let free = run.w.selection(&core(), Role::Author, Some(&c));
+    assert_eq!(
+        (free.model.unwrap().0.as_str(), free.refused),
+        ("clay", None)
+    );
 
     let mut run = Run::new();
     let id = run

@@ -100,6 +100,29 @@ pub(super) fn schedule_preview(
             .iter()
             .map(|m| world.schedule_place(project, &run, m))
             .collect();
+        if let Some(Ok(target)) = tried.iter().find(|t| t.is_ok())
+            && let (Some(given), Some(account)) = (&target.routed, &target.account)
+        {
+            let effort = given
+                .effort
+                .as_ref()
+                .map_or_else(String::new, |e| format!(" {e}"));
+            out.push_str(&format!(
+                "it runs {} {}{effort} on {} ({} of route {})\n",
+                account.runtime, given.model, target.machine, given.agent, given.route
+            ));
+            let named: Vec<_> = ["program", "model", "effort"]
+                .into_iter()
+                .filter_map(|key| Some(format!("{key} {}", run.work.option(key)?)))
+                .filter(|_| !d.personal)
+                .collect();
+            if !named.is_empty() {
+                out.push_str(&format!(
+                    "the route passes over the schedule's {}\n",
+                    named.join(", ")
+                ));
+            }
+        }
         if !tried.iter().any(Result::is_ok) {
             waits.extend(tried.into_iter().filter_map(Result::err));
         }

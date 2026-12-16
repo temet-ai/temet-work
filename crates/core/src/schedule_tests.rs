@@ -1521,3 +1521,122 @@ fn matched_session_ends_with_its_run_note() {
         matches!(batch.changes.put.get(&crate::ObjectKey::Text(watch(),e.report_key())),Some(crate::Object::Text(t)) if t.text.as_deref()==Some("Burns blue"))
     );
 }
+
+#[test]
+fn a_schedule_route_gives_the_whole_session_and_the_projects_file_cannot_leave_it() {
+    use crate::ids::MachineId;
+    use crate::route::{Route, Who};
+    let local = MachineId::new("local");
+    let route = |who, model: &str| Route {
+        id: "nights".into(),
+        roles: vec![who],
+        agents: vec![crate::model::AgentSpec {
+            id: "nib".into(),
+            runtime: "octavo".into(),
+            model: model.into(),
+            effort: None,
+            escalate_to: None,
+        }],
+        ..Route::default()
+    };
+    let list = |w: &mut World, routes: Vec<Route>, runtimes: Option<&str>| {
+        let limits = crate::machine::Limits {
+            runtimes: runtimes.map(|r| vec![r.to_string()]),
+            ..Default::default()
+        };
+        w.apply(&Event::MachineListed {
+            machine: local.clone(),
+            listing: Box::new(crate::listing::Listing {
+                routes,
+                limits: [(local.clone(), limits)].into(),
+                ..Default::default()
+            }),
+        });
+    };
+    let night = || route(Who::Schedule, "octavo-1");
+    let bell = |options: &str| format!("[[schedule]]\nname='bell'\nevery='hour'\n{options}");
+    let file = "brief='report'\nprogram='hex'\nmodel='opus'\neffort='max'";
+    let made = |text: &str| {
+        let mut w = world(text);
+        let runtimes = temet_work_world::fixture::flow::runtime();
+        w.catalog.insert("runtime".into(), runtimes);
+        w
+    };
+    let run = |w: &World| Run {
+        name: "bell".into(),
+        id: 1,
+        input: Waiting {
+            due_ms: 0,
+            arrival: 1,
+            attempt: 0,
+            causes: vec![Cause::Person],
+            payload: None,
+        },
+        work: w.schedule_plans[&watch()].entries["bell"]
+            .schedule
+            .work
+            .clone(),
+    };
+    let target = |w: &World| w.schedule_target(&watch(), &run(w), local.clone());
+    let words = |w: &World| {
+        target(w).map(|t| {
+            let (model, effort) = t.runs(&run(w).work);
+            let runtime = t.account.map(|a| a.runtime);
+            let words: Vec<_> = [runtime, model, effort].into_iter().flatten().collect();
+            words.join(" ")
+        })
+    };
+
+    let mut w = made(&bell(file));
+    assert_eq!(words(&w).as_deref(), Ok("hex opus max"));
+    let stored = serde_json::to_string(&target(&w).unwrap()).unwrap();
+    assert!(!stored.contains("routed"), "{stored}");
+    let authors = route(Who::Role(crate::model::Role::Author), "octavo-1");
+    list(&mut w, vec![authors], None);
+    assert_eq!(words(&w).as_deref(), Ok("hex opus max"), "for authors only");
+    list(&mut w, vec![night()], None);
+    assert_eq!(words(&w).as_deref(), Ok("octavo octavo-1"));
+    let said = super::preview::schedule_preview(&w, &watch(), "bell", None).unwrap();
+    for line in [
+        "it runs octavo octavo-1 on local (nib of route nights)\n",
+        "the route passes over the schedule's program hex, model opus, effort max\n",
+    ] {
+        assert!(said.contains(line), "{line} in {said}");
+    }
+    let mut placed = matched_execution().1;
+    placed.run = run(&w);
+    placed.target = target(&w).unwrap();
+    assert_eq!(w.schedule_rerouted(&placed), None);
+    list(&mut w, vec![route(Who::Schedule, "octavo-2")], None);
+    assert!(w.schedule_rerouted(&placed).is_some(), "the model changed");
+    list(&mut w, Vec::new(), None);
+    assert!(w.schedule_rerouted(&placed).is_some(), "the route is gone");
+    for (routes, runtimes, why) in [
+        (Vec::new(), "octavo", "local may not start hex"),
+        (vec![night()], "hex", "local may not start octavo"),
+    ] {
+        list(&mut w, routes, Some(runtimes));
+        let barred = words(&w).unwrap_err();
+        assert!(barred.contains(why), "{barred}");
+    }
+
+    let personal = |options: &str, runtimes| {
+        let text = format!("{}\nproject='watch'", bell(options));
+        let mut w = made("");
+        w.apply(&Event::PersonalSchedulesSet {
+            definitions: personal(&text.parse().unwrap()).unwrap(),
+        });
+        list(&mut w, vec![night()], runtimes);
+        words(&w)
+    };
+    assert_eq!(personal(file, None).as_deref(), Ok("hex opus max"));
+    let barred = personal(file, Some("octavo")).unwrap_err();
+    assert!(barred.contains("local may not start hex"), "{barred}");
+    let own = personal("brief='report'\nmodel='octavo-7'", None);
+    assert_eq!(own.as_deref(), Ok("octavo octavo-7"));
+    let wrong = personal("brief='report'\nmodel='opus'", None).unwrap_err();
+    assert!(
+        wrong.contains("opus is not a model octavo takes"),
+        "{wrong}"
+    );
+}

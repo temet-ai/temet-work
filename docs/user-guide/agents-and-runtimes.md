@@ -67,6 +67,23 @@ agents = { refiner = "deep", arbiter = "deep" }
 
 Two groups that do the same work for the same project and milestone are refused when the file is read, because only one group can do it. `temet-work check` prints each agent with the program and arguments it would start.
 
+## Route some work to other entries
+
+A `[[route]]` sends the work it names to a list of entries, whatever the project's stage file or the group says. This one gives every reviewer `deep`, or `second` on a machine that may not start Claude Code:
+
+```toml
+[[machine]]
+id = "quirm"
+runtimes = ["codex"]
+
+[[route]]
+id = "reviews"
+roles = ["reviewer"]
+use = ["deep", "second"]
+```
+
+A route can also name `projects`, `areas`, `stages`, `reviewers` and `machines`. Where two match the same work, give one a higher `priority`. Run `temet-work check` to see what each route starts on each machine, and `temet-work settings watch#12` to see what an issue's next agents run and why. Neither starts anything. See [Routes](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#routes).
+
 ## Set another agent for one issue or role
 
 An issue's own setting wins over the group's agent. You set the runtime, model and effort for one issue and one role:

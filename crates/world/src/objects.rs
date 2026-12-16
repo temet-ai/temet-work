@@ -92,6 +92,7 @@ impl World {
             warm: _,
             fork_failures: _,
             fork_runtimes: _,
+            small_models: _,
             personal_schedules: _,
             schedule_runs: _,
             schedule_reports: _,

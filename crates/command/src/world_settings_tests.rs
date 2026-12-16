@@ -656,3 +656,75 @@ fn notify_is_a_persons_to_set_for_a_project_and_names_a_variable_or_a_file() {
         )
     );
 }
+
+#[test]
+fn a_reviewers_model_or_effort_is_held_to_the_runtimes_the_routes_give_them() {
+    use crate::Commands as _;
+    use crate::route::{Route, Who};
+    use temet_work_world::fixture::flow::{six, two_seats};
+    let mut w = two_seats("reviewers = ['plan-architect', 'plan-specialist']");
+    let route = |id: &str, priority, runtime: &str, model: &str| Route {
+        id: id.into(),
+        priority,
+        roles: vec![Who::Role(crate::model::Role::Reviewer)],
+        agents: vec![crate::model::AgentSpec {
+            id: id.into(),
+            runtime: runtime.into(),
+            model: model.into(),
+            effort: None,
+            escalate_to: None,
+        }],
+        ..Route::default()
+    };
+    let special = Route {
+        reviewers: vec!["plan-specialist".into()],
+        ..route("special", 1, "octavo", "octavo-1")
+    };
+    let list = |w: &mut crate::World, routes| {
+        w.apply(&crate::Event::MachineListed {
+            machine: w.here().clone(),
+            listing: Box::new(crate::listing::Listing {
+                routes,
+                ..Default::default()
+            }),
+        });
+    };
+    let set = |w: &crate::World, key: &str, value: &str| {
+        let command = crate::Command::Set {
+            target: crate::settings::Target::Issue(six()),
+            role: Some(crate::model::Role::Reviewer),
+            key: key.into(),
+            value: value.into(),
+            guard: crate::version::Guard {
+                force: true,
+                ..Default::default()
+            },
+        };
+        w.events(None, &command).map(|events| match &events[0] {
+            crate::Event::SettingSet { key, .. } => key.clone(),
+            other => panic!("{other:?}"),
+        })
+    };
+    list(&mut w, vec![route("all", 0, "octavo", "octavo-2")]);
+    assert_eq!(set(&w, "model", "octavo-3").as_deref(), Ok("model.octavo"));
+    list(&mut w, vec![route("all", 0, "hex", "opus"), special]);
+    assert_eq!(set(&w, "model.hex", "haiku").as_deref(), Ok("model.hex"));
+    assert_eq!(
+        set(&w, "model.octavo", "octavo-3").as_deref(),
+        Ok("model.octavo")
+    );
+    let runs = "run hex (plan-architect) and octavo (plan-specialist)";
+    for (key, value, why) in [
+        ("model", "opus", "as model.hex"),
+        ("model.octavo", "opus", "opus is not a model octavo takes"),
+        (
+            "effort",
+            "high",
+            "give plan-specialist another agent in its [[route]]",
+        ),
+    ] {
+        let e = set(&w, key, value).expect_err(key);
+        assert!(e.contains(why), "{e}");
+        assert!(key == "model.octavo" || e.contains(runs), "{e}");
+    }
+}

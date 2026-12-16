@@ -111,6 +111,9 @@ impl World {
         if old.session_id.is_none() {
             return Err(format!("{id}'s session id is unknown"));
         }
+        if let Some(why) = self.route_bars(old) {
+            return Err(why);
+        }
         let cwd = self.folder_of(old);
         if old.folder.as_ref().is_some_and(|id| {
             self.folders.get(id).is_none_or(|f| {

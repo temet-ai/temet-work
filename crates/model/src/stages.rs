@@ -27,6 +27,8 @@ pub enum Pick {
     Workflow(String),
     BuiltIn,
     Agent,
+    /// The route of that id ([`crate::route::Route`]).
+    Route(String),
 }
 
 pub enum StageSource {
@@ -42,6 +44,10 @@ pub struct Selection {
     pub agent: Option<AgentSpec>,
     /// Whether the issue's own model setting changes which model the agent runs.
     pub model_changed: bool,
+    /// The route it follows, when one matches.
+    pub routed: Option<crate::route::Routed>,
+    /// Why nothing may start with it.
+    pub refused: Option<String>,
 }
 
 impl From<Selection> for Chosen {

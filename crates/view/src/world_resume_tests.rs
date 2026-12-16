@@ -127,6 +127,27 @@ fn agent_resume_view_and_point_resume_share_the_guard() {
             .contains("no free session slot")
     );
     w.slots.remove(&machine);
+    let mut routed = w.clone();
+    routed.apply(&Event::MachineListed {
+        machine: routed.here().clone(),
+        listing: Box::new(crate::listing::Listing {
+            routes: vec![crate::route::Route {
+                id: "nights".into(),
+                agents: vec![crate::model::AgentSpec {
+                    id: "cheery".into(),
+                    runtime: "beta".into(),
+                    model: "beta-1".into(),
+                    effort: None,
+                    escalate_to: None,
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    });
+    let why = "route nights lists no agent that runs alpha";
+    assert_eq!(view(&routed).resume_reason.as_deref(), Some(why));
+    assert_eq!(routed.events(None, &cmd).unwrap_err(), why);
     let events = w.events(None, &cmd).unwrap();
     assert_eq!(
         w.apply(&events[0]),

@@ -43,6 +43,7 @@ pub fn requested(w: &mut World, runner: &str, machine: &str, options: &str) -> (
             account,
             plugins: vec![],
             session,
+            routed: None,
         }),
     }));
     let id = w.schedule_queues[&p].serial + 1;

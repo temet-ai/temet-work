@@ -966,6 +966,19 @@ each list it logs or follows, at its start and when it gains the global or a pro
 and logs the ones on streams it writes, so the holders of those streams stay their only writers.
 Nothing compares the lists on a timer.
 
+Routes (`crates/model/src/route.rs`) and the runtimes a machine may start are never joined.
+`World::route_for` (`crates/world/src/route.rs`) reads them from the list of the daemon that
+looks after the machine a start runs on, so every daemon gives the same answer.
+`World::selection_on` applies the route, names where each value is from and says when nothing
+may start. It reads no clock and no usage. `World::start_wait` and `World::launch_wait` hold such
+a start before a slot is taken and again before its program runs. A `[[route]]` names agents
+only, and the core compares their runtimes as text.
+
+`World::schedule_target` applies a route for schedules as a run is placed and keeps what it
+gave in the run's target, which the runner builds the session from.
+`World::schedule_rerouted` ends a run whose route changed before its session started.
+`World::summary_model` applies a route for summaries as each call is made.
+
 A folder belongs to the machine whose file listed it: its own, or `Folder::keeper`
 (`FolderKept`) for a checkout over SSH. A daemon looks after its own machine and the machines
 of the folders it keeps (`World::reaches`), and only those are in the machines whose disks are read, schedules may

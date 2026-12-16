@@ -42,6 +42,13 @@ impl World {
                 group: Some(group.to_string()),
                 ..Default::default()
             },
+            Pick::Route(route) => Source {
+                level: "route",
+                agent: Some(selection.agent.as_ref()?.id.clone()),
+                group: Some(group.to_string()),
+                route: Some(route.clone()),
+                ..Default::default()
+            },
             Pick::Experiment(e) => Source {
                 level: "experiment",
                 scope: Some(id.to_string()),

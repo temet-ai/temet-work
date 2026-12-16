@@ -194,13 +194,17 @@ impl World {
             .unwrap_or(usize::MAX)
     }
 
-    pub fn summary_model(
-        &self,
-        default: impl Fn(&str) -> Option<String>,
-    ) -> Result<(String, String), &'static str> {
+    /// The runtime and model that write `issue`'s summary: the `summary_model` setting's,
+    /// else its route's agent's, else the global runtime's with its small model.
+    pub fn summary_model(&self, issue: &IssueId) -> Result<(String, String), String> {
         let configured = self.text_at(&Scope::Global, None, "summary_model");
+        let routed = match configured {
+            Some(_) => None,
+            None => self.summary_agent(issue)?,
+        };
         let (runtime, model) = match configured.as_deref().and_then(|s| s.split_once(':')) {
             Some((name, model)) => (name.to_owned(), Some(model.to_owned())),
+            None if let Some((_, a)) = routed => (a.runtime.clone(), Some(a.model.clone())),
             None => (
                 self.global_runtime()
                     .ok_or("no default runtime")?
@@ -208,8 +212,17 @@ impl World {
                 configured,
             ),
         };
-        let small = default(&runtime).ok_or(Failure::NotOffered.reason())?;
-        let model = model.unwrap_or(small);
+        if let Some(why) = self.runtime_refused(self.here(), &runtime) {
+            return Err(why);
+        }
+        let small = self
+            .small_models
+            .get(&runtime)
+            .ok_or_else(|| match routed {
+                Some((route, _)) => format!("route {route}: {runtime} writes no summaries"),
+                None => Failure::NotOffered.reason().to_string(),
+            })?;
+        let model = model.unwrap_or_else(|| small.clone());
         if model.is_empty()
             || model.starts_with('-')
             || model.contains(char::is_whitespace)
@@ -219,7 +232,7 @@ impl World {
                 .and_then(|c| c.takes.get(&runtime))
                 .is_some_and(|takes| takes.check_model(&runtime, &model).is_err())
         {
-            return Err("invalid summary model");
+            return Err(format!("invalid summary model {runtime}:{model}"));
         }
         Ok((runtime, model))
     }

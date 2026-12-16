@@ -6,8 +6,9 @@ use temet_work_model::stages::StageSource;
 pub(crate) use temet_work_model::stages::{Chosen, Pick, Selection};
 
 use crate::effect::Effect;
-use crate::ids::{GroupId, IssueId, ProjectId};
+use crate::ids::{GroupId, IssueId, MachineId, ProjectId};
 use crate::model::{Group, Issue, Role, Stage, Step};
+use crate::route::{Place, Routed, Who};
 use crate::settings::{Scope, Value};
 use crate::view::{Wait, WaitKind};
 use crate::world::World;
@@ -190,6 +191,28 @@ impl World {
     }
 
     pub fn selection(&self, group: &GroupId, role: Role, issue: Option<&IssueId>) -> Selection {
+        self.selection_at_machine(group, role, issue, None)
+    }
+
+    /// [`Self::chosen`] for a start on `machine`.
+    pub(crate) fn chosen_on(
+        &self,
+        group: &GroupId,
+        role: Role,
+        issue: Option<&IssueId>,
+        machine: &MachineId,
+    ) -> Chosen {
+        self.selection_at_machine(group, role, issue, Some(machine))
+            .into()
+    }
+
+    fn selection_at_machine(
+        &self,
+        group: &GroupId,
+        role: Role,
+        issue: Option<&IssueId>,
+        machine: Option<&MachineId>,
+    ) -> Selection {
         let stage = issue
             .and_then(|id| self.issues.get(id))
             .and_then(|i| i.flow.as_ref())
@@ -199,7 +222,7 @@ impl World {
                 _ => false,
             })
             .map(|f| f.stage.as_str());
-        self.selection_for(group, role, issue, stage, None)
+        self.selection_on(group, role, issue, stage, None, machine)
     }
 
     /// [`Self::chosen`] with overrides for the given flow stage and reviewer seat.
@@ -211,18 +234,24 @@ impl World {
         stage_name: Option<&str>,
         seat: Option<&str>,
     ) -> Chosen {
-        self.selection_for(group, role, issue, stage_name, seat)
+        self.selection_on(group, role, issue, stage_name, seat, None)
             .into()
     }
 
-    fn selection_for(
+    /// What an agent of `role` runs in the given stage and seat on `machine`, or where it
+    /// would run when none is given (`World::place_of`), and where each value is from.
+    pub fn selection_on(
         &self,
         group: &GroupId,
         role: Role,
         issue: Option<&IssueId>,
         stage_name: Option<&str>,
         seat: Option<&str>,
+        machine: Option<&MachineId>,
     ) -> Selection {
+        let at = self
+            .routes_work()
+            .then(|| self.place_of(Some(group), role, issue, None, machine));
         if let Some(id) = issue
             && let Some(node) = self.instruction_stage(id, role, stage_name)
         {
@@ -237,7 +266,14 @@ impl World {
             } else {
                 StageSource::Project
             };
-            return self.selection_at(Some(group), role, issue, Some((&node.stage, &source)), seat);
+            return self.selection_at(
+                Some(group),
+                role,
+                issue,
+                Some((&node.stage, &source)),
+                seat,
+                at.as_ref(),
+            );
         }
         let flow = issue.map(|id| {
             let (mut flow, fallback) = self.project_flow_with_fallback(&id.project);
@@ -257,7 +293,27 @@ impl World {
                 .or_else(|| f.stage_of(Step::of(role)))
                 .map(|stage| (stage, source))
         });
-        self.selection_at(Some(group), role, issue, stage, seat)
+        self.selection_at(Some(group), role, issue, stage, seat, at.as_ref())
+    }
+
+    /// What a warm session of `project`'s `stage` runs on `machine`, or why none may start.
+    pub(crate) fn warm_choice(
+        &self,
+        group: &GroupId,
+        role: Role,
+        project: &ProjectId,
+        stage: &crate::flow::Stage,
+        machine: &MachineId,
+    ) -> Result<Chosen, String> {
+        let at = self
+            .routes_work()
+            .then(|| self.place_of(Some(group), role, None, Some(project), Some(machine)));
+        let stage = Some((stage, &StageSource::Project));
+        let selection = self.selection_at(Some(group), role, None, stage, None, at.as_ref());
+        match selection.refused {
+            Some(why) => Err(why),
+            None => Ok(selection.into()),
+        }
     }
 
     pub fn chosen_at(
@@ -268,12 +324,16 @@ impl World {
         stage: Option<&crate::flow::Stage>,
         seat: Option<&str>,
     ) -> Chosen {
+        let at = self
+            .routes_work()
+            .then(|| self.place_of(group, role, issue, None, None));
         self.selection_at(
             group,
             role,
             issue,
             stage.map(|s| (s, &StageSource::Workflow)),
             seat,
+            at.as_ref(),
         )
         .into()
     }
@@ -285,34 +345,123 @@ impl World {
         issue: Option<&IssueId>,
         stage: Option<(&crate::flow::Stage, &StageSource)>,
         seat: Option<&str>,
+        at: Option<&Place>,
     ) -> Selection {
         let step = issue
             .and_then(|id| self.issues.get(id))
             .filter(|_| role == Role::Author)
             .and_then(|i| i.escalations.last());
-        let switched = step.and_then(|e| e.agent.clone());
-        let agent = switched.clone().or_else(|| {
-            group
-                .and_then(|id| self.groups.get(id))
-                .and_then(|g| g.agents.get(&role))
-                .cloned()
-        });
-        let from_agent = |v: String| {
-            (
-                v,
-                if switched.is_some() {
-                    Pick::Escalation
-                } else {
-                    Pick::Agent
-                },
-            )
-        };
         let given = |key: &str, person_only: bool| {
             self.task_entry(issue?, role, key)
                 .filter(|e| !person_only || !crate::settings::is_agent(&e.by))
                 .map(|e| (e.value.to_string(), Pick::Task(e.by.clone())))
         };
-        let task = |key: &str| given(key, switched.is_some());
+        let mut refused = None;
+        let matched = at.and_then(|at| {
+            let stage = stage.map(|(s, _)| s.name.as_str());
+            self.route_for(&at.job(Who::Role(role), stage, seat))
+                .unwrap_or_else(|why| {
+                    refused = Some(why);
+                    None
+                })
+        });
+        let mut routed = matched.map(|r| Routed {
+            route: r.id.clone(),
+            followed: false,
+            passed: Vec::new(),
+        });
+        let mut pass = |why: String| {
+            if let Some(routed) = &mut routed {
+                routed.passed.push(why);
+            }
+        };
+        let pin = given("runtime", true).map(|(runtime, _)| runtime);
+        let route = matched.filter(|r| match &pin {
+            Some(pin) if !r.agents.iter().any(|a| &a.runtime == pin) => {
+                pass(format!("every agent: a person set runtime {pin}"));
+                false
+            }
+            _ => true,
+        });
+        let switched = step.and_then(|e| e.agent.clone()).filter(|a| {
+            let kept = route.is_none_or(|r| r.reaches(a));
+            if !kept {
+                pass(format!(
+                    "escalation to {}: no agent of the route escalates to it",
+                    a.id
+                ));
+            }
+            kept
+        });
+        let step = step.filter(|e| e.agent.is_none() || switched.is_some());
+        let stage =
+            stage.filter(|(_, source)| route.is_none() || matches!(source, StageSource::Workflow));
+        let option = route.filter(|_| switched.is_none()).map(|r| {
+            let machine = &at.expect("a route has a place").machine;
+            let mut eligible = Vec::new();
+            for a in &r.agents {
+                match self.runtime_refused(machine, &a.runtime) {
+                    Some(why) => pass(format!("{}: {why}", a.id)),
+                    None => eligible.push(a),
+                }
+            }
+            let of = |runtime: &str| eligible.iter().find(|a| a.runtime == runtime).copied();
+            if let Some(pin) = &pin {
+                return r.agents.iter().find(|a| &a.runtime == pin);
+            }
+            if let Some((runtime, id)) = issue.and_then(|i| self.experiment_value(i, role, "runtime"))
+            {
+                if of(&runtime).is_none() {
+                    refused.get_or_insert(format!(
+                        "experiment {} runs {runtime}, and route {} lists no agent that may run it on {machine}",
+                        id.0, r.id
+                    ));
+                }
+                return of(&runtime).or(r.agents.first());
+            }
+            let program = stage.and_then(|(s, _)| self.stage_program(s, role, seat));
+            if let Some(program) = program {
+                if let Some(a) = of(&program) {
+                    return Some(a);
+                }
+                pass(format!(
+                    "the issue's workflow: it names {program}, and the route lists no agent that may run it on {machine}"
+                ));
+            }
+            if eligible.is_empty() {
+                refused.get_or_insert(format!(
+                    "route {} has no agent {machine} may start",
+                    r.id
+                ));
+            }
+            eligible.first().copied().or(r.agents.first())
+        });
+        let agent = switched
+            .clone()
+            .or_else(|| option.flatten().cloned())
+            .or_else(|| {
+                group
+                    .filter(|_| route.is_none())
+                    .and_then(|id| self.groups.get(id))
+                    .and_then(|g| g.agents.get(&role))
+                    .cloned()
+            });
+        let from_agent = |v: String| {
+            (
+                v,
+                match route {
+                    _ if switched.is_some() => Pick::Escalation,
+                    Some(r) => Pick::Route(r.id.clone()),
+                    None => Pick::Agent,
+                },
+            )
+        };
+        let task = |key: &str| {
+            given(
+                key,
+                switched.is_some() || (route.is_some() && key == "runtime"),
+            )
+        };
         let experiment = |key: &str| {
             self.experiment_value(issue?, role, key)
                 .filter(|_| switched.is_none())
@@ -326,7 +475,15 @@ impl World {
             };
             (value, source)
         };
-        let stage = stage.filter(|_| switched.is_none()).map(|(s, _)| s);
+        let stage = stage
+            .filter(|_| switched.is_none())
+            .map(|(s, _)| s)
+            .filter(|s| {
+                route.is_none()
+                    || self
+                        .stage_program(s, role, seat)
+                        .is_none_or(|p| agent.as_ref().is_some_and(|a| a.runtime == p))
+            });
         let reviewer = stage
             .filter(|s| {
                 role == Role::Reviewer
@@ -363,10 +520,52 @@ impl World {
             experiment("model")
                 .filter(|_| experiment("runtime").is_none_or(|(r, _)| runs == Some(&r)))
         };
+        let takes_model =
+            |v: &str| route.is_none() || takes.is_none_or(|(r, t)| t.check_model(r, v).is_ok());
+        let takes_effort =
+            |v: &str| route.is_none() || takes.is_none_or(|(r, t)| t.check_effort(r, v).is_ok());
+        let name = runs.map_or("its runtime", String::as_str);
+        if route.is_some() {
+            let others = catalog.into_iter().flat_map(|c| &c.allowed);
+            for other in others.filter(|r| Some(*r) != runs) {
+                let key = format!("model.{other}");
+                if let Some((v, _)) = task(&key) {
+                    pass(format!("{key} {v}: the route runs {name}"));
+                }
+            }
+            let own_model = runs.is_some_and(|r| task(&format!("model.{r}")).is_some());
+            for (key, kept, variant, set) in [
+                (
+                    "model",
+                    &takes_model as &dyn Fn(&str) -> bool,
+                    variant_model(),
+                    own_model,
+                ),
+                ("effort", &takes_effort, experiment("effort"), false),
+            ] {
+                let given = task(key);
+                if let Some((v, _)) = given.as_ref().filter(|(v, _)| !kept(v)) {
+                    pass(format!("{key} {v}: {name} does not take it"));
+                }
+                let set = set || given.is_some_and(|(v, _)| kept(&v));
+                if let Some((v, Pick::Experiment(id))) = variant.filter(|(v, _)| !set && !kept(v)) {
+                    let why = format!(
+                        "experiment {} sets {key} {v}, which {name} does not take",
+                        id.0
+                    );
+                    if pin.is_some() {
+                        pass(why);
+                    } else {
+                        refused.get_or_insert(why);
+                    }
+                }
+            }
+        }
         let set = runs
             .and_then(|r| task(&format!("model.{r}")))
-            .or_else(|| task("model"));
+            .or_else(|| task("model").filter(|(v, _)| takes_model(v)));
         let unset = variant_model()
+            .filter(|(v, _)| takes_model(v))
             .or_else(|| {
                 reviewer
                     .and_then(|r| model_of(&reviewer_program, &r.model))
@@ -382,23 +581,63 @@ impl World {
             .as_ref()
             .is_some_and(|(v, _)| unset.as_ref().is_none_or(|(u, _)| u != v));
         let model = set.or(unset);
-        let effort = match step {
-            Some(e) => {
-                given("effort", true).or_else(|| e.effort.clone().map(|v| (v, Pick::Escalation)))
-            }
-            None => task("effort")
-                .or_else(|| experiment("effort"))
+        let unstepped = || {
+            task("effort")
+                .filter(|(v, _)| takes_effort(v))
+                .or_else(|| experiment("effort").filter(|(v, _)| takes_effort(v)))
                 .or_else(|| reviewer.and_then(|r| effort_of(&r.effort)).map(from_stage))
                 .or_else(|| stage.and_then(|s| effort_of(&s.effort)).map(from_stage))
-                .or_else(|| own.and_then(|a| a.effort.clone()).map(from_agent)),
+                .or_else(|| own.and_then(|a| a.effort.clone()).map(from_agent))
         };
+        let rank = |v: &str| takes.and_then(|(_, t)| t.efforts.iter().position(|e| e == v));
+        let effort = match step {
+            Some(e) => given("effort", true)
+                .filter(|(v, _)| takes_effort(v))
+                .or_else(|| {
+                    let stepped = e.effort.clone().map(|v| (v, Pick::Escalation));
+                    if route.is_none() {
+                        return stepped;
+                    }
+                    let base = unstepped();
+                    let least = base.as_ref().and_then(|(v, _)| rank(v));
+                    stepped
+                        .filter(|(v, _)| takes_effort(v) && rank(v) >= least)
+                        .or(base)
+                }),
+            None => unstepped(),
+        };
+        if let Some(routed) = &mut routed {
+            routed.followed = route.is_some();
+        }
+        if let (None, Some(at), Some(runs)) = (&refused, at, runs) {
+            refused = self.runtime_refused(&at.machine, runs);
+        }
         Selection {
             runtime,
             model,
             effort,
             agent,
             model_changed,
+            routed,
+            refused,
         }
+    }
+
+    /// The program `stage` names for `role` and `seat`, when this build has it.
+    fn stage_program(
+        &self,
+        stage: &crate::flow::Stage,
+        role: Role,
+        seat: Option<&str>,
+    ) -> Option<String> {
+        let named = |v: &Option<String>| {
+            v.clone()
+                .filter(|r| crate::flow::built(r, self.catalog.get("runtime")))
+        };
+        seat.filter(|seat| role == Role::Reviewer && stage.reviewers.iter().any(|n| n == seat))
+            .and_then(|seat| stage.reviewer_choices.get(seat))
+            .and_then(|r| named(&r.program))
+            .or_else(|| named(&stage.program))
     }
 
     /// The value of `key` set for `issue` that an agent of `role` runs, the

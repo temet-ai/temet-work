@@ -17,6 +17,7 @@ pub(crate) use temet_work_model::settings::{for_author, is_agent, kept_role};
 
 use crate::ids::{IssueId, ProjectId};
 use crate::model::Role;
+use crate::stages::Pick;
 use crate::world::World;
 
 pub mod read;
@@ -264,6 +265,12 @@ impl World {
     /// default. For every role, the author's.
     pub fn task_runtime(&self, issue: &IssueId, role: Option<Role>) -> Option<String> {
         let role = role.unwrap_or(Role::Author);
+        if role == Role::Reviewer {
+            let mut runs = self.reviewer_runtimes(issue).into_keys();
+            if let (Some(one), None) = (runs.next(), runs.next()) {
+                return Some(one);
+            }
+        }
         let i = self.issues.get(issue);
         let group = i.and_then(|i| self.stage_group(i, crate::model::Step::of(role)));
         let chosen = group.map(|g| self.chosen(&g, role, Some(issue)));
@@ -422,7 +429,36 @@ impl World {
             .get(issue)
             .and_then(|i| self.stage_group(i, crate::model::Step::of(role)));
         let none = crate::ids::GroupId::new("");
-        let chosen = self.chosen(group.as_ref().unwrap_or(&none), role, Some(issue));
+        let selection = self.selection(group.as_ref().unwrap_or(&none), role, Some(issue));
+        let from = match key {
+            "runtime" => &selection.runtime,
+            "model" => &selection.model,
+            _ => &selection.effort,
+        };
+        let by = match (from, &selection.agent, &selection.routed) {
+            (Some((v, Pick::Route(route))), Some(agent), _) => Some((
+                v,
+                Level::Agent,
+                None,
+                format!("{} of route {route}", agent.id),
+            )),
+            (Some((v, Pick::Workflow(stage))), _, Some(_)) => Some((
+                v,
+                Level::Task,
+                Some(scope.clone()),
+                format!("workflow stage {stage}"),
+            )),
+            _ => None,
+        };
+        if let Some((v, level, scope, by)) = by {
+            return Some(Resolved {
+                value: Value::Text(v.clone()),
+                level,
+                scope,
+                by: Some(by),
+            });
+        }
+        let chosen = crate::stages::Chosen::from(selection);
         let value = match key {
             "runtime" => chosen.runtime.clone(),
             "model" => chosen.model.clone(),

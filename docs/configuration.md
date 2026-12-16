@@ -468,6 +468,7 @@ disk_free_min = 50  # gigabytes that must stay free on the disk of its work fold
 sessions = 2  # agent sessions at once across all projects
 commands = 1  # project commands at once
 accept = ["rota", "rota-api"]  # projects accepted here, all when omitted
+runtimes = ["claude"]  # the only runtimes it may start, any when omitted
 
 [[agent]]
 id = "deep"  # a short name the groups' roles use
@@ -780,6 +781,120 @@ issue, the plan, the pull requests and the review's points in its brief, instead
 the round typed into its long session. `docs/settings.md`, "Keeping an author's context
 small", has the details.
 
+### Routes
+
+A `[[route]]` says which `[[agent]]`s may run some of the work. Without routes an agent
+runs what the project's stage file names, else its group's agent, as above. In a machine
+file that lists the project `watch`, with a checkout on `quirm`:
+
+```toml
+[[agent]]
+id = "deep"
+runtime = "claude"
+model = "opus"
+effort = "high"
+
+[[agent]]
+id = "second"
+runtime = "codex"
+model = "gpt-5-codex"
+effort = "high"
+
+[[machine]]
+id = "quirm"
+runtimes = ["codex"]  # the only runtimes it may start, any when omitted
+
+[[route]]
+id = "reviews"  # a short name
+roles = ["reviewer"]  # the roles it is for, from refiner, author, reviewer, arbiter, investigator and analyst, every one of them when left out, or schedule and summary
+use = ["deep", "second"]  # the [[agent]]s it allows, first to last: the first whose runtime the machine may start is used
+
+[[route]]
+id = "watch-security"
+priority = 10  # of the routes that match a start, the highest is followed; 0 when left out
+projects = ["watch"]  # the projects it is for; every project when this and areas are left out
+reviewers = ["security"]  # the reviewers it is for, by their names in the stage; every one when left out
+machines = ["local"]  # the machines it is for, local for this one; every one when left out
+use = ["second"]
+```
+
+Here reviewers run `deep` on this machine. On `quirm`, which may start only `codex`, they
+run `second`. The `security` reviewer of `watch` runs `second` on this machine.
+
+A route for scheduled sessions or issue summaries says so in `roles`, and lists one agent:
+
+```toml
+[[route]]
+id = "nights"
+roles = ["schedule"]
+projects = ["watch"]
+use = ["second"]
+
+[[route]]
+id = "notes"
+roles = ["summary"]
+use = ["small"]
+```
+
+A route with no `roles` is for the six agent roles and leaves both alone.
+
+- A session of the project's `.temet/flow.toml` runs the route's agent. The schedule's own
+  `program`, `model` and `effort` are passed over, so a change to the repository cannot
+  choose another provider. `temet-work schedule watch test bell` shows both.
+- A schedule in your machine file keeps the `program` it names. One that names none runs
+  the route's agent, with its own `model` and `effort` where it gives them. A model that
+  runtime does not take keeps the run waiting, with the reason.
+- A run placed before its route changed does not start. It ends with the reason, and the
+  next run follows the new route.
+- A summary follows the route of the issue's project in the file of the daemon that writes
+  it, unless `summary_model` is set. Summaries take no effort. A file that gives them to a
+  runtime that writes none is refused. When `summary_model` names such a runtime, or one
+  this machine may not start, Problems gives the reason, `temet-work settings ISSUE` shows
+  the same one under Starts, and `temet-work check` shows it under Summaries. None of the
+  three checks a sign-in: a call that fails for that is reported when it is made.
+
+`id` and `use` are required. The conditions are `roles`, `projects`, `areas`, `stages`,
+`reviewers` and `machines`, and a route matches a start that meets all it names. An
+investigator or analyst has no stage and counts as work of its group's first project.
+
+- The route with the highest `priority` is followed. Two routes of one priority that can
+  match the same start are refused, naming both.
+- The runtime, model and effort all come from one agent of the route. Nothing is taken from
+  the project's stage file or the group. `docs/settings.md`, "Runtime, model and effort",
+  has the order with the values set for an issue.
+- `use` is the whole list of what may run. When the machine may start none of its agents,
+  the start waits and Problems says why. A usage limit or an outage moves nothing to the
+  next agent: the start waits as it does without routes.
+- The machine is the one the agent runs on: its work folder's for an author, and where its
+  `machine` setting puts any other agent.
+- The routes followed are those in the file of the daemon that looks after that machine.
+  Routes of two files are never joined, so two machines can route one group's work
+  differently, and can bind one agent id to different runtimes.
+
+`runtimes` in a `[[machine]]` holds every agent there, with or without a route, whatever
+names the runtime. `temet-work machine set quirm runtimes codex` changes it. It holds scheduled sessions and issue summaries too. The daemon
+does not ask for the program of a runtime this machine may not start, so two machines can
+keep the same `[[agent]]` entries.
+
+A save applies to the next start. A running agent keeps what it started with. An issue
+whose last agent ran a runtime its route no longer lists starts a fresh session, and
+`temet-work resume-agent` refuses the old one.
+
+The file is refused when a route names something the file does not list, an empty or
+repeated list, or an agent that none of its machines may start. `temet-work agent remove`
+refuses an agent a route names. For a file refused for its routes, `temet-work check`
+names the routes and what to change, and leaves out any other word of the file. The daemon's
+Problems, after a save, has the word too. `temet-work project remove` refuses a project that
+is a route's only one.
+
+`temet-work check` starts nothing and prints each route, the program it starts on each
+machine, and each agent or route that is never used. `temet-work settings watch#12` lists,
+under Starts, what every session, reviewer and arbiter of the issue would run now, on which
+machine, where each value is from and what was passed over. A `stages` or `reviewers` name
+that no stage file has, such as a misspelt one, matches nothing. It is not refused, since a
+project can add the stage later: `check` says the names are not checked, and Starts says
+`no route matches it` on each start that all the routes miss.
+
 ## Schedules
 
 A project lists its schedules in `.temet/flow.toml`. For example, the Watch
@@ -1003,7 +1118,8 @@ command. Values are data. Quote them when passing them to other programs.
 
 The example starts a session with `/lamps` and the filled brief. Install
 that skill on the chosen machine or omit `skill` to send the brief alone.
-The session has no issue role. Select its runtime with `program` and set
+The session has no issue role. Where a [route](#routes) for schedules matches the project,
+it gives the runtime, model and effort. Otherwise select its runtime with `program` and set
 `model`, `effort` or an `agent` file name where the runtime supports it.
 For OpenCode, specify a model when setting effort.
 The daemon fills the repository name and the date in the schedule's zone.
@@ -2970,12 +3086,13 @@ temet-work machine set pseudopolis sessions 4
 temet-work machine set pseudopolis commands 1
 temet-work machine set pseudopolis accept rota,watch
 temet-work machine set pseudopolis disk_free_min 20
+temet-work machine set pseudopolis runtimes claude,codex
 temet-work machine set pseudopolis checkout.rota.authors 3
 temet-work machine set pseudopolis checkout.watch.path /srv/watch
 temet-work machine set pseudopolis accept unset
 ```
 
-Use `unset` to remove a limit or accept all projects. To refuse all projects pass
+Use `unset` to remove a limit, accept all projects or allow every runtime. To refuse all projects pass
 `'[]'`. A checkout edit takes `path`, `folders_in` or `authors`.
 
 A stage that names plugins waits until the sign-in probe for its runtime and account
@@ -3311,7 +3428,8 @@ areas and milestones of both, and a group that names no milestone in one of them
 issue. Its `refining_at_once` counts each machine's issues apart. For anything else that two
 files give differently, such as a group's agent, a setting or an account's folder, the
 machine listed first is followed. The other daemon says what differs under Problems as
-`machine file`.
+`machine file`. Routes and a machine's `runtimes` are the exception: each start follows the
+file of the daemon that looks after its machine ([Routes](#routes)).
 
 A daemon claims an issue when its own machine has a checkout of every repository the issue
 changes and a group in its own file covers the issue. Issues that more than one machine can

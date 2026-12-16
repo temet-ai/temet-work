@@ -109,6 +109,26 @@ pub fn model_key(
     }
 }
 
+/// The runtimes of `issue`'s reviewers with the reviewers that run each, when `role` is
+/// theirs and routes give them more than one.
+fn reviewers_differ(
+    world: &World,
+    issue: &IssueId,
+    role: Option<Role>,
+) -> Option<std::collections::BTreeMap<String, Vec<String>>> {
+    (role == Some(Role::Reviewer))
+        .then(|| world.reviewer_runtimes(issue))
+        .filter(|runs| runs.len() > 1)
+}
+
+/// `runs` in words: `hex (vimes, angua) and octavo (carrot)`.
+fn running(runs: &std::collections::BTreeMap<String, Vec<String>>) -> String {
+    let each = runs
+        .iter()
+        .map(|(runtime, seats)| format!("{runtime} ({})", seats.join(", ")));
+    each.collect::<Vec<_>>().join(" and ")
+}
+
 /// The key one issue's model for `role` is recorded under, checked against
 /// what that agent's runtime takes.
 fn task_model_key(
@@ -117,6 +137,21 @@ fn task_model_key(
     role: Option<Role>,
     key: &str,
 ) -> Result<String, String> {
+    if let Some(runs) = reviewers_differ(world, issue, role) {
+        return match model_runtime(key) {
+            Some(named) if runs.contains_key(named) => Ok(key.to_string()),
+            named => Err(format!(
+                "the reviewers of {issue} run {}: {} takes a model for one of those runtimes, \
+                 as model.{}",
+                running(&runs),
+                named.map_or_else(
+                    || format!("a plain {key}"),
+                    |_| format!("{key} reaches none; set")
+                ),
+                runs.keys().next().map_or("", String::as_str)
+            )),
+        };
+    }
     let runs = world.task_runtime(issue, role);
     let runtime = match (model_runtime(key), &runs) {
         (Some(named), Some(runs)) if named != runs => {
@@ -142,6 +177,26 @@ pub fn check_task_value(
     key: &str,
     value: &Value,
 ) -> Result<(), String> {
+    if key == "effort"
+        && let Some(runs) = reviewers_differ(world, issue, role)
+        && let Some(c) = world.catalog.get("runtime")
+    {
+        for (runtime, seats) in &runs {
+            if let Some(takes) = c.takes.get(runtime) {
+                takes
+                    .check_effort(runtime, &value.to_string())
+                    .map_err(|e| {
+                        format!(
+                            "the reviewers of {issue} run {}, and one effort reaches all of \
+                             them: {e}; give {} another agent in its [[route]] instead",
+                            running(&runs),
+                            seats.join(", ")
+                        )
+                    })?;
+            }
+        }
+        return Ok(());
+    }
     let Some(runtime) = model_runtime(key)
         .map(String::from)
         .or_else(|| world.task_runtime(issue, role))

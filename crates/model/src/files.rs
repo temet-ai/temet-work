@@ -760,6 +760,55 @@ pub const KEYS: &[Key] = &[
         "escalate_to",
         "the [[agent]] an issue's author steps up to once this one, at its highest effort, sent the issue back again; the ladder ends here when left out",
     ),
+    key(Machine, "route", "id", "a short name"),
+    key(
+        Machine,
+        "route",
+        "priority",
+        "of the routes that match a start, the highest is followed; 0 when left out",
+    ),
+    key(
+        Machine,
+        "route",
+        "roles",
+        "the roles it is for, from refiner, author, reviewer, arbiter, investigator and analyst, every one of them when left out, or schedule and summary",
+    ),
+    key(
+        Machine,
+        "route",
+        "projects",
+        "the projects it is for; every project when this and areas are left out",
+    ),
+    key(
+        Machine,
+        "route",
+        "areas",
+        "the areas it is for: each area's own issues and its projects'",
+    ),
+    key(
+        Machine,
+        "route",
+        "stages",
+        "the stages it is for, by their names in the project's stage file; every stage when left out",
+    ),
+    key(
+        Machine,
+        "route",
+        "reviewers",
+        "the reviewers it is for, by their names in the stage; every one when left out",
+    ),
+    key(
+        Machine,
+        "route",
+        "machines",
+        "the machines it is for, local for this one; every one when left out",
+    ),
+    key(
+        Machine,
+        "route",
+        "use",
+        "the [[agent]]s it allows, first to last: the first whose runtime the machine may start is used",
+    ),
     key(
         Machine,
         "machine",
@@ -785,6 +834,12 @@ pub const KEYS: &[Key] = &[
         "machine",
         "accept",
         "projects accepted here, all when omitted",
+    ),
+    key(
+        Machine,
+        "machine",
+        "runtimes",
+        "the only runtimes it may start, any when omitted",
     ),
     key(
         Machine,

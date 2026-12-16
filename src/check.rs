@@ -304,7 +304,7 @@ impl Report {
             );
         }
         let runtimes: std::collections::BTreeSet<_> =
-            config.agents.iter().map(|a| a.runtime.as_str()).collect();
+            started_here(config).map(|a| a.runtime.as_str()).collect();
         for runtime in runtimes {
             let result = match here.sign_in(runtime) {
                 Ok(None) => Ok("verify sign-in manually on this machine"),
@@ -433,9 +433,17 @@ fn sandboxed(world: &World, group: &Group, role: Role) -> bool {
     })
 }
 
+/// The agents this machine may start.
+fn started_here(config: &Config) -> impl Iterator<Item = &AgentConf> {
+    config
+        .agents
+        .iter()
+        .filter(|a| config.may_start(temet_work_core::world::LOCAL, &a.runtime))
+}
+
 fn sandbox_missing(config: &Config, here: &dyn Here) -> Vec<String> {
     let needs = here.sandbox_needs();
-    if needs.is_empty() || !config.agents.iter().any(|a| a.runtime == "claude") {
+    if needs.is_empty() || !started_here(config).any(|a| a.runtime == "claude") {
         return Vec::new();
     }
     let events = config.events(&World::default());
@@ -458,7 +466,11 @@ fn sandbox_missing(config: &Config, here: &dyn Here) -> Vec<String> {
                     a.escalate_to.as_deref()
                 });
                 let claude = agent.runtime == "claude"
-                    || (role == Role::Author && ladder.any(|a| a.runtime == "claude"));
+                    || (role == Role::Author && ladder.any(|a| a.runtime == "claude"))
+                    || config
+                        .route_agents(temet_work_core::route::Who::Role(role))
+                        .iter()
+                        .any(|(_, a)| a.runtime == "claude");
                 claude && sandboxed(&world, g, role)
             })
         })
@@ -518,6 +530,9 @@ pub fn untrue(
             Err(e) => out.push(format!("agent {}: {e}", a.id)),
             Ok(p) => {
                 let name = p.argv.first().cloned().unwrap_or_default();
+                if !config.may_start(temet_work_core::world::LOCAL, &a.runtime) {
+                    continue;
+                }
                 if let Err(e) = here.runs(&name) {
                     out.push(format!(
                         "agent {}: its runtime {}'s program {name} does not run here: {e}",
@@ -543,16 +558,20 @@ pub fn check(
 ) -> Report {
     let mut r = Report::default();
     r.untrue.extend(extension_error);
-    let config = match Config::parse(text) {
+    let config = match Config::read(text) {
         Ok(c) => c,
         Err(e) => {
-            let fix = if e.starts_with("[store]") {
-                "Check [store] database and its file:PATH or env:NAME in docs/user-guide/setup.md"
-            } else {
-                "Cannot parse the machine file. Check its syntax and settings in docs/configuration.md"
+            let fix = match &e {
+                config::Fault::Routes(why) => {
+                    format!("{}. See Routes in docs/configuration.md", why.said)
+                }
+                config::Fault::Other(why) if why.starts_with("[store]") => {
+                    "Check [store] database and its file:PATH or env:NAME in docs/user-guide/setup.md".into()
+                }
+                config::Fault::Other(_) => "Cannot parse the machine file. Check its syntax and settings in docs/configuration.md".into(),
             };
             r.text = format!("Not true of this machine:\n  - {fix}\n");
-            r.untrue.push(e);
+            r.untrue.push(e.to_string());
             return r;
         }
     };
@@ -690,6 +709,17 @@ pub fn check(
             agents.join(", ")
         ));
     }
+    if !config.routes.is_empty() {
+        text.push_str("Routes\n");
+        text.push_str(&config.routes_text(&|id| {
+            let agent = config.agents.iter().find(|a| a.id == id);
+            agent.map_or_else(String::new, |a| {
+                program(&sample(a, &permission))
+                    .map_or_else(|e| format!("cannot start: {e}"), |p| line(&p))
+            })
+        }));
+    }
+    text.push_str(&config.summaries_text(world));
     if !config.accounts.is_empty() {
         text.push_str("Accounts\n");
         for a in &config.accounts {
@@ -876,8 +906,125 @@ agents = { reviewer = "wide" }
             names_every_effort_and_permission_a_runtime_does_not_take_in_one_run,
             names_every_path_refused_in_one_run,
             requires_sandbox_programs_only_for_sandboxed_claude_agents,
+            routes_show_what_starts_on_each_machine_and_what_is_never_used,
             check_reports_local_readiness_and_fixes,
         ];
+    }
+
+    fn routes_show_what_starts_on_each_machine_and_what_is_never_used() {
+        let text = format!(
+            "{FILE}
+[settings]
+summary_model = \"gemini:flash-lite\"
+
+[[agent]]
+id = \"spare\"
+runtime = \"claude\"
+model = \"haiku\"
+escalate_to = \"deep\"
+
+[[project]]
+id = \"post\"
+repo = \"github:ankh-morpork/post\"
+path = \"/home/vimes/src/post\"
+
+[[project.checkout]]
+machine = \"quirm\"
+path = \"/srv/post\"
+
+[[machine]]
+id = \"local\"
+runtimes = [\"claude\"]
+
+[[route]]
+id = \"reviews\"
+roles = [\"reviewer\"]
+use = [\"spare\", \"wide\", \"deep\"]
+
+[[route]]
+id = \"all-reviews\"
+priority = 1
+roles = [\"reviewer\", \"arbiter\"]
+use = [\"wide\", \"deep\"]
+
+[[route]]
+id = \"authors\"
+roles = [\"author\"]
+stages = [\"mend\"]
+use = [\"spare\", \"wide\", \"deep\"]
+
+[[route]]
+id = \"notes\"
+roles = [\"summary\"]
+machines = [\"local\"]
+use = [\"spare\"]
+"
+        );
+        let here = Fake {
+            programs: vec!["claude"],
+            ..watch()
+        };
+        let tied = text.replace("priority = 1\n", "");
+        let names = text.replace("stages = [\"mend\"]", "projects = [\"hush-hush\"]");
+        for (bad, said, hidden) in [
+            (
+                tied,
+                "routes reviews and all-reviews can both match the same start, and both have \
+                 priority 0: give the one to follow a higher priority",
+                "hush",
+            ),
+            (
+                names,
+                "route authors names a project that the file does not list",
+                "hush-hush",
+            ),
+            (
+                text.replace("id = \"authors\"", "id = \"hush hush\""),
+                "a [[route]]'s id takes letters, digits, -, _ and ., and starts with a letter or \
+                 digit",
+                "hush hush",
+            ),
+        ] {
+            let report = check(&bad, &world(), &here, &program);
+            assert_eq!(
+                report.text,
+                format!(
+                    "Not true of this machine:\n  - {said}. See Routes in docs/configuration.md\n"
+                )
+            );
+            assert!(!report.text.contains(hidden) && report.untrue.len() == 1);
+        }
+        let report = check(&text, &world(), &here, &program);
+        let routes = report.text.split("Routes\n").nth(1).unwrap();
+        let routes = routes.split("Readiness").next().unwrap();
+        for said in [
+            "  all-reviews: priority 1; roles reviewer, arbiter; use wide, then deep\n    \
+             on this machine: deep: claude --model=opus",
+            "    on quirm: wide: gemini --model=gemini-2.5-pro",
+            "      deep: only for an issue, workflow or experiment that names claude\n",
+            "  reviews: priority 0; roles reviewer; use spare, then wide, then deep\n    \
+             never used: route all-reviews matches all of it with a higher priority\n",
+            "      deep: never used there, spare runs claude before it\n",
+            "    spare escalates to deep\n",
+            "  notes: priority 0; roles summary; machines local; use spare\n    on this machine: \
+             spare: claude haiku\n",
+            "    stage and reviewer names are not checked here; temet-work settings ISSUE says",
+        ] {
+            assert!(routes.contains(said), "{said}\nin\n{routes}");
+        }
+        assert!(
+            report.text.contains(
+                "Summaries\n  summary_model gemini:flash-lite: cannot start: this machine may \
+                 not start gemini\n"
+            ),
+            "{}",
+            report.text
+        );
+        assert!(
+            !report.untrue.iter().any(|u| u.contains("gemini")),
+            "gemini is not for this machine: {:?}",
+            report.untrue
+        );
     }
 
     fn watch() -> Fake {

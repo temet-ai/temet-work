@@ -1537,7 +1537,9 @@ temet-work check [--config FILE]
 `.temet-work/config.toml` at the head of its default branch, after a fetch in the project's
 checkout. Without starting an agent, it prints each project with its checkouts, authors and setup,
 each agent with the program and arguments it would start, each group with its stages,
-milestones and agents, and each `[[account]]` with its runtime, machine and folder:
+milestones and agents, each `[[route]]` with what it starts on each machine and what is never
+used (`docs/configuration.md`, "Routes"), and each `[[account]]` with its runtime, machine and
+folder:
 
 ```text
 /home/vimes/.config/temet-work/config.toml: Projects

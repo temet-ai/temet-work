@@ -58,6 +58,7 @@ impl World {
             account: None,
             plugins: Vec::new(),
             session: false,
+            routed: None,
         };
         self.execution_on(p, run, target, now)
     }

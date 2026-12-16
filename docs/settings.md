@@ -11,7 +11,7 @@ issues, can set them otherwise.
 
 A person's `temet-work machine set pseudopolis sessions 4` changes `sessions` in
 `[[machine]]` and takes effect on save. The same table holds `commands`, `accept`,
-`disk_free_min` and the machine's checkouts. The old `slots` key means `sessions`.
+`disk_free_min`, `runtimes` and the machine's checkouts. The old `slots` key means `sessions`.
 See the [two checkout forms and live commands](configuration.md#session-and-command-slots).
 
 To limit a project across machines set `worktree_cap = 1` in its `[project.settings]`.
@@ -160,7 +160,8 @@ one project, and only a person sets them.
 
 Set `summary_model = "codex:gpt-5.4-mini"` under the global `[settings]` to send
 summaries to Codex regardless of which runtime starts agents. A plain model name
-uses the global runtime. With no model set, the defaults are `haiku` for Claude Code,
+uses the global runtime. With no model set, a `[[route]]` whose `roles` name `summary` gives
+the runtime and model (`docs/configuration.md`, "Routes"). Without one, the defaults are `haiku` for Claude Code,
 `gpt-5.4-mini` for Codex, `flash-lite` for Gemini CLI and `opencode/gpt-5.4-nano`
 for opencode. Antigravity CLI writes no summaries, so with `agy` as the global runtime
 `summary_model` must name another runtime. A bridge advertises its own default. An unavailable runtime or an
@@ -359,6 +360,29 @@ For an author, a step up the escalation ladder (below) comes between a person's 
 plan's: a value a person set for the issue wins over the step, and the step wins over the
 plan's and the experiment's. Once a step has switched the author to another agent, the
 plan's and the experiment's values give way to that agent's runtime, model and effort.
+
+A `[[route]]` of the machine file that matches the agent takes the place of the project's
+stage file and of the group's agent (`docs/configuration.md`, "Routes"). The order is then
+a person's value for the issue, the escalation step, a plan's value, the experiment's, the
+issue's own workflow, and the route's agent. The route's list stays the limit:
+
+- Only a `runtime` a person set for the issue can name a runtime the route does not list.
+  The route is then passed over. A runtime that it does list picks the first agent that
+  runs it.
+- A `model.<runtime>` never changes the runtime. One for another runtime than the agent
+  runs is passed over, and so is a model or effort its runtime does not take.
+- A `program` in the issue's own workflow picks among the route's agents. When none runs
+  it, the stage's program, model and effort are passed over.
+- An experiment's runtime, model or effort that the route cannot give holds the start, with
+  the reason under Problems, so that its two arms stay comparable.
+- A step up the ladder holds only while an agent of the route escalates to that agent. A
+  step of effort alone never takes the author below the effort it would run without it.
+- When routes give an issue's reviewers more than one runtime, `--role reviewer` needs the
+  runtime in the key, such as `model.codex`. An `effort` that one of those runtimes does
+  not take is refused.
+- A session whose runtime the route no longer lists is not carried on.
+
+`temet-work settings ISSUE` names what was passed over, and why.
 
 A model's name means something to one runtime only, so a model never reaches an agent of
 another one:
@@ -918,8 +942,9 @@ Spaces at the end of such a line are not printed.
   may, for the author only: `model` and `effort`) or `MayNot`. The plan check, `set`,
   `unset` and the replay of a log all read that, so a new key has to say which it is.
 - `World::chosen` gives an agent its runtime, model and effort: the issue's value, else the
-  experiment's variant for the role (`World::experiment_value`), else the group's agent's
-  for the role. `World::resolve` answers a `brief` or `variant` an experiment gives at the
+  experiment's variant for the role (`World::experiment_value`), else the agent of the route
+  that matches (`crates/world/src/route.rs`), else the stage's, else the group's agent's for
+  the role. `World::resolve` answers a `brief` or `variant` an experiment gives at the
   experiment level, under the task.
 - A part reports the services in its build and its default one; the daemon puts them in
   the world before it replays the log (`temet_work::start`), which is how a value naming a

@@ -138,6 +138,7 @@ fn parts_put_in(world: &mut World, from: &World) {
     world.instruction_rules = from.instruction_rules.clone();
     world.cost_runtimes = from.cost_runtimes.clone();
     world.fork_runtimes = from.fork_runtimes.clone();
+    world.small_models = from.small_models.clone();
     world.reads_issue_branches = from.reads_issue_branches;
     world.takes_lessons = from.takes_lessons;
     world.takes_replays = from.takes_replays;

@@ -516,8 +516,10 @@ fn check(args: &[String]) -> ExitCode {
             Some(why),
         ),
     };
+    let catalog = temet_work_core::host::catalog(&parts);
     let world = temet_work_core::World {
-        catalog: temet_work_core::host::catalog(&parts),
+        small_models: temet_work_core::host::small_models(&parts, &catalog),
+        catalog,
         worktrees: Some(temet_work::config::default_worktrees()),
         ..temet_work_core::World::default()
     };

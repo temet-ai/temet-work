@@ -96,6 +96,7 @@ fn schedule_placement_uses_the_first_eligible_machine() {
                     sessions: Some(1),
                     accept: (id == "keep").then(Vec::new),
                     disk_free_min: (id == "attic").then_some(1),
+                    runtimes: None,
                 },
             });
         }

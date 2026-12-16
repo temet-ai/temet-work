@@ -46,6 +46,7 @@ pub fn live() -> (World, Execution) {
                 name: None,
             }),
             plugins: vec![],
+            routed: None,
             session: true,
         }),
     }));
