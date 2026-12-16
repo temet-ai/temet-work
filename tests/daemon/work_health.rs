@@ -104,6 +104,7 @@ fn health_and_issue_detail_show_work_readings() {
         outcome: None,
         ran_as: None,
         tests: None,
+        heads: Default::default(),
     };
     i.reviews = vec![review.clone(), review];
     let size = Arc::new(Mutex::new(TreeSample {

@@ -2776,6 +2776,34 @@ fn gathering_a_change() {
     assert!(h.queued.is_empty());
     assert_eq!(Recorder::offered(&seen, |e| e == &start).len(), 1);
     assert!(h.problems.values().any(|s| s.contains("copy missing")));
+    let mut approved = h.world.clone();
+    let issue = approved.issues.get_mut(&id).unwrap();
+    issue.heads.insert(id.project.clone(), "f00d".into());
+    let heads = issue.pull_heads();
+    issue.reviews.push(crate::model::Review {
+        size: None,
+        opened: None,
+        took_ms: None,
+        round: 1,
+        reviewer: None,
+        approve: true,
+        points: vec![],
+        states: vec![],
+        replies: vec![],
+        outcome: None,
+        ran_as: None,
+        tests: None,
+        heads,
+    });
+    let reads = Arc::new(Mutex::new(0));
+    let mut again = Host::new(approved, vec![Box::new(Reads(reads.clone()))]);
+    for (approved, read) in [("f00d", 1), ("f00d", 1), ("beef", 2), ("beef", 2)] {
+        let issue = again.world.issues.get_mut(&id).unwrap();
+        let heads = &mut issue.reviews.last_mut().unwrap().heads;
+        heads.get_mut(&id.project).unwrap().head = approved.into();
+        again.run_effects(3, vec![start.clone()]).unwrap();
+        assert_eq!(*reads.lock().unwrap(), read, "approved at {approved}");
+    }
     for head in ["beef", "cafe"] {
         h.world
             .issues

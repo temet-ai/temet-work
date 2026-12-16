@@ -247,6 +247,7 @@ fn work_health_reports_and_clears_overages() {
             outcome: None,
             ran_as: None,
             tests: None,
+            heads: Default::default(),
         })
         .into();
     assert_eq!(w.work_health()[&issue].rounds["review"], 4);

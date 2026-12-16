@@ -1364,7 +1364,7 @@ pub(crate) fn gather(
                 "--",
             ])
         };
-        let delta = (request.round > 1).then(|| {
+        let delta = request.wants_delta(project).then(|| {
             let from = request
                 .previous_head(project)
                 .ok_or("no matching previous head")?;

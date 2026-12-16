@@ -187,6 +187,7 @@ impl World {
         };
         self.running_for(id, role, Some(stage), seat).is_some()
             || self.stopping_for(id, role, Some(stage), seat)
+            || seat.is_some_and(|seat| self.reviewer_stopping(id, stage, seat))
             || self
                 .checking
                 .values()

@@ -1938,7 +1938,9 @@ After CI and review pass, the daemon runs the merge stage's `check` if configure
 merges the pull request as `[merge] how` specifies. Each code review starts at the
 author's `ready`, while CI runs on that round's change, and an approve given before CI finishes
 merges nothing until it passes. Red CI sends the issue back to its author in the same round,
-also after an approve, and the review runs again at the next `ready`. With `ci = false` the
+also after an approve, and the review runs again at the next `ready`. An approve counts for
+the commit it was given on: the merge needs an approve and passing CI on the same commit, and
+the reviewer that approved the earlier one reads only the commits since. With `ci = false` the
 project has no CI, and the reviewer runs the plan's checks.
 
 With `[merge] by = "person"` the daemon does not merge. An issue whose review approved and
@@ -3166,7 +3168,7 @@ as the daemon:
 |---|---|
 | `temet-workd migrate` | Applies each migration this build has that the database lacks, and names each. A daemon applies them too as it starts, under the same lock, so a new build never stops on a migration nobody ran; it does not start when one was changed after it was applied or sorts before one already applied, and names it. |
 | `temet-workd import FILE` | Moves the event log at `FILE` into the database in one transaction, and says how many events, issues, open issues, agents and projects it holds. The database must hold no event yet. A log is read whole, as it is when the command starts, so stop the daemon that writes it first. |
-| `temet-workd verify` | Replays every event the database holds and compares the result with the objects the database holds, then says how many events it read and whether the two agree. It exits 1 when they differ, naming each object. What the daily deletions removed is counted apart and is not a difference. |
+| `temet-workd verify` | Replays every event the database holds and compares the result with the objects the database holds, then says how many events it read and whether the two agree. It exits 1 when they differ, naming each object. What the daily deletions removed is counted apart and is not a difference. Neither is a review round stored without the commits it judged, as older builds wrote it, when the rest of the round agrees. |
 
 `temet-work status` ends with what the daemon sees of its database: the round trip of one
 statement, and the ten statements that took most time over the last hour, each with its calls

@@ -564,68 +564,71 @@ fn functions_and_callers_read_the_shared_copy(s: &mut Shared) {
     .unwrap();
     assert_eq!(hidden.changes, &result.changes[1..2]);
     let project = watch_project();
-    let request = temet_work_core::prompt::Request {
-        issue: watch_12(),
-        stage: "review".into(),
-        round: 2,
-        pulls: w.issues[&watch_12()].pulls.clone(),
-        heads: [(project.clone(), later[1].clone())].into(),
-        previous: [(
-            project,
-            temet_work_core::prompt::Revision {
-                pull: "57".into(),
-                head: head.clone(),
-            },
-        )]
-        .into(),
-    };
-    let before = (
-        count(part, "diff"),
-        count(part, "log"),
-        count(part, "merge-base"),
-        batches(),
-    );
-    let gathered = part.gather(w, &request).unwrap()();
-    let [change] = gathered.as_slice() else {
-        panic!("{gathered:?}")
-    };
-    assert_eq!(change.head, later[1]);
-    assert_eq!(change.base, later[0]);
-    assert!(
-        change
-            .commits
-            .as_ref()
-            .unwrap()
-            .contains("Replace the bell")
-    );
-    assert!(change.patch.as_ref().unwrap().contains("-    sound();"));
-    assert!(
-        change
-            .delta
-            .as_ref()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .contains("-pub fn ring() {}")
-    );
-    let functions = change.functions.as_ref().unwrap();
-    for word in [
-        "added lamp.js",
-        "removed src/bell.rs",
-        "pub fn ring()",
-        "fn start() { noon() }",
-    ] {
-        assert!(functions.contains(word), "{functions}")
-    }
-    assert_eq!(
-        (
+    for round in [1, 2] {
+        let request = temet_work_core::prompt::Request {
+            issue: watch_12(),
+            stage: "review".into(),
+            round,
+            pulls: w.issues[&watch_12()].pulls.clone(),
+            heads: [(project.clone(), later[1].clone())].into(),
+            previous: [(
+                project.clone(),
+                temet_work_core::prompt::Revision {
+                    pull: "57".into(),
+                    head: head.clone(),
+                },
+            )]
+            .into(),
+        };
+        let before = (
             count(part, "diff"),
             count(part, "log"),
             count(part, "merge-base"),
-            batches()
-        ),
-        (before.0 + 3, before.1 + 1, before.2 + 1, before.3 + 1)
-    );
+            batches(),
+        );
+        let gathered = part.gather(w, &request).unwrap()();
+        let [change] = gathered.as_slice() else {
+            panic!("{gathered:?}")
+        };
+        assert_eq!(change.head, later[1]);
+        assert_eq!(change.base, later[0]);
+        assert!(
+            change
+                .commits
+                .as_ref()
+                .unwrap()
+                .contains("Replace the bell")
+        );
+        assert!(change.patch.as_ref().unwrap().contains("-    sound();"));
+        assert!(
+            change
+                .delta
+                .as_ref()
+                .unwrap_or_else(|| panic!("no patch since in round {round}"))
+                .as_ref()
+                .unwrap()
+                .contains("-pub fn ring() {}")
+        );
+        let functions = change.functions.as_ref().unwrap();
+        for word in [
+            "added lamp.js",
+            "removed src/bell.rs",
+            "pub fn ring()",
+            "fn start() { noon() }",
+        ] {
+            assert!(functions.contains(word), "{functions}")
+        }
+        assert_eq!(
+            (
+                count(part, "diff"),
+                count(part, "log"),
+                count(part, "merge-base"),
+                batches()
+            ),
+            (before.0 + 3, before.1 + 1, before.2 + 1, before.3 + 1),
+            "round {round}"
+        );
+    }
     assert_eq!(count(part, "clone"), 1);
 }
 

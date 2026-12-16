@@ -2550,14 +2550,23 @@ pub fn next_round_hearing(
     heard: &[Note],
     reads: &ReadersFolder,
 ) -> String {
-    laid_out(round_parts(issue, round, pulls, _notes, heard, reads))
+    laid_out(round_parts(
+        issue,
+        round,
+        pulls,
+        &Default::default(),
+        heard,
+        reads,
+    ))
 }
 
+/// A new review round in parts. `approved` holds the commits this reviewer's
+/// session approved; it is told to read only what came after them.
 fn round_parts(
     issue: &Issue,
     round: u8,
     pulls: &[Pulled],
-    _notes: &[(ProjectId, String)],
+    approved: &crate::prompt::Heads,
     heard: &[Note],
     reads: &ReadersFolder,
 ) -> Vec<Part> {
@@ -2590,8 +2599,9 @@ fn round_parts(
     }
     let mut parts = vec![Part::Whole(format!(
         "The author pushed fixes for {id}; this is review round {round}.\n\
-         {to_review}",
+         {to_review}{since}",
         to_review = to_review(id, pulls),
+        since = since_approval(issue, pulls, approved),
     ))];
     parts.extend(to_judge(issue, round, &cut_pointer(id)));
     parts.push(Part::Whole(format!(
@@ -2613,6 +2623,53 @@ fn round_parts(
     parts
 }
 
+/// What a reviewer reads of a change it approved at `approved`: the commits since,
+/// in each repository whose head has moved on. Empty when none has.
+fn since_approval(issue: &Issue, pulls: &[Pulled], approved: &crate::prompt::Heads) -> String {
+    let id = &issue.id;
+    let short = |c: &str| c.get(..12).unwrap_or(c).to_string();
+    let open = || pulls.iter().filter(|p| !p.closed && !p.merged);
+    let place = |p: &Pulled| {
+        if several(pulls) {
+            format!(" of {}", p.project)
+        } else {
+            String::new()
+        }
+    };
+    let mut said = String::new();
+    for p in open() {
+        let (Some(old), Some(now)) = (approved.get(&p.project), issue.heads.get(&p.project)) else {
+            continue;
+        };
+        if old.head != *now {
+            said += &format!(
+                "You approved commit {from}{place}, and the commit there now is {to}. Your \
+                 approve does not count for {to}: read only the commits since {from}, then give \
+                 your verdict.\n",
+                from = short(&old.head),
+                to = short(now),
+                place = place(p),
+            );
+        }
+    }
+    if said.is_empty() {
+        return said;
+    }
+    for p in open().filter(|p| !approved.contains_key(&p.project)) {
+        said += &format!(
+            "You approved no commit of pull request {}{}: read its change whole.\n",
+            p.number,
+            place(p)
+        );
+    }
+    said + &format!(
+        "temet-work change {id} --by-commit prints each commit of the change with its id: the \
+         commits after the one you approved are what changed. When that one is not listed, the \
+         branch was rebased: the author's new commits are the last ones, and the patch since the \
+         approved commit also holds what the default branch gained.\n"
+    )
+}
+
 impl crate::World {
     /// The stage message for a running or resumed agent.
     pub fn continuation(
@@ -2628,7 +2685,12 @@ impl crate::World {
             let pulls = self.pulled(issue);
             let review = issue.for_review(stage);
             revision_parts(&review, n, &pulls, &heard).unwrap_or_else(|| {
-                round_parts(&review, n, &pulls, &[], &heard, &self.reads_of(agent))
+                let approved = if self.session_judged(agent, &issue.id) {
+                    issue.approved_at(stage)
+                } else {
+                    Default::default()
+                };
+                round_parts(&review, n, &pulls, &approved, &heard, &self.reads_of(agent))
             })
         } else {
             fix_parts(issue, &self.repos_of(issue), points, &heard)
@@ -3252,6 +3314,8 @@ pub(crate) mod tests {
             );
             assert!(crate::variants::spans_refused(task, &review.spans).is_ok());
         }
+        w.apply(&budget(28000));
+        an_approved_round(w.clone(), &change);
         w.apply(&budget(1));
         assert!(
             launch(&w, Role::Reviewer)
@@ -3260,6 +3324,67 @@ pub(crate) mod tests {
                 .unwrap()
                 .contains("context_budget")
         );
+    }
+
+    /// The message for round 1 again after angua approved f00d in it.
+    fn an_approved_round(mut w: World, change: &crate::prompt::Change) {
+        let (id, project) = (crate::runs::tests::watch_12(), change.project.clone());
+        let issue = w.issues.get_mut(&id).unwrap();
+        issue.heads.insert(project.clone(), "beef".into());
+        issue.stage = Stage::InReview { round: 1 };
+        issue.round = 1;
+        let review = issue.reviews.last_mut().unwrap();
+        review.approve = true;
+        let mut older = review.clone();
+        older.heads.clear();
+        let mut stored = serde_json::to_value(&*review).unwrap();
+        assert_eq!(stored["heads"]["watch"]["head"], "f00d");
+        stored.as_object_mut().unwrap().remove("heads");
+        assert_eq!(serde_json::to_value(&older).unwrap(), stored);
+        older = serde_json::from_value(stored).unwrap();
+        let since = "patch since the approved commit watch#57 f00d..beef:\n";
+        let named = "You approved commit f00d, and the commit there now is beef.";
+        for (case, shown) in [
+            ("approved", Some("+Carrot")),
+            ("unread", Some("[unavailable: copy missing]")),
+            ("older record", None),
+            ("replaced pull request", None),
+        ] {
+            let mut w = w.clone();
+            let issue = w.issues.get_mut(&id).unwrap();
+            match case {
+                "older record" => *issue.reviews.last_mut().unwrap() = older.clone(),
+                "replaced pull request" => {
+                    issue.pulls.insert(project.clone(), "58".into());
+                }
+                _ => {}
+            }
+            let request = w.change_request(&w.issues[&id], "review", 1).unwrap();
+            assert_eq!(request.wants_delta(&project), shown.is_some(), "{case}");
+            let read = match case {
+                "unread" => request.failed(&project, "copy missing"),
+                _ => change.clone(),
+            };
+            let gather = crate::prompt::Gather {
+                request: request.clone(),
+                changes: Some(std::sync::Arc::new(vec![read])),
+            };
+            w.gathered.insert(request.key(), gather);
+            let reviewer = &w.agents[&AgentId::new("angua")];
+            let said = w
+                .continuation(reviewer, &w.issues[&id], Some(1), &[])
+                .text();
+            assert_eq!(said.contains(named), shown.is_some(), "{case}: {said}");
+            assert_eq!(
+                said.contains("read only the commits since f00d"),
+                shown.is_some(),
+                "{case}"
+            );
+            match shown {
+                Some(shown) => assert!(said.contains(&format!("{since}{shown}")), "{said}"),
+                None => assert!(!said.contains("patch since"), "{case}: {said}"),
+            }
+        }
     }
 
     fn a_reviewer_hears_the_plans_checks_and_its_projects_stage_text_on_every_round() {
@@ -3373,6 +3498,7 @@ pub(crate) mod tests {
             outcome: None,
             ran_as: None,
             tests: None,
+            heads: Default::default(),
         }];
         let numbered = "The plan's checks, numbered as --failed takes them:\n\
                         1. a lamp with no oil is refused (shown by: the dry lamp test)\n\
@@ -3589,6 +3715,7 @@ pub(crate) mod tests {
             outcome: None,
             ran_as: None,
             tests: None,
+            heads: Default::default(),
         }
     }
 
@@ -3848,6 +3975,7 @@ pub(crate) mod tests {
             outcome: None,
             ran_as: None,
             tests: None,
+            heads: Default::default(),
         }];
         let told = fixes(&issue, &watch, &points);
         assert!(

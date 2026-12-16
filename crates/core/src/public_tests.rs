@@ -277,6 +277,7 @@ fn world() -> World {
         outcome: None,
         ran_as: None,
         tests: None,
+        heads: Default::default(),
     }];
     w.issues.get_mut(&watch("5")).expect("synced").fix = vec![format!("{MARK}-fix")];
     w.addresses = [

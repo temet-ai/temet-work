@@ -296,6 +296,11 @@ issue waited on the agent.
 
 An agent replacing a lost session resumes it when possible (`World::resume_of`).
 An author or reviewer that ended between rounds also resumes for the next fix or review.
+A code reviewer's session also resumes in a later execution of its stage and seat
+(`World::carries_over`): one that gave no verdict, as when a failed check interrupted it, or
+one whose stage's latest review approved. After a block the next reviewer starts fresh.
+While such a session still runs, its seat's start waits for it to end
+(`World::reviewer_stopping`), and `World::missing` asks for the stop and then the start.
 The launch keeps the prior agent and session id (`Launch::resume`), on the same machine,
 in the same work folder or readers' folder, with the same runtime and model. Its first
 prompt is the fixes or next round a running agent would hear; otherwise it says to
@@ -471,7 +476,15 @@ what changed since the head it last heard of (`Issue::revised_from`); a verdict 
 that is refused. CI failing on such a commit before the reviewer was told of it goes to the
 author as a fix, and the issue stays in review with the author waited on (`Issue::fixing_in_review`) until it pushes again; it counts
 as a send-back and steps the author up the ladder as one. A commit pushed after the approval,
-which the merge's read finds, takes the approval back in the same round. An approved seat gets no reminder or
+which the merge's read finds, takes the approval back in the same round. An approve counts for the commit it
+was given on: the round's record keeps each repository's pull request and head (`Review::heads`), and
+`Issue::approved_at` gives those of the stage's latest review when it approved, without a pull request
+replaced since. The next review of the stage gets the patch since them although the round is the same,
+and a resumed reviewer that gave that approve is told both commits and to read only what came after. A
+round stored by a build that kept no heads loads without them, and its reviewer reads the whole change.
+A replay derives the heads of such a round from the events, so `temet-workd verify` accepts a stored
+round that differs only in having none; a round with other heads, or any other difference, is
+reported. An approved seat gets no reminder or
 replacement. Each start, brief and verdict belongs to a particular execution and
 seat. An old reviewer cannot answer for its successor. A refiner
 stops once its plan is in and an arbiter once its ruling is in. The arbiter also stops when its

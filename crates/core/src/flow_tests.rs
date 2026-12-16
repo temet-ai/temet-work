@@ -1445,7 +1445,11 @@ fn two_seats(config: &str) -> World {
 }
 
 fn start_seat(w: &mut World, l: crate::launch::Launch, session_id: Option<String>) {
-    w.apply(&Event::AgentStarted {
+    w.apply(&seat_started(l, session_id));
+}
+
+fn seat_started(l: crate::launch::Launch, session_id: Option<String>) -> Event {
+    Event::AgentStarted {
         agent: l.agent,
         group: l.group,
         role: Role::Reviewer,
@@ -1461,7 +1465,7 @@ fn start_seat(w: &mut World, l: crate::launch::Launch, session_id: Option<String
         brief: None,
         base: None,
         issue_text: None,
-    });
+    }
 }
 
 #[test]
@@ -2039,11 +2043,35 @@ fn submit(id: &IssueId) -> Event {
     }
 }
 
+fn submit_at(id: &IssueId, head: &str) -> Event {
+    let mut event = submit(id);
+    if let Event::PullRequestReady { tests, .. } = &mut event {
+        *tests = Some(crate::tests_changed::ReadyTests {
+            paths: vec![],
+            preparation: vec![],
+            size: vec![],
+            changes: vec![],
+            base: "cafe".into(),
+            head: head.into(),
+        });
+    }
+    event
+}
+
 fn green(id: &IssueId) -> Event {
     Event::ChecksFinished {
         issue: id.clone(),
         passed: true,
         failing: vec![],
+        on_main: vec![],
+    }
+}
+
+fn red(id: &IssueId) -> Event {
+    Event::ChecksFinished {
+        issue: id.clone(),
+        passed: false,
+        failing: vec!["bells".into()],
         on_main: vec![],
     }
 }
@@ -2154,7 +2182,7 @@ fn saved_stages_run_beside_the_project_flow() {
         json!([
             {"name":"plan","brief":"Plan the bell."},
             {"name":"implement","checkout":"worktree","brief":"Cast the bell."},
-            {"name":"review","reviewers":["vimes"],"brief":"Hear the bell."},
+            {"name":"review","reviewers":["vimes"],"on_revise":"implement","rounds":2,"brief":"Hear the bell."},
             {"name":"merge","merge":true}
         ]),
         2,
@@ -2168,64 +2196,199 @@ fn saved_stages_run_beside_the_project_flow() {
         issue: id.clone(),
         plan: Default::default(),
     });
-    let review = Effect::StartReview {
-        issue: id.clone(),
-        round: 1,
+    an_approve_counts_for_one_commit(w);
+}
+
+/// `w` has issue six with its author, before the first ready of a reviewed flow.
+fn an_approve_counts_for_one_commit(mut w: World) {
+    const MINUTE: u64 = 60_000;
+    let id = six();
+    w.catalog.get_mut("runtime").unwrap().resumes = vec!["hex".into()];
+    let offers = |effects: &[Effect]| {
+        effects
+            .iter()
+            .filter(|e| matches!(e, Effect::StartReview { .. }))
+            .count()
     };
-    let offered = w.apply(&submit(&id));
+    let merge = Effect::Merge { issue: id.clone() };
+    let merges = |effects: &[Effect]| effects.iter().filter(|e| **e == merge).count();
+    let next = |w: &World| {
+        w.launch(&GroupId::new("watch"), Role::Reviewer, &id, None)
+            .unwrap()
+    };
+    let start = |w: &mut World, at: u64, l: crate::launch::Launch, session: &str| {
+        let (agent, resumed) = (l.agent.clone(), l.resume.clone());
+        w.apply_at(at, &seat_started(l, Some(session.into())));
+        if let Some(r) = resumed {
+            w.apply_at(
+                at,
+                &Event::SessionResumed {
+                    agent: agent.clone(),
+                    from: r.from,
+                    session_id: r.session_id,
+                },
+            );
+        }
+        agent
+    };
+    let end = |w: &mut World, at: u64, agent: &AgentId| {
+        w.apply_at(
+            at,
+            &Event::AgentChanged {
+                agent: agent.clone(),
+                state: crate::model::AgentState::Ended,
+                lost: false,
+            },
+        );
+    };
+    let judge = |w: &mut World, agent: &AgentId, verdict: crate::Verdict| {
+        let command = crate::Command::Review {
+            issue: id.clone(),
+            verdict,
+            failed: vec![],
+            open: vec![],
+        };
+        let events = w.events(Some(agent), &command).expect("a verdict");
+        events.iter().flat_map(|e| w.apply(e)).collect::<Vec<_>>()
+    };
+    let message = |w: &World, l: &crate::launch::Launch, from: &AgentId| {
+        let resume = l.resume.as_ref();
+        assert_eq!(resume.map(|r| &r.from), Some(from), "{:?}", l.fresh);
+        assert_eq!(
+            resume.map(|r| &r.session_id),
+            w.agents[from].session_id.as_ref()
+        );
+        resume.unwrap().message.clone()
+    };
+    let approved = "You approved commit";
+
+    let offered = w.apply(&submit_at(&id, "f00d"));
     assert_eq!(w.issues[&id].active_review().unwrap().seats, ["vimes"]);
-    assert_eq!(offered.iter().filter(|e| **e == review).count(), 1);
-    w.apply(&crate::runs::tests::start_on(
+    assert_eq!(offers(&offered), 1);
+    let l = next(&w);
+    let first = start(&mut w, 0, l, "bell-1");
+    let running = w.clone();
+    let effects = judge(&mut w, &first, crate::Verdict::Approve);
+    assert_eq!(merges(&effects), 0);
+    assert!(effects.contains(&Effect::StopAgent {
+        agent: first.clone()
+    }));
+    assert!(w.issues[&id].review_ok && w.issues[&id].checks_ok.is_none());
+    assert_eq!(w.issues[&id].stage, IssueStage::InReview { round: 1 });
+    assert_eq!(merges(&w.clone().apply(&green(&id))), 1);
+    let effects = w.apply(&red(&id));
+    assert_eq!(merges(&effects), 0);
+    assert_eq!(w.issues[&id].stage, IssueStage::Fixing { round: 1 });
+    assert_eq!(w.issues[&id].fix, ["CI check bells failed"]);
+    end(&mut w, MINUTE, &first);
+
+    let mut same = w.clone();
+    assert_eq!(offers(&same.apply(&submit_at(&id, "f00d"))), 1);
+    let said = message(&same, &next(&same), &first);
+    assert!(
+        !said.contains(approved)
+            && said.contains("patch since the approved commit ankh#57 f00d..f00d:\n(empty)"),
+        "{said}"
+    );
+    assert_eq!(merges(&same.apply(&green(&id))), 0);
+
+    assert_eq!(offers(&w.apply(&submit_at(&id, "beef"))), 1);
+    assert!(!w.issues[&id].review_ok, "the approve does not carry over");
+    assert_eq!(w.issues[&id].checks_ok, None);
+    let l = next(&w);
+    let said = message(&w, &l, &first);
+    for text in [
+        "You approved commit f00d, and the commit there now is beef.",
+        "patch since the approved commit ankh#57 f00d..beef",
+        "review round 1",
+    ] {
+        assert!(said.contains(text), "{text}: {said}");
+    }
+    let second = start(&mut w, 2 * MINUTE, l, "bell-1");
+    assert_eq!(merges(&w.apply(&green(&id))), 0, "f00d was approved");
+    assert_eq!(merges(&w.missing().start), 0);
+    let mut again = w.clone();
+    assert_eq!(merges(&judge(&mut w, &second, crate::Verdict::Approve)), 1);
+
+    again.issues.get_mut(&id).unwrap().checks_ok = None;
+    judge(&mut again, &second, crate::Verdict::Approve);
+    again.apply(&red(&id));
+    for (ran, fresh) in [
+        (4, Some(crate::launch::Fresh::LostSoonAfterResume)),
+        (6, None),
+    ] {
+        let mut w = again.clone();
+        end(&mut w, (2 + ran) * MINUTE, &second);
+        w.apply(&submit_at(&id, "d00f"));
+        let l = next(&w);
+        assert_eq!(l.fresh, fresh, "{ran} minutes");
+        assert_eq!(l.resume.is_none(), fresh.is_some());
+        assert!(!l.brief.task.contains(approved));
+        if fresh.is_none() {
+            assert!(message(&w, &l, &second).contains("You approved commit beef"));
+        }
+    }
+
+    let mut cut = running.clone();
+    cut.apply(&red(&id));
+    assert_eq!(offers(&cut.apply(&submit_at(&id, "beef"))), 0);
+    let mut older = cut.clone();
+    older.apply(&crate::runs::tests::start_on(
         &id,
         "angua",
         Role::Reviewer,
-        "ankh",
+        "morpork",
         "opus",
     ));
-    let approve = crate::Command::Review {
-        issue: id.clone(),
-        verdict: crate::Verdict::Approve,
-        failed: vec![],
-        open: vec![],
+    assert_eq!(
+        older.agents[&AgentId::new("angua")].seat.as_deref(),
+        Some("vimes"),
+        "a start beside the earlier session keeps its seat"
+    );
+    for _ in 0..2 {
+        let due = cut.missing().start;
+        let stops = due
+            .iter()
+            .filter(|e| matches!(e, Effect::StopAgent { agent } if *agent == first));
+        assert_eq!((stops.count(), offers(&due)), (1, 0));
+    }
+    let mut pair = cut.clone();
+    let flow = pair.issues.get_mut(&id).unwrap().flow.as_mut().unwrap();
+    flow.review.as_mut().unwrap().seats.push("angua".into());
+    for free in [vec!["angua"], vec!["vimes", "angua"]] {
+        let due = started(&pair.missing().start);
+        assert_eq!(due, vec![Role::Reviewer; free.len()], "{free:?}");
+        assert_eq!(next(&pair).seat.as_deref(), Some(free[0]));
+        end(&mut pair, MINUTE, &first);
+    }
+    end(&mut cut, MINUTE, &first);
+    assert_eq!(offers(&cut.missing().start), 1);
+    let l = next(&cut);
+    assert!(!message(&cut, &l, &first).contains(approved));
+    start(&mut cut, 2 * MINUTE, l, "bell-1");
+    assert_eq!(offers(&cut.missing().start), 0);
+
+    let mut blocked = running;
+    let block = crate::Verdict::Block {
+        points: vec!["The bell is cracked.".into()],
     };
-    let approved = w
-        .events(Some(&crate::ids::AgentId::new("angua")), &approve)
-        .expect("approved while the checks run");
-    let merge = Effect::Merge { issue: id.clone() };
-    for event in &approved {
-        assert!(!w.apply(event).contains(&merge));
+    judge(&mut blocked, &first, block);
+    assert_eq!(blocked.issues[&id].stage, IssueStage::Fixing { round: 1 });
+    assert_eq!(offers(&blocked.apply(&submit_at(&id, "beef"))), 1);
+    end(&mut blocked, MINUTE, &first);
+    let l = next(&blocked);
+    assert_eq!(l.fresh, Some(crate::launch::Fresh::FirstOfRole));
+    let second = start(&mut blocked, 2 * MINUTE, l, "bell-2");
+    let mut interrupted = blocked.clone();
+    judge(&mut blocked, &second, crate::Verdict::Approve);
+    for (w, names) in [(&mut interrupted, false), (&mut blocked, true)] {
+        w.apply(&red(&id));
+        assert_eq!(w.issues[&id].stage, IssueStage::Fixing { round: 2 });
+        end(w, 3 * MINUTE, &second);
+        w.apply(&submit_at(&id, "d00f"));
+        let said = message(w, &next(w), &second);
+        assert_eq!(said.contains("You approved commit beef"), names, "{said}");
     }
-    assert!(w.issues[&id].review_ok && w.issues[&id].checks_ok.is_none());
-    assert_eq!(
-        w.issues[&id].stage,
-        crate::model::Stage::InReview { round: 1 }
-    );
-    let mut red = w.clone();
-    assert_eq!(
-        w.apply(&green(&id)).iter().filter(|e| **e == merge).count(),
-        1
-    );
-    let mut failed = green(&id);
-    if let Event::ChecksFinished {
-        passed, failing, ..
-    } = &mut failed
-    {
-        *passed = false;
-        failing.push("bells".into());
-    }
-    let mut effects = red.apply(&failed);
-    let i = &red.issues[&id];
-    assert_eq!(i.stage, crate::model::Stage::Fixing { round: 1 });
-    assert_eq!(i.fix, ["CI check bells failed"]);
-    effects.extend(red.missing().start);
-    effects.extend(red.apply(&submit(&id)));
-    assert!(
-        !red.issues[&id].review_ok,
-        "the approve does not carry over"
-    );
-    assert!(effects.contains(&review), "{effects:?}");
-    effects.extend(red.apply(&green(&id)));
-    assert!(!effects.contains(&merge), "{effects:?}");
 }
 
 pub(crate) fn edited_round() {

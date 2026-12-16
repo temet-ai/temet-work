@@ -801,6 +801,10 @@ pub struct Review {
     /// and for a round from an older build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<crate::tests_changed::TestReport>,
+    /// The pull request and head commit of each repository when the verdict was
+    /// taken; empty for a round from an older build.
+    #[serde(default, skip_serializing_if = "crate::prompt::Heads::is_empty")]
+    pub heads: crate::prompt::Heads,
 }
 
 /// What came of a review verdict or an arbiter's ruling once its issue settled
@@ -1059,6 +1063,41 @@ impl Issue {
             Some(flow) => flow.last_review.get(stage.unwrap_or(&flow.stage)).copied(),
             None => self.reviews.len().checked_sub(1),
         }
+    }
+
+    /// The latest review of `stage`, or of the issue when it has no flow state.
+    pub(crate) fn latest_review(&self, stage: Option<&str>) -> Option<&Review> {
+        match &self.flow {
+            Some(flow) => self
+                .reviews
+                .get(*flow.last_review.get(stage.unwrap_or(&flow.stage))?),
+            None => self.reviews.last(),
+        }
+    }
+
+    /// The pull requests and head commits the latest review of `stage` approved,
+    /// without a pull request replaced since; empty when that review blocked.
+    pub fn approved_at(&self, stage: Option<&str>) -> crate::prompt::Heads {
+        let mut heads = self
+            .latest_review(stage)
+            .filter(|r| r.approve)
+            .map_or_else(Default::default, |r| r.heads.clone());
+        heads.retain(|repo, at| self.pulls.get(repo) == Some(&at.pull));
+        heads
+    }
+
+    /// Each pull request of the issue with the head commit known for it.
+    pub(crate) fn pull_heads(&self) -> crate::prompt::Heads {
+        self.pulls
+            .iter()
+            .filter_map(|(repo, pull)| {
+                let revision = crate::prompt::Revision {
+                    pull: pull.clone(),
+                    head: self.heads.get(repo)?.clone(),
+                };
+                Some((repo.clone(), revision))
+            })
+            .collect()
     }
 
     /// Forgets what CI reported on the pull requests, and with it any hold by
