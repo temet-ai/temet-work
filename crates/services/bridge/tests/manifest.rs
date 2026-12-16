@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use bridge::confine::Confined;
 use bridge::manifest::{Asked, Entry, FILE, Manifest};
 use bridge::rpc::{Failed, Rpc, WAIT};
 use serde_json::{Value, json};
@@ -139,6 +140,27 @@ fn a_manifest_this_build_cannot_run_is_refused() {
     std::fs::write(dir.join(FILE), format!("{good}#{}", "o".repeat(70_000))).expect("written");
     let refused = Manifest::read(&dir).expect_err("too long");
     assert!(refused.contains("over 65536 bytes"), "{refused}");
+    let held = read.preview(Confined::Yes { tcp: true }).expect("shown");
+    for line in [
+        "probe 0.1.0, a tracker extension that speaks tracker/1.0",
+        "Programs it starts: cat *",
+        "Reads: ./notes, which is not there",
+        "Secrets sent with each call: none",
+        "refused in a read-only run: tracker.close",
+        "which host it reaches, UDP and a command's arguments are shown and not enforced",
+        "It can also read, whatever is granted: /lib, ",
+    ] {
+        assert!(held.contains(line), "{line}: {held}");
+    }
+    assert!(!held.contains("/etc/hosts"), "no host is asked for: {held}");
+    let free = read
+        .preview(Confined::No("macOS has no Landlock"))
+        .expect("shown");
+    assert!(
+        free.contains("On this machine: not confined: macOS has no Landlock")
+            && !free.contains("It can also read"),
+        "{free}"
+    );
     for family in ["runtime", "runner", "tracker"] {
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/ext");
         let example = Manifest::read(&example.join(family)).expect(family);
@@ -366,5 +388,125 @@ fn a_read_only_run_makes_no_call_in_acts_and_holds_up_no_other_run() {
     assert_eq!(
         started(&dir, &held).discover(),
         Err("extension probe speaks tracker/1.0; its manifest says tracker/1.2".into())
+    );
+}
+
+/// With Landlock a program reaches what it was granted and nothing else, and the same
+/// program with no manifest reaches all of it, so each refusal is the grants' doing.
+#[test]
+fn landlock_holds_the_program_to_what_it_was_granted() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder("landlock");
+    let about = folder("landlock-folder");
+    std::fs::create_dir_all(dir.join("notes")).expect("made");
+    std::fs::create_dir_all(dir.join("state")).expect("made");
+    std::fs::write(dir.join("notes/open"), "Mind the dragon\n").expect("written");
+    std::fs::write(dir.join("closed"), "octarine\n").expect("written");
+    std::fs::write(about.join("open"), "Feed Errol\n").expect("written");
+    let tool = dir.join("notes/tool");
+    std::fs::write(&tool, "#!/bin/sh\necho Ook\n").expect("written");
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    probe(
+        &dir,
+        "net = [\"example.com\"]\nread = [\"./notes\", \"{folder}\"]\nwrite = [\"./state\"]\n\
+         commands = [[\"perl\", \"*\"]]",
+    );
+    let granted = Asked {
+        read: texts(&["./notes", "{folder}"]),
+        write: texts(&["./state"]),
+        commands: vec![texts(&["perl", "*"])],
+        ..Asked::default()
+    };
+    let held = started(&dir, &entry(granted.clone()));
+    let free = Rpc::new(
+        "probe",
+        "tracker",
+        1,
+        13,
+        vec![dir.join("probe").display().to_string()],
+    );
+    let at = |name: &str| dir.join(name).display().to_string();
+    let perl_reads =
+        |file: &str| format!("run perl -e 'print open(F, q(<), q({file})) ? <F> : $!'");
+    let connects = "run perl -e 'socket(S, 2, 1, 0); print connect(S, pack(q(Sna4x8), 2, 9, \
+                    pack(q(C4), 127, 0, 0, 1))) ? q(connected) : $!'";
+    let (open, closed) = (at("notes/open"), at("closed"));
+    let (kept, lost) = (at("state/kept"), at("lost"));
+    let run_tool = format!("run {}", tool.display());
+    let about_open = format!("read {}", about.join("open").display());
+    for (what, reaches, refused) in [
+        (format!("read {open}"), "read Mind the dragon", None),
+        (perl_reads(&open), "Mind the dragon", None),
+        (format!("write {kept}"), "written", None),
+        (format!("read {closed}"), "read octarine", Some("denied")),
+        (perl_reads(&closed), "octarine", Some("Permission denied")),
+        (about_open.clone(), "read Feed Errol", Some("denied")),
+        (format!("write {open}"), "written", Some("denied")),
+        (format!("write {lost}"), "written", Some("denied")),
+        (run_tool.clone(), "Ook", Some("failed")),
+    ] {
+        assert_eq!(said(&free, &what), reaches, "{what}, unconfined");
+        let said = said(&held, &what);
+        match (held.confined().expect("it says"), refused) {
+            (Confined::Yes { .. }, Some(refused)) => assert!(
+                said.as_str().is_some_and(|s| s.starts_with(refused)),
+                "{what}: {said}"
+            ),
+            _ => assert_eq!(said, reaches, "{what}"),
+        }
+    }
+    let placed = held.in_folder(&about).expect("a child of its own");
+    assert_eq!(
+        said(&placed, &about_open),
+        "read Feed Errol",
+        "the call's folder"
+    );
+    assert_ne!(said(&free, connects), "Permission denied", "unconfined");
+    let with_host = Asked {
+        net: texts(&["example.com"]),
+        ..granted.clone()
+    };
+    let with_host = started(&dir, &entry(with_host));
+    assert_ne!(
+        said(&with_host, connects),
+        "Permission denied",
+        "a host granted"
+    );
+    assert_eq!(free.confined(), None);
+    assert_eq!(bridge::confine::here().ok(), held.confined());
+    let text = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    let listed = text("/sys/kernel/security/lsm");
+    let release = text("/proc/sys/kernel/osrelease");
+    let mut release = release
+        .split(['.', '-'])
+        .map_while(|n| n.trim().parse::<u32>().ok());
+    let release = (release.next(), release.next());
+    match held.confined() {
+        Some(Confined::Yes { tcp }) => {
+            assert_eq!(tcp, release >= (Some(6), Some(7)), "{release:?}");
+            let refused = said(&held, connects) == "Permission denied";
+            assert_eq!(refused, tcp, "no host is granted");
+        }
+        _ => assert!(
+            !listed.split(',').any(|l| l.trim() == "landlock"),
+            "{listed}"
+        ),
+    }
+    eprintln!("confined: {:?}", held.confined());
+
+    let missing = Asked {
+        commands: vec![texts(&["perl-of-ankh"])],
+        ..Asked::default()
+    };
+    let text = std::fs::read_to_string(dir.join(FILE)).expect("the text");
+    std::fs::write(
+        dir.join(FILE),
+        text.replace("\"perl\", \"*\"", "\"perl-of-ankh\""),
+    )
+    .expect("said");
+    let stopped = started(&dir, &entry(missing)).call("issues", json!({}), WAIT);
+    assert!(
+        matches!(&stopped, Err(Failed::Unanswered(why)) if why.contains("perl-of-ankh is not on")),
+        "a grant that cannot be applied starts nothing: {stopped:?}"
     );
 }
