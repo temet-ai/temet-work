@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ::runner::{
-    Delivery, Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update, Wake,
+    Delivery, Feed, Program, Runner, RunnerError, Seen, Start, Status, TerminalId, Update, Wake,
 };
 use serde_json::{Value, json};
 
@@ -418,6 +418,21 @@ fn lost(t: &Value, labels: &BTreeMap<String, String>) -> bool {
     }
 }
 
+/// A terminal's status from its facts, as herdr-core lists them.
+fn status_in(t: &Value, labels: &BTreeMap<String, String>) -> Status {
+    if t.get("state").and_then(Value::as_str) == Some("finished") {
+        Status::Gone
+    } else if lost(t, labels) {
+        Status::Lost
+    } else {
+        status_of(
+            t.pointer("/status/state").and_then(Value::as_str),
+            t.pointer("/status/kind").and_then(Value::as_str),
+            t.pointer("/status/msg").and_then(Value::as_str),
+        )
+    }
+}
+
 /// What herdr-core last reported of one terminal, which a `turn` event, carrying
 /// no status of its own, is reported with.
 #[derive(Clone, Debug)]
@@ -553,17 +568,7 @@ fn take_snapshot(terminals: &Value, s: &mut Shared, list: List) {
             labels.clone_from(previous);
         }
         s.labels.insert(addr.to_string(), labels.clone());
-        let status = if t.get("state").and_then(Value::as_str) == Some("finished") {
-            Status::Gone
-        } else if lost(t, &labels) {
-            Status::Lost
-        } else {
-            status_of(
-                t.pointer("/status/state").and_then(Value::as_str),
-                t.pointer("/status/kind").and_then(Value::as_str),
-                t.pointer("/status/msg").and_then(Value::as_str),
-            )
-        };
+        let status = status_in(t, &labels);
         let doing = t
             .pointer("/status/msg")
             .and_then(Value::as_str)
@@ -1089,6 +1094,14 @@ impl Herdr {
     }
 }
 
+/// What a terminal's facts say it is doing.
+fn seen_in(facts: &Value, labels: &BTreeMap<String, String>) -> Seen {
+    Seen {
+        status: status_in(facts, labels),
+        turns: facts.get("turn").and_then(Value::as_u64),
+    }
+}
+
 /// What a `terminal.send` reply says the program did: `started` true when it went
 /// working within herdr-core's wait, false when it did not, and null or missing
 /// when the program reports no status.
@@ -1275,6 +1288,34 @@ impl Runner for Herdr {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string())
+    }
+
+    /// `terminal.get` for a terminal of this core. One on another machine is read by `hc get`
+    /// run on that machine, so a lost machine answers nothing, and counts only when it
+    /// carries the agent and log labels this client knows it by.
+    fn status(&self, terminal: &TerminalId) -> Result<Seen, RunnerError> {
+        let Some((machine, there)) = terminal.0.split_once('/') else {
+            let facts = self
+                .request("terminal.get", json!({"terminal": terminal.0}))
+                .map_err(|e| mapped(terminal, e))?;
+            return Ok(seen_in(&facts, &labels_of(facts.get("labels"))));
+        };
+        let program = Program {
+            argv: ["hc", "get", there, "--json"].map(String::from).to_vec(),
+            env: Vec::new(),
+        };
+        let facts: Value = serde_json::from_str(&self.exec(Some(machine), &program)?)
+            .map_err(|e| RunnerError::Other(format!("hc get on {machine}: {e}")))?;
+        let labels = labels_of(facts.get("labels"));
+        let known = lock(&self.shared).labels.get(&terminal.0).cloned();
+        let known = known.unwrap_or_default();
+        let named = |l: &BTreeMap<String, String>| (l.get("agent").cloned(), l.get("log").cloned());
+        if !known.contains_key("agent") || named(&labels) != named(&known) {
+            return Err(RunnerError::Other(format!(
+                "{there} on {machine} is not the terminal known as {terminal}"
+            )));
+        }
+        Ok(seen_in(&facts, &labels))
     }
 
     /// A stop that sent nothing is [`RunnerError::Unreached`]; any failure after the

@@ -333,7 +333,7 @@ fn ext_test_passes_the_example_runner_and_takes_a_program_relative_to_the_curren
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{out:?}");
     assert!(said.starts_with("pass: tests/ext/runner/colon, "), "{said}");
-    assert!(said.trim_end().ends_with("colon, runner/1.0"), "{said}");
+    assert!(said.trim_end().ends_with("colon, runner/1.3"), "{said}");
 }
 
 #[cfg(all(

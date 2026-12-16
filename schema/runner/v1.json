@@ -139,6 +139,23 @@
           "type": "object"
         },
         {
+          "description": "What the terminal is doing, and its count of finished turns.",
+          "properties": {
+            "method": {
+              "const": "status",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/Seen"
+            }
+          },
+          "required": [
+            "method",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The terminal is stopped.",
           "properties": {
             "method": {
@@ -421,6 +438,32 @@
           "type": "object"
         },
         {
+          "description": "The terminal's status, read now.",
+          "properties": {
+            "method": {
+              "const": "status",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "terminal": {
+                  "$ref": "#/$defs/TerminalId",
+                  "description": "The terminal."
+                }
+              },
+              "required": [
+                "terminal"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Ends the terminal's program and removes the terminal.",
           "properties": {
             "method": {
@@ -611,6 +654,28 @@
         }
       ]
     },
+    "Seen": {
+      "description": "A terminal's status as its runner read it for one call ([`Runner::status`]).",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/Status",
+          "description": "Its status."
+        },
+        "turns": {
+          "description": "How many turns it has finished, counted as [`Update::turns`] is.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
     "Start": {
       "description": "What to start, where, and how to label it.",
       "properties": {
@@ -787,5 +852,5 @@
     "$ref": "#/$defs/Request"
   },
   "title": "temet-work runner contract",
-  "version": "1.2"
+  "version": "1.3"
 }

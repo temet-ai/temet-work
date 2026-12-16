@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use runner::wire::{self, Reply, Request};
 use runner::{
-    Delivery, Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update, Wake,
+    Delivery, Feed, Program, Runner, RunnerError, Seen, Start, Status, TerminalId, Update, Wake,
 };
 
 use crate::rpc::{self, Failed, Rpc};
@@ -36,6 +36,9 @@ pub struct Bridged {
 struct Inner {
     rpc: Rpc,
     fed: Arc<Fed>,
+    /// The minor version of the contract the program says it speaks: the
+    /// bridge calls no method added after it (`docs/extensions.md`).
+    minor: u32,
 }
 
 /// A live terminal's labels, and the generation of the program that holds it.
@@ -65,11 +68,17 @@ struct Fed {
 /// both.
 pub fn start(id: &str, command: Vec<String>) -> Result<Bridged, String> {
     let rpc = Rpc::new(id, wire::FAMILY, wire::MAJOR, wire::MINOR, command);
-    rpc.discover()?;
+    let minor = rpc
+        .discover()?
+        .protocol
+        .rsplit_once('.')
+        .and_then(|(_, m)| m.parse().ok())
+        .unwrap_or(0);
     Ok(Bridged {
         inner: Arc::new(Inner {
             rpc,
             fed: Arc::default(),
+            minor,
         }),
     })
 }
@@ -373,6 +382,18 @@ impl Runner for Bridged {
         }
     }
 
+    fn status(&self, terminal: &TerminalId) -> Result<Seen, RunnerError> {
+        if self.inner.minor < 3 {
+            return Err(RunnerError::NotBuilt("reading a terminal's status".into()));
+        }
+        match self.ask(&Request::Status {
+            terminal: terminal.clone(),
+        })? {
+            Reply::Status(s) => Ok(s),
+            other => Err(self.wrong("status", &other)),
+        }
+    }
+
     fn stop(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
         match self.ask(&Request::Stop {
             terminal: terminal.clone(),
@@ -447,6 +468,7 @@ mod retry_tests {
                     vec!["false".into()],
                 ),
                 fed: Arc::default(),
+                minor: wire::MINOR,
             }),
         };
         let mut now = Instant::now();

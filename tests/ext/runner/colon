@@ -12,7 +12,8 @@ For temet-work's own tests, `--exit-after N` makes it exit after answering N
 requests, as a runner that crashes would, and `--hold-listed MS` makes it hold
 its answer to `runner.listed`, made when the request came, until it has
 answered the next request or MS milliseconds have passed, as a runner that
-answers requests at once would.
+answers requests at once would. `--protocol VERSION` says it speaks VERSION,
+such as runner/1.2, instead of runner/1.3.
 """
 
 import json
@@ -21,6 +22,8 @@ import subprocess
 import sys
 import threading
 import time
+
+PROTOCOL = sys.argv[sys.argv.index("--protocol") + 1] if "--protocol" in sys.argv else "runner/1.3"
 
 lock = threading.Lock()
 terminals = {}
@@ -144,7 +147,7 @@ def execute(params):
 
 def answer(method, params):
     if method == "discover":
-        return {"family": "runner", "protocol": "runner/1.0", "features": []}
+        return {"family": "runner", "protocol": PROTOCOL, "features": []}
     if method == "runner.start":
         return start(params)
     if method == "runner.exec":
@@ -157,6 +160,10 @@ def answer(method, params):
         return None
     if method == "runner.screen":
         return screen(params)
+    if method == "runner.status":
+        with lock:
+            gone = known(params["terminal"])["gone"]
+        return {"status": "Gone" if gone else "Unknown", "turns": None}
     if method == "runner.stop":
         stop(params)
         return None

@@ -2604,6 +2604,10 @@ The other machine needs five things, and each has a command that checks it:
 | `temet-work` at the daemon's build | `ssh mac 'TEMET_WORK_DAEMON=ssh://hex temet-work status'`: at another build it is refused, naming both builds |
 | The checkout at `path`, and the agent runtime (such as `claude`) | `ssh mac 'cd /Users/vimes/src/rota && git status -sb && command -v claude'` |
 
+With `hc` on that same herdr-core `PATH` as well, an account paused at its usage limit can
+open while the turn that tests it there still runs (`hc exec --on mac hc --version` checks
+it). Without it the account opens when that turn ends.
+
 The build is the full hash of the commit the program was built from, with `-dirty` when a
 file it is built from (`src`, `crates`, `Cargo.toml`, `Cargo.lock`, `.cargo`, `build.rs`)
 differed from that commit.

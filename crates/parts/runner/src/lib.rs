@@ -42,6 +42,7 @@ pub mod prepare;
 mod project_of;
 pub mod project_reads;
 mod prompt;
+mod quota_turn;
 mod readiness;
 pub mod rebase;
 pub mod schedule;
@@ -218,6 +219,17 @@ pub struct Update {
     pub turns: Option<u64>,
 }
 
+/// A terminal's status as its runner read it for one call ([`Runner::status`]).
+#[derive(
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct Seen {
+    /// Its status.
+    pub status: Status,
+    /// How many turns it has finished, counted as [`Update::turns`] is.
+    pub turns: Option<u64>,
+}
+
 /// What a send that typed its text and pressed Enter saw the program do.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
@@ -346,6 +358,13 @@ pub trait Runner: Send + Sync {
 
     /// The visible screen, as text. Cheap; history is not included.
     fn screen(&self, terminal: &TerminalId) -> Result<String, RunnerError>;
+
+    /// The terminal's status now, read where the terminal runs. One on a machine the
+    /// runner has lost is an error, whatever it last reported. The default reads none.
+    fn status(&self, terminal: &TerminalId) -> Result<Seen, RunnerError> {
+        let _ = terminal;
+        Err(RunnerError::NotBuilt("reading a terminal's status".into()))
+    }
 
     /// Ends the terminal's program and removes the terminal.
     fn stop(&self, terminal: &TerminalId) -> Result<(), RunnerError>;
@@ -703,6 +722,12 @@ enum Called {
         moved: u64,
         screen: Result<String, RunnerError>,
     },
+    /// The status of the terminal of an agent whose turn may open its account.
+    QuotaTurn {
+        agent: String,
+        read: u64,
+        result: Result<Seen, RunnerError>,
+    },
     /// What the program that reads an agent's session printed, or why it
     /// could not run.
     Usage {
@@ -959,6 +984,8 @@ pub struct Runners {
     counts: BTreeMap<String, Count>,
     unpushed: BTreeMap<String, unpushed::Wait>,
     turns: BTreeMap<String, u64>,
+    /// The turn each agent's terminal last reported working on.
+    working: BTreeMap<String, quota_turn::Watch>,
     /// What each agent's issue had moved to when the agent was last reminded.
     reminded: BTreeMap<String, Reminded>,
     /// Whether each agent whose terminal has reported to this daemon is past
@@ -1878,6 +1905,7 @@ impl Runners {
     fn end_session(&mut self, agent: &str) {
         self.forget_wait(agent);
         self.turns.remove(agent);
+        self.working.remove(agent);
         self.terminals.remove(agent);
         self.send_failures.remove(agent);
         self.outbox.retain(|m| m.agent != agent);
@@ -5068,6 +5096,7 @@ impl Part for Runners {
                 now_ms,
             );
             if let Some(listed) = listed {
+                self.restart_turns(i, now_ms);
                 lists.push((i, listed));
             }
             for u in updates {
@@ -5184,6 +5213,7 @@ impl Part for Runners {
                 if let Some(n) = u.turns {
                     self.turns.insert(agent.clone(), n);
                 }
+                self.watch_turn(i, &agent, &u, now_ms);
                 if let Some(wait) = self.unpushed.get_mut(&agent) {
                     wait.observe(&u.status, u.turns);
                 }
@@ -5367,6 +5397,7 @@ impl Part for Runners {
         work.extend(self.stop_again(now_ms, &mut next));
         work.extend(self.stop_refused_again(world, &seen, now_ms, &mut next));
         work.extend(self.continue_after_wait(world, &seen, now_ms, &mut next));
+        work.extend(self.read_quota_turns(world, now_ms, &mut next));
         work.extend(self.pending_stops(world, &seen, now_ms, &mut next));
         work.extend(self.remind(world, &seen, now_ms, &mut next));
         self.unreadable = self.unreadable_problems(world, &seen, now_ms, &mut next);
@@ -5469,6 +5500,7 @@ impl Part for Runners {
                     .is_some_and(|a| a.state != AgentState::Ended)
         };
         self.turns.retain(|agent, _| live(agent));
+        self.working.retain(|agent, _| live(agent));
         self.begun.retain(|agent, _| live(agent));
         self.resumed.retain(|agent| live(agent));
         self.heard.retain(|agent, _| live(agent));
@@ -5813,6 +5845,11 @@ impl Part for Runners {
                 moved,
                 screen,
             } => self.after_stalled(agent, moved, screen, world, now_ms),
+            Called::QuotaTurn {
+                agent,
+                read,
+                result,
+            } => self.quota_turn_read(world, agent, read, result, now_ms),
             Called::Usage {
                 agent,
                 review,
@@ -8775,6 +8812,11 @@ mod tests {
         still(&mut part, &mut w, nov27(16, 55));
         assert_eq!(first.fake.typed().lock().unwrap().len(), 1);
         assert!(second.fake.typed().lock().unwrap().is_empty());
+        still(&mut part, &mut w, nov27(16, 55) + 2_000);
+        assert!(matches!(
+            w.agents[&AgentId::new("reviewer-1")].state,
+            AgentState::Working { .. }
+        ));
         drop(part);
 
         let mut w = World::from_loaded(w.objects(), w.catalog.clone());
@@ -13418,7 +13460,7 @@ mod tests {
             .expect("lock")
             .end_in_error(&t1, OVERLOADED);
         step(&mut part, &mut w, at(16, 28));
-        for (hh, mm) in [(16, 37), (16, 38), (16, 48), (16, 57)] {
+        for (hh, mm) in [(16, 37), (16, 38), (16, 42)] {
             let polled = step(&mut part, &mut w, at(hh, mm));
             assert!(!ended(&polled, &author), "stopped at {hh}:{mm:02}");
             assert_eq!(
@@ -13428,11 +13470,11 @@ mod tests {
             );
         }
         assert_eq!(continues(&handle.fake), 1);
-        step(&mut part, &mut w, at(16, 58));
+        step(&mut part, &mut w, at(16, 43));
         assert_eq!(
             continues(&handle.fake),
             2,
-            "one further recovery attempt after 30 minutes"
+            "an error that names no limit does not lengthen the wait"
         );
     }
 
@@ -14028,6 +14070,16 @@ mod tests {
         /// Whether its feed says its updates are coming in; `follow` leaves it.
         stopped_following: Arc<std::sync::atomic::AtomicBool>,
         follows: Arc<std::sync::atomic::AtomicUsize>,
+        /// The call at which the program's startup ends and its input box empties.
+        started_up_at: Arc<std::sync::atomic::AtomicUsize>,
+        /// Every status read.
+        statuses: Arc<std::sync::atomic::AtomicUsize>,
+        /// What a status read answers, in place of the fake.
+        answer: Arc<Mutex<Option<Result<Seen, RunnerError>>>>,
+        /// Whether its updates leave out what the agent is doing.
+        says_no_more: Arc<std::sync::atomic::AtomicBool>,
+        /// The next full list its feed gives.
+        list: Arc<Mutex<Option<Vec<Update>>>>,
     }
 
     impl Watched {
@@ -14069,7 +14121,17 @@ mod tests {
         }
         fn screen(&self, t: &TerminalId) -> Result<String, RunnerError> {
             self.called();
+            if self.count() == self.started_up_at.load(std::sync::atomic::Ordering::SeqCst) {
+                self.fake.clone().show_input(t, Some(""));
+            }
             self.fake.screen(t)
+        }
+        fn status(&self, t: &TerminalId) -> Result<Seen, RunnerError> {
+            self.called();
+            self.statuses
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let answer = self.answer.lock().expect("answer").clone();
+            answer.unwrap_or_else(|| self.fake.status(t))
         }
         fn stop(&self, t: &TerminalId) -> Result<(), RunnerError> {
             self.called();
@@ -14094,7 +14156,16 @@ mod tests {
 
     impl Feed for Watched {
         fn updates(&self) -> Vec<Update> {
-            self.fake.clone().updates()
+            let mut updates = self.fake.clone().updates();
+            if self.says_no_more.load(std::sync::atomic::Ordering::SeqCst) {
+                for u in &mut updates {
+                    u.doing = None;
+                }
+            }
+            updates
+        }
+        fn listed(&self) -> Option<Vec<Update>> {
+            self.list.lock().expect("list").take()
         }
         fn latest(&self, t: &TerminalId) -> Option<Status> {
             self.fake.latest(t)
@@ -14127,6 +14198,7 @@ mod tests {
     }
 
     include!("startup_tests.rs");
+    include!("quota_turn_tests.rs");
 
     #[test]
     fn due_makes_no_runner_call_and_the_work_it_hands_out_makes_every_one() {

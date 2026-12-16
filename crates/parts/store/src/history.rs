@@ -143,6 +143,7 @@ fn start_launch_safety(world: &mut World) {
                 probe: None,
                 agent: None,
                 sent: false,
+                limit_only: false,
             },
         );
     }

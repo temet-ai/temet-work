@@ -1825,7 +1825,8 @@ The wait is counted from the time the error was logged and the number of limit e
 row, both kept with the agent, so a daemon started again sends `continue` at the same time.
 While it waits, the agent is not reminded or stopped, and messages for it wait too. Its
 account is paused on every machine: no other agent starts on it, and one of the agents stopped
-on it is sent `continue` first, until a turn goes through. Agents on other accounts and
+on it is sent `continue` first, until a turn goes through or is read as still running after
+3 minutes. Agents on other accounts and
 runtimes start as before (`docs/architecture.md`, "Who coordinates"). `status` lists the agent under Problems with its
 error line and when `continue` goes.
 

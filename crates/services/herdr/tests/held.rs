@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use herdr::runner::Herdr;
-use runner::{Delivery, Runner, RunnerError, TerminalId};
+use runner::{Delivery, Runner, RunnerError, Seen, Status, TerminalId};
 use serde_json::{Value, json};
 
 /// What the stand-in has been asked, and how it answers.
@@ -30,6 +30,10 @@ struct Core {
     after_live: Mutex<Option<Ending>>,
     /// The params of each `terminal.keys`.
     keys: Mutex<Vec<Value>>,
+    /// The machine and argv of each `machine.exec`.
+    execs: Mutex<Vec<(Value, Value)>>,
+    /// What `hc get` prints on the other machine; none while that machine is lost.
+    there: Mutex<Option<Value>>,
 }
 
 #[derive(Clone, Copy)]
@@ -38,6 +42,23 @@ enum Ending {
     Event,
     /// Closes the subscription.
     Closes,
+}
+
+/// An agent's t7 on the machine `lancre`, as its own core gives it.
+fn remote(state: &str, turn: u64, agent: &str) -> Value {
+    json!({"address": "t7", "labels": {"agent": agent, "log": "5f3a"}, "state": "live",
+           "argv": ["claude", "Mend the clock"], "status": {"state": state}, "turn": turn})
+}
+
+fn base64(text: &str) -> String {
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    text.as_bytes()
+        .chunks(3)
+        .flat_map(|c| {
+            let n = (0..3).fold(0, |n, i| (n << 8) | usize::from(*c.get(i).unwrap_or(&0)));
+            (0..=c.len()).map(move |i| char::from(SET[(n >> (18 - 6 * i)) & 63]))
+        })
+        .collect()
 }
 
 fn terminal(address: &str, state: &str) -> Value {
@@ -62,11 +83,32 @@ fn answer(stream: UnixStream, core: &Core) {
             }
             "events.subscribe" => {
                 *core.events.lock().expect("lock") = writer.try_clone().ok();
-                json!({"seq": 0, "terminals": [terminal("t7", "working"), terminal("t8", "done")]})
+                let mut far = remote("working", 4, "author-1");
+                far["address"] = json!("lancre/t7");
+                let here = [terminal("t7", "working"), terminal("t8", "done"), far];
+                json!({"seq": 0, "terminals": here})
             }
             "terminal.get" => {
                 core.gets.fetch_add(1, Ordering::SeqCst);
-                terminal("t9", "working")
+                let mut facts = terminal("t9", "working");
+                facts["turn"] = json!(3);
+                facts
+            }
+            "machine.exec" => {
+                let params = &request["params"];
+                core.execs
+                    .lock()
+                    .expect("execs")
+                    .push((params["on"].clone(), params["argv"].clone()));
+                let Some(facts) = core.there.lock().expect("there").clone() else {
+                    let refusal = json!({"jsonrpc": "2.0", "id": request["id"],
+                        "error": {"code": -32000, "message": "lancre is not connected",
+                                  "data": {"kind": "unavailable"}}});
+                    let _ = writeln!(writer, "{refusal}");
+                    continue;
+                };
+                json!({"code": 0, "signal": null, "stderr": "", "timed_out": false,
+                       "stdout": base64(&facts.to_string())})
             }
             "terminal.send" => {
                 core.sends.fetch_add(1, Ordering::SeqCst);
@@ -186,6 +228,36 @@ fn a_send_only_if_idle_reads_the_status_the_subscription_holds() {
     assert_eq!(idle, Ok(Delivery::Started));
     assert_eq!(core.sends.load(Ordering::SeqCst), 1);
     assert_eq!(core.gets.load(Ordering::SeqCst), 0, "no terminal.get");
+}
+
+#[test]
+fn a_status_is_asked_of_the_core_that_holds_the_terminal_and_never_read_from_the_subscription() {
+    let (folder, core, herdr) = stand_in("status");
+    let seen = |status, turns| Seen { status, turns };
+    let here = herdr.status(&TerminalId("t7".into()));
+    let far = TerminalId("lancre/t7".into());
+    let lost = herdr.status(&far);
+    let read = |facts| {
+        *core.there.lock().expect("there") = Some(facts);
+        herdr.status(&far)
+    };
+    let working = read(remote("working", 4, "author-1"));
+    let ended = read(remote("idle", 5, "author-1"));
+    let another = read(remote("working", 4, "author-2"));
+    let unreadable = read(json!("no such terminal"));
+    let _ = std::fs::remove_dir_all(&folder);
+    assert_eq!(here, Ok(seen(Status::Working, Some(3))));
+    assert_eq!(core.gets.load(Ordering::SeqCst), 1, "one terminal.get");
+    assert!(
+        lost.is_err(),
+        "listed as working, on a lost machine: {lost:?}"
+    );
+    assert_eq!(working, Ok(seen(Status::Working, Some(4))));
+    assert_eq!(ended, Ok(seen(Status::Between, Some(5))));
+    assert!(another.is_err(), "another core's t7: {another:?}");
+    assert!(unreadable.is_err(), "{unreadable:?}");
+    let asked = (json!("lancre"), json!(["hc", "get", "t7", "--json"]));
+    assert_eq!(*core.execs.lock().expect("execs"), vec![asked; 5]);
 }
 
 #[test]

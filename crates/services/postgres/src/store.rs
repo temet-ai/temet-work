@@ -142,6 +142,7 @@ fn agent_of(e: &Event) -> Option<String> {
         | Event::AgentUsed { agent, .. }
         | Event::AgentNotStarted { agent, .. }
         | Event::Continued { agent, .. }
+        | Event::QuotaTurnRan { agent }
         | Event::AgentStoppedByPerson { agent }
         | Event::Assigned { agent, .. }
         | Event::Unassigned { agent, .. }

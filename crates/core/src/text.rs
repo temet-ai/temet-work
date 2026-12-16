@@ -1831,6 +1831,7 @@ pub(crate) fn event_detail(event: &crate::Event) -> String {
         ),
         Event::AgentNotStarted { agent, why } => format!("{agent}: {why}"),
         Event::StoppedAfterReminders { agent }
+        | Event::QuotaTurnRan { agent }
         | Event::AgentStoppedByPerson { agent }
         | Event::AgentResumeAsked { agent, .. } => agent.to_string(),
         Event::SessionResumed {

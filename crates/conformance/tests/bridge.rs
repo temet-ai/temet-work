@@ -21,8 +21,8 @@ fn nobby(flags: &[&str]) -> bridge::harness::Bridged {
     bridge::harness::start("nobby", example("runtime/nobby", flags)).expect("nobby starts")
 }
 
-fn colon() -> bridge::runner::Bridged {
-    bridge::runner::start("colon", example("runner/colon", &[])).expect("colon starts")
+fn colon(flags: &[&str]) -> bridge::runner::Bridged {
+    bridge::runner::start("colon", example("runner/colon", flags)).expect("colon starts")
 }
 
 /// Runs the runner contract on `colon`, settling with one poll.
@@ -202,7 +202,22 @@ for line in sys.stdin:
 
 #[test]
 fn the_example_runner_passes_the_runner_contract_through_the_bridge() {
-    assert_eq!(check_colon(&colon()), Ok(()));
+    assert_eq!(check_colon(&colon(&[])), Ok(()));
+    for protocol in ["runner/1.0", "runner/1.2"] {
+        let older = colon(&["--protocol", protocol]);
+        older.rpc().record();
+        assert_eq!(check_colon(&older), Ok(()), "{protocol}");
+        let before = older.rpc().recorded().len();
+        assert!(before > 10, "{protocol}: the calls are recorded");
+        assert!(
+            matches!(
+                runner::Runner::status(&older, &runner::TerminalId("colon-99".into())),
+                Err(runner::RunnerError::NotBuilt(_))
+            ),
+            "{protocol}"
+        );
+        assert_eq!(older.rpc().recorded().len(), before, "{protocol}: no call");
+    }
 }
 
 #[test]
@@ -285,9 +300,21 @@ fn every_line_on_the_wire_matches_the_committed_schema() {
     nobby.rpc().record();
     assert_eq!(temet_work_conformance::harness::check(&nobby), Ok(()));
     let _ = harness::Harness::has_session(&nobby, Path::new("/watch"), "vetinari");
-    let colon = colon();
+    let colon = colon(&[]);
     colon.rpc().record();
     assert_eq!(check_colon(&colon), Ok(()));
+    let cat = runner::Start {
+        program: runner::Program {
+            argv: vec!["cat".into()],
+            env: Vec::new(),
+        },
+        cwd: "/".into(),
+        ..runner::Start::default()
+    };
+    let terminal = runner::Runner::start(&colon, &cat).expect("a terminal");
+    let seen = runner::Runner::status(&colon, &terminal).expect("a status");
+    assert_eq!((seen.status, seen.turns), (runner::Status::Unknown, None));
+    assert_eq!(runner::Runner::stop(&colon, &terminal), Ok(()));
     let clacks = clacks(&[]);
     clacks.rpc().record();
     assert_eq!(

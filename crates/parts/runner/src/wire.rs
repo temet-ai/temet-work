@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::{Delivery, Program, Runner, RunnerError, Start, Status, TerminalId, Update};
+use crate::{Delivery, Program, Runner, RunnerError, Seen, Start, Status, TerminalId, Update};
 
 /// The family, as its schema folder names it.
 pub const FAMILY: &str = "runner";
@@ -14,7 +14,7 @@ pub const MAJOR: u32 = 1;
 
 /// The contract's minor version, raised for any change that is not major, such as an added
 /// method or optional field or a changed description.
-pub const MINOR: u32 = 2;
+pub const MINOR: u32 = 3;
 
 /// The trait methods no request names, which stay in this process.
 pub const IN_PROCESS: &[&str] = &[
@@ -65,6 +65,11 @@ pub enum Request {
         /// The terminal.
         terminal: TerminalId,
     },
+    /// The terminal's status, read now.
+    Status {
+        /// The terminal.
+        terminal: TerminalId,
+    },
     /// Ends the terminal's program and removes the terminal.
     Stop {
         /// The terminal.
@@ -103,6 +108,8 @@ pub enum Reply {
     Enter,
     /// The screen, as text.
     Screen(String),
+    /// What the terminal is doing, and its count of finished turns.
+    Status(Seen),
     /// The terminal is stopped.
     Stop,
     /// The updates are followed.
@@ -144,6 +151,7 @@ pub fn answer(adapter: &dyn Runner, request: Request) -> Result<Reply, RunnerErr
             Reply::Enter
         }
         Request::Screen { terminal } => Reply::Screen(adapter.screen(&terminal)?),
+        Request::Status { terminal } => Reply::Status(adapter.status(&terminal)?),
         Request::Stop { terminal } => {
             adapter.stop(&terminal)?;
             Reply::Stop

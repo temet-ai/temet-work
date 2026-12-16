@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ::runner::{
-    Delivery, Feed, Program, Runner, RunnerError, Start, Status, TerminalId, Update, Wake,
+    Delivery, Feed, Program, Runner, RunnerError, Seen, Start, Status, TerminalId, Update, Wake,
 };
 
 use crate::screen::Classified;
@@ -635,6 +635,20 @@ impl Runner for Tmux {
             .map_err(|e| mapped(terminal, e))
     }
 
+    /// Reads the screen now; the turns are the ones the polls have counted.
+    fn status(&self, terminal: &TerminalId) -> Result<Seen, RunnerError> {
+        if let Some(e) = self.refused() {
+            return Err(e);
+        }
+        let status = self
+            .server()
+            .status(&terminal.0)
+            .map(status_of)
+            .map_err(|e| mapped(terminal, e))?;
+        let turns = lock(&self.shared).known.get(&terminal.0).map(|k| k.turns);
+        Ok(Seen { status, turns })
+    }
+
     /// A session already gone is stopped.
     fn stop(&self, terminal: &TerminalId) -> Result<(), RunnerError> {
         if let Some(e) = self.refused() {
@@ -741,9 +755,22 @@ mod tests {
         runner
             .start(&start_of("author-1", &["claude"]))
             .expect("start");
+        let t = TerminalId("author-1-1".into());
+        let now = |status| {
+            Ok(Seen {
+                status,
+                turns: Some(0),
+            })
+        };
         tmux.set_screen("author-1-1", "✢ Creating… (1s)\n  esc to interrupt\n");
         runner.poll_now();
+        assert_eq!(runner.status(&t), now(Status::Working));
         tmux.set_screen("author-1-1", "❯ \n");
+        assert_eq!(
+            runner.status(&t),
+            now(Status::Between),
+            "not the last poll's"
+        );
         runner.poll_now();
         runner.poll_now();
         assert_eq!(

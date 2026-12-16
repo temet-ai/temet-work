@@ -228,6 +228,7 @@ impl World {
             | E::SessionNotResumed { agent: a, .. }
             | E::SessionFound { agent: a, .. }
             | E::Continued { agent: a, .. }
+            | E::QuotaTurnRan { agent: a }
             | E::AgentStoppedByPerson { agent: a }
             | E::AgentAccount { agent: a, .. }
             | E::AgentVariant { agent: a, .. } => agent(a),

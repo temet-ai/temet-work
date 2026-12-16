@@ -46,6 +46,13 @@ impl std::fmt::Display for Key {
     }
 }
 
+/// How long a recovery turn runs without showing a limit before its runner reads the
+/// terminal again and reports [`Event::QuotaTurnRan`].
+pub const RUNS_MS: u64 = 3 * 60_000;
+
+/// How long after a recovery session ended without showing a limit the next may start.
+const AGAIN_MS: u64 = 60_000;
+
 /// A quota wait and its single admitted recovery turn.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Quota {
@@ -55,6 +62,10 @@ pub struct Quota {
     pub probe: Option<Probe>,
     pub agent: Option<AgentId>,
     pub sent: bool,
+    /// Whether only a usage limit lengthens the wait after the selected attempt. Any
+    /// failure lengthens it after an attempt an older log selected.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limit_only: bool,
 }
 
 impl World {
@@ -63,6 +74,7 @@ impl World {
             Event::AgentChanged { agent, state, .. } => (agent, Some(state)),
             Event::AgentNotStarted { agent, .. } => (agent, Some(&AgentState::Ended)),
             Event::Continued { agent, .. } => (agent, None),
+            Event::QuotaTurnRan { agent } => return self.quota_turn_ran(agent),
             _ => return,
         };
         let Some(a) = self.agents.get(id).filter(|a| a.state != AgentState::Ended) else {
@@ -89,6 +101,7 @@ impl World {
                     probe: None,
                     agent: None,
                     sent: false,
+                    limit_only: false,
                 });
                 if q.failures == 0 || q.agent.as_ref() == Some(id) {
                     q.failures = q.failures.saturating_add(1);
@@ -96,32 +109,55 @@ impl World {
                     q.probe = None;
                     q.agent = None;
                     q.sent = false;
+                    q.limit_only = false;
                 }
                 q.line.clone_from(line);
             }
-            AgentState::Idle if matches!(a.state, AgentState::Working { .. }) => {
-                if self
-                    .quotas
-                    .get(&key)
-                    .is_some_and(|q| q.agent.as_ref() == Some(id) && q.sent)
-                {
-                    self.quotas.remove(&key);
-                }
+            AgentState::Idle
+                if matches!(a.state, AgentState::Working { .. })
+                    && self
+                        .quotas
+                        .get(&key)
+                        .is_some_and(|q| q.agent.as_ref() == Some(id) && q.sent) =>
+            {
+                self.quotas.remove(&key);
             }
-            AgentState::Ended | AgentState::Errored { limit: false, .. } => {
+            ended @ (AgentState::Ended | AgentState::Errored { limit: false, .. }) => {
                 if let Some(q) = self
                     .quotas
                     .get_mut(&key)
                     .filter(|q| q.agent.as_ref() == Some(id))
                 {
-                    q.failures = q.failures.saturating_add(1);
-                    q.retry_ms = now.saturating_add(crate::limit::wait_ms(q.failures));
+                    let wait = if !q.limit_only {
+                        q.failures = q.failures.saturating_add(1);
+                        crate::limit::wait_ms(q.failures)
+                    } else if *ended == AgentState::Ended {
+                        AGAIN_MS
+                    } else {
+                        crate::limit::wait_ms(1)
+                    };
+                    q.retry_ms = now.saturating_add(wait);
                     q.probe = None;
                     q.agent = None;
                     q.sent = false;
+                    q.limit_only = false;
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Opens the account whose sent recovery turn `id` is still working on.
+    fn quota_turn_ran(&mut self, id: &AgentId) {
+        if let Some(a) = self.agents.get(id)
+            && matches!(a.state, AgentState::Working { .. })
+            && let Some(key) = Key::of(a)
+            && self
+                .quotas
+                .get(&key)
+                .is_some_and(|q| q.sent && q.agent.as_ref() == Some(id))
+        {
+            self.quotas.remove(&key);
         }
     }
 
@@ -245,6 +281,7 @@ impl World {
                 (probe != q.probe).then(|| Event::QuotaProbe {
                     account: key.clone(),
                     retry_ms: q.retry_ms,
+                    limit_only: probe.is_some(),
                     probe,
                 })
             })
@@ -260,10 +297,12 @@ impl World {
             .min()
     }
 
-    /// Account quota waits and the only admitted recovery session, if any.
-    pub fn quota_problems(&self) -> BTreeMap<String, String> {
+    /// Account quota waits and the only admitted recovery session, if any. A wait that
+    /// is over and has no work to try it with is no problem.
+    pub fn quota_problems(&self, now_ms: u64) -> BTreeMap<String, String> {
         self.quotas
             .iter()
+            .filter(|(_, q)| q.retry_ms > now_ms || q.probe.is_some() || q.agent.is_some())
             .map(|(key, q)| {
                 let problem = self.pending_quota_probe(q).unwrap_or_else(|| {
                     format!(
