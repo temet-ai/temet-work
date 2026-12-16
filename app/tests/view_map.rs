@@ -1047,6 +1047,35 @@ fn a_problem_belongs_to_what_its_key_names_in_the_daemons_own_forms() {
 }
 
 #[test]
+fn a_reading_says_the_same_with_other_numbers_and_a_failure_only_word_for_word() {
+    use temet_work_app::problem_key::same_report;
+    let disk = "disk on ankh";
+    let work = "health: work ankh-morpork/watch#12 worktree ankh guild-2";
+    for (key, was, now, same) in [
+        (disk, "9.8 GB free", "12.1 GB free", true),
+        (disk, "9 GB free", "9 GB free, read 6 minutes ago", true),
+        (
+            disk,
+            "9 GB, read 9 minutes ago",
+            "8 GB, read 10 minutes ago",
+            true,
+        ),
+        (
+            work,
+            "uses 99 bytes",
+            "uses 100 bytes (last read 7 minutes ago)",
+            true,
+        ),
+        (work, "uses 99 bytes", "size unavailable", false),
+        ("tracker", "answered 502", "answered 502", true),
+        ("tracker", "answered 502", "answered 404", false),
+        ("tracker", "no oil", "no oil, read 6 minutes ago", false),
+    ] {
+        assert_eq!(same_report(key, was, now), same, "{key}: {was} / {now}");
+    }
+}
+
+#[test]
 fn a_project_with_no_milestones_maps_with_its_issues_under_none() {
     let mut view = parse(CURRENT);
     view.milestones.clear();

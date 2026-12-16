@@ -1,5 +1,8 @@
 //! Plumbing: what the key of a problem is about, read from the exact forms in which the daemon
-//! writes its keys. A key in no known form is the machine's, whatever ids its words look like.
+//! writes its keys, and whether its text still says the same. A key in no known form is the
+//! machine's, whatever ids its words look like.
+
+use temet_work_core::{disk, health};
 
 /// What a problem's key names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +118,35 @@ pub fn subject(key: &str) -> Subject<'_> {
             fit(form, key, &mut named).then_some(named)
         })
         .unwrap_or(Subject::Machine)
+}
+
+/// Whether the problem `key` still says `now` what it `was`. The text of a disk or a health reading
+/// is the same with other numbers, or with how long ago it was read; any other text only as it is.
+pub fn same_report(key: &str, was: &str, now: &str) -> bool {
+    let reading = disk::of_disk(key) || key.starts_with(health::KEY);
+    was == now || (reading && worded(was) == worded(now))
+}
+
+/// The words of a reading: its text without its age, each number in it as `0`.
+fn worded(text: &str) -> String {
+    let said = text.strip_suffix(')').unwrap_or(text);
+    let said = said
+        .strip_suffix(" minutes ago")
+        .map(|said| said.trim_end_matches(|c: char| c.is_ascii_digit()))
+        .and_then(|said| {
+            said.strip_suffix(", read ")
+                .or_else(|| said.strip_suffix(" (last read "))
+        })
+        .unwrap_or(text);
+    let mut out = String::new();
+    for c in said.chars() {
+        match c {
+            '0'..='9' if out.ends_with('0') => {}
+            '0'..='9' => out.push('0'),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// The id of the project or area of the issue `id`, as `project#key`.

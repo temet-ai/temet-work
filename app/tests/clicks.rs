@@ -4292,4 +4292,165 @@ mod all_pages {
         assert_eq!(listed(&mut w), (1, false));
         assert!(gone(&mut w));
     }
+
+    /// The sample's world with a failed summary of each of these issues.
+    fn failing(issues: &[(&str, std::ops::RangeInclusive<u32>)]) -> View {
+        let mut world = sample::world();
+        for (project, keys) in issues {
+            for n in keys.clone() {
+                let name = format!("summary {project}#{n}");
+                world.problems.insert(name, "no oil".into());
+            }
+        }
+        world
+    }
+
+    /// How many problems the page counts, how many more are cleared, and whether its list is open.
+    fn tally(w: &mut Every) -> (usize, usize, bool) {
+        w.vcx.read_entity(&w.page, |p, _| {
+            let cleared = p.cleared_problems().count();
+            (p.problems().count(), cleared, p.problems_open())
+        })
+    }
+
+    /// Presses `selector`, takes in each of `worlds` while the button is down, and lets go there.
+    fn press_through(w: &mut Every, selector: &'static str, worlds: &[&View]) {
+        let at = w.vcx.debug_bounds(selector).expect(selector).center();
+        let (button, none) = (gpui::MouseButton::Left, Modifiers::none());
+        w.vcx.simulate_mouse_down(at, button, none);
+        for world in worlds {
+            w.told(world, sample::NOW_MS);
+        }
+        w.vcx.simulate_mouse_up(at, button, none);
+        draw(w.vcx);
+    }
+
+    /// Whether the window sent, read or followed anything since it was last asked.
+    fn asked(w: &mut Every) -> bool {
+        let sent = std::mem::take(&mut *w.sent.borrow_mut()).len();
+        let read = std::mem::take(&mut *w.reads.borrow_mut()).len();
+        sent + read + w.followed().len() > 0
+    }
+
+    #[test]
+    fn clear_on_a_row_takes_that_row_alone_and_show_cleared_finds_it() {
+        const GUILD: &str = "ankh-morpork/guild";
+        const ONE: &str = "problem-summary ankh-morpork/guild#1";
+        const TWO: &str = "problem-summary ankh-morpork/guild#2";
+        let mut w = Every::open();
+        let world = failing(&[(GUILD, 1..=3)]);
+        click(w.vcx, "project-ankh-morpork/guild");
+        w.told(&world, sample::NOW_MS);
+        click(w.vcx, "problems-count");
+        let shown = w.shown();
+        asked(&mut w);
+
+        let before = w.counts()["header"];
+        click(w.vcx, "clear-summary ankh-morpork/guild#1");
+        assert_eq!(tally(&mut w), (2, 1, true));
+        assert_eq!(w.counts()["header"].changes, before.changes + 1);
+        assert!(!drawn(w.vcx, ONE) && drawn(w.vcx, TWO));
+        w.told(&world, sample::NOW_MS + 60_000);
+        assert_eq!(tally(&mut w), (2, 1, true), "a refresh keeps it cleared");
+
+        click(w.vcx, "problems-cleared");
+        assert!(drawn(w.vcx, ONE), "the cleared row is found again");
+        assert!(!drawn(w.vcx, "clear-summary ankh-morpork/guild#1"));
+        click(w.vcx, "problems-cleared");
+        assert!(!drawn(w.vcx, ONE));
+
+        let without = failing(&[(GUILD, 3..=3)]);
+        press_through(
+            &mut w,
+            "clear-summary ankh-morpork/guild#2",
+            &[&without, &world],
+        );
+        assert_eq!(
+            tally(&mut w).0,
+            3,
+            "a press on a row that went and came back"
+        );
+        w.page.update(w.vcx, |p, cx| {
+            let old: Vec<u64> = p.problems().map(|p| p.report).collect();
+            let mut view = p.view().clone();
+            let back = std::mem::take(&mut view.problems);
+            p.set_view(Some(view.clone()));
+            view.problems = back;
+            p.set_view(Some(view));
+            p.clear_problems(&old);
+            p.set_problems_open(true);
+            p.changed(cx);
+        });
+        draw(w.vcx);
+        assert_eq!(tally(&mut w), (3, 0, true), "old reports clear nothing");
+
+        click(w.vcx, "clear-summary ankh-morpork/guild#2");
+        click(w.vcx, "clear-summary ankh-morpork/guild#3");
+        assert!(!drawn(w.vcx, "problems-clear-all"), "one row has its own");
+        click(w.vcx, "clear-summary ankh-morpork/guild#1");
+        assert_eq!(tally(&mut w), (0, 3, false), "no row left closes the list");
+        click(w.vcx, "problems-count");
+        assert!(drawn(w.vcx, ONE) && drawn(w.vcx, TWO), "all cleared");
+        assert_eq!(w.shown(), shown);
+        assert!(!asked(&mut w), "clearing asks the daemon for nothing");
+    }
+
+    #[test]
+    fn clear_all_clears_the_list_on_show_until_a_problem_is_new_or_back() {
+        const GUILD: &str = "ankh-morpork/guild";
+        let mut w = Every::open();
+        let world = failing(&[(WATCH, 1..=60), (GUILD, 1..=35)]);
+        let go = |w: &mut Every, to: &'static str, world: &View| {
+            click(w.vcx, to);
+            w.told(world, sample::NOW_MS);
+        };
+        go(&mut w, "project-ankh-morpork/watch", &world);
+        click(w.vcx, "problems-count");
+        asked(&mut w);
+        let more = failing(&[(WATCH, 1..=61), (GUILD, 1..=35)]);
+        press_through(&mut w, "problems-clear-all", &[&more]);
+        assert_eq!(tally(&mut w), (61, 0, true), "one arrived under the press");
+        w.told(&world, sample::NOW_MS);
+        click(w.vcx, "problems-clear-all");
+        assert_eq!(tally(&mut w), (0, 60, false));
+        assert!(!asked(&mut w), "clearing asks the daemon for nothing");
+        w.told(&more, sample::NOW_MS);
+        assert_eq!(tally(&mut w), (1, 60, false), "a new one is counted");
+
+        go(&mut w, "project-ankh-morpork/guild", &world);
+        assert_eq!(tally(&mut w), (35, 0, false), "the other project's stay");
+        go(&mut w, "project-ankh-morpork/watch", &world);
+        assert_eq!(tally(&mut w), (0, 60, false), "and these stay cleared");
+
+        let mut changed = failing(&[(WATCH, 2..=60), (GUILD, 1..=35)]);
+        let other = "summary ankh-morpork/watch#2";
+        changed.problems.insert(other.into(), "no wick".into());
+        w.told(&changed, sample::NOW_MS);
+        assert_eq!(tally(&mut w), (1, 58, false), "one changed, one recovered");
+        w.told(&world, sample::NOW_MS);
+        assert_eq!(tally(&mut w), (2, 58, false), "and is back");
+
+        go(&mut w, "all-projects", &world);
+        assert_eq!(tally(&mut w), (37, 58, false));
+        w.told(&sample::world(), sample::NOW_MS);
+        w.told(&world, sample::NOW_MS);
+        assert_eq!(tally(&mut w), (95, 0, false), "all recovered and back");
+        click(w.vcx, "problems-count");
+        asked(&mut w);
+        click(w.vcx, "problems-clear-all");
+        assert_eq!(tally(&mut w), (0, 95, false));
+        assert!(!asked(&mut w), "clearing asks the daemon for nothing");
+        click(w.vcx, "problems-count");
+        assert!(drawn(w.vcx, "problem-summary ankh-morpork/guild#35"));
+
+        let mut bare = world.clone();
+        bare.projects.clear();
+        w.told(&bare, sample::NOW_MS);
+        w.told(&world, sample::NOW_MS);
+        assert_eq!(tally(&mut w).1, 95, "a view with no project keeps them");
+        bare.problems.clear();
+        w.told(&bare, sample::NOW_MS);
+        w.told(&world, sample::NOW_MS);
+        assert_eq!(tally(&mut w), (95, 0, false), "and sees them recover");
+    }
 }

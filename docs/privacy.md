@@ -13,7 +13,8 @@ The event log keeps the mirror request and its result. A filing event records an
 labels the tracker omitted. The view and project summary include the tracker id,
 milestone availability and the titles, milestone names, ids, status, result numbers
 or failure reasons of pending creations and those finished in the last hour. The
-window keeps unsent issue drafts in memory by project until it closes.
+window keeps unsent issue drafts in memory by project until it closes. It also keeps in
+memory which of the daemon's problems a person cleared, and sends that nowhere.
 
 A refiner's `file --part-of` records the parent issue id in the filing event and the piece's
 id on the parent in the database. It sends the piece's title, body, milestone and dependency

@@ -88,7 +88,7 @@ use create::Creation;
 mod editor;
 mod list;
 mod problems;
-use problems::{ProblemFacts, ProblemListFacts, count_view};
+use problems::{ProblemFacts, ProblemListFacts, Reports, count_view};
 mod run;
 pub use card::Reader;
 use card::{CardState, PaneCard};
@@ -502,6 +502,9 @@ pub struct Project {
     details_open: [bool; NOTICES.len()],
     /// Whether the list of problems is on show.
     problems_open: bool,
+    /// Whether that list shows the cleared ones too.
+    cleared_open: bool,
+    reports: Reports,
     /// The command copied last from a notice.
     copied: Option<SharedString>,
     /// The issue open in the pane; none with the pane closed.
@@ -611,7 +614,9 @@ enum NavMove {
 
 impl Project {
     /// A page showing `view`, with the issue `selected` open in the pane.
-    pub fn new(view: ProjectView, selected: Option<SharedString>) -> Self {
+    pub fn new(mut view: ProjectView, selected: Option<SharedString>) -> Self {
+        let mut reports = Reports::default();
+        reports.hear(&mut view.problems);
         let mut page = Self {
             view,
             creation: Creation::default(),
@@ -624,6 +629,8 @@ impl Project {
             on_notice: None,
             details_open: Default::default(),
             problems_open: false,
+            cleared_open: false,
+            reports,
             copied: None,
             selected: None,
             mode: ViewMode::List,
@@ -707,13 +714,17 @@ impl Project {
     /// Replaces what the page shows with `view`, or with nothing for `None`. What the person
     /// chose stays: the issue open in the pane or the pane closed, View and Group by.
     /// The first view the page gets opens its first issue.
-    pub fn set_view(&mut self, view: Option<ProjectView>) {
+    pub fn set_view(&mut self, mut view: Option<ProjectView>) {
         self.dirty = true;
         self.blank = view.is_none();
         self.no_projects = None;
+        if let Some(view) = &mut view {
+            self.reports.hear(&mut view.problems);
+        }
         let project = std::mem::replace(&mut self.view, view.unwrap_or_default()).project;
         let moved = self.on_project() && project != self.view.project;
-        self.set_problems_open(self.problems_open && !moved);
+        self.problems_open = self.problems_open && !moved;
+        self.settle_problems();
         self.creation.reconcile(&self.view);
         if let Some(pane) = &mut self.agent_pane {
             let agents = if self.screen == Screen::Agents {
@@ -2300,7 +2311,7 @@ impl Project {
     /// Gives every part on show its facts from what the page holds, as [`keep`] does, and
     /// makes or drops parts to match.
     fn sync_parts(&mut self, drawing: bool, cx: &mut Context<Self>) {
-        self.set_problems_open(self.problems_open);
+        self.settle_problems();
         self.dirty = false;
         let page = cx.entity().downgrade();
         let focus = self.actions_focus(cx);

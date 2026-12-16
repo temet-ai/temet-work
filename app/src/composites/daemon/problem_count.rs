@@ -1,5 +1,6 @@
 //! ProblemCount: how many problems the page lists, as a small button after the page title that
-//! opens and closes ProblemList. It draws nothing when there is no problem.
+//! opens and closes ProblemList. With every one cleared it is a quiet count of those, and with no
+//! problem at all it draws nothing.
 
 use std::rc::Rc;
 
@@ -15,6 +16,7 @@ type OnToggle = Rc<dyn Fn(&mut Window, &mut App)>;
 #[derive(IntoElement)]
 pub struct ProblemCount {
     count: usize,
+    cleared: usize,
     open: bool,
     on_toggle: Option<OnToggle>,
 }
@@ -23,9 +25,16 @@ impl ProblemCount {
     pub fn new(count: usize) -> Self {
         Self {
             count,
+            cleared: 0,
             open: false,
             on_toggle: None,
         }
+    }
+
+    /// How many more are cleared and still reported.
+    pub fn cleared(mut self, cleared: usize) -> Self {
+        self.cleared = cleared;
+        self
     }
 
     /// Whether the list is on show.
@@ -42,7 +51,7 @@ impl ProblemCount {
 
 impl RenderOnce for ProblemCount {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        if self.count == 0 {
+        if self.count == 0 && self.cleared == 0 {
             return div().into_any_element();
         }
         let (icon, tip) = if self.open {
@@ -50,12 +59,18 @@ impl RenderOnce for ProblemCount {
         } else {
             (IconName::Plus, "Show problems")
         };
+        let (variant, intent, text) = if self.count == 0 {
+            let text = format!("{} cleared", count(self.cleared));
+            (Variant::Minimal, Intent::None, text)
+        } else {
+            (Variant::Outlined, Intent::Danger, count(self.count))
+        };
         let mut button = Button::new("problems-count")
-            .variant(Variant::Outlined)
+            .variant(variant)
             .size(Size::Small)
-            .intent(Intent::Danger)
+            .intent(intent)
             .icon(icon)
-            .text(count(self.count))
+            .text(text)
             .tooltip(tip);
         if let Some(handler) = self.on_toggle {
             button = button.on_click(move |_, window, cx| handler(window, cx));
