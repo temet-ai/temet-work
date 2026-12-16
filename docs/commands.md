@@ -1644,7 +1644,7 @@ cannot be used, when you do not agree and when the file already has an extension
 ### temet-work ext test
 
 ```
-temet-work ext test [--project NAME] [--writable KEY] [--secret REF] PROGRAM [ARG...]
+temet-work ext test [--project NAME] [--writable KEY] [--secret REF] [--env NAME]... PROGRAM [ARG...]
 ```
 
 `ext test` checks a runtime, a runner or a tracker from outside the repository before a
@@ -1663,10 +1663,20 @@ project is left as it was. `--secret REF` says where the tracker's token is, `en
 `file:PATH`, as the machine file's `secret` does. The three options are refused for a
 runtime or a runner.
 
-A `temet-ext.toml`, or the folder that holds it, can stand in place of `PROGRAM`. The program it
-names is then run with all it asks for, confined as the daemon would confine it, and `--secret`
-gives the one secret it asks for. A tracker without `--writable` is held to a read-only run, so a
-call in its `acts` is refused and not made.
+A `temet-ext.toml`, or the folder that holds it, can stand in place of `PROGRAM`. Running the
+command is what grants that extension the following, for this one run. Nobody is asked, and
+nothing is saved.
+
+| Asked for in the manifest | Given by `ext test` |
+|---|---|
+| `net`, `commands`, `read`, `write` | All of it. Where Linux has Landlock the program is held to it, and may change the `write` paths. Elsewhere it runs as you. Read the manifest first. |
+| `env` | None of it, unless `--env NAME` names the variable. Repeat `--env` for more. A name the manifest does not ask for is refused. |
+| `secrets` | None, unless `--secret REF` says where the one secret it asks for is. It goes with each call after `discover`. |
+
+The program always gets the fixed `PATH` and `LANG`, and nothing else of your shell. `--env` is
+refused with a `PROGRAM`, which gets `PATH`, `HOME`, `LANG`, `TMPDIR` and `XDG_RUNTIME_DIR`
+as an entry with `command` does. A tracker without `--writable` is held to a read-only run, so
+a call in its `acts` is refused and not made.
 
 ```text
 $ temet-work ext test tests/ext/runtime/nobby

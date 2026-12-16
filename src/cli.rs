@@ -294,7 +294,9 @@ temet-work ext test PROGRAM [ARG...]        runs the contract checks of the prog
                                             runtime, runner or tracker, through the subprocess
                                             bridge, with no daemon; prints pass, or exits 1
                                             naming the check that failed. A temet-ext.toml or
-                                            its folder stands for its program. A tracker takes
+                                            its folder stands for its program, which then gets
+                                            no variable of this shell but those --env NAME
+                                            names, each asked for there. A tracker takes
                                             --project NAME, the project the checks read,
                                             --writable KEY, an issue they may change, and
                                             --secret REF, where its token is, before PROGRAM

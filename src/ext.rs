@@ -188,11 +188,12 @@ fn unbuilt(family: &str) -> String {
 
 /// How `temet-work ext test` is called.
 pub const USAGE: &str = "usage: temet-work ext test [--project NAME] [--writable KEY] \
-                         [--secret REF] PROGRAM [ARG...], where a temet-ext.toml or its folder \
-                         stands for the program it names";
+                         [--secret REF] [--env NAME]... PROGRAM [ARG...], where a \
+                         temet-ext.toml or its folder stands for the program it names";
 
-/// What `ext test` is told about a tracker before its program: the project
-/// the checks read, the issue they may change, and where its token is.
+/// What `ext test` is told before its program: for a tracker, the project the checks read,
+/// the issue they may change and where its token is; for a manifest, the variables of this
+/// shell it gets.
 #[derive(Default)]
 #[cfg_attr(
     not(all(
@@ -207,6 +208,7 @@ struct Options {
     project: Option<String>,
     writable: Option<String>,
     secret: Option<String>,
+    env: Vec<String>,
 }
 
 /// Why `args`, what follows `ext test`, is not a command line `ext test`
@@ -220,16 +222,21 @@ fn options(args: &[String]) -> Result<(Options, &[String]), String> {
     let mut found = Options::default();
     let mut rest = args;
     while let Some((flag, after)) = rest.split_first() {
-        let slot = match flag.as_str() {
-            "--project" => &mut found.project,
-            "--writable" => &mut found.writable,
-            "--secret" => &mut found.secret,
-            _ => break,
-        };
+        if !matches!(
+            flag.as_str(),
+            "--project" | "--writable" | "--secret" | "--env"
+        ) {
+            break;
+        }
         let (value, after) = after
             .split_first()
             .ok_or_else(|| format!("{flag} takes a value; {USAGE}"))?;
-        *slot = Some(value.clone());
+        match flag.as_str() {
+            "--project" => found.project = Some(value.clone()),
+            "--writable" => found.writable = Some(value.clone()),
+            "--secret" => found.secret = Some(value.clone()),
+            _ => found.env.push(value.clone()),
+        }
         rest = after;
     }
     if rest.is_empty() {
@@ -281,11 +288,17 @@ pub fn test(args: &[String]) -> Result<String, String> {
     let program = &command[0];
     let path = Path::new(program);
     let (id, launch) = if path.is_dir() || path.ends_with(bridge::manifest::FILE) {
-        let asked = whole(path, command, given.secret.take()).map_err(|e| format!("fail: {e}"))?;
+        let asked = for_a_test(path, command, given.secret.take(), given.env)
+            .map_err(|e| format!("fail: {e}"))?;
         (
             asked.id.clone(),
             launch(&asked, &crate::config::machine_file()).map_err(|e| format!("fail: {e}"))?,
         )
+    } else if !given.env.is_empty() {
+        return Err(format!(
+            "fail: --env is for a manifest, which asks for variables by name; {program} is a \
+             program"
+        ));
     } else {
         let id = path
             .file_name()
@@ -353,15 +366,20 @@ pub fn test(args: &[String]) -> Result<String, String> {
         .map_err(|step| format!("fail: {} contract: {step}", found.family))
 }
 
-/// The extension of the manifest at `path`, granted all it asks for, with `secret` as its one
-/// secret: how `ext test` starts it.
+/// The extension of the manifest at `path` as `ext test` starts it: granted the hosts,
+/// programs and paths it asks for, the variables `env` alone, and `secret` as its one secret.
 #[cfg(all(
     feature = "ext-test",
     feature = "harness-bridge",
     feature = "runner-bridge",
     feature = "tracker-bridge"
 ))]
-fn whole(path: &Path, command: &[String], secret: Option<String>) -> Result<ExtensionConf, String> {
+fn for_a_test(
+    path: &Path,
+    command: &[String],
+    secret: Option<String>,
+    env: Vec<String>,
+) -> Result<ExtensionConf, String> {
     let manifest = bridge::manifest::Manifest::read(path)?;
     if command.len() > 1 {
         return Err("a manifest's run has its arguments; give none after it".into());
@@ -377,6 +395,11 @@ fn whole(path: &Path, command: &[String], secret: Option<String>) -> Result<Exte
         }
     };
     let asks = manifest.asks;
+    if let Some(name) = env.iter().find(|name| !asks.env.contains(name)) {
+        return Err(format!(
+            "--env {name}: its manifest asks for no such variable"
+        ));
+    }
     Ok(ExtensionConf {
         family: manifest.family,
         id: manifest.id,
@@ -386,7 +409,7 @@ fn whole(path: &Path, command: &[String], secret: Option<String>) -> Result<Exte
             commands: asks.commands,
             read: asks.read,
             write: asks.write,
-            env: asks.env,
+            env,
             secrets,
         },
         ..ExtensionConf::default()
