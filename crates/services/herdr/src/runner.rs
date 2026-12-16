@@ -97,6 +97,18 @@ impl Conn {
         Ok(conn)
     }
 
+    /// Whether the core has closed this connection, so nothing sent on it arrives.
+    fn closed(&mut self) -> bool {
+        if self.writer.set_nonblocking(true).is_err() {
+            return true;
+        }
+        let ended = match self.reader.fill_buf() {
+            Ok(read) => read.is_empty(),
+            Err(e) => e.kind() != std::io::ErrorKind::WouldBlock,
+        };
+        self.writer.set_nonblocking(false).is_err() || ended
+    }
+
     /// Makes a read on this connection, and on its reader, wait at most `wait`.
     fn wait_at_most(&self, wait: Duration) -> std::io::Result<()> {
         self.writer.set_read_timeout(Some(wait))
@@ -1024,7 +1036,10 @@ impl Herdr {
         wait: Duration,
     ) -> Result<Value, RpcError> {
         self.subscribe().map_err(|e| unsent(&e))?;
-        let kept = self.idle().pop();
+        let kept = self
+            .idle()
+            .pop()
+            .and_then(|mut conn| (!conn.closed()).then_some(conn));
         let had = kept.is_some();
         let result = self.control_call(kept, method, &params, wait);
         if had && matches!(&result, Err(e) if e.kind == UNSENT) {
