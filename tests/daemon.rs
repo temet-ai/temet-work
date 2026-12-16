@@ -49,6 +49,21 @@ macro_rules! checks {
     };
 }
 
+/// Runs lists of checks ([`checks`]) side by side, each list in order on a thread of its
+/// own and to its end. Checks in different lists share no file, and none takes a file lock
+/// twice: a program another list starts holds it until it runs.
+macro_rules! lanes {
+    ($([$($checks:tt)+]),+ $(,)?) => {
+        std::thread::scope(|lanes| {
+            $(
+                lanes.spawn(|| {
+                    checks![$($checks)+];
+                });
+            )+
+        })
+    };
+}
+
 /// A folder of one test's own for its sockets: [`short_dir::ShortDir`].
 fn socket_folder() -> short_dir::ShortDir {
     short_dir::ShortDir::new()
@@ -2721,11 +2736,11 @@ mod settings_commands {
     }
 }
 
-/// A stub `ssh` in its own folder: it drops ssh's options and the host and runs
-/// the rest here, with `temet-work` the one this build made and the daemon's
-/// socket set, as the far machine's own environment would.
+/// A stub `ssh` in its own folder, written by a process that ends before this returns. It
+/// drops ssh's options and the host and runs the rest here, with `temet-work` the one this
+/// build made and the daemon's socket set, as the far machine's own environment would.
 fn stub_ssh(name: &str, socket: &std::path::Path, body: Option<&str>) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("stub-{name}"));
     std::fs::create_dir_all(&dir).expect("dir");
     let script = body.map(String::from).unwrap_or_else(|| {
@@ -2736,8 +2751,16 @@ fn stub_ssh(name: &str, socket: &std::path::Path, body: Option<&str>) -> std::pa
         )
     });
     let path = dir.join("ssh");
-    std::fs::write(&path, script).expect("stub");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let mut writer = std::process::Command::new("sh")
+        .args(["-c", "cat >\"$0\" && chmod 755 \"$0\""])
+        .arg(&path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("sh runs");
+    let mut input = writer.stdin.take().expect("its input");
+    input.write_all(script.as_bytes()).expect("stub");
+    drop(input);
+    assert!(writer.wait().expect("sh ends").success(), "the stub");
     path
 }
 
@@ -5364,7 +5387,7 @@ mod reads {
         let path = root.join("daemon.sock");
         let requests = socket::listen(&path, &super::person_file(&path)).expect("listen");
         let before = copies.ran.lock().unwrap().len();
-        for (project, flags, expected) in [
+        let asked = [
             ("ankh-morpork/watch", vec![], vec!["9", "8"]),
             ("ankh-morpork/watch", vec!["--label", "night"], vec!["8"]),
             ("ankh-morpork/watch", vec!["--file", "clock.rs"], vec!["9"]),
@@ -5379,7 +5402,8 @@ mod reads {
                 vec![],
             ),
             ("guild", vec![], vec![]),
-        ] {
+        ]
+        .map(|(project, flags, expected)| {
             let socket = path.clone();
             let client = std::thread::spawn(move || {
                 std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
@@ -5393,7 +5417,10 @@ mod reads {
                     .output()
                     .unwrap()
             });
-            serve(&mut host, &requests, 1);
+            (project, expected, client)
+        });
+        serve(&mut host, &requests, asked.len());
+        for (project, expected, client) in asked {
             let output = client.join().unwrap();
             let error = String::from_utf8_lossy(&output.stderr);
             if project == "guild" {
@@ -5840,27 +5867,27 @@ mod reads {
             vec!["show", "lancre", "README.md"],
             vec!["change", "ankh-morpork/watch#2"],
         ];
-        let n = cases.len();
-        let client = {
-            let path = path.to_path_buf();
-            std::thread::spawn(move || {
-                cases
-                    .into_iter()
-                    .map(|args| {
-                        std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
-                            .args(&args)
-                            .env("TEMET_WORK_SOCKET", &path)
-                            .env_remove("TEMET_WORK_AGENT")
-                            .env_remove(SECRET_VAR)
-                            .env_remove("TEMET_WORK_DAEMON")
-                            .output()
-                            .expect("runs")
-                    })
-                    .collect::<Vec<_>>()
+        let clients: Vec<_> = cases
+            .into_iter()
+            .map(|args| {
+                let path = path.to_path_buf();
+                std::thread::spawn(move || {
+                    std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
+                        .args(&args)
+                        .env("TEMET_WORK_SOCKET", &path)
+                        .env_remove("TEMET_WORK_AGENT")
+                        .env_remove(SECRET_VAR)
+                        .env_remove("TEMET_WORK_DAEMON")
+                        .output()
+                        .expect("runs")
+                })
             })
-        };
-        serve(host, requests, n);
-        let out = client.join().expect("client");
+            .collect();
+        serve(host, requests, clients.len());
+        let out: Vec<_> = clients
+            .into_iter()
+            .map(|client| client.join().expect("client"))
+            .collect();
         let printed = |i: usize| {
             assert_eq!(
                 out[i].status.code(),
@@ -6098,7 +6125,7 @@ merge = "squash"
                 std::time::Instant::now() < deadline,
                 "the daemon did not answer"
             );
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
         child
     }
@@ -7024,114 +7051,155 @@ mod setup {
     }
 }
 
+/// The check that opens one event log twice runs while no other check starts a program.
 #[test]
 fn the_daemon_starts_agents_from_what_it_synced_and_keeps_their_setup() {
+    #[cfg(feature = "store-jsonl")]
     checks![
-        a_synced_issue_gets_a_refiner_in_a_labelled_terminal,
-        routing::an_agent_reaches_its_daemon_from_another_folder,
-        #[cfg(feature = "store-jsonl")]
-        a_start_over_an_older_log_names_a_persons_project_model_as_replaced_and_runs_the_agents,
-        #[cfg(feature = "harness-codex")]
-        a_reviewer_whose_agent_runs_codex_starts_the_codex_program,
-        #[cfg(all(feature = "harness-codex", feature = "harness-claude"))]
-        each_plan_reviewer_starts_its_own_program_and_model_once_each_round,
-        #[cfg(feature = "harness-bridge")]
-        an_issues_author_runs_through_the_example_runtime,
-        #[cfg(feature = "tracker-bridge")]
-        an_issue_syncs_and_closes_through_the_example_tracker,
-        #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
-        a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_mode,
-        a_folder_on_another_machine_needs_daemon_host_before_an_agent_starts_there,
-        #[cfg(feature = "harness-claude")]
-        a_claude_agent_is_read_by_its_session_id_and_the_log_holds_no_reading,
-        setup::an_authors_start_keeps_the_head_its_folder_was_prepared_at,
-        setup::a_step_start_keeps_the_default_branch_head_and_the_synced_text,
-        setup::the_steps_reply_and_the_issue_command_show_a_steps_setup,
+        a_start_over_an_older_log_names_a_persons_project_model_as_replaced_and_runs_the_agents
+    ];
+    lanes![
+        [
+            routing::an_agent_reaches_its_daemon_from_another_folder,
+            a_synced_issue_gets_a_refiner_in_a_labelled_terminal,
+            #[cfg(feature = "harness-codex")]
+            a_reviewer_whose_agent_runs_codex_starts_the_codex_program,
+        ],
+        [
+            #[cfg(feature = "harness-bridge")]
+            an_issues_author_runs_through_the_example_runtime,
+            setup::an_authors_start_keeps_the_head_its_folder_was_prepared_at,
+            setup::a_step_start_keeps_the_default_branch_head_and_the_synced_text,
+            setup::the_steps_reply_and_the_issue_command_show_a_steps_setup,
+        ],
+        [
+            #[cfg(feature = "tracker-bridge")]
+            an_issue_syncs_and_closes_through_the_example_tracker,
+            #[cfg(feature = "harness-claude")]
+            a_claude_agent_is_read_by_its_session_id_and_the_log_holds_no_reading,
+            a_folder_on_another_machine_needs_daemon_host_before_an_agent_starts_there,
+        ],
+        [
+            #[cfg(all(feature = "harness-codex", feature = "harness-claude"))]
+            each_plan_reviewer_starts_its_own_program_and_model_once_each_round,
+            #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
+            a_refiners_plan_naming_runtime_is_refused_and_the_author_runs_claude_in_plan_mode,
+        ],
     ];
 }
 
 #[test]
 fn agents_start_on_their_runner_and_account_and_wait_out_a_usage_limit() {
-    checks![
-        limits::a_limit_pauses_other_starts_until_the_single_recovery_turn_succeeds,
-        limits::a_limited_agent_is_continued_after_15_30_and_60_minutes_then_every_2_hours,
-        limits::a_daemon_started_again_keeps_the_wait,
-        limits::a_new_recovery_session_that_finishes_before_the_first_poll_reopens_the_account,
-        #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
-        accounts::a_claude_agent_starts_under_the_first_listed_account,
-        #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
-        accounts::a_codex_agent_starts_under_its_runtimes_own_list_and_is_trusted_in_that_folder,
-        #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
-        accounts::with_no_account_set_agents_start_on_the_daemons_own_sign_in,
-        #[cfg(feature = "harness-claude")]
-        corpus::an_agents_manifest_lists_the_files_its_fixture_holds,
-        #[cfg(feature = "harness-agy")]
-        agy_launches::each_agy_agent_of_a_folder_is_read_by_its_own_launch,
-        #[cfg(feature = "runner-tmux")]
-        runners::a_runner_set_to_tmux_globally_starts_every_agent_in_tmux,
-        #[cfg(feature = "runner-tmux")]
-        runners::a_runner_set_to_tmux_for_the_project_starts_its_agents_in_tmux,
-        #[cfg(feature = "runner-tmux")]
-        runners::with_no_runner_set_every_agent_starts_on_the_builds_default,
-        #[cfg(feature = "runner-tmux")]
-        runners::a_person_setting_runner_tmux_for_one_issue_starts_only_its_agents_in_tmux,
-        #[cfg(feature = "runner-tmux")]
-        runners::two_issues_run_at_once_one_on_herdr_and_one_on_tmux,
-        #[cfg(feature = "runner-tmux")]
-        runners::an_unreadable_tmux_screen_shows_unknown_in_status,
+    lanes![
+        [
+            limits::a_limited_agent_is_continued_after_15_30_and_60_minutes_then_every_2_hours,
+            limits::a_limit_pauses_other_starts_until_the_single_recovery_turn_succeeds,
+        ],
+        [
+            limits::a_daemon_started_again_keeps_the_wait,
+            limits::a_new_recovery_session_that_finishes_before_the_first_poll_reopens_the_account,
+        ],
+        [
+            #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
+            accounts::a_claude_agent_starts_under_the_first_listed_account,
+            #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
+            accounts::a_codex_agent_starts_under_its_runtimes_own_list_and_is_trusted_in_that_folder,
+            #[cfg(all(feature = "harness-claude", feature = "harness-codex"))]
+            accounts::with_no_account_set_agents_start_on_the_daemons_own_sign_in,
+            #[cfg(feature = "harness-agy")]
+            agy_launches::each_agy_agent_of_a_folder_is_read_by_its_own_launch,
+        ],
+        [
+            #[cfg(feature = "harness-claude")]
+            corpus::an_agents_manifest_lists_the_files_its_fixture_holds,
+            #[cfg(feature = "runner-tmux")]
+            runners::a_runner_set_to_tmux_globally_starts_every_agent_in_tmux,
+            #[cfg(feature = "runner-tmux")]
+            runners::a_runner_set_to_tmux_for_the_project_starts_its_agents_in_tmux,
+            #[cfg(feature = "runner-tmux")]
+            runners::with_no_runner_set_every_agent_starts_on_the_builds_default,
+            #[cfg(feature = "runner-tmux")]
+            runners::a_person_setting_runner_tmux_for_one_issue_starts_only_its_agents_in_tmux,
+            #[cfg(feature = "runner-tmux")]
+            runners::two_issues_run_at_once_one_on_herdr_and_one_on_tmux,
+            #[cfg(feature = "runner-tmux")]
+            runners::an_unreadable_tmux_screen_shows_unknown_in_status,
+        ],
     ];
 }
 
 #[test]
 fn a_persons_commands_reach_the_daemon_and_change_its_issues() {
-    checks![
-        commands_reach_the_daemon_over_its_socket,
-        a_persons_hold_starts_nothing_through_rounds_and_a_restart_until_a_resume,
-        a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_until_a_start,
-        a_persons_assign_and_unassign_reach_the_daemon_and_exit_0_and_an_agents_are_refused_with_1,
-        settings_commands::two_socket_clients_cannot_both_set_the_record_they_read,
-        #[cfg(feature = "store")]
-        a_saved_list_is_changed_once_on_its_owner_and_requires_a_store,
-        settings_commands::set_settings_and_unset_go_through_the_daemon_and_are_events_with_who_made_them,
-        settings_commands::a_refiners_plan_model_leaves_the_persons_reviewer_model,
-        settings_commands::a_value_of_the_wrong_kind_an_unknown_key_or_an_adapter_the_build_lacks_is_refused_with_why,
-        settings_commands::a_refused_setting_exits_1_and_a_done_one_exits_0,
-        investigations::a_refiner_files_pieces_in_its_project_and_records_them_on_the_parent,
-        investigations::a_persons_depend_links_the_issue_in_its_tracker_and_the_world_has_it_at_once,
-        investigations::an_issue_the_investigator_files_gets_a_refiner_at_once_and_the_next_sync_adds_nothing,
-        merges::a_persons_wait_holds_the_merge_until_its_named_start,
+    lanes![
+        [
+            a_persons_assign_and_unassign_reach_the_daemon_and_exit_0_and_an_agents_are_refused_with_1,
+            commands_reach_the_daemon_over_its_socket,
+            settings_commands::two_socket_clients_cannot_both_set_the_record_they_read,
+        ],
+        [
+            settings_commands::a_refused_setting_exits_1_and_a_done_one_exits_0,
+            settings_commands::set_settings_and_unset_go_through_the_daemon_and_are_events_with_who_made_them,
+            settings_commands::a_refiners_plan_model_leaves_the_persons_reviewer_model,
+            settings_commands::a_value_of_the_wrong_kind_an_unknown_key_or_an_adapter_the_build_lacks_is_refused_with_why,
+        ],
+        [
+            a_persons_hold_starts_nothing_through_rounds_and_a_restart_until_a_resume,
+            a_persons_stop_starts_no_agent_on_its_issue_through_rounds_and_a_restart_until_a_start,
+            #[cfg(feature = "store")]
+            a_saved_list_is_changed_once_on_its_owner_and_requires_a_store,
+        ],
+        [
+            investigations::a_refiner_files_pieces_in_its_project_and_records_them_on_the_parent,
+            investigations::a_persons_depend_links_the_issue_in_its_tracker_and_the_world_has_it_at_once,
+            investigations::an_issue_the_investigator_files_gets_a_refiner_at_once_and_the_next_sync_adds_nothing,
+            merges::a_persons_wait_holds_the_merge_until_its_named_start,
+        ],
     ];
 }
 
 #[test]
 fn issues_move_through_plan_review_choices_and_refines() {
-    checks![
-        staged_plan_uses_the_workflow_version_and_starts_the_saved_stage,
-        #[cfg(feature = "store")]
-        staged_plan_settles_roles_before_committing_the_plan,
-        the_issue_command_shows_the_text_the_last_sync_read_above_the_plan,
-        the_issue_command_before_the_first_sync_says_the_text_was_not_read,
-        an_overturn_and_a_keep_go_through_the_daemon_and_reach_the_next_brief,
-        an_authors_choice_is_listed_by_status_and_the_view_and_kept_in_the_log,
-        a_person_overturns_an_agents_recorded_choice_through_the_daemon,
-        a_persons_refine_writes_the_title_to_the_tracker_first_and_status_and_the_view_show_it,
-        a_tracker_that_refuses_the_title_refuses_the_refine_and_nothing_is_logged,
-        a_send_through_the_daemon_stops_the_refiner_and_starts_one_with_the_persons_checks,
-        moves::a_moves_reply_says_the_stage_and_names_the_pull_request_left_open,
+    lanes![
+        [
+            staged_plan_uses_the_workflow_version_and_starts_the_saved_stage,
+            the_issue_command_shows_the_text_the_last_sync_read_above_the_plan,
+        ],
+        [
+            #[cfg(feature = "store")]
+            staged_plan_settles_roles_before_committing_the_plan,
+            the_issue_command_before_the_first_sync_says_the_text_was_not_read,
+            a_tracker_that_refuses_the_title_refuses_the_refine_and_nothing_is_logged,
+        ],
+        [
+            an_overturn_and_a_keep_go_through_the_daemon_and_reach_the_next_brief,
+            an_authors_choice_is_listed_by_status_and_the_view_and_kept_in_the_log,
+            a_person_overturns_an_agents_recorded_choice_through_the_daemon,
+        ],
+        [
+            a_persons_refine_writes_the_title_to_the_tracker_first_and_status_and_the_view_show_it,
+            a_send_through_the_daemon_stops_the_refiner_and_starts_one_with_the_persons_checks,
+            moves::a_moves_reply_says_the_stage_and_names_the_pull_request_left_open,
+        ],
     ];
 }
 
 #[test]
 fn merges_close_issues_and_a_refused_close_clears() {
-    checks![
-        two_repositories::both_merge_in_order_after_uis_main_pipeline_and_the_issue_is_closed,
-        two_repositories::ci_failing_on_the_second_repository_sends_the_author_back_naming_it,
-        two_repositories::a_named_merge_checks_and_merges_each_repository_or_goes_back,
-        a_close_refused_because_the_merge_closed_the_issue_is_done_and_lists_no_problem,
-        a_close_refused_while_the_issue_is_open_is_listed_once_and_clears_when_a_sync_closes_it,
-        a_refused_close_clears_at_the_next_sync_when_the_tracker_closed_the_issue_meanwhile,
-        finding::an_approved_finding_is_posted_once_and_closes_the_issue_after_a_refused_close,
-        finding::a_waiting_finding_closes_once_when_a_person_starts_its_merge,
+    lanes![
+        [
+            two_repositories::both_merge_in_order_after_uis_main_pipeline_and_the_issue_is_closed,
+            two_repositories::ci_failing_on_the_second_repository_sends_the_author_back_naming_it,
+        ],
+        [two_repositories::a_named_merge_checks_and_merges_each_repository_or_goes_back],
+        [
+            a_close_refused_because_the_merge_closed_the_issue_is_done_and_lists_no_problem,
+            a_close_refused_while_the_issue_is_open_is_listed_once_and_clears_when_a_sync_closes_it,
+            a_refused_close_clears_at_the_next_sync_when_the_tracker_closed_the_issue_meanwhile,
+        ],
+        [
+            finding::an_approved_finding_is_posted_once_and_closes_the_issue_after_a_refused_close,
+            finding::a_waiting_finding_closes_once_when_a_person_starts_its_merge,
+        ],
     ];
 }
 
@@ -7140,48 +7208,64 @@ mod finding;
 
 #[test]
 fn requests_reach_the_daemon_through_the_socket_ssh_and_the_relay() {
-    checks![
-        the_same_request_gets_equal_replies_through_the_socket_and_through_ssh,
-        status_json_prints_the_view,
-        a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view,
-        status_to_a_gone_reader_is_a_quiet_success,
-        #[cfg(target_os = "linux")]
-        status_to_a_full_device_is_reported_and_exits_2,
-        json_on_a_command_other_than_status_is_refused_with_the_usage,
-        an_agent_commands_arrive_over_ssh_as_its_own,
-        a_person_at_a_different_build_reads_one_line_and_exit_code_1,
-        the_relay_compares_the_client_with_the_daemons_build_not_its_own,
-        relay_with_no_daemon_exits_non_zero_saying_so,
+    lanes![
+        [a_summary_of_twenty_projects_of_fifty_issues_is_a_tenth_of_the_whole_view],
+        [
+            the_same_request_gets_equal_replies_through_the_socket_and_through_ssh,
+            a_person_at_a_different_build_reads_one_line_and_exit_code_1,
+        ],
+        [
+            an_agent_commands_arrive_over_ssh_as_its_own,
+            the_relay_compares_the_client_with_the_daemons_build_not_its_own,
+            relay_with_no_daemon_exits_non_zero_saying_so,
+        ],
+        [
+            status_json_prints_the_view,
+            status_to_a_gone_reader_is_a_quiet_success,
+            #[cfg(target_os = "linux")]
+            status_to_a_full_device_is_reported_and_exits_2,
+            json_on_a_command_other_than_status_is_refused_with_the_usage,
+        ],
     ];
 }
 
 #[test]
 fn agents_and_persons_are_told_apart_on_every_transport() {
-    checks![
-        #[cfg(feature = "store-jsonl")]
-        senders::every_agent_gets_a_secret_of_its_own_and_none_is_logged_or_shown,
-        senders::a_request_naming_an_agent_needs_that_agents_own_secret_through_the_command_line,
-        senders::an_agent_acts_through_mcp_with_its_secret_and_is_refused_without_it,
-        #[cfg(feature = "store-jsonl")]
-        senders::after_a_restart_running_agents_keep_their_secrets_and_older_ones_their_ids,
-        senders::a_person_command_from_an_agent_with_its_variables_unset_is_refused_and_a_persons_is_done,
-        senders::an_agent_without_its_variables_is_refused_a_persons_commands_on_every_transport,
-        senders::a_person_command_through_the_relay_needs_the_person_token_and_reads_pass,
+    lanes![
+        [senders::a_person_command_from_an_agent_with_its_variables_unset_is_refused_and_a_persons_is_done],
+        [senders::an_agent_without_its_variables_is_refused_a_persons_commands_on_every_transport],
+        [
+            senders::a_request_naming_an_agent_needs_that_agents_own_secret_through_the_command_line,
+            senders::an_agent_acts_through_mcp_with_its_secret_and_is_refused_without_it,
+        ],
+        [
+            senders::a_person_command_through_the_relay_needs_the_person_token_and_reads_pass,
+            #[cfg(feature = "store-jsonl")]
+            senders::every_agent_gets_a_secret_of_its_own_and_none_is_logged_or_shown,
+            #[cfg(feature = "store-jsonl")]
+            senders::after_a_restart_running_agents_keep_their_secrets_and_older_ones_their_ids,
+        ],
     ];
 }
 
 #[test]
 fn the_daemon_answers_over_tcp_only_a_right_token_at_its_build() {
-    checks![
-        tcp::tls_checks_the_fingerprint_and_reloads_the_certificate,
-        tcp::a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_delivered,
-        tcp::a_connection_that_sends_no_first_line_in_time_is_closed_with_nothing_sent,
-        tcp::listening_is_refused_in_one_line_naming_a_missing_token_file_an_open_one_or_a_taken_address,
-        tcp::a_right_token_at_another_build_gets_the_relays_refusal_and_nothing_reaches_the_loop,
-        tcp::a_tcp_request_is_a_persons_only_with_the_person_token,
-        tcp::the_command_line_runs_status_over_tcp_with_the_token_from_its_file_or_its_variable,
-        tcp::temet_work_token_makes_a_file_only_its_user_reads_refuses_a_second_and_new_replaces_it,
-        tcp::the_same_request_gets_equal_replies_through_the_socket_and_through_tcp,
+    lanes![
+        [tcp::the_same_request_gets_equal_replies_through_the_socket_and_through_tcp],
+        [
+            tcp::tls_checks_the_fingerprint_and_reloads_the_certificate,
+            tcp::a_right_token_at_another_build_gets_the_relays_refusal_and_nothing_reaches_the_loop,
+        ],
+        [
+            tcp::the_command_line_runs_status_over_tcp_with_the_token_from_its_file_or_its_variable,
+            tcp::a_tcp_request_is_a_persons_only_with_the_person_token,
+        ],
+        [
+            tcp::temet_work_token_makes_a_file_only_its_user_reads_refuses_a_second_and_new_replaces_it,
+            tcp::listening_is_refused_in_one_line_naming_a_missing_token_file_an_open_one_or_a_taken_address,
+            tcp::a_connection_without_the_right_token_first_is_closed_with_nothing_sent_or_delivered,
+            tcp::a_connection_that_sends_no_first_line_in_time_is_closed_with_nothing_sent,
+        ],
     ];
 }
 

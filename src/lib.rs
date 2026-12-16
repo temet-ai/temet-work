@@ -25,6 +25,10 @@ pub(crate) fn run_cases(cases: &[(&str, fn())]) {
 #[path = "../tests/short_dir/mod.rs"]
 mod short_dir;
 
+#[cfg(all(test, feature = "codehost"))]
+#[path = "../tests/common/git_history.rs"]
+mod git_history;
+
 pub mod briefs;
 pub mod check;
 #[cfg(feature = "store")]

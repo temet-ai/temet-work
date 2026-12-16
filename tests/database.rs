@@ -4,7 +4,14 @@
 
 #![cfg(all(feature = "store-jsonl", feature = "store-postgres"))]
 
+mod each;
+mod in_process;
 mod with_database;
+
+#[path = "database/old_shape.rs"]
+mod old_shape;
+#[path = "database/start.rs"]
+mod start;
 
 use std::path::Path;
 use std::process::Command;
@@ -112,12 +119,19 @@ fn refuses_missing_database_or_migrations(db: &Database) {
     );
 }
 
-/// A daemon imports once and starts without reading events, then records a start
-/// refused for migrations it cannot apply.
+/// Checks on one database, in order: the import finds it without events, and the last
+/// takes its migrations away.
 #[test]
-fn a_daemon_checks_its_database_imports_once_starts_without_reading_events_and_records_failed_migrations()
+fn a_daemon_imports_once_starts_without_reading_events_is_given_its_database_by_address_or_file_and_records_failed_migrations()
  {
     let db = Database::new();
+    imports_once_and_starts_without_reading_events(&db);
+    database_use_checks_address(&db);
+    database_file_is_a_daemon_fallback(&db);
+    refuses_missing_database_or_migrations(&db);
+}
+
+fn imports_once_and_starts_without_reading_events(db: &Database) {
     let dir = dir("database-imported");
     let file = dir.join("old.jsonl");
     let n = log(&file, synced(60));
@@ -154,7 +168,6 @@ fn a_daemon_checks_its_database_imports_once_starts_without_reading_events_and_r
         world.issues[&ankh(4)].stage,
         temet_work_core::model::Stage::Done
     );
-    refuses_missing_database_or_migrations(&db);
 }
 
 fn isolated(program: &str, home: &Path) -> Command {
@@ -170,12 +183,10 @@ fn isolated(program: &str, home: &Path) -> Command {
     command
 }
 
-#[test]
-fn database_use_checks_address() {
+fn database_use_checks_address(db: &Database) {
     use std::fs;
     use std::os::unix::fs::MetadataExt;
 
-    let db = Database::new();
     let home = dir("database-use");
     let path = home.join("temet-work/database");
     let (server, name) = db.url().rsplit_once('/').unwrap();
@@ -226,12 +237,10 @@ fn database_use_checks_address() {
     assert_eq!(fs::read_to_string(&path).unwrap(), saved);
 }
 
-#[test]
-fn database_file_is_a_daemon_fallback() {
+fn database_file_is_a_daemon_fallback(db: &Database) {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
-    let db = Database::new();
     let home = dir("database-fallback");
     let file = home.join("temet-work/config.toml");
     let selection = file.with_file_name("database");

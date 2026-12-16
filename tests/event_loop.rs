@@ -1582,19 +1582,35 @@ fn failed_batches_send_no_list_and_the_next_window_gets_the_stored_rows() {
 
 #[test]
 fn a_follower_gets_one_view_per_change() {
-    each::cases!(
-        a_change_held_back_after_a_build_reaches_the_follower_with_nothing_else_sent,
-        list_examples_round_trip,
-        a_racing_listing_is_delivered_once_and_reconnect_starts_fresh,
-        #[cfg(feature = "store")]
-        failed_batches_send_no_list_and_the_next_window_gets_the_stored_rows,
-        both_watch_forms_deliver_ordered_progress_without_waiting_for_a_view,
-        #[cfg(feature = "store")]
-        both_watch_forms_omit_hear_and_report_heard,
-        a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole_view,
-        a_saved_configuration_reaches_a_follower_without_a_restart,
-        a_changed_reading_sends_a_new_view_with_no_event,
-    );
+    std::thread::scope(|lanes| {
+        lanes.spawn(|| {
+            each::cases!(
+                a_change_held_back_after_a_build_reaches_the_follower_with_nothing_else_sent,
+                list_examples_round_trip,
+            );
+        });
+        lanes.spawn(|| {
+            each::cases!(
+                a_racing_listing_is_delivered_once_and_reconnect_starts_fresh,
+                #[cfg(feature = "store")]
+                failed_batches_send_no_list_and_the_next_window_gets_the_stored_rows,
+            );
+        });
+        lanes.spawn(|| {
+            each::cases!(
+                both_watch_forms_deliver_ordered_progress_without_waiting_for_a_view,
+                #[cfg(feature = "store")]
+                both_watch_forms_omit_hear_and_report_heard,
+            );
+        });
+        lanes.spawn(|| {
+            each::cases!(
+                a_summary_follower_gets_only_the_change_while_a_watch_follower_gets_the_whole_view,
+                a_saved_configuration_reaches_a_follower_without_a_restart,
+                a_changed_reading_sends_a_new_view_with_no_event,
+            );
+        });
+    });
 }
 
 #[cfg(feature = "store")]
@@ -1772,14 +1788,22 @@ fn repository_changes_are_committed_followed_and_resumed() {
 
 #[test]
 fn a_follower_hears_what_another_client_changed() {
-    each::cases!(
-        a_follower_hears_a_workflow_another_client_set,
-        a_follower_hears_a_step_another_client_started,
-        a_follower_hears_a_note_another_client_wrote,
-        #[cfg(feature = "store")]
-        a_follower_hears_a_record_another_client_set,
-        a_follower_hears_a_lease_that_was_not_renewed_lapse,
-    );
+    std::thread::scope(|lanes| {
+        lanes.spawn(|| each::cases!(a_follower_hears_a_workflow_another_client_set));
+        lanes.spawn(|| {
+            each::cases!(
+                a_follower_hears_a_step_another_client_started,
+                a_follower_hears_a_note_another_client_wrote,
+            );
+        });
+        lanes.spawn(|| {
+            each::cases!(
+                #[cfg(feature = "store")]
+                a_follower_hears_a_record_another_client_set,
+                a_follower_hears_a_lease_that_was_not_renewed_lapse,
+            );
+        });
+    });
 }
 
 #[cfg(all(

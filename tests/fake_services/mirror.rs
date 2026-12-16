@@ -3,7 +3,7 @@
 
 #![cfg(feature = "mirror")]
 
-mod each;
+use crate::each;
 use std::sync::Arc;
 
 use mirror::fake::FakeMirror;
@@ -625,7 +625,7 @@ fn project_pulls_and_pages_match_the_examples() {
     }
     let (mut host, fake) = host_with(world, "github");
     let example = |prefix: &str| {
-        include_str!("../docs/commands.md")
+        include_str!("../../docs/commands.md")
             .lines()
             .map(str::trim)
             .find(|line| line.starts_with(prefix))

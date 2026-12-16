@@ -1626,6 +1626,21 @@ mod tests {
     }
 
     #[test]
+    fn every_tool_becomes_the_request_the_command_line_sends_at_its_level() {
+        std::thread::scope(|lanes| {
+            lanes.spawn(|| cases![each_act_tool_becomes_the_request_the_command_line_sends]);
+            lanes.spawn(|| {
+                cases![
+                    each_level_offers_only_its_tools_and_the_server_answers_its_protocol,
+                    each_read_tool_sends_the_command_the_command_line_sends,
+                    project_reads_match_cli_and_mcp,
+                    step_session_commands,
+                    peer_question_commands,
+                ];
+            });
+        });
+    }
+
     fn each_level_offers_only_its_tools_and_the_server_answers_its_protocol() {
         cases![
             the_read_level_lists_only_the_views_and_the_reads_of_code,
@@ -1639,7 +1654,6 @@ mod tests {
         ];
     }
 
-    #[test]
     fn each_read_tool_sends_the_command_the_command_line_sends() {
         cases![
             experiments_is_a_read_that_sends_the_experiments_command,
@@ -1712,7 +1726,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn each_act_tool_becomes_the_request_the_command_line_sends() {
         cases![
             a_review_becomes_the_same_request_the_command_line_sends,
@@ -1733,7 +1746,6 @@ mod tests {
         ];
     }
 
-    #[test]
     fn project_reads_match_cli_and_mcp() {
         for (words, args) in [
             (vec!["docs", "watch"], json!({"project":"watch"})),
@@ -2482,7 +2494,6 @@ mod tests {
         assert!(none.is_empty(), "a time that is none is not sent");
     }
 
-    #[test]
     fn step_session_commands() {
         for name in ["called", "points"] {
             let c = command(name, &json!({"step":"watch#12:4"})).unwrap();
@@ -2738,7 +2749,6 @@ mod tests {
         assert_eq!(sent.len(), 2, "an unknown change is refused");
     }
 
-    #[test]
     fn peer_question_commands() {
         for (name, args, line) in [
             (

@@ -12,28 +12,33 @@
 #[path = "common/mod.rs"]
 mod common;
 
-#[cfg(all(feature = "store-postgres", feature = "store-jsonl"))]
-#[path = "with_database/mod.rs"]
-mod with_database;
-
-#[cfg(all(feature = "store-postgres", feature = "store-jsonl"))]
 mod short_dir;
 
 mod each;
 
+/// The cases run in two lists side by side. Only the first case starts programs, and those
+/// that take one replay lock more than once run after it.
 #[test]
 fn a_replay_on_an_in_process_host_scores_its_arms_under_their_config_within_its_limits_and_writes_nothing()
  {
-    each::cases!(
-        an_implement_replay_scores_a_passing_and_a_failing_run,
-        runs_alternate_under_each_cases_recorded_config_files,
-        a_plan_replays_scorer_runs_under_todays_config,
-        nothing_reaches_the_fake_code_hosts_write_side,
-        a_run_over_its_limit_fails,
-        a_replay_stops_at_its_budget,
-        a_replay_at_replay_budget_0_starts_no_agent_and_says_why,
-        a_second_replay_on_the_machine_is_refused,
-    );
+    std::thread::scope(|lanes| {
+        lanes.spawn(|| {
+            each::cases!(
+                an_implement_replay_scores_a_passing_and_a_failing_run,
+                a_replay_at_replay_budget_0_starts_no_agent_and_says_why,
+                a_second_replay_on_the_machine_is_refused,
+            );
+        });
+        lanes.spawn(|| {
+            each::cases!(
+                runs_alternate_under_each_cases_recorded_config_files,
+                a_plan_replays_scorer_runs_under_todays_config,
+                nothing_reaches_the_fake_code_hosts_write_side,
+                a_replay_stops_at_its_budget,
+                a_run_over_its_limit_fails,
+            );
+        });
+    });
 }
 
 use std::collections::BTreeMap;
@@ -58,12 +63,9 @@ use temet_work_core::replay::{
 use temet_work_core::{Command, Host, Peer, Reply, Request, World};
 use tracker::{BlockingTracker, FakeTracker, TrackedIssue, TrackedMilestone, TrackerError};
 
-/// A folder of the test's own, made empty.
-fn folder(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("replay-{name}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("a folder");
-    dir
+/// A folder of the test's own, removed when dropped.
+fn folder() -> short_dir::ShortDir {
+    short_dir::ShortDir::in_memory()
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -591,7 +593,7 @@ fn holding(dir: &Path, text: &str) -> Vec<PathBuf> {
 }
 
 fn an_implement_replay_scores_a_passing_and_a_failing_run() {
-    let dir = folder("scores");
+    let dir = folder();
     let (repo, base, head, diff) = checkout(&dir);
     let mut source = Fixture::new(&["1", "canary-1"], &base, &head, &diff);
     let spawns = Arc::new(Recording::default());
@@ -681,7 +683,7 @@ fn stage_under(stage: &str, key: &str, text: &str) -> IssueStep {
 }
 
 fn runs_alternate_under_each_cases_recorded_config_files() {
-    let dir = folder("recorded");
+    let dir = folder();
     let (base, head) = plain_commits();
     let mut source = Fixture::new(&["1", "2"], &base, &head, "");
     let text = "Lamps are lit at dusk.\n";
@@ -778,7 +780,7 @@ fn runs_alternate_under_each_cases_recorded_config_files() {
 }
 
 fn a_plan_replays_scorer_runs_under_todays_config() {
-    let dir = folder("plan-scorer");
+    let dir = folder();
     let (base, head) = plain_commits();
     let mut source = Fixture::new(&["1"], &base, &head, "");
     let text = "Lamps are lit at dusk.\n";
@@ -870,7 +872,7 @@ fn recorded_step(stage: &str, step: u32, started_ms: u64, brief: &str) -> IssueS
 
 #[test]
 fn a_chain_replay_runs_the_four_stages_in_order_and_reports_each_for_both_arms() {
-    let dir = folder("chain");
+    let dir = folder();
     let (base, head) = plain_commits();
     let mut source = Fixture::new(&["1"], &base, &head, "");
     source.steps = vec![
@@ -959,7 +961,7 @@ fn run_root_has_source(work: &Path) -> bool {
 }
 
 fn nothing_reaches_the_fake_code_hosts_write_side() {
-    let dir = folder("writes");
+    let dir = folder();
     let (base, head) = plain_commits();
     let mut source = Fixture::new(&["1"], &base, &head, "");
     let o = plain_opts(&dir);
@@ -1041,7 +1043,7 @@ fn nothing_reaches_the_fake_code_hosts_write_side() {
 
 fn a_run_over_its_limit_fails() {
     let (base, head) = plain_commits();
-    let dir = folder("limit");
+    let dir = folder();
     let mut source = Fixture::new(&["3", "4"], &base, &head, "");
     let mut o = plain_opts(&dir);
     o.tick = Duration::from_millis(5);
@@ -1091,7 +1093,7 @@ fn a_run_over_its_limit_fails() {
 }
 
 fn a_replay_stops_at_its_budget() {
-    let dir = folder("budget");
+    let dir = folder();
     let (base, head) = plain_commits();
     let mut source = Fixture::new(&["1", "2", "3"], &base, &head, "");
     let mut o = plain_opts(&dir);
@@ -1111,7 +1113,7 @@ fn a_replay_stops_at_its_budget() {
         report.text()
     );
 
-    let dir = folder("budget-running");
+    let dir = folder();
     let mut source = Fixture::new(&["1"], &base, &head, "");
     let mut o = plain_opts(&dir);
     o.budget_cents = 150;
@@ -1140,7 +1142,7 @@ fn a_replay_stops_at_its_budget() {
 }
 
 fn a_replay_at_replay_budget_0_starts_no_agent_and_says_why() {
-    let dir = folder("gate");
+    let dir = folder();
     let (base, head) = plain_commits();
     let mut source = Fixture::new(&["1"], &base, &head, "");
     let mut o = plain_opts(&dir);
@@ -1186,13 +1188,13 @@ fn a_replay_at_replay_budget_0_starts_no_agent_and_says_why() {
 }
 
 fn a_second_replay_on_the_machine_is_refused() {
-    let dir = folder("second");
+    let dir = folder();
     let (base, head) = plain_commits();
     let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
     let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
     let go_rx = Mutex::new(go_rx);
     let first = {
-        let (dir, base, head) = (dir.clone(), base.clone(), head.clone());
+        let (dir, base, head) = (dir.to_path_buf(), base.clone(), head.clone());
         std::thread::spawn(move || {
             let mut source = Fixture::new(&["1"], &base, &head, "");
             let o = plain_opts(&dir);
@@ -1236,7 +1238,6 @@ fn a_second_replay_on_the_machine_is_refused() {
 /// database of its own on the test server, against the local code host and tracker.
 #[cfg(all(feature = "store-postgres", feature = "store-jsonl"))]
 mod spawned {
-    use super::with_database;
     use super::*;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use temet_work::replay::live::{LiveSource, Spawned, running};
@@ -1303,7 +1304,8 @@ mod spawned {
     #[test]
     fn a_replays_own_daemon_needs_the_person_token_cleans_up_when_stopped_or_dead_and_ctrl_c_and_sigterm_stop_it()
      {
-        let _template = with_database::Database::new();
+        rt().block_on(postgres::store::testdb::made_template())
+            .unwrap_or_else(|e| panic!("{e}"));
         super::each::cases!(
             replay_cleanup_cases,
             todays_instruction_files_the_record_lacks_are_withheld,
@@ -1362,6 +1364,16 @@ mod spawned {
         server: postgres::store::PgConnectOptions,
     }
 
+    /// Does `work` for each of `names`, side by side.
+    fn each_at_once<const N: usize>(names: [&String; N], work: impl Fn(&str) + Sync) {
+        let work = &work;
+        std::thread::scope(|scope| {
+            for name in names {
+                scope.spawn(move || work(name));
+            }
+        });
+    }
+
     fn left_behind(state: &Path, here: &str) -> LeftBehind {
         let mut dead = Process::new("true").spawn().expect("true runs");
         dead.wait().expect("it ends");
@@ -1374,10 +1386,11 @@ mod spawned {
         let theirs = postgres::replay::name(&format!("{here}-o"), gone, now);
         let stale = postgres::replay::name(&format!("{here}-s"), gone, old);
         let held = postgres::replay::name(&format!("{here}-h"), 1, old);
-        for name in [&mine, &theirs, &stale, &held] {
-            rt.block_on(postgres::replay::create(&server, name, None))
+        each_at_once([&mine, &theirs, &stale, &held], |name| {
+            self::rt()
+                .block_on(postgres::replay::create(&server, name, None))
                 .expect("made");
-        }
+        });
         let hold = rt
             .block_on(postgres::replay::hold(&server, &held))
             .expect("held");
@@ -1401,7 +1414,12 @@ mod spawned {
         let short = super::short_dir::ShortDir::new();
         let state = short.path().join("s");
         let here = host("stopped");
-        let mut behind = left_behind(&state, &host("dead"));
+        let dir = folder();
+        let (mut behind, tree) = std::thread::scope(|scope| {
+            let tree = scope.spawn(|| checkout(&dir));
+            let behind = left_behind(&state, &host("dead"));
+            (behind, tree.join().expect("the checkout"))
+        });
         let stopped = Arc::new(Mutex::new(Vec::<String>::new()));
         let stops = stopped.clone();
         let mut d = bare(
@@ -1415,8 +1433,7 @@ mod spawned {
         d.template = Some(postgres::store::testdb::template());
         d.wait = Duration::from_secs(5);
         let scratch = d.scratch.clone();
-        let dir = folder("stopped");
-        let (repo, base, head, diff) = checkout(&dir);
+        let (repo, base, head, diff) = tree;
         let pidfile = dir.join("sleep.pid");
         let mut source = Fixture::new(&["1"], &base, &head, &diff);
         source.cases[0].case.command = Some(format!("echo $$ > {}; sleep 30", pidfile.display()));
@@ -1570,12 +1587,11 @@ mod spawned {
                 &behind.held,
             ))
             .expect("session closed");
-        for name in [&behind.theirs, &behind.held] {
-            behind
-                .rt
-                .block_on(postgres::replay::drop(&behind.server, name))
+        let server = &behind.server;
+        each_at_once([&behind.theirs, &behind.held], |name| {
+            rt().block_on(postgres::replay::drop(server, name))
                 .expect("dropped");
-        }
+        });
     }
 
     fn ctrl_c_and_sigterm_set_the_stop_flag() {
@@ -1597,7 +1613,7 @@ mod spawned {
 
     fn todays_instruction_files_the_record_lacks_are_withheld() {
         use temet_work_core::variants::{Do, Place};
-        let login = folder("login");
+        let login = folder();
         for (path, text) in [
             ("CLAUDE.md", "Today's own rules"),
             ("rules/watch.md", "Today's watch rules"),

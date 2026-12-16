@@ -5,6 +5,7 @@
 mod each;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 const APP: &str = env!("CARGO_PKG_NAME");
 
@@ -109,10 +110,16 @@ fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// The workspace's packages ([`read_workspace`]), read once.
+fn workspace() -> &'static [Krate] {
+    static READ: LazyLock<Vec<Krate>> = LazyLock::new(read_workspace);
+    &READ
+}
+
 /// The workspace's packages, read from their manifests: the root package and every
 /// member the root's `[workspace] members` names, each dependency named by its
 /// package as `cargo metadata` names it.
-fn workspace() -> Vec<Krate> {
+fn read_workspace() -> Vec<Krate> {
     let manifest = |dir: &Path| -> toml::Table {
         let path = dir.join("Cargo.toml");
         std::fs::read_to_string(&path)
@@ -228,13 +235,24 @@ fn named(ws: &[Krate], kind: Kind) -> Vec<String> {
         .collect()
 }
 
+/// Files with their texts.
+type Texts = &'static [(PathBuf, String)];
+
 /// Every `.rs` file under `dir/src`, with its text.
-fn sources(dir: &Path) -> Vec<(PathBuf, String)> {
+fn sources(dir: &Path) -> Texts {
     rust_files(dir.join("src"))
 }
 
+/// Every `.rs` file under `folder`, with its text ([`read_rust_files`]), read once.
+fn rust_files(folder: PathBuf) -> Texts {
+    static READ: Mutex<BTreeMap<PathBuf, Texts>> = Mutex::new(BTreeMap::new());
+    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+    read.entry(folder)
+        .or_insert_with_key(|folder| Vec::leak(read_rust_files(folder.clone())))
+}
+
 /// Every `.rs` file under `folder`, with its text.
-fn rust_files(folder: PathBuf) -> Vec<(PathBuf, String)> {
+fn read_rust_files(folder: PathBuf) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
     let mut todo = vec![folder];
     while let Some(d) = todo.pop() {
@@ -346,8 +364,8 @@ fn core_list_faults(ws: &[Krate], core: &Core) -> Vec<String> {
 
 fn every_crate_is_the_core_a_part_or_a_service_in_its_folder() {
     let ws = workspace();
-    let mut found = core_list_faults(&ws, &core());
-    for k in &ws {
+    let mut found = core_list_faults(ws, &core());
+    for k in ws {
         let folder = k
             .dir
             .file_name()
@@ -375,7 +393,7 @@ fn every_crate_is_the_core_a_part_or_a_service_in_its_folder() {
         }
     }
     assert!(
-        named(&ws, Kind::Part).len() > 1 && named(&ws, Kind::Service).len() > 1,
+        named(ws, Kind::Part).len() > 1 && named(ws, Kind::Service).len() > 1,
         "the workspace has parts and services"
     );
     assert!(
@@ -409,7 +427,7 @@ fn part_and_core_dependency_faults(ws: &[Krate], core: &Core) -> Vec<String> {
 }
 
 fn no_part_depends_on_another_and_core_depends_on_none() {
-    let found = part_and_core_dependency_faults(&workspace(), &core());
+    let found = part_and_core_dependency_faults(workspace(), &core());
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
@@ -446,7 +464,7 @@ fn host_dependency_faults(ws: &[Krate], core: &Core) -> Vec<String> {
 }
 
 fn a_parts_shipped_code_builds_without_the_host() {
-    let found = host_dependency_faults(&workspace(), &core());
+    let found = host_dependency_faults(workspace(), &core());
     assert!(found.is_empty(), "{}", found.join("\n"));
     let krate = |name: &str, normal: &[&str]| Krate {
         name: name.into(),
@@ -491,7 +509,7 @@ fn no_core_crate_grows_past_what_compiles_beside_the_others() {
         .map(|k| {
             let files = rust_files(k.dir.join("src"));
             let tests = rust_files(k.dir.join("tests"));
-            let all = files.iter().chain(&tests);
+            let all = files.iter().chain(tests);
             (
                 k.name.clone(),
                 all.map(|(_, text)| text.lines().count()).sum(),
@@ -651,13 +669,13 @@ fn service_dependency_faults(ws: &[Krate]) -> Vec<String> {
 }
 
 fn a_service_depends_on_the_parts_it_serves_only() {
-    let found = service_dependency_faults(&workspace());
+    let found = service_dependency_faults(workspace());
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
 fn a_service_serves_each_part_from_a_module_of_its_name() {
     let ws = workspace();
-    let parts = named(&ws, Kind::Part);
+    let parts = named(ws, Kind::Part);
     let mut found = Vec::new();
     for k in ws.iter().filter(|k| k.kind == Kind::Service) {
         let lib = std::fs::read_to_string(k.dir.join("src/lib.rs")).unwrap_or_default();
@@ -700,7 +718,7 @@ fn no_part_names_another_and_core_names_none() {
     {
         let files = sources(&k.dir);
         for (other, part) in others.iter().filter(|(o, _)| *o != k.name) {
-            for (path, text) in &files {
+            for (path, text) in files {
                 for name in names_of(other, *part)
                     .into_iter()
                     .filter(|name| text.contains(name.as_str()))
@@ -842,7 +860,7 @@ fn database_drivers_outside_the_service(ws: &[Krate]) -> Vec<String> {
 }
 
 fn only_the_postgres_service_uses_a_database_driver() {
-    let found = database_drivers_outside_the_service(&workspace());
+    let found = database_drivers_outside_the_service(workspace());
     assert!(
         found.is_empty(),
         "only {DATABASE_SERVICE} may use a database driver:\n{}",
@@ -888,7 +906,7 @@ fn the_root_registers_each_part_and_service_behind_its_feature() {
     let table: toml::Table = manifest.parse().expect("Cargo.toml is TOML");
     let shared = &table["workspace"]["dependencies"];
     let lib = std::fs::read_to_string(root().join("src/lib.rs")).expect("src/lib.rs");
-    let mut want: Vec<(String, String)> = named(&ws, Kind::Part)
+    let mut want: Vec<(String, String)> = named(ws, Kind::Part)
         .into_iter()
         .map(|p| (p.clone(), format!("{p} = [\"dep:{p}\"]")))
         .collect();
@@ -1003,7 +1021,7 @@ fn the_app_depends_on_the_core_only() {
         manifest.contains_key("workspace"),
         "app/Cargo.toml needs its own [workspace] table, so the main workspace does not build its UI library"
     );
-    let members: Vec<String> = workspace().into_iter().map(|k| k.name).collect();
+    let members: Vec<String> = workspace().iter().map(|k| k.name.clone()).collect();
     let allowed = core();
     let mut found = Vec::new();
     for table in ["dependencies", "dev-dependencies", "build-dependencies"] {

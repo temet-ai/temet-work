@@ -9,7 +9,7 @@
     feature = "store-jsonl"
 ))]
 
-mod each;
+use crate::each;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;

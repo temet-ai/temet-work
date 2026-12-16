@@ -2,8 +2,8 @@
 //! naming a value that is not true of this machine, are each refused and listed as a
 //! problem, and the last good file's values stay.
 
-mod each;
-mod with_database;
+use crate::each;
+use crate::with_database;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use temet_work_core::{Command, Host, Request, View, World};
 /// where the machine has it, as git waits on a busy disk, else in a [`short_dir::ShortDir`].
 struct Dir(PathBuf, Option<short_dir::ShortDir>);
 
-mod short_dir;
+use crate::short_dir;
 
 impl std::ops::Deref for Dir {
     type Target = PathBuf;

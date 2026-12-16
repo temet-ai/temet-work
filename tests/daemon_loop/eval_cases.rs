@@ -37,14 +37,14 @@ const AT_ONCE: Duration = Duration::from_secs(10);
 const WITHIN: Duration = Duration::from_secs(20);
 
 /// How long to wait between two reads of where the cases stand.
-const BETWEEN: Duration = Duration::from_millis(20);
+const BETWEEN: Duration = Duration::from_millis(5);
 
 /// The project and its name on the fake tracker and code host.
 const ANKH: &str = "ankh";
 const CITY_ANKH: &str = "city/ankh";
 
-#[path = "common/git_history.rs"]
-mod git_history;
+use crate::git_history;
+use crate::short_dir;
 use git_history::{MERGED_MS, commit};
 
 /// The test command every case of a project with one runs.
@@ -59,16 +59,6 @@ const VIMES_TEST: &str = "grep -q vimes_counts src/lib.sh\n";
 /// What `src/lib.sh` holds once the Watch counts its coppers.
 const COUNTED: &str = "watch_house() { echo 'Pseudopolis Yard'; }\n\
                        vimes_counts() { echo 'Carrot Detritus Nobby'; }\n";
-
-/// A folder for one test's files, under cargo's folder for test files.
-fn test_folder(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("eval-cases")
-        .join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("test folder");
-    dir
-}
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Process::new("git")
@@ -448,7 +438,7 @@ const COUNT: Change = Change {
 /// One repository checks the change kept as a case and every refusal for implement.
 #[test]
 fn merged_changes_keep_only_cases_whose_tests_fail_before_and_pass_after_and_watch_sees_none() {
-    let dir = test_folder("kept");
+    let dir = short_dir::ShortDir::in_memory();
     let changes = [COUNT, MIXED[0], MIXED[1], MIXED[2]];
     let repo = repo(&dir, &changes);
     let daemon = start(&dir, &repo);

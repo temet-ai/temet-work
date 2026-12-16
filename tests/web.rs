@@ -2050,6 +2050,15 @@ fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_pag
     let db = Database::new();
     let quiet_dir = folder("ports");
     let mut quiet = daemon(db.url(), &quiet_dir, "daemon_host = \"quirm\"\n");
+    answering(&quiet_dir, &mut quiet);
+    let none = listening(quiet.id());
+    let _ = quiet.kill();
+    let _ = quiet.wait();
+    assert_eq!(
+        none,
+        Vec::<String>::new(),
+        "no TCP port without web or listen"
+    );
 
     let dir = folder("ports-web");
     let file = dir.join("temet-work").join("web-token");
@@ -2068,15 +2077,6 @@ fn a_daemon_without_web_or_listen_opens_no_port_and_one_with_both_serves_the_pag
         db.url(),
         &dir,
         &format!("daemon_host = \"pseudopolis\"\nweb = \"{at}\"\nlisten = \"{listen}\"\n"),
-    );
-    answering(&quiet_dir, &mut quiet);
-    let none = listening(quiet.id());
-    let _ = quiet.kill();
-    let _ = quiet.wait();
-    assert_eq!(
-        none,
-        Vec::<String>::new(),
-        "no TCP port without web or listen"
     );
     answering(&dir, &mut serving);
     let ports = listening(serving.id());
@@ -2116,7 +2116,7 @@ fn the_health_route_answers_a_monitor_without_a_token() {
         Duration::from_secs(2)
     );
     let r = start_with(web::Serving {
-        health_within: Duration::from_millis(200),
+        health_within: Duration::from_millis(100),
         ..web::Serving::new(token_file("page-health"))
     });
     assert_eq!(r.store.pings(), 0, "the page pings nothing while idle");
@@ -2154,23 +2154,40 @@ fn the_health_route_answers_a_monitor_without_a_token() {
 
 #[test]
 fn the_page_serves_only_with_its_own_token() {
-    each::cases!(
-        the_page_checks_the_token_and_runs_no_command,
-        a_token_made_anew_refuses_the_old_one_at_once_and_ends_its_streams,
-        web_token_makes_a_file_only_its_user_reads_and_replaces_it_only_when_asked,
-        the_daemon_does_not_start_the_page_without_its_own_token_file,
-    );
+    std::thread::scope(|lanes| {
+        lanes.spawn(|| each::cases!(the_page_checks_the_token_and_runs_no_command));
+        lanes.spawn(|| {
+            each::cases!(a_token_made_anew_refuses_the_old_one_at_once_and_ends_its_streams);
+        });
+        lanes.spawn(|| {
+            each::cases!(
+                web_token_makes_a_file_only_its_user_reads_and_replaces_it_only_when_asked
+            );
+        });
+        lanes.spawn(|| {
+            each::cases!(the_daemon_does_not_start_the_page_without_its_own_token_file);
+        });
+    });
 }
 
+/// The case that counts keepalives in a short time runs alone, and the others side by side.
 #[test]
 fn the_pages_stream_follows_the_view() {
-    each::cases!(
-        a_follower_that_left_frees_its_place_at_the_next_keepalive,
-        a_view_that_changes_but_leaves_the_body_the_same_does_not_hold_back_the_keepalive,
-        a_client_that_sends_its_head_a_byte_at_a_time_is_cut_off_at_the_deadline,
-        an_issue_done_15_days_ago_leaves_an_idle_page,
-        the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_changed,
-    );
+    each::cases!(a_view_that_changes_but_leaves_the_body_the_same_does_not_hold_back_the_keepalive);
+    std::thread::scope(|lanes| {
+        lanes.spawn(|| {
+            each::cases!(a_follower_that_left_frees_its_place_at_the_next_keepalive);
+        });
+        lanes.spawn(|| {
+            each::cases!(a_client_that_sends_its_head_a_byte_at_a_time_is_cut_off_at_the_deadline);
+        });
+        lanes.spawn(|| each::cases!(an_issue_done_15_days_ago_leaves_an_idle_page));
+        lanes.spawn(|| {
+            each::cases!(
+                the_stream_sends_the_page_again_when_an_issue_moves_and_not_when_nothing_changed
+            );
+        });
+    });
 }
 
 #[test]

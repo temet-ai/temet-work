@@ -755,7 +755,7 @@ agent = "quick"  # the [[agent]] each role it runs is started as
 agents = { reviewer = "coder" }  # an [[agent]] for one role, which wins over agent: refiner, author, reviewer, arbiter, investigator, analyst
 ```
 
-`tests/documented_example.rs` loads this example and checks the program each role starts.
+`tests/configuration/documented_example.rs` loads this example and checks the program each role starts.
 
 In the project file, its tables give the project level, and the tables under a
 `[[milestone]]` give that milestone's:
@@ -931,12 +931,12 @@ Spaces at the end of such a line are not printed.
   neither.
 - Each setting's `Spec` says whether it is read per role (`per_role`). `World::resolve`
   drops the role for one that is not, so the listings and the parts get the same answer.
-  `tests/settings.rs` fails when a reader passes a role the `Spec` does not allow for, or
+  `tests/configuration/settings.rs` fails when a reader passes a role the `Spec` does not allow for, or
   passes none for a setting that takes one.
 - Each setting's `Spec` says the levels it is read at (`levels`). `set`, the plan check
   and the machine file refuse it at any other (`check_level`), and `World::resolve`
   passes those levels over, so the listings and the parts get the same answer. `unset`
-  does not check the level. `tests/settings.rs` fails when the table's Read at column and
+  does not check the level. `tests/configuration/settings.rs` fails when the table's Read at column and
   the `Spec`s disagree.
 - Each setting's `Spec` says whether an agent may set it: `May`, `ForAuthor` (a refiner
   may, for the author only: `model` and `effort`) or `MayNot`. The plan check, `set`,

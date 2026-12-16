@@ -1,6 +1,6 @@
 //! The daemon's start records on disk: marks appended beside a log are read back and counted.
 
-mod each;
+use crate::each;
 use temet_work::starts::{append, beside, read};
 use temet_work_core::starts::Mark;
 

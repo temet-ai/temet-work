@@ -1,23 +1,39 @@
-//! A folder of a test's own in /tmp, for its Unix sockets.
+//! A folder of a test's own, for its Unix sockets or for files it need not keep on disk.
+
+#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 
-/// A new folder in /tmp with a random name, open to its owner only, removed when dropped,
-/// so a socket path in it fits macOS's 104 bytes in any checkout.
+/// A new folder with a random name, open to its owner only, removed when dropped. A socket
+/// path in it fits macOS's 104 bytes in any checkout.
 pub struct ShortDir(PathBuf);
 
 impl ShortDir {
-    /// Makes the folder, with a name no other test or program can know first.
+    /// A folder in /tmp.
     pub fn new() -> Self {
+        Self::within(Path::new("/tmp")).unwrap_or_else(|e| panic!("a folder in /tmp: {e}"))
+    }
+
+    /// A folder in memory (`/dev/shm`) where one can be made there, else in /tmp, by a path
+    /// with no symbolic link. Programs may not run from it.
+    pub fn in_memory() -> Self {
+        Self::within(Path::new("/dev/shm")).unwrap_or_else(|_| {
+            let tmp = std::fs::canonicalize("/tmp").expect("/tmp");
+            Self::within(&tmp).unwrap_or_else(|e| panic!("a folder in /tmp: {e}"))
+        })
+    }
+
+    /// Makes the folder in `base`, with a name no other test or program can know first.
+    fn within(base: &Path) -> std::io::Result<Self> {
         use std::hash::{BuildHasher, RandomState};
         use std::os::unix::fs::DirBuilderExt;
         loop {
             let n = RandomState::new().hash_one(std::time::SystemTime::now());
-            let dir = PathBuf::from(format!("/tmp/temet-work-{n:016x}"));
+            let dir = base.join(format!("temet-work-{n:016x}"));
             match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
-                Ok(()) => return Self(dir),
+                Ok(()) => return Ok(Self(dir)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => panic!("a folder in /tmp: {e}"),
+                Err(e) => return Err(e),
             }
         }
     }

@@ -5147,30 +5147,38 @@ mod tests {
     /// rota.
     #[cfg(feature = "codehost")]
     fn watch_origin(dir: &Path) -> PathBuf {
+        use crate::git_history::{bare, commit};
         let repo = dir.join("watch");
-        std::fs::create_dir_all(repo.join(".temet-work")).expect("repo");
-        std::fs::create_dir_all(repo.join("src")).expect("src");
-        let write = |path: &str, text: &str| std::fs::write(repo.join(path), text).expect("write");
-        git(&repo, &["init", "--quiet", "-b", "main"]);
-        write(".temet-work/config.toml", "[review]\nrounds = 2\n");
-        std::fs::create_dir_all(repo.join("roles")).unwrap();
-        write("roles/vimes.md", "Read the roster");
-        write("src/rota.rs", "pub fn rota() {}\n");
-        git(&repo, &["add", "."]);
-        git(&repo, &["commit", "--quiet", "-m", "The watch house"]);
-        for (number, path, text) in [
-            ("57", ".temet-work/config.toml", "[review]\nrounds = 1\n"),
-            ("59", "src/rota.rs", "pub fn rota() { night() }\n"),
+        let mut stream = String::new();
+        commit(
+            &mut stream,
+            1,
+            "refs/heads/main",
+            None,
+            "The watch house",
+            &[
+                (".temet-work/config.toml", "[review]\nrounds = 2\n"),
+                ("roles/vimes.md", "Read the roster"),
+                ("src/rota.rs", "pub fn rota() {}\n"),
+            ],
+        );
+        for (mark, number, path, text) in [
+            (2, "57", ".temet-work/config.toml", "[review]\nrounds = 1\n"),
+            (3, "59", "src/rota.rs", "pub fn rota() { night() }\n"),
         ] {
-            git(&repo, &["checkout", "--quiet", "--detach", "main"]);
-            write(path, text);
-            git(&repo, &["commit", "--quiet", "-am", "A change"]);
-            git(
-                &repo,
-                &["update-ref", &format!("refs/pull/{number}/head"), "HEAD"],
+            let pull = format!("refs/pull/{number}/head");
+            commit(
+                &mut stream,
+                mark,
+                &pull,
+                Some(1),
+                "A change",
+                &[(path, text)],
             );
         }
-        git(&repo, &["checkout", "--quiet", "main"]);
+        bare(&repo.join(".git"), &stream);
+        git(&repo, &["config", "core.bare", "false"]);
+        git(&repo, &["reset", "--quiet", "--hard"]);
         repo
     }
 
@@ -5367,27 +5375,34 @@ mod tests {
             part.add(Box::new(fake));
             part
         };
-        let part = code_host("ready");
-        let mut host = Host::new(working(), vec![Box::new(part)]).defer();
-        assert_eq!(
-            as_the_daemon(&mut host, &ready_of("57")),
-            Reply::Refused {
-                conflict: None,
-                why:
-                    "pull request 57 in watch (ankh-morpork/watch) edits .temet-work/config.toml; \
-                      only a person changes the project's configuration under .temet-work/, so \
-                      take that change out of the pull request and run ready again"
+        std::thread::scope(|lanes| {
+            lanes.spawn(|| {
+                workflow_jobs_recheck_the_issue_and_project_before_writing(
+                    &origin,
+                    code_host("roles"),
+                );
+            });
+            let part = code_host("ready");
+            let mut host = Host::new(working(), vec![Box::new(part)]).defer();
+            assert_eq!(
+                as_the_daemon(&mut host, &ready_of("57")),
+                Reply::Refused {
+                    conflict: None,
+                    why: "pull request 57 in watch (ankh-morpork/watch) edits \
+                          .temet-work/config.toml; only a person changes the project's \
+                          configuration under .temet-work/, so take that change out of the pull \
+                          request and run ready again"
                         .into()
-            }
-        );
-        assert_eq!(host.world().issues[&watch_12()].stage, Stage::Working);
-        assert_eq!(
-            as_the_daemon(&mut host, &ready_of("59")),
-            Reply::Done {
-                text: "watch#12 is in review, round 1".into()
-            }
-        );
-        workflow_jobs_recheck_the_issue_and_project_before_writing(&origin, code_host("roles"));
+                }
+            );
+            assert_eq!(host.world().issues[&watch_12()].stage, Stage::Working);
+            assert_eq!(
+                as_the_daemon(&mut host, &ready_of("59")),
+                Reply::Done {
+                    text: "watch#12 is in review, round 1".into()
+                }
+            );
+        });
         #[cfg(feature = "harness")]
         offers_cli_and_mcp_share_the_daemon_read(&origin, code_host("offers"));
         std::fs::remove_dir_all(dir).unwrap();

@@ -14,22 +14,32 @@ fn database_start_provisions_once() {
         ]),
         Ok(("watch", 5544))
     );
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(format!("target/tmp/database-start-{}", std::process::id()));
+    std::thread::scope(|lanes| {
+        for cases in [
+            &["new", "conflict", "inspect", "busy", "probe"][..],
+            &[
+                "stopped",
+                "podman",
+                "timeout",
+                "lost",
+                "bootstrap",
+                "selected",
+            ],
+        ] {
+            lanes.spawn(move || provisions_once(cases));
+        }
+    });
+}
+
+/// Starts a database in a folder of its own for each of `cases`, the engines faked.
+fn provisions_once(cases: &[&str]) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "target/tmp/database-start-{}-{}",
+        std::process::id(),
+        cases[0]
+    ));
     let _ = fs::remove_dir_all(&root);
-    for case in [
-        "new",
-        "stopped",
-        "podman",
-        "conflict",
-        "inspect",
-        "busy",
-        "timeout",
-        "lost",
-        "bootstrap",
-        "probe",
-        "selected",
-    ] {
+    for &case in cases {
         let dir = root.join(case);
         let path = dir.join("temet-work/database");
         let role = dir.join("temet-work/postgres/watch/temet_work");

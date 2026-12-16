@@ -1,7 +1,7 @@
 //! `parts()` returns exactly the parts this build compiled in, each once, in the
 //! registration order.
 
-mod each;
+use crate::each;
 
 fn the_build_returns_each_compiled_in_part_once() {
     let ids: Vec<&str> = temet_work::parts().iter().map(|p| p.id()).collect();

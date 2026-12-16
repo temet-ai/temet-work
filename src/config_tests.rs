@@ -88,6 +88,19 @@ fn world_of(text: &str) -> World {
 }
 
 #[test]
+fn a_machine_file_is_read_checked_and_changed() {
+    cases![
+        web_daemon_host_and_listen_are_read_and_a_bad_one_is_refused_naming_its_key,
+        projects_become_their_folders_and_a_bad_path_or_id_is_refused,
+        each_key_and_setting_belongs_to_one_file_and_an_old_one_is_named,
+        groups_and_agents_are_held_to_their_roles_runtimes_and_ladders,
+        apply_and_the_machine_tables_reach_the_world_or_change_nothing,
+        accounts_are_read_kept_and_refused,
+        variants_are_read_with_their_pieces_and_a_piece_that_cannot_run_is_refused,
+        config_commands_make_the_events_of_the_matching_file_save,
+    ];
+}
+
 fn web_daemon_host_and_listen_are_read_and_a_bad_one_is_refused_naming_its_key() {
     cases![
         reads_where_the_status_page_is_served,
@@ -100,7 +113,6 @@ fn web_daemon_host_and_listen_are_read_and_a_bad_one_is_refused_naming_its_key()
     ];
 }
 
-#[test]
 fn projects_become_their_folders_and_a_bad_path_or_id_is_refused() {
     cases![
         a_project_with_authors_gets_that_many_worktrees_of_its_checkout,
@@ -115,7 +127,6 @@ fn projects_become_their_folders_and_a_bad_path_or_id_is_refused() {
     ];
 }
 
-#[test]
 fn each_key_and_setting_belongs_to_one_file_and_an_old_one_is_named() {
     cases![
         a_file_in_the_old_shape_stops_the_start_naming_each_old_key_and_its_replacement,
@@ -128,7 +139,6 @@ fn each_key_and_setting_belongs_to_one_file_and_an_old_one_is_named() {
     ];
 }
 
-#[test]
 fn groups_and_agents_are_held_to_their_roles_runtimes_and_ladders() {
     cases![
         a_group_says_what_it_does_with_an_agent_for_each_role,
@@ -144,7 +154,6 @@ fn groups_and_agents_are_held_to_their_roles_runtimes_and_ladders() {
     ];
 }
 
-#[test]
 fn apply_and_the_machine_tables_reach_the_world_or_change_nothing() {
     cases![
         only_a_changed_personal_schedule_is_published,
@@ -157,7 +166,6 @@ fn apply_and_the_machine_tables_reach_the_world_or_change_nothing() {
     ];
 }
 
-#[test]
 fn accounts_are_read_kept_and_refused() {
     cases![
         accounts_are_read_on_this_machine_by_default_and_become_events_once,
@@ -168,7 +176,6 @@ fn accounts_are_read_kept_and_refused() {
     ];
 }
 
-#[test]
 fn variants_are_read_with_their_pieces_and_a_piece_that_cannot_run_is_refused() {
     cases![
         variants_are_read_with_their_pieces_and_become_events_once,
@@ -1734,7 +1741,6 @@ fn a_setting_naming_an_undeclared_variant_is_refused() {
     );
 }
 
-#[test]
 fn config_commands_make_the_events_of_the_matching_file_save() {
     use temet_work_core::machine::MachineChange as C;
     const BASE: &str = r#"

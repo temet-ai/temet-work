@@ -3,11 +3,11 @@
 //! agree.
 #![cfg(feature = "store")]
 
-mod each;
+use crate::each;
 #[path = "shared/machines.rs"]
 mod machines;
 #[cfg(feature = "tracker")]
-mod reports;
+use crate::reports;
 use temet_work_core::Commands as _;
 
 use std::sync::atomic::{AtomicU64, Ordering};

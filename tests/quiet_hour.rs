@@ -23,18 +23,34 @@ mod each;
 #[test]
 fn an_hour_with_nothing_changed_costs_only_conditional_checks_and_each_delivery_wakes_only_the_read_it_names()
  {
-    each::cases!(
-        an_hour_with_nothing_changed_makes_no_full_read_after_the_first,
-        with_the_channel_connected_an_hour_with_nothing_changed_makes_no_request,
-        an_issues_delivery_makes_one_conditional_sync_of_its_repository,
-        a_check_run_delivery_makes_one_read_of_its_pull_request,
-        a_delivery_with_a_bad_signature_reads_nothing,
-        a_drop_brings_the_timed_checks_back_and_a_reconnect_makes_one_sync,
-        a_push_to_the_default_branch_reads_the_pull_request_at_once_and_again_ci_every_later,
-        a_ci_ask_is_answered_from_the_checks_the_review_read_holds,
-        a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a_delivery_says,
-        a_channel_that_keeps_dropping_reads_at_most_once_each_ci_every_and_sync_every,
-    );
+    std::thread::scope(|lanes| {
+        lanes.spawn(|| {
+            each::cases!(
+                an_hour_with_nothing_changed_makes_no_full_read_after_the_first,
+                a_ci_ask_is_answered_from_the_checks_the_review_read_holds,
+            );
+        });
+        lanes.spawn(|| {
+            each::cases!(
+                with_the_channel_connected_an_hour_with_nothing_changed_makes_no_request,
+                an_issues_delivery_makes_one_conditional_sync_of_its_repository,
+                a_check_run_delivery_makes_one_read_of_its_pull_request,
+            );
+        });
+        lanes.spawn(|| {
+            each::cases!(
+                a_merge_waiting_on_main_with_the_channel_connected_reads_it_again_only_when_a_delivery_says,
+                a_delivery_with_a_bad_signature_reads_nothing,
+            );
+        });
+        lanes.spawn(|| {
+            each::cases!(
+                a_push_to_the_default_branch_reads_the_pull_request_at_once_and_again_ci_every_later,
+                a_drop_brings_the_timed_checks_back_and_a_reconnect_makes_one_sync,
+                a_channel_that_keeps_dropping_reads_at_most_once_each_ci_every_and_sync_every,
+            );
+        });
+    });
 }
 
 const REPO: &str = "/repos/ankh-morpork/watch";
@@ -103,6 +119,7 @@ fn fake_with(now: Arc<AtomicU64>, seen: Arc<Mutex<Vec<Seen>>>, overrides: Overri
     let base = format!("http://{}", listener.local_addr().expect("address"));
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
+            let _ = stream.set_nodelay(true);
             let mut reader = BufReader::new(stream.try_clone().expect("clone"));
             let mut line = String::new();
             let _ = reader.read_line(&mut line);
@@ -293,6 +310,7 @@ fn channel() -> (String, mpsc::Sender<Say>, Arc<AtomicUsize>) {
     std::thread::spawn(move || {
         let (mut open, mut flap) = (true, false);
         for stream in listener.incoming().flatten() {
+            let _ = stream.set_nodelay(true);
             let mut reader = BufReader::new(stream.try_clone().expect("clone"));
             loop {
                 let mut line = String::new();
@@ -386,8 +404,12 @@ impl Rig {
         let overrides = Overrides::default();
         let base = fake_with(Arc::clone(&now), Arc::clone(&seen), Arc::clone(&overrides));
         let (url, say, taken) = channel();
-        let secrets = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("quiet-hour-{}", std::process::id()));
+        static RIGS: AtomicUsize = AtomicUsize::new(0);
+        let secrets = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "quiet-hour-{}-{}",
+            std::process::id(),
+            RIGS.fetch_add(1, Ordering::SeqCst)
+        ));
         let file = secrets.join("ankh-morpork/watch");
         std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
         std::fs::write(&file, format!("{SECRET}\n")).expect("secret");

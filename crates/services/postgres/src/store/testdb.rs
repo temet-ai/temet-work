@@ -61,6 +61,29 @@ pub fn template() -> String {
     format!("tw_tpl_{}", &migrate::digest()[..16])
 }
 
+/// The template's name, once the server has it, for a test that copies it itself.
+pub async fn made_template() -> Result<String, String> {
+    let admin = admin()?;
+    let mut conn = PgConnection::connect_with(&admin)
+        .await
+        .map_err(err("connecting"))?;
+    template_on(&mut conn, &admin).await
+}
+
+/// [`made_template`] on `conn`, one process at a time.
+async fn template_on(conn: &mut PgConnection, admin: &PgConnectOptions) -> Result<String, String> {
+    let tpl = template();
+    sqlx::query("SELECT pg_advisory_lock(hashtext('temet_work_test_template'))")
+        .execute(&mut *conn)
+        .await
+        .map_err(err("waiting for the template"))?;
+    let made = make_template(conn, admin, &tpl).await;
+    let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext('temet_work_test_template'))")
+        .execute(&mut *conn)
+        .await;
+    made.map(|()| tpl)
+}
+
 impl TestDb {
     /// A new database copied from the template, making the template first
     /// when this is the first test since the migrations changed.
@@ -69,16 +92,7 @@ impl TestDb {
         let mut conn = PgConnection::connect_with(&admin)
             .await
             .map_err(err("connecting"))?;
-        let tpl = template();
-        sqlx::query("SELECT pg_advisory_lock(hashtext('temet_work_test_template'))")
-            .execute(&mut conn)
-            .await
-            .map_err(err("waiting for the template"))?;
-        let made = make_template(&mut conn, &admin, &tpl).await;
-        let _ = sqlx::query("SELECT pg_advisory_unlock(hashtext('temet_work_test_template'))")
-            .execute(&mut conn)
-            .await;
-        made?;
+        let tpl = template_on(&mut conn, &admin).await?;
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let name = format!(
             "tw_t_{}_{}_{}",
@@ -160,11 +174,18 @@ impl TestDb {
         &self.name
     }
 
-    /// Drops it, ending any connection still on it.
+    /// Drops it, ending any connection still on it and waiting for the server to close
+    /// each one first.
     pub async fn drop(self) -> Result<(), String> {
         let mut conn = PgConnection::connect_with(&self.admin)
             .await
             .map_err(err("connecting"))?;
+        sqlx::query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1")
+            .bind(&self.name)
+            .execute(&mut conn)
+            .await
+            .map_err(err("ending a test's connections"))?;
+        let _ = wait_for_disconnect(&self.admin, &self.name).await;
         named(format!(
             "DROP DATABASE IF EXISTS {} WITH (FORCE)",
             self.name

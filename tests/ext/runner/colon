@@ -26,6 +26,7 @@ import time
 PROTOCOL = sys.argv[sys.argv.index("--protocol") + 1] if "--protocol" in sys.argv else "runner/1.3"
 
 lock = threading.Lock()
+wrote = threading.Condition(lock)
 terminals = {}
 queued = []
 listed_once = [True]
@@ -56,11 +57,13 @@ def read(tid, stream):
     for chunk in iter(lambda: stream.read1(4096), b""):
         with lock:
             terminals[tid]["screen"] += chunk.decode(errors="replace")
+            wrote.notify_all()
     with lock:
         t = terminals[tid]
         if not t["gone"]:
             t["gone"] = True
             queued.append(update(tid, "Gone"))
+        wrote.notify_all()
 
 
 def start(params):
@@ -78,7 +81,7 @@ def start(params):
         # again: the daemon still holds the ids of the terminals it lost.
         tid = f"colon-{os.getpid()}-{started[0]}"
         terminals[tid] = {"child": child, "labels": params.get("labels", {}), "screen": "",
-                          "gone": False, "sent": 0.0}
+                          "gone": False, "sent": 0.0, "due": 0}
         queued.append(update(tid, "Unknown"))
     threading.Thread(target=read, args=(tid, child.stdout), daemon=True).start()
     return tid
@@ -90,6 +93,7 @@ def send(params, text):
         if t["gone"]:
             raise Refused("Gone", "the terminal's program has ended")
         t["sent"] = time.monotonic()
+        t["due"] = max(t["due"], t["screen"].count("\n")) + text.count("\n")
         child = t["child"]
     try:
         child.stdin.write(text.encode())
@@ -100,13 +104,15 @@ def send(params, text):
 
 def screen(params):
     with lock:
-        sent = known(params["terminal"])["sent"]
-    # What was just sent has a moment to come back.
-    wait = sent + 0.1 - time.monotonic()
-    if wait > 0:
-        time.sleep(wait)
-    with lock:
-        return known(params["terminal"])["screen"]
+        t = known(params["terminal"])
+        # Every line sent has a moment to come back.
+        until = t["sent"] + 0.1
+        while not t["gone"] and t["screen"].count("\n") < t["due"]:
+            wait = until - time.monotonic()
+            if wait <= 0:
+                break
+            wrote.wait(wait)
+        return t["screen"]
 
 
 def stop(params):
