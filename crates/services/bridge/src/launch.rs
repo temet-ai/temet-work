@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::confine::{self, Rules};
 use crate::secret::Secret;
 
 /// The variables of the daemon's that a program without a manifest is started with, when
@@ -108,11 +109,7 @@ impl Granted {
                     "the granted path {shown} is too wide: it holds your whole home folder"
                 ));
             }
-            let kept = self.kept_out.iter().find(|kept| {
-                let kept = kept.canonicalize().unwrap_or_else(|_| kept.to_path_buf());
-                kept.starts_with(&real) || real.starts_with(&kept)
-            });
-            if let Some(kept) = kept {
+            if let Some(kept) = confine::reaches(&real, &self.kept_out) {
                 return Err(format!(
                     "the granted path {shown} reaches {}, which no extension may",
                     kept.display()
@@ -132,30 +129,44 @@ pub(crate) fn too_wide(path: &Path) -> bool {
 
 impl Launch {
     /// The command that starts the program, in `folder` when the call is about one, with
-    /// no pipes set.
-    pub(crate) fn command(&self, folder: Option<&Path>) -> Result<Command, String> {
+    /// no pipes set, and what it is held to when it has a manifest.
+    pub(crate) fn command(
+        &self,
+        folder: Option<&Path>,
+    ) -> Result<(Command, Option<Rules>), String> {
         let (program, args) = self.command.split_first().ok_or("its command is empty")?;
         let mut command = Command::new(program);
         command.args(args).env_clear();
-        match &self.granted {
-            Some(granted) => {
-                granted.reached(&granted.read, folder)?;
-                granted.reached(&granted.write, folder)?;
-                command
-                    .envs(granted.variables(|name| std::env::var(name).ok()))
-                    .current_dir(folder.unwrap_or(&granted.home));
+        let Some(granted) = &self.granted else {
+            command.envs(
+                PASSED_ON
+                    .iter()
+                    .filter_map(|k| Some((*k, std::env::var_os(k)?))),
+            );
+            if let Some(home) = std::env::var_os("HOME") {
+                command.current_dir(home);
             }
-            None => {
-                command.envs(
-                    PASSED_ON
-                        .iter()
-                        .filter_map(|k| Some((*k, std::env::var_os(k)?))),
-                );
-                if let Some(home) = std::env::var_os("HOME") {
-                    command.current_dir(home);
-                }
-            }
+            return Ok((command, None));
+        };
+        let variables = granted.variables(|name| std::env::var(name).ok());
+        let path = variables.iter().find(|(name, _)| name == "PATH");
+        let path = path.map_or("", |(_, value)| value.as_str());
+        let mut rules = Rules {
+            read: granted.reached(&granted.read, folder)?,
+            write: granted.reached(&granted.write, folder)?,
+            net: !granted.net.is_empty(),
+            kept_out: granted.kept_out.clone(),
+            ..Rules::default()
+        };
+        confine::code(Path::new(program), path, &mut rules.code)?;
+        for name in granted.commands.iter().filter_map(|c| c.first()) {
+            confine::found(name, path)
+                .and_then(|program| confine::code(&program, path, &mut rules.code))
+                .map_err(|why| format!("the granted command {name}: {why}"))?;
         }
-        Ok(command)
+        command
+            .envs(variables)
+            .current_dir(folder.unwrap_or(&granted.home));
+        Ok((command, Some(rules)))
     }
 }

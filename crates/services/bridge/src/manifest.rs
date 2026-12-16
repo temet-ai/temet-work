@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
+use crate::confine::{Confined, LIBRARIES, NETWORK};
 use crate::launch::{Granted, Launch, Place, too_wide};
 use crate::secret::{Secret, whole};
 
@@ -424,6 +425,67 @@ impl Manifest {
     /// The folder the manifest is in.
     pub fn folder(&self) -> &Path {
         self.file.parent().unwrap_or(&self.file)
+    }
+
+    /// What it is, what it asks for and how far `confined` holds it to that, for a person to
+    /// read before they agree.
+    pub fn preview(&self, confined: Confined) -> Result<String, String> {
+        let beside = self.folder();
+        let program = self.program()?;
+        let mut run = vec![program.to_string_lossy().into_owned()];
+        run.extend(self.run.iter().skip(1).cloned());
+        let path = |text: &String| match real(text, beside) {
+            Ok(Place::Folder) => format!("{text}, the folder a call is about"),
+            Ok(Place::At(real)) if real == Path::new(text) => text.clone(),
+            Ok(Place::At(real)) => format!("{text}, which is {}", real.display()),
+            Err(_) => format!("{text}, which is not there or cannot be granted"),
+        };
+        let asks = &self.asks;
+        let lists = [
+            ("Hosts it says it reaches", asks.net.clone()),
+            (
+                "Programs it starts",
+                asks.commands.iter().map(|c| c.join(" ")).collect(),
+            ),
+            ("Reads", asks.read.iter().map(path).collect()),
+            ("Reads and changes", asks.write.iter().map(path).collect()),
+            ("Variables of the daemon's", asks.env.clone()),
+            ("Secrets sent with each call", asks.secrets.clone()),
+            (
+                "Calls that change something, refused in a read-only run",
+                self.acts.iter().cloned().collect(),
+            ),
+        ];
+        let mut out = format!(
+            "{} {}, a {} extension that speaks {}\nRuns: {}\n",
+            self.id,
+            self.version,
+            self.family,
+            self.protocol,
+            run.join(" ")
+        );
+        for (name, list) in lists {
+            let shown = if list.is_empty() {
+                "none".into()
+            } else {
+                list.join("; ")
+            };
+            out.push_str(&format!("{name}: {shown}\n"));
+        }
+        out.push_str(&format!("On this machine: {confined}\n"));
+        if let Confined::Yes { .. } = confined {
+            out.push_str(&format!(
+                "It can also read, whatever is granted: {}\n",
+                LIBRARIES.join(", ")
+            ));
+            if !asks.net.is_empty() {
+                out.push_str(&format!(
+                    "With a host granted it can also read: {}\n",
+                    NETWORK.join(", ")
+                ));
+            }
+        }
+        Ok(out)
     }
 
     /// The program: a file in the manifest's folder, once its links are followed.

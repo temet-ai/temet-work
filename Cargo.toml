@@ -36,6 +36,9 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 # Reads the clock time on an agent's error line in the daemon's time zone.
 jiff = { version = "1.0", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 rustix = "1.1"
+# Linux: confines an extension's program to the paths it was granted, with no unsafe code
+# of ours (crates/services/bridge/src/confine.rs).
+landlock = "0.4.8"
 # macOS: kqueue, to read the configuration again when it is saved, with no
 # unsafe code of ours (rustix's kevent is unsafe).
 nix = { version = "0.32", default-features = false, features = ["event"] }

@@ -2,6 +2,7 @@
 //! names, spoken to in JSON-RPC lines ([`rpc`], `docs/extensions.md`), started with what
 //! its manifest asks for and the machine file grants ([`manifest`], [`launch`]).
 
+pub mod confine;
 pub mod launch;
 pub mod manifest;
 pub mod rpc;

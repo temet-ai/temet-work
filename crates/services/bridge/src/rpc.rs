@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::confine::{self, Confined};
 use crate::launch::Launch;
 use crate::secret;
 
@@ -101,6 +102,8 @@ struct Inner {
     /// How many children have been started: the generation of the newest.
     spawns: AtomicU64,
     recorded: Arc<Mutex<Option<Vec<Value>>>>,
+    /// Whether the last child started was held to its grants.
+    confined: Arc<Mutex<Option<Confined>>>,
 }
 
 /// The running child.
@@ -157,6 +160,7 @@ impl Rpc {
                 stopped: AtomicBool::new(false),
                 spawns: AtomicU64::new(0),
                 recorded: Arc::default(),
+                confined: Arc::default(),
             }),
             read_only: false,
         }
@@ -212,6 +216,7 @@ impl Rpc {
                 stopped: AtomicBool::new(false),
                 spawns: AtomicU64::new(0),
                 recorded: Arc::clone(&inner.recorded),
+                confined: Arc::clone(&inner.confined),
             }),
             read_only: self.read_only,
         })
@@ -233,6 +238,12 @@ impl Rpc {
     /// How many times the child has exited since the bridge was made.
     pub fn exits(&self) -> u64 {
         self.inner.exits.load(Ordering::SeqCst)
+    }
+
+    /// Whether the last child started was held to its grants; `None` before the first and
+    /// for an extension with no manifest.
+    pub fn confined(&self) -> Option<Confined> {
+        *lock(&self.inner.confined)
     }
 
     /// Whether the child is running now.
@@ -568,8 +579,8 @@ impl Rpc {
     /// Starts the child as its [`Launch`] says, and the thread that reads its answers.
     fn spawn(&self) -> Result<Live, Failed> {
         let inner = &self.inner;
-        let failed = |why| Failed::Unanswered(format!("extension {}: {why}", inner.id));
-        let mut command = inner
+        let failed = |why: String| Failed::Unanswered(format!("extension {}: {why}", inner.id));
+        let (mut command, rules) = inner
             .launch
             .command(inner.folder.as_deref())
             .map_err(failed)?;
@@ -577,10 +588,11 @@ impl Rpc {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        let mut child = command.spawn().map_err(|e| {
-            let program = command.get_program().to_string_lossy();
-            failed(format!("cannot start {program}: {e}"))
-        })?;
+        let (mut child, confined) = confine::spawn(&mut command, rules.as_ref()).map_err(failed)?;
+        let before = std::mem::replace(&mut *lock(&inner.confined), confined);
+        if let Some(now) = confined.filter(|now| before != Some(*now)) {
+            eprintln!("extension {}: {now}", inner.id);
+        }
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();
             return Err(Failed::Unanswered(format!(

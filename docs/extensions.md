@@ -385,8 +385,41 @@ The program starts with these and nothing else:
 | Given | What |
 |---|---|
 | Variables | `PATH=/usr/local/bin:/usr/bin:/bin` and `LANG=C.UTF-8`, the same on every machine, and each granted variable with the daemon's value when it has one. Granting `PATH` or `LANG` gives the daemon's instead. `HOME` is not set unless it is granted. No `TEMET_WORK_*` variable can be. |
-| Secrets | `_meta.secrets`, an object of the granted secrets by name, in each call but `discover`. A manifest that asks for one secret gets it as `_meta.secret` as well. Each is read at each call from a variable or from a plain file of at most 64 KiB that only its owner may read. A call whose secret cannot be read is not sent. The values are taken out of the answer, or the error, of every family. |
+| Secrets | `_meta.secrets`, an object of the granted secrets by name, in each call but `discover`. A manifest that asks for one secret gets it as `_meta.secret` as well. Each is read at each call from a variable or from a plain file of at most 64 KiB that only its owner may read. A call whose secret cannot be read is not sent. The values are taken out of the answer, or the error, of every family, so a runtime that puts a granted secret in a program it returns, as a variable or an argument, has `[secret]` there instead. Such a runtime has to let the agent's program find its own credential. |
 | Folder | The manifest's folder. A runtime's call about a folder on this machine (`program`, `schedule_program`, `resume_program`, `trust`, `trust_program`, `has_session`, `has_session_program`) starts a program of its own in that folder, which ends after the answer. A folder that is on another machine is only named in the call. A runner holds its terminals, so it is one program, and a tracker's calls are about no folder. |
+
+### Confinement on Linux
+
+On a kernel with Landlock, a program with a manifest is held to its grants
+(`bridge::confine`), and so is every program it starts:
+
+| It may | Which files |
+|---|---|
+| Start | Its own file, each program in the granted `commands`, the interpreter the first line of each names (found through `env` on its `PATH`) and the loader a compiled one names. Nothing else, so no file of a granted folder can be started. |
+| Read | Those files, the granted `read` and `write` paths, the shared library folders (`/lib`, `/lib32`, `/lib64`, `/usr/lib`, `/usr/lib32`, `/usr/lib64`, `/usr/local/lib`, `/usr/local/lib64`), `/etc/ld.so.cache`, `/etc/localtime`, `/usr/share/zoneinfo` and `/dev/urandom`. |
+| Read, with a host granted | `/etc/resolv.conf`, `/etc/hosts`, `/etc/host.conf`, `/etc/nsswitch.conf`, `/etc/gai.conf`, `/etc/services`, and the public certificates: `/etc/ssl/certs`, `/etc/ssl/cert.pem`, `/etc/ssl/ca-bundle.pem`, `/etc/ssl/openssl.cnf`, `/etc/pki/tls/certs`, `/etc/pki/tls/cert.pem`, `/etc/pki/ca-trust/extracted`, `/etc/ca-certificates/extracted`, `/usr/share/ca-certificates`, `/usr/local/share/ca-certificates`. |
+| Change | The granted `write` paths and `/dev/null`. |
+| Connect or listen over TCP | Only with a host granted, on Linux 6.7 and later. An older kernel refuses no TCP. |
+
+The other files beside the manifest are not readable unless `read` lists them, and neither are
+`/proc`, `/etc/ssl/private`, the home folder or the daemon's configuration. A granted path may
+not hold or be in temet-work's configuration folder. On NixOS the libraries are in `/nix/store`,
+which the manifest has to ask for. A granted command that starts helpers of its own, as `git`
+does, needs each helper in `commands` by its path.
+
+What is shown and not enforced, on any system: which host the program reaches, UDP, the
+arguments it gives a command, and Unix sockets. An interpreter it may start can run any script
+it may read. A runner that starts agents itself passes its confinement on to them, so it needs
+every path and program they need.
+
+When the kernel has Landlock and a rule cannot be applied, such as a granted command that is not
+installed, the program is not started. When the kernel lacks Landlock or has it turned off, and
+on macOS, which has none, the program runs as you and can read, change, start and reach whatever
+you can. Its variables, its secrets, its folder and `acts` are held to all the same. The daemon
+writes on its standard error which of these holds, when it starts the program, and
+`temet-work ext install` shows it before you agree.
+
+### Read-only runs
 
 A call in `acts` is not made for a read-only run: `temet-work mcp --allow read`
 (`docs/commands.md`), a discussion session, `temet-work check`, and `temet-work ext test` of a
@@ -414,5 +447,5 @@ up to 32 KiB of text. Treat the prompt and reply as private issue data.
   release is out.
 - When componentize-py supports WASI 0.3 async.
 - How Zellij stores grants, and how a host tests an Extism plugin.
-- Confinement on macOS, which has no Landlock.
+- Confinement on macOS, which has no Landlock and whose sandbox has no public interface.
 - Who builds and signs extension binaries.
