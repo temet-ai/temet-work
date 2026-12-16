@@ -395,7 +395,7 @@ fn project_reads_call_only_eligible_machines() {
             ..Default::default()
         },
     );
-    let _ = temet_work_world::host::due_here(&mut part, &world, 0);
+    let _ = temet_work_core::host::due_here(&mut part, &world, 0);
     world.apply(&Event::IssueSynced {
         issue: temet_work_world::ids::IssueId::new("watch", "12"),
         title: "Night watch".into(),
@@ -406,7 +406,7 @@ fn project_reads_call_only_eligible_machines() {
         from_outside: false,
         closed: false,
     });
-    let _ = temet_work_world::host::due_here(&mut part, &world, 1);
+    let _ = temet_work_core::host::due_here(&mut part, &world, 1);
     {
         let mut idle = calls.lock().unwrap();
         assert!(!idle.iter().any(

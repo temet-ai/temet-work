@@ -14,6 +14,80 @@ fn issue(project: &str, key: &str) -> IssueId {
     IssueId::new(project, key)
 }
 
+/// A part whose work, due or asked for, settles with what it read for a command.
+struct Reads(crate::host::Finish);
+
+impl crate::Part for Reads {
+    fn id(&self) -> &'static str {
+        "reads"
+    }
+    fn due(&mut self, _: &World, _: u64) -> crate::Due {
+        crate::Due {
+            work: vec![crate::Work::blocking(|| {})],
+            ..crate::Due::nothing()
+        }
+    }
+    fn carry_out(&mut self, _: &crate::Effect, _: &World, _: u64) -> crate::Outcome {
+        crate::Outcome::Later {
+            events: vec![Event::Held],
+            work: crate::Work::blocking(|| {}),
+        }
+    }
+    fn settled(&mut self, _: crate::Note, _: &World, _: u64) -> crate::Outcome {
+        crate::Outcome::Finish(self.0.clone())
+    }
+}
+
+fn a_read_a_part_hands_back_is_finished_wherever_it_settles(
+    w: &World,
+    read: &crate::workflow::RoleRead,
+    text: &str,
+    event: &Event,
+) {
+    use crate::Outcome;
+    use crate::host::{Finish, carry_out_here, due_here};
+    let roles = |name: &str| Finish::Roles {
+        read: Box::new(read.clone()),
+        texts: [(name.into(), text.into())].into(),
+    };
+    let verdict = |given: &[Event]| Finish::Verdict {
+        by: AgentId::new("vimes"),
+        command: Box::new(Command::Status),
+        took_ms: None,
+        given: given.to_vec(),
+        events: vec![event.clone()],
+    };
+    for (what, finish, want) in [
+        ("roles", roles("vimes"), Some(vec![event.clone()])),
+        ("a missing role", roles("angua"), None),
+        ("a verdict", verdict(&[]), Some(vec![event.clone()])),
+        ("a stale verdict", verdict(&[Event::Held]), Some(vec![])),
+    ] {
+        let mut part = Reads(finish);
+        assert_eq!(
+            due_here(&mut part, w, 0).events,
+            want.clone().unwrap_or_default(),
+            "{what}, due"
+        );
+        let effect = crate::Effect::CheckWorkflow(Box::new(read.clone()));
+        let asked = carry_out_here(&mut part, &effect, w, 0);
+        match want {
+            Some(events) => assert_eq!(
+                asked,
+                Outcome::Done {
+                    events: [vec![Event::Held], events].concat(),
+                    effects: vec![],
+                },
+                "{what}, asked"
+            ),
+            None => assert!(
+                matches!(&asked, Outcome::Failed(why) if why.contains("missing agent vimes")),
+                "{what}: {asked:?}"
+            ),
+        }
+    }
+}
+
 /// Issues 6 and 7 of ankh and 1 of quirm, synced, with author-1 on ankh#6.
 fn world() -> World {
     let mut events = Vec::new();
@@ -1272,6 +1346,7 @@ fn workflow_roles_follow_the_selected_program_and_survive_reload() {
     let [event] = &event[..] else {
         panic!("one workflow set")
     };
+    a_read_a_part_hands_back_is_finished_wherever_it_settles(&w, &read, raw, event);
     let event: Event = serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap();
     let replayed = w.replay_onto([&event]).0;
     let mut loaded = World::from_loaded(replayed.objects(), Default::default());

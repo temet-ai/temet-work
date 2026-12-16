@@ -3181,7 +3181,7 @@ fn workflow_reads_only_distinct_uncached_roles_at_the_applied_commit() {
         panic!("expected one job")
     };
     assert!(events.is_empty());
-    let outcome = temet_work_core::host::finished(&w, part.settled(work.wait(), &w, 1));
+    let outcome = temet_work_core::host::finish(&w, part.settled(work.wait(), &w, 1));
     let Outcome::Done { events, effects } = outcome else {
         panic!("expected one result")
     };
