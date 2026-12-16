@@ -24,7 +24,7 @@ use crate::components::lists::work_line::WorkFacts;
 use crate::components::nav::agent_row::{ContextFill, Minute, SharedFolder, Used};
 use crate::components::nav::project_colour::ProjectColour;
 use crate::composites::board::stage_board::{BoardColumn, BoardIssue, BoardLane};
-use crate::composites::daemon::problem_list::Problem;
+use crate::composites::daemon::problem_list::{Problem, Scope};
 use crate::composites::daemon::status_items::{StatusData, Tracker};
 use crate::composites::daemon::world_line::WorldFacts;
 use crate::composites::decisions::decision_row::{
@@ -50,6 +50,7 @@ use crate::list_state::{IssueStatus, StatusFacts, status_of};
 use crate::pages::project::{
     AllView, DaemonView, FactValue, IssueDetail, IssueFact, Milestone, Notice, Project, ProjectView,
 };
+use crate::problem_key::{self, Subject};
 use crate::theme::values::Rgba;
 
 fn s(text: impl Into<String>) -> SharedString {
@@ -115,6 +116,41 @@ fn number(id: &str) -> &str {
 /// The project of an issue id.
 fn project_of(id: &str) -> &str {
     id.split_once('#').map_or("", |(project, _)| project)
+}
+
+/// Whose pages list the problem `key` of `view`: the one listed project or area that what it
+/// names belongs to, else [`Scope::Unplaced`].
+pub fn problem_scope(view: &View, key: &str) -> Scope {
+    let named = match problem_key::subject(key) {
+        Subject::Machine => return Scope::Machine,
+        Subject::Other => None,
+        Subject::Issue(id) => problem_key::project_of(id),
+        Subject::Project(id) => Some(id),
+        Subject::Agent(id) => view
+            .agents
+            .iter()
+            .find(|a| a.id.0 == id)
+            .and_then(|a| problem_key::project_of(a.issue.as_deref()?)),
+        Subject::Pull { host, repo } => {
+            let at = format!("{host}/{repo}");
+            let mut on = view
+                .projects
+                .iter()
+                .filter(|p| p.code_url.as_deref().is_some_and(|url| address(url) == at));
+            match (on.next(), on.next()) {
+                (Some(p), None) => Some(p.id.0.as_str()),
+                _ => None,
+            }
+        }
+    };
+    named
+        .filter(|id| {
+            let is = |p: &ProjectId| p.0 == *id;
+            view.projects
+                .iter()
+                .any(|p| is(&p.id) || p.area.as_ref().is_some_and(|a| is(&a.id)))
+        })
+        .map_or(Scope::Unplaced, |id| Scope::Project(s(id)))
 }
 
 /// "2026-12-12" as "12 Dec"; a date in another form is kept as it is.
@@ -1551,6 +1587,7 @@ pub fn project_view_with(
             .map(|(name, text)| Problem {
                 name: s(name.clone()),
                 text: s(text.clone()),
+                scope: problem_scope(view, name),
             })
             .collect(),
         lanes: lanes(view, &milestones, &details, counts, columns.as_deref()),

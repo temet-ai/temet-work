@@ -3846,6 +3846,7 @@ fn pane_reads_are_once_per_version_throttled_and_retry_and_labels_are_local() {
 mod all_pages {
     use super::*;
     use temet_work_app::components::motion::clock::Clock;
+    use temet_work_app::composites::navigation::side_nav::SideNavPlace;
     use temet_work_app::pages::part::Counts;
     use temet_work_app::pages::project::Screen;
     use temet_work_core::View;
@@ -3913,6 +3914,12 @@ mod all_pages {
         /// Takes in the summary of `world` at `now`, as the window does for each change of the
         /// daemon and each minute, and draws until the page is still.
         fn hears(&mut self, world: &View, now: u64) {
+            self.told(world, now);
+            self.settle();
+        }
+
+        /// [`Every::hears`] in one frame.
+        fn told(&mut self, world: &View, now: u64) {
             let view = Snapshot::of(world, 1).heard_by(&Default::default()).view();
             self.page.update(self.vcx, |page, cx| {
                 let path = std::path::Path::new("/run/user/1000/temet-work.sock");
@@ -3920,7 +3927,7 @@ mod all_pages {
                 page.follow_shown(cx);
                 page.apply(cx);
             });
-            self.settle();
+            draw(self.vcx);
         }
 
         fn settle(&mut self) {
@@ -4114,5 +4121,175 @@ mod all_pages {
             w.hears(&world, sample::NOW_MS);
             assert_eq!(w.followed(), [(project(WATCH), false)]);
         }
+    }
+
+    /// Whether the element is drawn in the window, above its lower edge.
+    fn in_window(vcx: &mut VisualTestContext, selector: &'static str) -> bool {
+        let window = vcx.update(|w, _| w.viewport_size());
+        vcx.debug_bounds(selector)
+            .is_some_and(|b| b.top() >= px(0.) && b.bottom() <= window.height)
+    }
+
+    /// Scrolls the open list of problems by its own wheel to `last`, and says whether that
+    /// brought it into the list's area.
+    fn reaches(vcx: &mut VisualTestContext, last: &'static str) -> bool {
+        let area = vcx.debug_bounds("problems-list").expect("the list");
+        assert!(area.size.height <= px(240.), "{:?}", area.size.height);
+        vcx.simulate_event(ScrollEvent {
+            position: area.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-100_000.))),
+            ..Default::default()
+        });
+        draw(vcx);
+        let row = vcx.debug_bounds(last).expect(last);
+        row.top() >= area.top() && row.bottom() <= area.bottom() + px(1.)
+    }
+
+    #[test]
+    fn problems_are_a_count_until_asked_for_and_never_push_the_work_away() {
+        const ISSUE: &str = "issue-ankh-morpork/watch#12";
+        const OF_WATCH: &str = "problem-summary ankh-morpork/watch#1";
+        const OF_GUILD: &str = "problem-summary ankh-morpork/guild#1";
+        const OF_DAEMON: &str = "problem-tracker";
+        const UNPLACED: &str = "problem-unheld worktree lamps-2 on ankh";
+        let mut w = Every::open();
+        let listed = |w: &mut Every| {
+            w.vcx
+                .read_entity(&w.page, |p, _| (p.problems().count(), p.problems_open()))
+        };
+        let asked = |w: &Every| (w.sent.borrow().len(), w.reads.borrow().len());
+        assert!(!drawn(w.vcx, "problems-count"), "no problem, no count");
+        let mut world = sample::world();
+        sample::add_problems(&mut world);
+        w.told(&world, sample::NOW_MS);
+        assert_eq!(listed(&mut w), (97, false));
+        assert!(in_window(w.vcx, WATCH_CARD) && !drawn(w.vcx, "problems-list"));
+        click(w.vcx, "problems-count");
+        assert!(reaches(w.vcx, UNPLACED));
+        assert!(
+            in_window(w.vcx, WATCH_CARD),
+            "the cards stay under the list"
+        );
+        assert!(!drawn(w.vcx, "problems-all"), "every problem is listed");
+        let before = w.counts()["problems"];
+        w.vcx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(60));
+        w.told(&world, sample::NOW_MS);
+        assert_eq!(w.counts()["problems"], before, "a frame draws no row again");
+        assert_eq!(asked(&w), (0, 0), "an open list polls nothing");
+        assert!(w.followed().is_empty());
+
+        click(w.vcx, "project-ankh-morpork/watch");
+        w.told(&world, sample::NOW_MS);
+        assert_eq!(listed(&mut w), (61, false), "the watch's and the daemon's");
+        assert!(in_window(w.vcx, ISSUE) && !drawn(w.vcx, "problems-list"));
+        click(w.vcx, ISSUE);
+        let place = w.vcx.debug_bounds(ISSUE);
+        let before = asked(&w);
+        w.followed();
+        click(w.vcx, "problems-count");
+        assert!(reaches(w.vcx, OF_DAEMON));
+        assert!(!drawn(w.vcx, OF_GUILD) && !drawn(w.vcx, UNPLACED));
+        click(w.vcx, "problems-close");
+        assert!(!drawn(w.vcx, "problems-list"));
+        assert_eq!(w.vcx.debug_bounds(ISSUE), place, "the row is where it was");
+        assert_eq!(w.shown().2.as_deref(), Some("ankh-morpork/watch#12"));
+        assert_eq!(asked(&w), before, "the list asks the daemon for nothing");
+        assert!(w.followed().is_empty());
+
+        click(w.vcx, "problems-count");
+        click(w.vcx, "project-ankh-morpork/guild");
+        w.told(&world, sample::NOW_MS);
+        assert_eq!(w.shown().1, "ankh-morpork/guild");
+        assert_eq!(listed(&mut w), (36, false));
+        assert!(in_window(w.vcx, "issue-ankh-morpork/guild#3"));
+        assert!(!drawn(w.vcx, "problems-list"));
+        w.page.update(w.vcx, |p, cx| {
+            p.set_mode(ViewMode::Board);
+            p.changed(cx);
+        });
+        draw(w.vcx);
+        click(w.vcx, "problems-count");
+        assert!(in_window(w.vcx, "card-ankh-morpork/guild#3"), "the board");
+        assert!(drawn(w.vcx, OF_GUILD) && !drawn(w.vcx, OF_WATCH));
+        click(w.vcx, "problems-all");
+        assert_eq!(w.shown().0, Screen::Projects { area: None });
+        assert_eq!(listed(&mut w), (97, true));
+        for row in [OF_WATCH, OF_GUILD, OF_DAEMON, UNPLACED] {
+            assert!(drawn(w.vcx, row), "{row}");
+        }
+
+        for (agents, count) in [(true, 97), (false, 96)] {
+            w.page.update(w.vcx, |p, cx| {
+                if agents {
+                    p.show_agents();
+                } else {
+                    p.show_projects(Some("ankh-morpork".into()));
+                }
+                p.changed(cx);
+            });
+            draw(w.vcx);
+            assert_eq!(listed(&mut w), (count, false), "agents {agents}");
+            click(w.vcx, "problems-count");
+            assert!(drawn(w.vcx, "problems-list"), "agents {agents}");
+        }
+    }
+
+    #[test]
+    fn a_list_left_with_no_problem_closes_and_a_later_one_is_only_counted() {
+        let mut w = Every::open();
+        let listed = |w: &mut Every| {
+            w.vcx
+                .read_entity(&w.page, |p, _| (p.problems().count(), p.problems_open()))
+        };
+        let tell = |w: &mut Every, names: &[&str]| {
+            let mut world = sample::world();
+            for name in names {
+                world.problems.insert((*name).into(), "no oil".into());
+            }
+            w.told(&world, sample::NOW_MS);
+        };
+        let gone =
+            |w: &mut Every| !drawn(w.vcx, "problems-list") && !w.counts().contains_key("problems");
+
+        click(w.vcx, "project-ankh-morpork/guild");
+        for (shown, unrelated, later) in [
+            (
+                "summary ankh-morpork/guild#1",
+                "summary lancre/coven#7",
+                "tracker",
+            ),
+            (
+                "tracker",
+                "unheld worktree lamps-2 on ankh",
+                "merge ankh-morpork/guild#3",
+            ),
+        ] {
+            tell(&mut w, &[shown]);
+            assert_eq!(listed(&mut w), (1, false), "{shown}");
+            click(w.vcx, "problems-count");
+            assert!(drawn(w.vcx, "problems-list"), "{shown}");
+            tell(&mut w, &[unrelated]);
+            assert_eq!(listed(&mut w), (0, false), "{shown} went");
+            assert!(gone(&mut w) && !drawn(w.vcx, "problems-count"), "{shown}");
+            tell(&mut w, &[unrelated, later]);
+            assert_eq!(listed(&mut w), (1, false), "{later} opens no list");
+            assert!(gone(&mut w) && drawn(w.vcx, "problems-count"), "{later}");
+        }
+
+        tell(&mut w, &["summary ankh-morpork/guild#1"]);
+        w.page.update(w.vcx, |p, cx| {
+            p.show_projects(Some("ankh-morpork".into()));
+            p.set_problems_open(true);
+            p.move_nav_project(&"ankh-morpork/guild".into(), &SideNavPlace::default());
+            p.changed(cx);
+        });
+        draw(w.vcx);
+        assert_eq!(listed(&mut w), (0, false), "its project left the area");
+        assert!(gone(&mut w));
+        tell(&mut w, &["summary ankh-morpork/guild#1", "tracker"]);
+        assert_eq!(listed(&mut w), (1, false));
+        assert!(gone(&mut w));
     }
 }
