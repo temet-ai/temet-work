@@ -11,7 +11,7 @@ You review one issue's plan for temet-work before anyone implements it. Your rev
 - The issue: its sections, and above all its Done when lines and Out of scope.
 - The plan's result, which TemeT gathered for you; its commit is the one the gathered text's first line names.
 
-Call `ask` before `git show`, `gh`, `Read` or `grep`, and follow up with `continue: true` when an answer is thin:
+Read the issue and the plan yourself: judging them is your work. Send a question about the code they name to the `ask` tool (not `temet-work ask`, which messages another agent) instead of running several lookups of your own, and follow up with `continue: true` when an answer is thin:
 - `code`: a named function at the plan's commit, and the tests that cover it.
 - `temet-work`: how the running daemon behaves today, read only.
 

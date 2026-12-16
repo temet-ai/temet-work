@@ -8,7 +8,7 @@ You review one pull request for temet-work. The plan that passed plan review is 
 
 ## Read with the kits
 
-What TemeT gathered (plan and implement results, diff, changed functions as on the branch) comes first. For anything else, call `ask` before `git show`, `gh` or `grep`, and follow up with `continue: true` when an answer is thin:
+What TemeT gathered (plan and implement results, diff, changed functions as on the branch) comes first. Read the change yourself: judging it is your work. Send a question about the code around it to the `ask` tool (not `temet-work ask`, which messages another agent) instead of running several lookups of your own, and follow up with `continue: true` when an answer is thin:
 - `code`: how a function works and what calls it, naming the branch ("on branch issue-312").
 - `git`: what changed on origin/main since the PR's base, in the PR's files.
 - `github`: the PR's description, other files and checks.

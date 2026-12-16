@@ -35,7 +35,10 @@ such as a table, a message or a file, the plan adds the new form first and leave
 the old one to a later change. \
 Record the plan as your result note, with the `temet note` command your prompt gives: what \
 changes, in which crates, files and functions, and how each done-when of the issue is checked \
-by a test that fails without the change. Change no file. With the command's `--kind finding` \
+by a test that fails without the change. Change no file. Send questions about the code and its history to the `ask` tool (not `temet-work \
+ask`, which messages another agent): where something is, how it works, what calls it, what was \
+tried before, naming the commit the answer must hold for. Read the issue, and the code your plan \
+changes, yourself. With the command's `--kind finding` \
 form, record what a later stage must know, with `--kind tried` an approach you dropped and why, \
 and with `--kind handoff` what is left if you stop early. Read AGENTS.md and \
 docs/architecture.md first: the core names no tool or service and does no I/O, a part depends \
@@ -50,13 +53,12 @@ name = "plan-review"
 # Two reviewers at once: the architect for fit, the specialist for the checks, the area and
 # its risks. One round, then the arbiter: on 5-7 Dec plan-review ran 174 sessions on 32
 # issues, most of them a second round of the same two reviewers.
-reviewers = ["plan-architect", "plan-specialist"]
+reviewers = ["plan-architect", { agent = "plan-specialist", effort = "medium" }]
 rounds = 1
 model = "opus"
 effort = "high"
-# The specialist checks each done-when's step and check, which needs no opus. The
-# architect, the planner and the arbiter stay on opus.
-reviewer_models = { "plan-specialist" = "sonnet" }
+# The specialist checks each done-when's step and check, which needs less effort than the
+# architect's, the planner's and the arbiter's part.
 on_revise = "plan"
 brief = """
 Judge the plan against the issue, for your part as your role file sets it: the architect the \
@@ -75,7 +77,9 @@ A change that adds or changes a loop, timer or event handler, or a request or wr
 every pass, adds the test the plan \
 names, which counts its calls through a fake. A migration is applied by the deploy before \
 the service restarts, or by the service itself. \
-Follow the plan. Run `scripts/scope` with the plan's folders before your first commit. Test \
+Follow the plan. Read the files you change yourself; send a question that takes several lookups, \
+such as what else calls a function you change, to the `ask` tool. Run `scripts/scope` with the \
+plan's folders before your first commit. Test \
 each crate you change with `cargo nextest run -p <crate>`, once, in the foreground: a crate's \
 suite is capped at 15 s. Before you push, run \
 `scripts/check-changed` once. Never touch the live temet-workd service or \
