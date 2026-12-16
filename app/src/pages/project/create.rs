@@ -36,6 +36,10 @@ impl Creation {
     pub(super) fn issue_open(&self) -> bool {
         self.issue.is_some()
     }
+    /// Whether a form for a new issue or milestone is open.
+    pub(super) fn open(&self) -> bool {
+        self.issue.is_some() || self.milestone
+    }
     pub(super) fn close(&mut self) {
         self.issue = None;
         self.milestone = false;

@@ -1,11 +1,12 @@
 //! temet-work's desktop app: it draws the daemon's view, sends commands and owns no state. The
 //! theme and the parts in `components/`, `composites/` and `pages/` draw; `daemon.rs`, `view_map.rs`,
-//! `runs.rs`, `stages.rs`, `sample.rs`, `assets.rs` and `launch.rs` are plumbing.
+//! `diagnosis.rs`, `setup.rs`, `runs.rs`, `stages.rs`, `sample.rs`, `assets.rs` and `launch.rs` are plumbing.
 
 pub mod assets;
 pub mod components;
 pub mod composites;
 pub mod daemon;
+pub mod diagnosis;
 pub mod install;
 pub mod launch;
 pub mod list_state;
@@ -13,6 +14,7 @@ pub mod pages;
 pub mod repo_state;
 pub mod runs;
 pub mod sample;
+pub mod setup;
 pub mod stages;
 pub mod theme;
 pub mod view_map;

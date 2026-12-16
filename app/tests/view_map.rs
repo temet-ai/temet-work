@@ -13,7 +13,7 @@ use temet_work_app::composites::decisions::decision_row::UndoCost;
 use temet_work_app::composites::issues::issue_actions::IssueActionsAgent;
 use temet_work_app::composites::navigation::group_list::GroupListAgent;
 use temet_work_app::composites::navigation::side_nav::{SideNavPlace, move_project};
-use temet_work_app::daemon::Problem;
+use temet_work_app::daemon::{Problem, Recovery};
 use temet_work_app::list_state::IssueStatus;
 use temet_work_app::pages::project::{FactValue, Grouping, Project, ProjectView};
 use temet_work_app::sample;
@@ -992,14 +992,13 @@ fn with_no_daemon_the_page_is_blank_and_says_why_with_the_socket() {
         assert!(page.view().milestones.is_empty() && page.view().areas.is_empty());
         let notice = page.notice().expect("a notice");
         assert_eq!(notice.intent, Intent::Danger);
-        let lines: Vec<_> = notice.lines.iter().map(|l| l.to_string()).collect();
-        assert_eq!(
-            lines,
-            [
-                problem.to_string(),
-                "Socket: /run/user/1000/temet-work.sock".to_string()
-            ]
-        );
+        for (label, value) in [
+            ("Socket", "/run/user/1000/temet-work.sock".to_string()),
+            ("Problem", problem.to_string()),
+        ] {
+            let detail = (label.into(), value.into());
+            assert!(notice.details.contains(&detail), "{problem}: {label}");
+        }
     }
 }
 
@@ -1021,10 +1020,13 @@ fn a_stale_view_keeps_the_choices_and_only_a_missing_view_has_a_failure_notice()
     assert!(!page.is_blank());
     assert_eq!(page.view().project.as_ref(), "unseen");
     assert!(page.notice().is_none());
-    assert!(notice(Some(&view), Some(&problem), path).is_none());
+    assert!(notice(Some(&view), Some(&problem), path, &Recovery::default()).is_none());
     assert_eq!(
-        notice(None, Some(&problem), path).unwrap().title.as_ref(),
-        "No view from the daemon"
+        notice(None, Some(&problem), path, &Recovery::default())
+            .unwrap()
+            .title
+            .as_ref(),
+        "The daemon does not answer"
     );
     assert_eq!(page.selected().map(|k| k.as_ref()), Some("unseen#1"));
     assert_eq!(page.grouping(), Grouping::Stage);
@@ -1042,7 +1044,7 @@ fn a_view_with_no_projects_says_so() {
     let mut view = parse(CURRENT);
     view.projects.clear();
     let path = Path::new("/x.sock");
-    let n = notice(Some(&view), None, path).expect("a notice");
+    let n = notice(Some(&view), None, path, &Recovery::default()).expect("a notice");
     assert_eq!(n.title.as_ref(), "The daemon has no projects");
     let mut page = Project::blank(None);
     show(&mut page, Some(&view), None, path, NOW);

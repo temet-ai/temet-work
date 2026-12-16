@@ -15,7 +15,6 @@ use temet_work_core::view::{
     StageLook, StageRowState, StageWord, StateWord, StatusWord,
 };
 
-use crate::components::Intent;
 use crate::components::labels::icon::IconName;
 use crate::components::labels::stage_square::SquareLook;
 use crate::components::labels::stage_tag::{Stage, stage_icon};
@@ -44,7 +43,8 @@ use crate::composites::navigation::side_nav::{
 use crate::composites::projects::project_card::{
     ProjectCardFacts, ProjectCardIssue, ProjectCardMilestone,
 };
-use crate::daemon::{Daemon, Problem as DaemonProblem};
+use crate::daemon::{Daemon, Problem as DaemonProblem, Recovery};
+use crate::diagnosis;
 use crate::list_state::{IssueStatus, StatusFacts, status_of};
 use crate::pages::project::{
     AllView, DaemonView, FactValue, IssueDetail, IssueFact, Milestone, Notice, Project, ProjectView,
@@ -1620,27 +1620,22 @@ fn daemon(view: &View, now_ms: u64) -> DaemonView {
     }
 }
 
-/// The notice when no view or no project is available.
-pub fn notice(view: Option<&View>, problem: Option<&DaemonProblem>, path: &Path) -> Option<Notice> {
-    let socket = s(format!("Socket: {}", path.display()));
-    match (view, problem) {
-        (Some(view), None) if view.projects.is_empty() => Some(Notice {
-            intent: Intent::None,
-            title: s("The daemon has no projects"),
-            lines: vec![socket],
-        }),
-        (Some(_), _) => None,
-        (None, Some(problem)) => Some(Notice {
-            intent: Intent::Danger,
-            title: s("No view from the daemon"),
-            lines: vec![s(problem.to_string()), socket],
-        }),
-        (None, None) => Some(Notice {
-            intent: Intent::None,
-            title: s("Waiting for the daemon"),
-            lines: vec![socket],
-        }),
-    }
+/// The notice on the page: what is wrong with the connection, else that the daemon has no
+/// projects.
+pub fn notice(
+    view: Option<&View>,
+    problem: Option<&DaemonProblem>,
+    path: &Path,
+    recovery: &Recovery,
+) -> Option<Notice> {
+    diagnosis::notice(view.is_some(), problem, path, recovery).or_else(|| {
+        view.filter(|view| view.projects.is_empty())
+            .map(|_| Notice {
+                title: s("The daemon has no projects"),
+                lines: vec![s(format!("Socket: {}", path.display()))],
+                ..Notice::default()
+            })
+    })
 }
 
 /// Puts the daemon's last answer on the page: the mapped view of the project the person chose,
@@ -1653,10 +1648,20 @@ pub fn show(
     path: &Path,
     now_ms: u64,
 ) {
-    show_with(page, view, view.map(counts_of), problem, path, now_ms);
+    let recovery = Recovery::default();
+    show_with(
+        page,
+        view,
+        view.map(counts_of),
+        problem,
+        path,
+        now_ms,
+        &recovery,
+    );
 }
 
-/// [`show`] with the decision counts of each issue given, as the daemon's items hold them.
+/// [`show`] with the decision counts of each issue given, as the daemon's items hold them, and
+/// what the person can do about the connection.
 pub fn show_with(
     page: &mut Project,
     view: Option<&View>,
@@ -1664,6 +1669,7 @@ pub fn show_with(
     problem: Option<&DaemonProblem>,
     path: &Path,
     now_ms: u64,
+    recovery: &Recovery,
 ) {
     let answering = problem.is_none();
     let counts = std::rc::Rc::new(counts.unwrap_or_default());
@@ -1686,7 +1692,10 @@ pub fn show_with(
             std::rc::Rc::new(move |chosen: Option<&SharedString>| map(&view, chosen));
         source
     }));
-    page.set_notice(notice(view, problem, path));
+    page.set_no_board(problem.is_some_and(DaemonProblem::answered));
+    let notice = notice(view, problem, path, recovery);
+    page.set_newer_build(diagnosis::newer_build(notice.as_ref(), recovery));
+    page.set_notice(notice);
 }
 
 /// [`show_with`] for the daemon entity's current state, at the clock's time.
@@ -1705,5 +1714,6 @@ pub fn sync(page: &mut Project, daemon: &Daemon) {
         daemon.problem(),
         daemon.path(),
         now,
+        &daemon.recovery(),
     );
 }

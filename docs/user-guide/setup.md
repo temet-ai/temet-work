@@ -174,7 +174,7 @@ temet-work health --wait 30
 
 The command reads `env.sh` itself, because a herdr-core terminal has herdr-core's variables and not those of your shell.
 
-It worked when `health` prints `ok    temet-workd answers` and exits 0. If it does not, `hc read temet-workd` shows what the daemon printed.
+It worked when `health` prints `ok    temet-workd answers` and exits 0. In the desktop app, **Check setup** shows the same parts when the window has no board. If it does not, `hc read temet-workd` shows what the daemon printed.
 
 After a restart of the machine, run `. ~/.config/temet-work/env.sh`, `hc server start` and these two commands again. [Run the daemon](https://github.com/temet-ai/temet-work/blob/main/docs/user-guide/install.md#run-the-daemon) covers systemd and a plain terminal.
 

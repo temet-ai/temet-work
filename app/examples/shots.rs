@@ -50,7 +50,7 @@ use temet_work_app::composites::navigation::side_nav::{
     SideNav, SideNavAgent, SideNavArea, SideNavGroup, SideNavProject,
 };
 use temet_work_app::composites::projects::add_project_dialog::{AddDraft, AddScreen, Answers};
-use temet_work_app::daemon::Problem;
+use temet_work_app::daemon::{Problem, Recovery};
 use temet_work_app::pages::project::{Grouping, Project, Screen, ViewMode};
 use temet_work_app::{launch, sample, theme, view_map};
 use temet_work_core::View;
@@ -429,8 +429,6 @@ enum Source {
     Live,
     /// The fixture view, stale: the last ask got no answer.
     Stale,
-    /// No view: nothing listens at the socket.
-    Down,
     /// The sample's world of three projects.
     World,
     /// The view in the JSON file `SHOTS_VIEW` names, with the first issue that has review rounds
@@ -524,8 +522,6 @@ const SHOTS: &[Shot] = &[
     shot("live-stale-light-1440", "light", Source::Stale),
     shot("live-dark-1440-machines", "dark", Source::Live),
     shot("live-light-1440-machines", "light", Source::Live),
-    shot("live-down-dark-1440", "dark", Source::Down),
-    shot("live-down-light-1440", "light", Source::Down),
     shot("real-dark-1440", "dark", Source::File),
     shot("real-light-1440", "light", Source::File),
     Shot {
@@ -844,17 +840,13 @@ fn main() -> gpui::Result<()> {
         let window = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
             let page = cx.new(|_| {
                 let mut page = Project::blank(None);
-                let view = (s.source != Source::Down).then_some(&fixture);
                 let problem = match s.source {
                     Source::Stale => Some(Problem::NoAnswer {
                         within: std::time::Duration::from_secs(5),
                     }),
-                    Source::Down => Some(Problem::NoSocket {
-                        path: path.to_path_buf(),
-                    }),
                     _ => None,
                 };
-                view_map::show(&mut page, view, problem.as_ref(), path, s.now);
+                view_map::show(&mut page, Some(&fixture), problem.as_ref(), path, s.now);
                 match &selected {
                     Some(key) => {
                         page.select(&key.clone().into());
@@ -881,6 +873,37 @@ fn main() -> gpui::Result<()> {
         })?;
         capture(&mut cx, window.into(), dir, s.name, &faces)?;
     }
+    for &(state, theme_name, width, height) in RECOVERY {
+        let name = format!("recovery-{state}-{theme_name}-{width}");
+        if !wanted(&name) {
+            continue;
+        }
+        let (mut cx, faces) = headless(theme_name)?;
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (board, problem, recovery) = recovery(state);
+        let path = std::path::Path::new(SOCKET);
+        let window = cx.open_window(size(px(width), px(height)), |window, cx| {
+            let page = cx.new(|_| {
+                let mut page = Project::blank(None);
+                view_map::show_with(
+                    &mut page,
+                    board.as_ref(),
+                    None,
+                    problem.as_ref(),
+                    path,
+                    sample::NOW_MS,
+                    &recovery,
+                );
+                page.close();
+                page.show_projects(None);
+                page.set_on_notice(|_, _| {});
+                page.set_details_open(state.ends_with("details"));
+                page
+            });
+            cx.new(|cx| Root::new(page, window, cx))
+        })?;
+        capture(&mut cx, window.into(), dir, &name, &faces)?;
+    }
     for (id, story, height) in PARTS.iter().chain(FORM_PARTS) {
         for theme_name in ["dark", "light"] {
             let name = format!("part-{id}-{theme_name}");
@@ -897,6 +920,161 @@ fn main() -> gpui::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The `recovery-` shots: the state, the theme and the window's size.
+const RECOVERY: &[(&str, &str, f32, f32)] = &[
+    ("waiting", "dark", 1214., 500.),
+    ("stopped", "dark", 1440., 500.),
+    ("stopped", "light", 1440., 500.),
+    ("stopped", "dark", 400., 500.),
+    ("stopped-details", "dark", 1214., 500.),
+    ("stopped-details", "light", 400., 700.),
+    ("starting", "dark", 1214., 500.),
+    ("failed", "light", 1214., 500.),
+    ("setup", "dark", 1440., 900.),
+    ("setup", "light", 1755., 900.),
+    ("setup", "dark", 400., 1100.),
+    ("custom", "dark", 760., 500.),
+    ("old-daemon", "dark", 1214., 500.),
+    ("old-app", "dark", 1214., 500.),
+    ("old-app-installed", "light", 760., 500.),
+    ("partial", "dark", 1440., 900.),
+    ("partial-installed", "light", 1440., 900.),
+    ("stale", "dark", 1440., 900.),
+    ("stale", "light", 760., 900.),
+];
+
+/// The board, the problem and what a person can do in the [`RECOVERY`] state `state`.
+fn recovery(state: &str) -> (Option<View>, Option<Problem>, Recovery) {
+    use temet_work_app::daemon::{Limits, NewerApp, Place, Start};
+    use temet_work_app::setup::{Setup, State, Step};
+    let stopped = Problem::NoSocket {
+        path: SOCKET.into(),
+    };
+    let installed = || {
+        Some(NewerApp {
+            path: "/home/vimes/.local/bin/temet-work-app".into(),
+            build: "5c4b1e77a0d24f3e9b61".into(),
+        })
+    };
+    let local = Recovery {
+        place: Place::Local,
+        tries: 4,
+        ..Recovery::default()
+    };
+    let ready = Recovery {
+        start: Start::Ready,
+        ..local.clone()
+    };
+    let too_old = Problem::AppTooOld {
+        why: "invalid type: sequence, expected a map".into(),
+    };
+    let why = || "cannot connect to the database at localhost:5432: connection refused".to_string();
+    let limits = Limits {
+        left_out: ["semaphore".to_string()].into(),
+        ..Limits::default()
+    };
+    match state {
+        "waiting" => (None, None, Recovery::default()),
+        "stopped" | "stopped-details" => (None, Some(stopped), ready),
+        "starting" => (
+            None,
+            Some(stopped),
+            Recovery {
+                start: Start::Starting,
+                ..local
+            },
+        ),
+        "failed" => (
+            None,
+            Some(stopped),
+            Recovery {
+                failure: Some(why()),
+                ..ready
+            },
+        ),
+        "setup" => {
+            let step = |name, state, found: &str, command: Option<&str>| Step {
+                name,
+                state,
+                found: found.into(),
+                command: command.map(String::from),
+            };
+            let steps = vec![
+                step(
+                    "Daemon",
+                    State::Ready,
+                    "0.1.0-alpha.1 (5c4b1e77a0d2), ~/.local/bin/temet-workd",
+                    None,
+                ),
+                step(
+                    "Command line",
+                    State::Differs,
+                    "0.1.0-alpha.1 (9b61f3e0c4aa), ~/.local/bin/temet-work. The daemon is another \
+                     build.",
+                    None,
+                ),
+                step(
+                    "Projects",
+                    State::Ready,
+                    "~/.config/temet-work/config.toml",
+                    None,
+                ),
+                step(
+                    "Database",
+                    State::Missing,
+                    "No database is chosen. This starts one in Docker or Podman.",
+                    Some("temet-work database start"),
+                ),
+                step(
+                    "Service",
+                    State::Missing,
+                    "systemd stopped it after too many failed starts. Run this once the cause is \
+                     fixed.",
+                    Some("systemctl --user reset-failed temet-workd.socket temet-workd.service"),
+                ),
+                step(
+                    "Last start",
+                    State::Told,
+                    &format!("It failed: {}", why()),
+                    Some("temet-work check"),
+                ),
+            ];
+            let recovery = Recovery {
+                failure: Some(why()),
+                setup: Some(Setup {
+                    checking: false,
+                    steps,
+                }),
+                ..ready
+            };
+            (None, Some(stopped), recovery)
+        }
+        "custom" => (None, Some(stopped), Recovery::default()),
+        "old-daemon" => (None, Some(Problem::DaemonTooOld), local),
+        "old-app" => (None, Some(too_old), local),
+        "old-app-installed" => (
+            None,
+            Some(too_old),
+            Recovery {
+                newer_app: installed(),
+                ..local
+            },
+        ),
+        "partial" | "partial-installed" => (
+            Some(sample::world()),
+            None,
+            Recovery {
+                limits,
+                tries: 0,
+                newer_app: installed().filter(|_| state.ends_with("installed")),
+                ..local
+            },
+        ),
+        "stale" => (Some(sample::world()), Some(stopped), ready),
+        other => anyhow_exit(&format!("no recovery state {other}")),
+    }
 }
 
 /// Where the run menu's top left is in those shots: the lower edge of Hogswatch's head.

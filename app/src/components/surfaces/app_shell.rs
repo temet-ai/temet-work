@@ -39,6 +39,7 @@ pub struct AppShell {
     nav: AnyElement,
     nav_width: Option<Pixels>,
     nav_collapsed: bool,
+    main_when_narrow: bool,
     on_nav_width_change: Option<OnWidth>,
     on_nav_collapsed_change: Option<OnCollapsed>,
     side: Option<Side>,
@@ -55,6 +56,7 @@ impl AppShell {
             nav: nav.into_any_element(),
             nav_width: None,
             nav_collapsed: false,
+            main_when_narrow: false,
             on_nav_width_change: None,
             on_nav_collapsed_change: None,
             side: None,
@@ -75,6 +77,12 @@ impl AppShell {
     /// The left column is the rail, `--tm-col-rail` wide; give the SideNav `collapsed` too.
     pub fn nav_collapsed(mut self, collapsed: bool) -> Self {
         self.nav_collapsed = collapsed;
+        self
+    }
+
+    /// Gives the main column the whole of a narrow window.
+    pub fn main_when_narrow(mut self, main: bool) -> Self {
+        self.main_when_narrow = main;
         self
     }
 
@@ -229,9 +237,8 @@ impl RenderOnce for AppShell {
             rest,
         );
         let width = window.viewport_size().width;
-        if width < gpui::px(600.)
-            && let Some(side) = self.side.take()
-        {
+        let narrow = width < gpui::px(600.);
+        if narrow && let Some(side) = self.side.take() {
             let body = match side {
                 Side::Plain(el) => div()
                     .id("side-scroll")
@@ -268,7 +275,10 @@ impl RenderOnce for AppShell {
                 .children(self.status);
         }
 
-        let left = if self.nav_collapsed {
+        let nav_hidden = narrow && self.main_when_narrow;
+        let left = if nav_hidden {
+            Pixels::ZERO
+        } else if self.nav_collapsed {
             size::col_rail(cx)
         } else {
             self.nav_width.unwrap_or_else(|| size::col_left(cx, width))
@@ -345,7 +355,7 @@ impl RenderOnce for AppShell {
             on_collapsed: self.on_nav_collapsed_change,
         };
         let press = window.use_keyed_state("shell-edge-press", cx, |_, _| EdgePress::default());
-        let edge = resizable.then(|| {
+        let edge = (resizable && !nav_hidden).then(|| {
             let focus: FocusHandle = window
                 .use_keyed_state("shell-edge-focus", cx, |_, cx| {
                     cx.focus_handle().tab_stop(true)
@@ -410,14 +420,14 @@ impl RenderOnce for AppShell {
                 let from = *press.read(cx);
                 placer.to(from.width + e.event.position.x - from.x, window, cx);
             })
-            .child(
+            .children((!nav_hidden).then(|| {
                 box_of(div().id("nav"), &nav)
                     .flex_none()
                     .w(left)
                     .h_full()
                     .overflow_y_scroll()
-                    .child(div().flex().flex_col().gap(space::s6(cx)).child(self.nav)),
-            )
+                    .child(div().flex().flex_col().gap(space::s6(cx)).child(self.nav))
+            }))
             .child(if over {
                 div()
                     .relative()

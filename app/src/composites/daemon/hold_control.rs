@@ -29,6 +29,7 @@ pub struct HoldControl {
     held_since: Option<SharedString>,
     held_for: Option<SharedString>,
     answering: bool,
+    no_board: bool,
     pending: Option<HoldCommand>,
     failed: Option<HoldCommand>,
     error: Option<SharedString>,
@@ -45,6 +46,7 @@ impl HoldControl {
             held_since: None,
             held_for: None,
             answering: true,
+            no_board: false,
             pending: None,
             failed: None,
             error: None,
@@ -104,6 +106,12 @@ impl HoldControl {
         self
     }
 
+    /// The daemon answers, and not with a board this app can use: in place of Not answering.
+    pub fn no_board(mut self, no_board: bool) -> Self {
+        self.no_board = no_board;
+        self
+    }
+
     /// The word before the state; "Daemon" when left out.
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = title.into();
@@ -113,7 +121,11 @@ impl HoldControl {
 
 impl RenderOnce for HoldControl {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = if !self.answering {
+        let state = if !self.answering && self.no_board {
+            StatusTag::new(Status::Waiting)
+                .children("No current board")
+                .into_any_element()
+        } else if !self.answering {
             StatusTag::new(Status::Failed)
                 .children("Not answering")
                 .into_any_element()

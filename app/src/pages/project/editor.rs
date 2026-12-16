@@ -39,6 +39,11 @@ pub(super) struct Edits {
 }
 
 impl Edits {
+    /// Whether a field's change is not at the daemon.
+    pub(super) fn unsent(&self) -> bool {
+        !self.pending.is_empty() || !self.drafts.is_empty() || self.sending.is_some()
+    }
+
     pub(super) fn baseline<'a>(
         &'a self,
         followed: Option<&'a EditableWorkflow>,

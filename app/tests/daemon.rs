@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext, Entity, TestAppContext};
-use temet_work_app::daemon::{Daemon, DaemonEvent, Problem};
+use temet_work_app::daemon::{Action, Daemon, DaemonEvent, Limits, Problem, Recovery};
 use temet_work_core::command::{
     COMMAND_DEADLINE, FIRST_VIEW_DEADLINE, RECONNECT_FROM, RECONNECT_UP_TO,
 };
@@ -125,7 +125,10 @@ struct Socket {
 
 impl Socket {
     fn serve(answers: Vec<Answer>) -> Self {
-        let folder = Folder::new();
+        Self::serve_in(Folder::new(), answers)
+    }
+
+    fn serve_in(folder: Folder, answers: Vec<Answer>) -> Self {
         let path = folder.join("daemon.sock");
         let listener = UnixListener::bind(&path).expect("bind the socket");
         let asks = Arc::new(AtomicUsize::new(0));
@@ -321,6 +324,10 @@ fn state(
     })
 }
 
+fn recovery(cx: &mut TestAppContext, daemon: &Entity<Daemon>) -> Recovery {
+    daemon.read_with(cx, |d, _| d.recovery())
+}
+
 #[gpui::test]
 fn holds_the_view_the_socket_sends(cx: &mut TestAppContext) {
     let sent = view("the clacks are down");
@@ -330,6 +337,7 @@ fn holds_the_view_the_socket_sends(cx: &mut TestAppContext) {
     let seen = socket.next_seen();
     until(cx, |cx| state(cx, &daemon).0.is_some());
     assert_eq!(state(cx, &daemon), (Some(sent), None, false));
+    assert_eq!(recovery(cx, &daemon), Recovery::default(), "nothing to say");
     assert!(seen.request.ends_with('\n'), "{:?}", seen.request);
     let request: Request = serde_json::from_str(&seen.request).expect("a request");
     assert_eq!(
@@ -390,6 +398,44 @@ fn no_socket(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_retry_connects_now_in_place_of_the_wait_and_leaves_one_loop(cx: &mut TestAppContext) {
+    let folder = Folder::new();
+    let daemon = start(cx, folder.join("daemon.sock"));
+    until(cx, |cx| state(cx, &daemon).1.is_some());
+    for secs in [1, 2, 4, 8, 16] {
+        wait(cx, Duration::from_secs(secs));
+    }
+    assert_eq!(recovery(cx, &daemon).tries, 6);
+
+    let first = view("the clacks are down");
+    let second = view("the clacks are slow");
+    let socket = Socket::serve_in(
+        folder,
+        vec![follow(&[&first]), Answer::Silent, follow(&[&second])],
+    );
+    let retry = |cx: &mut TestAppContext| {
+        daemon.update(cx, |d, cx| d.recover(Action::Retry, cx));
+    };
+    retry(cx);
+    assert!(recovery(cx, &daemon).retrying);
+    until(cx, |cx| state(cx, &daemon).0.is_some());
+    assert_eq!(recovery(cx, &daemon), Recovery::default());
+    wait(cx, RECONNECT_UP_TO * 2);
+    assert_eq!(socket.asks(), 1, "the delayed try is gone");
+
+    socket.close_followers();
+    until(cx, |cx| state(cx, &daemon).2);
+    retry(cx);
+    until(cx, |_| socket.asks() == 2);
+    assert_eq!(state(cx, &daemon).0, Some(first), "the stale board stays");
+    retry(cx);
+    until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&second));
+    wait(cx, FIRST_VIEW_DEADLINE * 2);
+    assert_eq!(socket.asks(), 3, "the silent connection is not waited for");
+    assert_eq!(state(cx, &daemon), (Some(second), None, false));
+}
+
+#[gpui::test]
 fn a_refusal_gives_its_reason(cx: &mut TestAppContext) {
     let why = "no daemon of this user answers at Pseudopolis Yard".to_string();
     let socket = Socket::serve(vec![line(&Reply::Refused {
@@ -411,7 +457,7 @@ fn a_refusal_gives_its_reason(cx: &mut TestAppContext) {
     ignore = "on macOS the socket sees no connection after the second, doubled wait; it passes on Linux"
 )]
 fn an_unreadable_reply_says_why(cx: &mut TestAppContext) {
-    let not_a_reply = r#"{"reply":"shrug"}"#;
+    let not_a_reply = r#"{"shrug":1}"#;
     let parser = serde_json::from_str::<Reply>(not_a_reply)
         .expect_err("not a reply")
         .to_string();
@@ -698,38 +744,238 @@ fn no_first_view_in_time_marks_it_stale(cx: &mut TestAppContext) {
     assert_eq!(state(cx, &daemon), (Some(second), None, false));
 }
 
-#[gpui::test]
-fn a_daemon_from_before_watch_is_told_it_is_too_old_and_asked_nothing_more(
-    cx: &mut TestAppContext,
-) {
+/// What a daemon answers a request it does not know, named `command`.
+fn unknown(command: &str) -> Answer {
     let refusal = serde_json::from_str::<Request>(r#"{"by":null,"command":{"command":"nope"}}"#)
         .expect_err("not a request")
         .to_string()
-        .replace("nope", "watch_summary");
-    let socket = Socket::serve(vec![line(&Reply::Refused {
+        .replace("nope", command);
+    line(&Reply::Refused {
         conflict: None,
         why: format!("not a request: {refusal}"),
-    })]);
-    let daemon = start(cx, socket.path.clone());
-    let seen = socket.next_seen();
-    until(cx, |cx| state(cx, &daemon).1.is_some());
-    let request: Request = serde_json::from_str(&seen.request).expect("a request");
-    assert_eq!(request, Request::new(None, Command::WatchSummary));
-    assert_eq!(
-        state(cx, &daemon),
-        (None, Some(Problem::DaemonTooOld), false)
-    );
-    assert_eq!(
-        Problem::DaemonTooOld.to_string(),
-        "the daemon is too old for this app: it does not know `watch_summary`. Update the daemon"
-    );
+    })
+}
 
-    wait(cx, Duration::from_secs(24 * 3600));
-    assert_eq!(socket.asks(), 1, "the app stopped after the refusal");
-    assert_eq!(
-        state(cx, &daemon),
-        (None, Some(Problem::DaemonTooOld), false)
-    );
+/// The line the daemon answers `watch` with.
+fn whole(view: &View) -> String {
+    serde_json::to_string(&Reply::View { view: view.clone() }).expect("json")
+}
+
+/// `line`, a `changed` reply, with the change `more` at its end.
+fn and(line: &str, more: &str) -> String {
+    let mut reply: serde_json::Value = serde_json::from_str(line).expect("json");
+    let changes = reply["changes"].as_array_mut().expect("changes");
+    changes.push(serde_json::from_str(more).expect("a change"));
+    reply.to_string()
+}
+
+/// A change of a kind this app does not know, and one it knows in a shape it does not.
+const NEW_KIND: &str = r#"{"put":{"semaphore":{"tower":4}}}"#;
+const NEW_SHAPE: &str = r#"{"put":{"problems":["the clacks are down"]}}"#;
+
+#[gpui::test]
+fn a_board_from_another_build_is_read_whole_or_without_what_this_app_does_not_know(
+    cx: &mut TestAppContext,
+) {
+    let first = view("the clacks are down");
+    let second = view("the clacks are slow");
+    let board = changed(&first);
+    let held = |lines: &[String]| Answer::Follow(lines.to_vec());
+    let left_out = |limits: Limits| Limits {
+        left_out: ["semaphore".to_string()].into(),
+        ..limits
+    };
+    let full = Limits {
+        whole_board: true,
+        ..Limits::default()
+    };
+    let only_new = and(r#"{"reply":"changed","version":1,"changes":[]}"#, NEW_KIND);
+    for (name, answers, feeds, limits) in [
+        (
+            "a new kind of item stays on the summary",
+            vec![held(&[and(&board, NEW_KIND)])],
+            vec![Command::WatchSummary],
+            left_out(Limits::default()),
+        ),
+        (
+            "a known item in a new shape needs the whole view",
+            vec![held(&[and(&board, NEW_SHAPE)]), held(&[whole(&first)])],
+            vec![Command::WatchSummary, Command::Watch],
+            full.clone(),
+        ),
+        (
+            "a new kind after the whole view",
+            vec![
+                held(&[and(&board, NEW_SHAPE)]),
+                held(&[whole(&first), only_new]),
+            ],
+            vec![Command::WatchSummary, Command::Watch],
+            left_out(full.clone()),
+        ),
+        (
+            "a new shape in a later change",
+            vec![
+                held(&[
+                    board.clone(),
+                    and(r#"{"reply":"changed","version":1,"changes":[]}"#, NEW_SHAPE),
+                ]),
+                held(&[whole(&first)]),
+            ],
+            vec![Command::WatchSummary, Command::Watch],
+            full.clone(),
+        ),
+        (
+            "an older daemon sends the whole view",
+            vec![unknown("watch_summary"), held(&[whole(&first)])],
+            vec![Command::WatchSummary, Command::Watch],
+            Limits {
+                older: true,
+                ..full.clone()
+            },
+        ),
+    ] {
+        let asked = feeds.len();
+        let build = line(&Reply::Done {
+            text: "parade".into(),
+        });
+        let last = answers.len();
+        let socket = Socket::serve(answers.into_iter().chain([build]).collect());
+        let daemon = start(cx, socket.path.clone());
+        until(cx, |cx| {
+            recovery(cx, &daemon).limits == limits
+                && recovery(cx, &daemon).daemon_build.as_deref() == Some("parade")
+        });
+        assert_eq!(
+            state(cx, &daemon),
+            (Some(first.clone()), None, false),
+            "{name}"
+        );
+        for feed in feeds {
+            let seen = socket.next_seen();
+            let request: Request = serde_json::from_str(&seen.request).expect("a request");
+            assert_eq!(request, Request::new(None, feed), "{name}");
+        }
+        wait(cx, RECONNECT_UP_TO * 4);
+        assert_eq!(socket.asks(), asked + 1, "{name}: then only its build");
+
+        daemon.update(cx, |d, cx| {
+            d.follow(Followed::Project(ProjectId::new("watch")), true, cx);
+        });
+        if last == 1 {
+            assert_eq!(socket.later(1).len(), 1, "{name}");
+            socket.to_followers(&second);
+        } else {
+            socket.say(&whole(&second));
+        }
+        until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&second));
+        if last > 1 {
+            assert_eq!(socket.told(), 0, "{name}: a whole view takes no follow");
+        }
+        assert_eq!(recovery(cx, &daemon).limits, limits, "{name}");
+    }
+}
+
+#[gpui::test]
+fn a_daemon_neither_board_can_be_read_from_is_tried_again_and_heals_the_window(
+    cx: &mut TestAppContext,
+) {
+    let sent = view("the clacks are back");
+    let new_view = r#"{"reply":"view","view":{"projects":"many"}}"#;
+    for (name, full, summary, too_old) in [
+        (
+            "an older daemon",
+            unknown("watch"),
+            unknown("watch_summary"),
+            true,
+        ),
+        (
+            "a newer daemon",
+            Answer::Line(new_view.into()),
+            Answer::Line(r#"{"reply":"parade"}"#.into()),
+            false,
+        ),
+    ] {
+        let socket = Socket::serve(vec![summary, full, Answer::Close, follow(&[&sent])]);
+        let daemon = start(cx, socket.path.clone());
+        until(cx, |cx| state(cx, &daemon).1.is_some());
+        let (board, problem, _) = state(cx, &daemon);
+        assert_eq!(board, None, "{name}");
+        let problem = problem.expect(name);
+        assert!(problem.answered(), "{name}: not called silent");
+        match problem {
+            Problem::DaemonTooOld => assert!(too_old, "{name}"),
+            Problem::AppTooOld { .. } => assert!(!too_old, "{name}"),
+            other => panic!("{name}: {other}"),
+        }
+        until(cx, |_| socket.asks() == 3);
+        wait(cx, RECONNECT_FROM - TICK);
+        assert_eq!(socket.asks(), 3, "{name}: both feeds and the build at once");
+        wait(cx, TICK);
+        until(cx, |cx| state(cx, &daemon).0.as_ref() == Some(&sent));
+        assert_eq!(state(cx, &daemon), (Some(sent.clone()), None, false));
+    }
+}
+
+#[gpui::test]
+fn a_workflow_read_in_part_is_not_written_back(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let workflow = |more: &str| {
+        Answer::Line(format!(
+            r#"{{"reply":"workflow","workflows":[{{"issue":{{"project":"watch","key":"14"}},"stages":null,"planned":false,"runs":true,"at_ms":5{more}}}]}}"#
+        ))
+    };
+    let done = line(&Reply::Done { text: "set".into() });
+    let socket = Socket::serve(vec![
+        Answer::Silent,
+        workflow(r#","lantern":"lit""#),
+        workflow(""),
+        done,
+    ]);
+    let daemon = start(cx, socket.path.clone());
+    socket.heard(1);
+    let issue = IssueId::new("watch", "14");
+    let set = |stages| Command::SetWorkflow {
+        force: false,
+        issue: issue.clone(),
+        stages,
+        planned: false,
+        runs: true,
+        until: None,
+        at_ms: 6,
+        expect: Some(5),
+    };
+    let read = |cx: &mut TestAppContext| {
+        let command = Command::Workflow {
+            issue: Some(issue.clone()),
+            project: None,
+        };
+        let got: Rc<Cell<bool>> = Rc::default();
+        let into = got.clone();
+        let task = daemon.read_with(cx, |d, cx| d.read(command, cx));
+        cx.foreground_executor()
+            .spawn(async move { into.set(task.await.is_ok()) })
+            .detach();
+        until(cx, |_| got.get());
+    };
+    let send = |cx: &mut TestAppContext, command: Command| {
+        let got: Rc<std::cell::RefCell<Option<Result<String, String>>>> = Rc::default();
+        let into = got.clone();
+        let task = daemon.read_with(cx, |d, cx| d.send(command, cx));
+        cx.foreground_executor()
+            .spawn(async move { *into.borrow_mut() = Some(task.await) })
+            .detach();
+        until(cx, |_| got.borrow().is_some());
+        got.borrow_mut().take().expect("an answer")
+    };
+
+    read(cx);
+    for stages in [None, Some(Vec::new())] {
+        let why = send(cx, set(stages)).expect_err("kept from the daemon");
+        assert!(why.contains("older than the daemon"), "{why}");
+    }
+    assert_eq!(socket.asks(), 2, "nothing was sent");
+    read(cx);
+    assert_eq!(send(cx, set(Some(Vec::new()))), Ok("set".into()));
 }
 
 #[gpui::test]
@@ -974,7 +1220,8 @@ fn a_command_waits_the_command_deadline(cx: &mut TestAppContext) {
     let path = socket.path.clone();
     cx.foreground_executor()
         .spawn(async move {
-            let got = temet_work_app::daemon::send(path, refine_command(), &executor).await;
+            let got =
+                temet_work_app::daemon::send_with(path, refine_command(), None, &executor).await;
             *into.borrow_mut() = Some(got);
         })
         .detach();

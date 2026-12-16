@@ -1,6 +1,6 @@
 //! Plumbing that draws nothing: the daemon's summary and what the window follows, read over one
-//! `watch_summary` connection into an entity, marked stale and reconnected with [`Backoff`] when
-//! it fails. Commands go with [`send`], reads with [`read`].
+//! `watch_summary` connection (or `watch`, from a daemon of another build) into an entity, marked
+//! stale and reconnected with [`Backoff`] when it fails. Commands go with [`Daemon::send`].
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -9,11 +9,13 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_channel::{mpsc, oneshot};
 use gpui::{
-    AppContext, BackgroundExecutor, Context, Entity, EventEmitter, FutureExt, Task, Timeout,
+    App, AppContext, AsyncApp, BackgroundExecutor, Context, Entity, EventEmitter, FutureExt, Task,
+    Timeout, WeakEntity,
 };
 use temet_work_core::command::{
     COMMAND_DEADLINE, FIRST_VIEW_DEADLINE, RECONNECT_FROM, RECONNECT_UP_TO,
@@ -23,6 +25,12 @@ use temet_work_core::ids::IssueId;
 use temet_work_core::launch::person_token_path;
 use temet_work_core::records::Record;
 use temet_work_core::{Command, Reply, Request, View};
+
+mod decode;
+mod recovery;
+mod start;
+use decode::{Line, Mismatch};
+pub use recovery::{Action, Limits, NewerApp, OPEN_DEADLINE, Opening, Place, Recovery, Start};
 
 /// Why the entity has no view, or why the one it holds is stale.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,13 +58,43 @@ pub enum Problem {
         /// How long the ask waited.
         within: Duration,
     },
-    /// The daemon does not know `watch_summary`, the request the app follows the state with. The
-    /// app and the daemon ship together, so this daemon is older than the app; the app asks it
-    /// nothing more.
+    /// The user may not open the socket, or the path is no socket.
+    NotAllowed {
+        /// The system's message.
+        why: String,
+    },
+    /// The daemon knows neither `watch_summary` nor `watch`, or its view lacks what this app
+    /// needs: it is older than the app.
     DaemonTooOld,
+    /// Neither the daemon's summary nor its whole view is in a form this app can read: the
+    /// daemon is newer than the app.
+    AppTooOld {
+        /// The parser's message.
+        why: String,
+    },
 }
 
 impl Problem {
+    /// Why connecting to `path` failed.
+    fn connecting(path: &Path, error: &io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => Self::NoSocket {
+                path: path.to_path_buf(),
+            },
+            _ => Self::NotAllowed {
+                why: error.to_string(),
+            },
+        }
+    }
+
+    /// Whether the daemon answered, though not with a board this app can use.
+    pub fn answered(&self) -> bool {
+        matches!(
+            self,
+            Self::Refused { .. } | Self::DaemonTooOld | Self::AppTooOld { .. }
+        )
+    }
+
     /// Why it went wrong, for a person: the daemon's reason word for word when it refused, else
     /// what failed.
     pub fn reason(&self) -> String {
@@ -77,9 +115,16 @@ impl fmt::Display for Problem {
                 write!(f, "no answer within {} s", within.as_secs())
             }
             Self::NoAnswer { within } => write!(f, "no answer within {} ms", within.as_millis()),
-            Self::DaemonTooOld => f.write_str(
-                "the daemon is too old for this app: it does not know `watch_summary`. Update the daemon",
-            ),
+            Self::NotAllowed { why } => write!(f, "can't open the socket: {why}"),
+            Self::DaemonTooOld => {
+                f.write_str("the daemon is too old for this app. Update the daemon")
+            }
+            Self::AppTooOld { why } => {
+                write!(
+                    f,
+                    "this app is too old for the daemon: {why}. Update the app"
+                )
+            }
         }
     }
 }
@@ -97,6 +142,8 @@ pub enum DaemonEvent {
     Progress(temet_work_core::follow::CommandProgress),
     /// A fresh summary arrived after the previous watch ended.
     Reconnected,
+    /// The app this window opened shows a board.
+    Replaced,
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -117,11 +164,39 @@ pub struct Daemon {
     problem: Option<Problem>,
     /// What the window follows now, which a new connection asks for again once it is answered.
     wants: BTreeSet<Followed>,
-    /// Where the lines to the daemon on the current connection go.
-    lines: Option<std::sync::mpsc::Sender<String>>,
-    /// The loop that follows the state. Dropping the entity drops it, which closes the
-    /// connection.
+    /// Where the lines to the daemon on the current connection go; none while it sends its whole
+    /// view, when it reads no more lines.
+    lines: Option<Lines>,
+    /// Issues whose workflow lost a field when this app read it.
+    partial: Partial,
+    local: recovery::Local,
+    /// The loop that follows the state. Dropping it closes its connection.
     _follows: Task<()>,
+}
+
+type Lines = std::sync::mpsc::Sender<String>;
+
+type Partial = Arc<Mutex<BTreeSet<IssueId>>>;
+
+/// What a connection asks the daemon for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Feed {
+    /// `watch_summary`, then what the window follows.
+    Summary,
+    /// `watch`: the whole view on each change.
+    Full,
+}
+
+/// How one connection ended.
+enum Ended {
+    /// It failed before a board arrived.
+    Failed,
+    /// It brought a board and then closed.
+    Closed,
+    /// The daemon's data has another shape than this app reads from this feed.
+    Mismatch(Mismatch),
+    /// The entity is gone.
+    Released,
 }
 
 impl EventEmitter<DaemonEvent> for Daemon {}
@@ -130,87 +205,25 @@ impl Daemon {
     /// Asks the daemon at the socket this process's environment names, by the core's rule
     /// ([`temet_work_core::socket::path`]).
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let var = std::env::var_os;
+        let var = |name: &str| std::env::var_os(name);
         let path = temet_work_core::socket::path(
             var("TEMET_WORK_SOCKET"),
             var("XDG_RUNTIME_DIR"),
             var("HOME"),
         );
-        Self::at(path, cx)
+        let place = Place::of(&path, var);
+        let mut daemon = Self::at(path, cx);
+        daemon.local = recovery::Local::new(place);
+        daemon
     }
 
     /// Follows the summary of the daemon at `path`: the first answer within
     /// [`FIRST_VIEW_DEADLINE`] on the executor's clock, then each change the daemon sends, and
     /// a new connection after a [`Backoff`] wait when one fails or ends.
     pub fn at(path: PathBuf, cx: &mut Context<Self>) -> Self {
-        let socket = path.clone();
-        let follows = cx.spawn(async move |this, cx| {
-            let mut backoff = Backoff::new();
-            loop {
-                let executor = cx.background_executor().clone();
-                let (following, mut views, lines) = match follow(&socket, FIRST_VIEW_DEADLINE) {
-                    Ok(followed) => followed,
-                    Err(problem) => {
-                        if this
-                            .update(cx, |d, cx| d.take(Err(problem), false, cx))
-                            .is_err()
-                        {
-                            return;
-                        }
-                        executor.timer(backoff.wait()).await;
-                        continue;
-                    }
-                };
-                let first = match next(&mut views)
-                    .with_timeout(FIRST_VIEW_DEADLINE, &executor)
-                    .await
-                {
-                    Err(Timeout) => Err(Problem::NoAnswer {
-                        within: FIRST_VIEW_DEADLINE,
-                    }),
-                    Ok(None) => Err(Problem::Unreadable {
-                        why: "the socket closed without a reply".into(),
-                    }),
-                    Ok(Some(Err(Problem::Refused { why }))) if unknown_watch(&why) => {
-                        drop(following);
-                        let _ =
-                            this.update(cx, |d, cx| d.take(Err(Problem::DaemonTooOld), false, cx));
-                        return;
-                    }
-                    Ok(Some(answer)) => answer,
-                };
-                let following_on = first.is_ok();
-                if following_on {
-                    backoff.reset();
-                }
-                if this
-                    .update(cx, |d, cx| {
-                        d.lines = Some(lines);
-                        d.take(first, true, cx);
-                        d.ask_again();
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-                if following_on {
-                    while let Some(answer) = next(&mut views).await {
-                        if this.update(cx, |d, cx| d.take(answer, false, cx)).is_err() {
-                            return;
-                        }
-                    }
-                    let gone = Err(Problem::Unreadable {
-                        why: "the daemon closed the connection".into(),
-                    });
-                    if this.update(cx, |d, cx| d.take(gone, false, cx)).is_err() {
-                        return;
-                    }
-                }
-                drop(following);
-                executor.timer(backoff.wait()).await;
-            }
-        });
+        let partial = Partial::default();
         Self {
+            _follows: Self::watching(path.clone(), partial.clone(), Backoff::new(), cx),
             path,
             watch: cx.new(|_| Watch {
                 reading: true,
@@ -221,7 +234,126 @@ impl Daemon {
             problem: None,
             wants: BTreeSet::new(),
             lines: None,
-            _follows: follows,
+            partial,
+            local: recovery::Local::new(Place::Custom),
+        }
+    }
+
+    /// The loop of connections to `socket`. Each try asks for the summary, and at once for the
+    /// whole view when the daemon's summary can't be read.
+    fn watching(
+        socket: PathBuf,
+        partial: Partial,
+        mut backoff: Backoff,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            loop {
+                let summary = Limits::default();
+                let mut ended =
+                    Self::connection(&this, &socket, Feed::Summary, summary, &partial, cx).await;
+                if let Ended::Mismatch(first) = ended {
+                    let whole = Limits {
+                        whole_board: true,
+                        older: first.older,
+                        ..Limits::default()
+                    };
+                    ended = Self::connection(&this, &socket, Feed::Full, whole, &partial, cx).await;
+                    if let Ended::Mismatch(then) = &ended {
+                        let problem = if first.older || then.older {
+                            Problem::DaemonTooOld
+                        } else {
+                            Problem::AppTooOld {
+                                why: then.why.clone(),
+                            }
+                        };
+                        let told = this.update(cx, |d, cx| {
+                            d.take(Err(problem), false, cx);
+                            d.learn_build(cx);
+                        });
+                        if told.is_err() {
+                            return;
+                        }
+                    }
+                }
+                match ended {
+                    Ended::Released => return,
+                    Ended::Closed => backoff.reset(),
+                    Ended::Failed | Ended::Mismatch(_) => {}
+                }
+                executor.timer(backoff.wait()).await;
+            }
+        })
+    }
+
+    /// One connection that asks for `feed`, from its first answer to its end.
+    async fn connection(
+        this: &WeakEntity<Self>,
+        socket: &Path,
+        feed: Feed,
+        limits: Limits,
+        partial: &Partial,
+        cx: &mut AsyncApp,
+    ) -> Ended {
+        let executor = cx.background_executor().clone();
+        let mut fail = |problem: Problem, ended: Ended| match this
+            .update(cx, |d, cx| d.take(Err(problem), false, cx))
+        {
+            Ok(()) => ended,
+            Err(_) => Ended::Released,
+        };
+        let (following, mut views, lines) =
+            match follow(socket, feed, partial.clone(), FIRST_VIEW_DEADLINE) {
+                Ok(followed) => followed,
+                Err(problem) => return fail(problem, Ended::Failed),
+            };
+        let first = match next(&mut views)
+            .with_timeout(FIRST_VIEW_DEADLINE, &executor)
+            .await
+        {
+            Err(Timeout) => Err(Trouble::Problem(Problem::NoAnswer {
+                within: FIRST_VIEW_DEADLINE,
+            })),
+            Ok(None) => Err(Trouble::Problem(Problem::Unreadable {
+                why: "the socket closed without a reply".into(),
+            })),
+            Ok(Some(answer)) => answer,
+        };
+        let first = match first {
+            Ok(first) => first,
+            Err(Trouble::Mismatch(mismatch)) => return Ended::Mismatch(mismatch),
+            Err(Trouble::Problem(problem)) => return fail(problem, Ended::Failed),
+        };
+        let begun = this.update(cx, |d, cx| {
+            d.lines = lines;
+            d.local.limits = limits;
+            d.take(Ok(first), true, cx);
+            d.ask_again();
+        });
+        if begun.is_err() {
+            return Ended::Released;
+        }
+        while let Some(answer) = next(&mut views).await {
+            let problem = match answer {
+                Err(Trouble::Mismatch(mismatch)) if feed == Feed::Summary => {
+                    return Ended::Mismatch(mismatch);
+                }
+                Err(Trouble::Mismatch(mismatch)) => Err(Problem::AppTooOld { why: mismatch.why }),
+                Err(Trouble::Problem(problem)) => Err(problem),
+                Ok(heard) => Ok(heard),
+            };
+            if this.update(cx, |d, cx| d.take(problem, false, cx)).is_err() {
+                return Ended::Released;
+            }
+        }
+        drop(following);
+        let gone = Problem::Unreadable {
+            why: "the daemon closed the connection".into(),
+        };
+        match this.update(cx, |d, cx| d.take(Err(gone), false, cx)) {
+            Ok(()) => Ended::Closed,
+            Err(_) => Ended::Released,
         }
     }
 
@@ -264,7 +396,7 @@ impl Daemon {
         } else {
             self.wants.remove(&what)
         };
-        if changed {
+        if changed && self.lines.is_some() {
             self.say(&what, on);
             self.watch.update(cx, |watch, cx| {
                 watch.reading = true;
@@ -293,8 +425,8 @@ impl Daemon {
         }
     }
 
-    fn take(&mut self, answer: Sent, first: bool, cx: &mut Context<Self>) {
-        let reconnected = first && self.view.is_some() && matches!(&answer, Ok(Heard::Changes(_)));
+    fn take(&mut self, answer: Result<Heard, Problem>, first: bool, cx: &mut Context<Self>) {
+        let reconnected = first && self.view.is_some() && matches!(&answer, Ok(Heard::Changes(..)));
         let (changed, touched) = match answer {
             Ok(Heard::Records(records)) => {
                 if !records.is_empty() {
@@ -312,22 +444,32 @@ impl Daemon {
                 }
                 return;
             }
-            Ok(Heard::Changes(changes)) => {
+            Ok(Heard::LeftOut(kinds)) => {
+                self.left_out(kinds, cx);
+                return;
+            }
+            Ok(Heard::NotFollowed) => {
+                self.not_followed(cx);
+                return;
+            }
+            Ok(Heard::Changes(changes, kinds)) => {
                 if first {
                     self.mirror = Mirror::default();
                 }
+                self.local.answered();
                 let touched = self.mirror.apply(&changes);
                 let changed = self.problem.is_some() || self.view.is_none() || !touched.is_empty();
                 if changed {
                     self.view = Some(self.mirror.view());
                 }
                 self.problem = None;
+                self.left_out(kinds, cx);
                 (changed, touched)
             }
             Err(problem) => {
-                let changed = self.problem.as_ref() != Some(&problem);
+                self.local.failed(&problem);
                 self.problem = Some(problem);
-                (changed, Vec::new())
+                (true, Vec::new())
             }
         };
         let now = crate::components::motion::clock::epoch_ms(cx);
@@ -353,40 +495,67 @@ impl Daemon {
     }
 }
 
-/// Sends `command` to the daemon at `path` as a person's request, and gives the daemon's text
-/// when it did it, or why it was not done: its refusal, no socket, or no answer once
-/// [`COMMAND_DEADLINE`] has passed on `executor`'s clock.
-pub async fn send(
-    path: PathBuf,
-    command: Command,
-    executor: &BackgroundExecutor,
-) -> Result<String, Problem> {
-    let person = person_token(&person_token_path(
-        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    ));
-    send_with(path, command, person, executor).await
-}
+impl Daemon {
+    /// Sends `command` as a person's request, and gives the daemon's text when it did it, or why
+    /// it was not done. `set_workflow` replaces the whole record, so
+    /// it is not sent for a workflow this app read in part.
+    pub fn send(&self, command: Command, cx: &App) -> Task<Result<String, String>> {
+        if let Command::SetWorkflow { issue, .. } = &command
+            && self
+                .partial
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(issue)
+        {
+            return Task::ready(Err(PARTIAL_WORKFLOW.into()));
+        }
+        let path = self.path.clone();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |_| {
+            send_with(path, command, own_token(), &executor)
+                .await
+                .map_err(|problem| problem.reason())
+        })
+    }
 
-/// Sends `command`, a read, to the daemon at `path` as a person's request, and gives the
-/// daemon's reply as it came, or why there is none: its refusal, no socket, or no answer once
-/// [`COMMAND_DEADLINE`] has passed on `executor`'s clock.
-pub async fn read(
-    path: PathBuf,
-    command: Command,
-    executor: &BackgroundExecutor,
-) -> Result<Reply, Problem> {
-    let person = person_token(&person_token_path(
-        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    ));
-    match over_socket(path, command, person, COMMAND_DEADLINE, executor).await? {
-        Reply::Refused { why, .. } => Err(Problem::Refused { why }),
-        reply => Ok(reply),
+    /// Sends `command`, a read, as a person's request, and gives the daemon's reply as it came,
+    /// or why there is none.
+    pub fn read(&self, command: Command, cx: &App) -> Task<Result<Reply, String>> {
+        let (path, partial) = (self.path.clone(), self.partial.clone());
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |_| {
+            let reply = over_socket(
+                path,
+                command,
+                own_token(),
+                partial,
+                COMMAND_DEADLINE,
+                &executor,
+            );
+            match reply.await {
+                Ok(Reply::Refused { why, .. }) => Err(why),
+                Ok(reply) => Ok(reply),
+                Err(problem) => Err(problem.reason()),
+            }
+        })
     }
 }
 
-/// [`send`], with `person` as the request's person token.
+/// Why a workflow this app read in part is not sent back.
+const PARTIAL_WORKFLOW: &str = "This app is older than the daemon and can't read every setting of \
+     this workflow. Saving it here would remove them. Nothing was sent. Update this app first.";
+
+/// The token of the person who runs this app.
+fn own_token() -> Option<String> {
+    person_token(&person_token_path(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    ))
+}
+
+/// Sends `command` to the daemon at `path` with `person` as its person token, and gives the
+/// daemon's text, or why it was not done: its refusal, no socket, or no answer once
+/// [`COMMAND_DEADLINE`] has passed on `executor`'s clock.
 pub async fn send_with(
     path: PathBuf,
     command: Command,
@@ -397,7 +566,8 @@ pub async fn send_with(
         &command,
         Command::Set { .. } | Command::Unset { .. } | Command::SetWorkflow { .. }
     );
-    let reply = over_socket(path, command, person, COMMAND_DEADLINE, executor).await?;
+    let partial = Partial::default();
+    let reply = over_socket(path, command, person, partial, COMMAND_DEADLINE, executor).await?;
     match reply {
         Reply::Applied { .. } if editor => {
             serde_json::to_string(&reply).map_err(|e| Problem::Unreadable { why: e.to_string() })
@@ -445,15 +615,33 @@ pub fn person_token(file: &Path) -> Option<String> {
 
 /// What the follower's reading thread hands over: each change the daemon sends, or why a line
 /// was not one.
-type Sent = Result<Heard, Problem>;
+type Sent = Result<Heard, Trouble>;
 
-/// What the follower's reading thread heard: changes to the summary, records the daemon kept, or
-/// the issues whose workflow or steps changed.
+/// Why a line brought nothing.
+enum Trouble {
+    Problem(Problem),
+    Mismatch(Mismatch),
+}
+
+impl From<Problem> for Trouble {
+    fn from(problem: Problem) -> Self {
+        Self::Problem(problem)
+    }
+}
+
+/// What the follower's reading thread heard.
 enum Heard {
-    Changes(Vec<Change>),
+    /// Changes to the board, and the kinds of item left out of them.
+    Changes(Vec<Change>, BTreeSet<String>),
+    /// Records the daemon kept.
     Records(Vec<Record>),
+    /// The issues whose workflow or steps changed.
     News(Vec<IssueId>),
     Progress(temet_work_core::follow::CommandProgress),
+    /// News of kinds this app can't read.
+    LeftOut(BTreeSet<String>),
+    /// The daemon does not know something the window asked to follow.
+    NotFollowed,
 }
 
 /// The connection a follower reads, shut down when it is dropped so its reading thread ends.
@@ -465,10 +653,13 @@ impl Drop for Following {
     }
 }
 
-/// Whether a refusal says the daemon does not know `watch_summary`, as one from before it says
-/// of a request it cannot read.
-fn unknown_watch(why: &str) -> bool {
-    why.contains("unknown variant `watch_summary`")
+/// Whether a refusal says the daemon does not know the request `feed` sends, as one from before
+/// it says of a request it cannot read.
+fn unknown_watch(why: &str, feed: Feed) -> bool {
+    why.contains(match feed {
+        Feed::Summary => "unknown variant `watch_summary`",
+        Feed::Full => "unknown variant `watch`",
+    })
 }
 
 /// The waits between tries to connect: [`RECONNECT_FROM`], then twice as long after each try
@@ -476,6 +667,7 @@ fn unknown_watch(why: &str) -> bool {
 #[derive(Debug)]
 pub struct Backoff {
     next: Duration,
+    up_to: Duration,
 }
 
 impl Backoff {
@@ -483,13 +675,22 @@ impl Backoff {
     pub fn new() -> Self {
         Self {
             next: RECONNECT_FROM,
+            up_to: RECONNECT_UP_TO,
+        }
+    }
+
+    /// A backoff that waits [`RECONNECT_FROM`] each time, for a daemon that is starting.
+    pub fn steady() -> Self {
+        Self {
+            next: RECONNECT_FROM,
+            up_to: RECONNECT_FROM,
         }
     }
 
     /// The wait before the next try; the one after is twice as long, up to the limit.
     pub fn wait(&mut self) -> Duration {
         let wait = self.next;
-        self.next = (self.next * 2).min(RECONNECT_UP_TO);
+        self.next = (self.next * 2).min(self.up_to);
         wait
     }
 
@@ -510,34 +711,27 @@ async fn next(views: &mut mpsc::UnboundedReceiver<Sent>) -> Option<Sent> {
     std::future::poll_fn(|cx| futures_core::Stream::poll_next(Pin::new(&mut *views), cx)).await
 }
 
-/// Connects to the socket at `path`, asks to follow the summary, and hands each reply to the
-/// returned channel from a thread of its own: the first within `deadline`, the later ones as
-/// they come. Lines sent to the returned sender are written by a thread of its own.
+/// Connects to the socket at `path`, asks for `feed`, and hands each reply to the returned
+/// channel from a thread of its own: the first within `deadline`, the later ones as they come.
+/// Lines sent to the returned sender, which only the summary has, are written by another thread.
 fn follow(
     path: &Path,
+    feed: Feed,
+    partial: Partial,
     deadline: Duration,
-) -> Result<
-    (
-        Following,
-        mpsc::UnboundedReceiver<Sent>,
-        std::sync::mpsc::Sender<String>,
-    ),
-    Problem,
-> {
-    let stream = UnixStream::connect(path).map_err(|_| Problem::NoSocket {
-        path: path.to_path_buf(),
-    })?;
-    let mine = stream
-        .try_clone()
-        .map_err(|e| Problem::Unreadable { why: e.to_string() })?;
-    let writing = stream
-        .try_clone()
-        .map_err(|e| Problem::Unreadable { why: e.to_string() })?;
+) -> Result<(Following, mpsc::UnboundedReceiver<Sent>, Option<Lines>), Problem> {
+    let unreadable = |e: io::Error| Problem::Unreadable { why: e.to_string() };
+    let stream = UnixStream::connect(path).map_err(|e| Problem::connecting(path, &e))?;
+    let following = Following(stream.try_clone().map_err(unreadable)?);
+    let writing = stream.try_clone().map_err(unreadable)?;
     let (sent, views) = mpsc::unbounded();
     std::thread::Builder::new()
         .name("temet-work-follow".into())
-        .spawn(move || read_views(&stream, deadline, &sent))
-        .map_err(|e| Problem::Unreadable { why: e.to_string() })?;
+        .spawn(move || read_views(&stream, feed, &partial, deadline, &sent))
+        .map_err(unreadable)?;
+    if feed == Feed::Full {
+        return Ok((following, views, None));
+    }
     let (lines, to_write) = std::sync::mpsc::channel::<String>();
     std::thread::Builder::new()
         .name("temet-work-follow-lines".into())
@@ -548,13 +742,19 @@ fn follow(
                 }
             }
         })
-        .map_err(|e| Problem::Unreadable { why: e.to_string() })?;
-    Ok((Following(mine), views, lines))
+        .map_err(unreadable)?;
+    Ok((following, views, Some(lines)))
 }
 
-/// The follower's reading thread: sends the `watch` request, then reads reply lines until the
+/// The follower's reading thread: sends the request of `feed`, then reads reply lines until the
 /// connection ends, waiting at most `deadline` for the first.
-fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSender<Sent>) {
+fn read_views(
+    stream: &UnixStream,
+    feed: Feed,
+    partial: &Partial,
+    deadline: Duration,
+    sent: &mpsc::UnboundedSender<Sent>,
+) {
     let failed = |e: io::Error| match e.kind() {
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
             Problem::NoAnswer { within: deadline }
@@ -564,8 +764,11 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
     let ask = || -> Result<(), Problem> {
         stream.set_write_timeout(Some(deadline)).map_err(failed)?;
         stream.set_read_timeout(Some(deadline)).map_err(failed)?;
-        let request = Request::new(None, Command::WatchSummary);
-        let line = serde_json::to_string(&request)
+        let command = match feed {
+            Feed::Summary => Command::WatchSummary,
+            Feed::Full => Command::Watch,
+        };
+        let line = serde_json::to_string(&Request::new(None, command))
             .map_err(|e| Problem::Unreadable { why: e.to_string() })?;
         writeln!(&*stream, "{line}").map_err(failed)
     };
@@ -574,11 +777,12 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
         let _ = stream.shutdown(Shutdown::Both);
     };
     if let Err(problem) = ask() {
-        end(Err(problem));
+        end(Err(problem.into()));
         return;
     }
     let mut reader = BufReader::new(stream);
     let mut first = true;
+    let mut board = Mirror::default();
     loop {
         let mut line = String::new();
         match reader.read_line(&mut line) {
@@ -590,7 +794,7 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
             Ok(_) => {}
             Err(e) => {
                 if first {
-                    end(Err(failed(e)));
+                    end(Err(failed(e).into()));
                 }
                 return;
             }
@@ -599,61 +803,23 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
         if was_first {
             let _ = stream.set_read_timeout(None);
         }
-        let answer = match serde_json::from_str::<Reply>(&line) {
-            Ok(Reply::Changed { changes, .. }) => Ok(Heard::Changes(changes)),
-            Ok(Reply::RepositoryChange { .. }) if !was_first => continue,
-            Ok(Reply::Progress { progress }) if !was_first => Ok(Heard::Progress(progress)),
-            Ok(Reply::Records { records, .. }) if !was_first => Ok(Heard::Records(records)),
-            Ok(Reply::Workflow { workflows }) if !was_first => Ok(Heard::News(
-                workflows.into_iter().map(|w| w.issue).collect(),
-            )),
-            Ok(Reply::Steps { steps }) if !was_first => {
-                let mut issues: Vec<IssueId> = Vec::new();
-                for step in steps {
-                    if !issues.contains(&step.issue) {
-                        issues.push(step.issue);
-                    }
+        let answer = match decode::line(&line) {
+            Line::Reply(reply, left_out) => {
+                note_partial(partial, &line, &reply);
+                match heard(*reply, left_out, feed, was_first, &mut board) {
+                    Some(answer) => answer,
+                    None => continue,
                 }
-                Ok(Heard::News(issues))
             }
-            Ok(
-                Reply::Notes { .. }
-                | Reply::Runs { .. }
-                | Reply::Records { .. }
-                | Reply::Text { .. }
-                | Reply::Leases { .. }
-                | Reply::Heard { .. }
-                | Reply::Health { .. },
-            ) if !was_first => continue,
-            Ok(Reply::Refused { why, .. }) => Err(Problem::Refused { why }),
-            Ok(Reply::Done { text }) => Err(Problem::Unreadable {
-                why: format!("a done reply in place of the summary: {text}"),
-            }),
-            Ok(
-                Reply::View { .. }
-                | Reply::Version { .. }
-                | Reply::Applied { .. }
-                | Reply::RepositoryChange { .. }
-                | Reply::Progress { .. }
-                | Reply::Repo { .. }
-                | Reply::Pull { .. }
-                | Reply::Write { .. }
-                | Reply::Workflow { .. }
-                | Reply::Steps { .. }
-                | Reply::StepSession { .. }
-                | Reply::Notes { .. }
-                | Reply::Runs { .. }
-                | Reply::Records { .. }
-                | Reply::Text { .. }
-                | Reply::Leases { .. }
-                | Reply::Heard { .. }
-                | Reply::Health { .. },
-            ) => Err(Problem::Unreadable {
-                why: "a view, a repository's state, a write, a workflow, steps, notes, runs or \
-                      leases in place of the summary's changes"
-                    .into(),
-            }),
-            Err(e) => Err(Problem::Unreadable { why: e.to_string() }),
+            Line::Other { kind, mismatch } => {
+                let news = !matches!(kind.as_str(), "changed" | "view" | "refused");
+                if news && !was_first {
+                    Ok(Heard::LeftOut([kind].into()))
+                } else {
+                    Err(Trouble::Mismatch(mismatch))
+                }
+            }
+            Line::Garbage(why) => Err(Problem::Unreadable { why }.into()),
         };
         if was_first && answer.is_err() {
             end(answer);
@@ -665,19 +831,123 @@ fn read_views(stream: &UnixStream, deadline: Duration, sent: &mpsc::UnboundedSen
     }
 }
 
+/// What `reply`, a line of `feed`, says to the window; `None` for news the window reads itself.
+/// `board` is the whole view as it was last sent.
+fn heard(
+    reply: Reply,
+    left_out: BTreeSet<String>,
+    feed: Feed,
+    first: bool,
+    board: &mut Mirror,
+) -> Option<Sent> {
+    Some(match reply {
+        Reply::View { view } if feed == Feed::Full => {
+            let now = Mirror::of(&view, 0);
+            let changes = board.diff(&now);
+            *board = now;
+            Ok(Heard::Changes(changes, left_out))
+        }
+        Reply::Changed { changes, .. } if feed == Feed::Summary || !first => {
+            Ok(Heard::Changes(changes, left_out))
+        }
+        Reply::RepositoryChange { .. } if !first => return None,
+        Reply::Progress { progress } if !first => Ok(Heard::Progress(progress)),
+        Reply::Records { records, .. } if !first => Ok(Heard::Records(records)),
+        Reply::Workflow { workflows } if !first => Ok(Heard::News(
+            workflows.into_iter().map(|w| w.issue).collect(),
+        )),
+        Reply::Steps { steps } if !first => {
+            let mut issues: Vec<IssueId> = Vec::new();
+            for step in steps {
+                if !issues.contains(&step.issue) {
+                    issues.push(step.issue);
+                }
+            }
+            Ok(Heard::News(issues))
+        }
+        Reply::Notes { .. }
+        | Reply::Runs { .. }
+        | Reply::Text { .. }
+        | Reply::Leases { .. }
+        | Reply::Heard { .. }
+        | Reply::Health { .. }
+            if !first =>
+        {
+            return None;
+        }
+        Reply::Refused { why, .. } if first && unknown_watch(&why, feed) => {
+            Err(Trouble::Mismatch(Mismatch { older: true, why }))
+        }
+        Reply::Refused { why, .. } if !first && why.contains("unknown variant") => {
+            Ok(Heard::NotFollowed)
+        }
+        Reply::Refused { why, .. } => Err(Problem::Refused { why }.into()),
+        Reply::Done { text } => Err(Problem::Unreadable {
+            why: format!("a done reply in place of the summary: {text}"),
+        }
+        .into()),
+        Reply::View { .. }
+        | Reply::Changed { .. }
+        | Reply::Version { .. }
+        | Reply::Applied { .. }
+        | Reply::RepositoryChange { .. }
+        | Reply::Progress { .. }
+        | Reply::Repo { .. }
+        | Reply::Pull { .. }
+        | Reply::Write { .. }
+        | Reply::Workflow { .. }
+        | Reply::Steps { .. }
+        | Reply::StepSession { .. }
+        | Reply::Notes { .. }
+        | Reply::Runs { .. }
+        | Reply::Records { .. }
+        | Reply::Text { .. }
+        | Reply::Leases { .. }
+        | Reply::Heard { .. }
+        | Reply::Health { .. } => Err(Problem::Unreadable {
+            why: "a view, a repository's state, a write, a workflow, steps, notes, runs or \
+                  leases in place of the summary's changes"
+                .into(),
+        }
+        .into()),
+    })
+}
+
+/// Keeps which issues' workflows in `reply`, read from `line`, lost a field.
+fn note_partial(partial: &Partial, line: &str, reply: &Reply) {
+    for (issue, lost) in decode::workflows(line, reply) {
+        let mut partial = partial.lock().unwrap_or_else(|e| e.into_inner());
+        if lost {
+            partial.insert(issue);
+        } else {
+            partial.remove(&issue);
+        }
+    }
+}
+
 /// One request: `command` as a person's to the socket at `path`, and the reply line read, or
 /// [`Problem::NoAnswer`] once `deadline` has passed on `executor`'s clock.
 async fn over_socket(
     path: PathBuf,
     command: Command,
     person: Option<String>,
+    partial: Partial,
     deadline: Duration,
     executor: &BackgroundExecutor,
 ) -> Result<Reply, Problem> {
     let (answer, answered) = oneshot::channel();
     let reader = std::thread::Builder::new()
         .name("temet-work-socket".into())
-        .spawn(move || ask_once(&path, &command, person.as_deref(), deadline, answer));
+        .spawn(move || {
+            ask_once(
+                &path,
+                &command,
+                person.as_deref(),
+                &partial,
+                deadline,
+                answer,
+            )
+        });
     if let Err(e) = reader {
         return Err(Problem::Unreadable { why: e.to_string() });
     }
@@ -697,28 +967,34 @@ fn ask_once(
     path: &Path,
     command: &Command,
     person: Option<&str>,
+    partial: &Partial,
     deadline: Duration,
     answer: oneshot::Sender<Result<Reply, Problem>>,
 ) {
     match UnixStream::connect(path) {
         Ok(stream) => {
-            let _ = answer.send(exchange(&stream, command, person, deadline));
+            let request = Request {
+                person: person.map(String::from),
+                ..Request::new(None, command.clone())
+            };
+            let reply = serde_json::to_string(&request)
+                .map_err(|e| Problem::Unreadable { why: e.to_string() })
+                .and_then(|line| exchange(&stream, &line, partial, deadline));
+            let _ = answer.send(reply);
             drop(stream);
         }
-        Err(_) => {
-            let _ = answer.send(Err(Problem::NoSocket {
-                path: path.to_path_buf(),
-            }));
+        Err(e) => {
+            let _ = answer.send(Err(Problem::connecting(path, &e)));
         }
     }
 }
 
-/// Writes `command` to `stream` as a person's request, carrying `person` as its person token,
-/// and reads the reply, waiting at most `deadline` on each write and read.
+/// Writes the request `line` to `stream` and reads the reply, waiting at most `deadline` on each
+/// write and read.
 fn exchange(
     stream: &UnixStream,
-    command: &Command,
-    person: Option<&str>,
+    line: &str,
+    partial: &Partial,
     deadline: Duration,
 ) -> Result<Reply, Problem> {
     let failed = |e: io::Error| match e.kind() {
@@ -729,21 +1005,31 @@ fn exchange(
     };
     stream.set_write_timeout(Some(deadline)).map_err(failed)?;
     stream.set_read_timeout(Some(deadline)).map_err(failed)?;
-    let request = Request {
-        person: person.map(String::from),
-        ..Request::new(None, command.clone())
-    };
-    let line =
-        serde_json::to_string(&request).map_err(|e| Problem::Unreadable { why: e.to_string() })?;
     writeln!(&*stream, "{line}").map_err(failed)?;
-    let mut reply = String::new();
+    let mut text = String::new();
     let read = BufReader::new(stream)
-        .read_line(&mut reply)
+        .read_line(&mut text)
         .map_err(failed)?;
     if read == 0 {
         return Err(Problem::Unreadable {
             why: "the socket closed without a reply".into(),
         });
     }
-    serde_json::from_str(&reply).map_err(|e| Problem::Unreadable { why: e.to_string() })
+    match decode::line(&text) {
+        Line::Reply(reply, _) => {
+            note_partial(partial, &text, &reply);
+            Ok(*reply)
+        }
+        Line::Other { mismatch, .. } => Err(Problem::Unreadable { why: mismatch.why }),
+        Line::Garbage(why) => Err(Problem::Unreadable { why }),
+    }
+}
+
+/// Asks the daemon at `path` for its build, waiting at most `deadline`.
+fn build_of(path: &Path, deadline: Duration) -> Option<String> {
+    let stream = UnixStream::connect(path).ok()?;
+    match exchange(&stream, r#"{"ask":"build"}"#, &Partial::default(), deadline) {
+        Ok(Reply::Done { text }) => Some(text).filter(|t| !t.is_empty()),
+        _ => None,
+    }
 }
