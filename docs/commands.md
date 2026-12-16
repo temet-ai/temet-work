@@ -2990,7 +2990,7 @@ call sites, its `change` leaves out their diff, its `cases
 the code that scores steps, issues and replays, splits and judges eval cases, and judges
 experiments and offerings (`offering::SCORER_PATHS`): `crates/core/src/scores.rs`,
 `trend.rs`, `cases.rs`, `experiment.rs`, `offering.rs` and `replay.rs`, the files of the same
-names in `crates/model/src` and `crates/world/src`, `src/replay/`,
+names in the other core crates, `src/replay/`,
 `src/offering_replay.rs`, `crates/parts/runner/src/case.rs` and `scripts/case-test`.
 
 The analyst runs as the person's user, as every agent does, so it could read these files, the

@@ -2,40 +2,26 @@
 //! that changed stage, a decision an agent recorded. [`Record`] is a condition that waits on
 //! a person, kept in its owner's stream under one id from when it began until it clears.
 
+#[cfg(test)]
+use temet_work_command::notice::notice_dismissed;
+pub use temet_work_command::notice::shown_notice;
+
 pub use temet_work_model::notice::{
     Change, Kind, Live, Notice, Owned, Record, RunOutcome, Source, TEXT, bounded, listing,
 };
-pub(crate) use temet_work_model::notice::{Observed, no_notice, told_otherwise};
+pub(crate) use temet_work_model::notice::{Observed, told_otherwise};
 
+#[cfg(test)]
 use crate::event::Event;
+#[cfg(test)]
 #[cfg(test)]
 use crate::ids::{IssueId, ProjectId};
 #[cfg(test)]
+#[cfg(test)]
 use crate::model::Stage;
+#[cfg(test)]
 use crate::stream::Stream;
 use crate::world::World;
-
-/// The lasting record `id` with its owner, unless a person dismissed it.
-pub fn shown_notice<'w>(world: &'w World, id: &str) -> Option<(&'w Stream, &'w Record)> {
-    world.notices.iter().find_map(|(owner, o)| {
-        o.live
-            .iter()
-            .find(|l| l.notice.id == id && !l.dismissed)
-            .map(|l| (owner, &l.notice))
-    })
-}
-
-/// The event that hides the record `id`, or why there is none to hide.
-pub(crate) fn notice_dismissed(world: &World, id: &str) -> Result<Event, String> {
-    let (owner, record) = shown_notice(world, id).ok_or_else(|| no_notice(id))?;
-    Ok(Event::NoticeChanged {
-        owner: owner.clone(),
-        change: Box::new(Change::Dismissed {
-            id: id.to_string(),
-            version: record.version + 1,
-        }),
-    })
-}
 
 /// The records that last, as the last commits left them, in the order they began.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -3,7 +3,7 @@
 //! and from a store's objects.
 
 pub(crate) use temet_work_world::fixture::accounts::{
-    AT_1640, account, declared, launched_under, replayed, started, work_limited, world,
+    AT_1640, account, launched_under, replayed, started, work_limited, world,
 };
 
 use std::collections::BTreeMap;
@@ -70,36 +70,6 @@ fn an_agent_keeps_the_account_and_folder_it_started_with_through_a_replay_and_a_
     let older: Event = serde_json::from_value(older).expect("an older line reads");
     let w = replayed(&[(AT_1640, older)]);
     assert_eq!(w.agents[&AgentId::new("refiner-9")].account, None);
-}
-
-#[test]
-fn only_accounts_the_machine_file_declares_may_be_listed_and_the_project_file_refuses_one() {
-    let mut events = world();
-    events.push((AT_1640, declared("vetinari", "omnian", LOCAL)));
-    let w = replayed(&events);
-    assert_eq!(
-        crate::accounts::check_accounts(&w, ACCOUNT, "work,home"),
-        Ok(())
-    );
-    let undeclared = crate::accounts::check_accounts(&w, ACCOUNT, "work, rincewind").unwrap_err();
-    assert!(
-        undeclared.contains("rincewind, which the machine file does not declare"),
-        "{undeclared}"
-    );
-    let other = crate::accounts::check_accounts(&w, "account.hex", "vetinari").unwrap_err();
-    assert!(other.contains("an account of omnian, not hex"), "{other}");
-    assert_eq!(
-        crate::accounts::check_accounts(&w, "model", "rincewind"),
-        Ok(())
-    );
-
-    let table = crate::files::parse_project(
-        "[[account]]\nid = \"work\"\nruntime = \"hex\"\nfolder = \"/home/vimes/.hex-work\"\n",
-    );
-    assert!(table.is_err(), "{table:?}");
-    let setting =
-        crate::files::parse_project("[settings]\naccount = \"work\"\n").expect_err("refused");
-    assert!(setting.contains("machine file"), "{setting}");
 }
 
 #[test]

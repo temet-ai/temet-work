@@ -1,6 +1,8 @@
-//! What works on temet-work's world from outside it: commands, views, scores and the host. It
-//! gives the names of the model and the world under its own paths. It does no I/O, names no
-//! tool or service, and holds no UI type.
+//! What works on temet-work's world above its commands: views, scores and the host. It gives
+//! the names of the crates below it under its own paths. It does no I/O, names no tool or
+//! service, and holds no UI type.
+
+pub use temet_work_command::{Commands, Peer, Sender};
 
 pub use temet_work_world::{Part, World};
 
@@ -13,7 +15,6 @@ pub mod accounts;
 pub mod activity;
 pub mod admission;
 pub mod after_merge;
-mod assign;
 pub mod brief;
 pub mod capacity;
 pub mod cases;
@@ -80,7 +81,6 @@ pub mod schedule_report;
 pub mod schedule_run;
 pub mod scores;
 pub mod search;
-mod selection;
 pub mod sender;
 pub mod settings;
 mod setup;
@@ -104,8 +104,6 @@ pub mod unheld;
 pub mod used;
 pub mod variants;
 pub mod version;
-#[cfg(test)]
-mod version_tests;
 pub mod view;
 pub mod warm;
 #[cfg(test)]
@@ -116,11 +114,10 @@ pub mod work_health;
 pub mod workflow;
 pub mod world;
 pub mod write;
-pub use command::{Commands, Request};
+pub use command::Request;
 pub use host::{Host, Performed, Reported};
 pub use public::PublicView;
 pub use reply::Reply;
-pub use sender::{Peer, Sender};
 pub use view::View;
 
 pub mod role_choice;

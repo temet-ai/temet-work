@@ -286,11 +286,12 @@ fn start(cx: &mut TestAppContext, path: PathBuf) -> Entity<Daemon> {
     daemon
 }
 
-/// Waits for the app to close its next connection, then runs what the answer woke. The app hands
-/// its answer over before it closes the connection, so the entity has taken the answer when this
-/// returns.
+/// Runs the entity until the app has closed its next connection, then runs what the answer woke.
+/// The entity holds descriptors of the connection until it takes the answer. The app hands the
+/// answer over before it closes, so the entity has taken it when this returns.
+#[track_caller]
 fn answered(cx: &mut TestAppContext, socket: &Socket) {
-    socket.next_closed();
+    until(cx, |_| socket.closed.try_recv().is_ok());
     cx.run_until_parked();
 }
 
@@ -455,10 +456,6 @@ fn a_refusal_gives_its_reason(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "on macOS the socket sees no connection after the second, doubled wait; it passes on Linux"
-)]
 fn an_unreadable_reply_says_why(cx: &mut TestAppContext) {
     let not_a_reply = r#"{"shrug":1}"#;
     let parser = serde_json::from_str::<Reply>(not_a_reply)
@@ -488,7 +485,7 @@ fn an_unreadable_reply_says_why(cx: &mut TestAppContext) {
     assert!(why.contains("watch#1 is ready"), "{why}");
 
     wait(cx, RECONNECT_FROM * 2);
-    socket.next_closed();
+    answered(cx, &socket);
     until(cx, |cx| {
         state(cx, &daemon).1
             == Some(Problem::Unreadable {

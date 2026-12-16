@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use crate::event::Event;
 #[cfg(test)]
+#[cfg(test)]
 use crate::ids::AgentId;
 use crate::ids::IssueId;
 use crate::model::{AgentState, Role};

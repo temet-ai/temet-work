@@ -3,14 +3,14 @@
 //! ([`Issue::outcomes`]) by role and by the `[[agent]]` the agent ran as.
 
 #[cfg(test)]
-use temet_work_model::outcome::count;
-
 #[cfg(test)]
-use crate::ids::{AgentId, DecisionId, IssueId};
+use crate::model::{Outcome, Role};
 #[cfg(test)]
-use crate::model::{DecisionKind, Outcome, Role};
 #[cfg(test)]
 use crate::world::World;
+#[cfg(test)]
+#[cfg(test)]
+use temet_work_model::outcome::count;
 
 #[cfg(test)]
 #[path = "outcome_tests.rs"]

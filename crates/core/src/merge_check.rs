@@ -3,100 +3,31 @@
 pub use temet_work_model::merge_check::MergeCheck;
 
 #[cfg(test)]
+#[cfg(test)]
 use crate::ids::{IssueId, ProjectId};
+#[cfg(test)]
 #[cfg(test)]
 use crate::model::Stage;
 #[cfg(test)]
+#[cfg(test)]
 use crate::{Effect, World};
+#[cfg(test)]
 #[cfg(test)]
 use std::collections::BTreeMap;
 
 #[cfg(test)]
 pub(crate) mod tests {
+    pub(crate) use temet_work_command::fixture::merge_check::{
+        approve, begin, green, head, ready, run, submit, watch,
+    };
+
     use crate::command::Commands as _;
 
     use super::*;
+    use crate::Event;
     use crate::flow::tests::saved;
-    use crate::model::{NoteKind, Step};
-    use crate::{Event, Verdict};
+    use crate::model::NoteKind;
     use serde_json::json;
-
-    pub(crate) fn watch() -> World {
-        let mut w = World::default();
-        let project = ProjectId::new("watch");
-        w.apply(&Event::ProjectAdded {
-            project: project.clone(),
-            tracker: "fake".into(),
-            name: "ankh-morpork/watch".into(),
-            code_host: None,
-            repo: None,
-        });
-        w.apply(&Event::ProjectFileRead {
-            project,
-            commit: "c0".into(),
-            text: None,
-            briefs: [(
-                crate::flow::FILE.into(),
-                "[[stage]]\nname='merge'\nmerge=true\ncheck='make check'".into(),
-            )]
-            .into(),
-        });
-        w
-    }
-
-    fn submit(w: &mut World, issue: &IssueId) {
-        w.apply(&Event::PullRequestReady {
-            issue: issue.clone(),
-            pull: Some(issue.key.clone()),
-            pulls: BTreeMap::new(),
-            replies: vec![],
-            tests: None,
-        });
-    }
-
-    fn head(issue: &IssueId, commit: &str) -> Event {
-        Event::PullHead {
-            issue: issue.clone(),
-            repo: issue.project.clone(),
-            number: issue.key.clone(),
-            head: commit.into(),
-        }
-    }
-
-    fn green(w: &mut World, issue: &IssueId) -> Vec<Effect> {
-        w.apply(&Event::ChecksFinished {
-            issue: issue.clone(),
-            passed: true,
-            failing: vec![],
-            on_main: vec![],
-        })
-    }
-
-    pub(crate) fn ready(w: &mut World, issue: &IssueId) -> Vec<Effect> {
-        begin(w, issue);
-        submit(w, issue);
-        w.apply(&head(issue, "feed"));
-        let out = green(w, issue);
-        if w.issues[issue].stage == Stage::Merging {
-            return out;
-        }
-        approve(w, issue)
-    }
-
-    fn begin(w: &mut World, issue: &IssueId) {
-        w.apply(&Event::IssueSynced {
-            labels: None,
-            issue: issue.clone(),
-            title: "Light the lamps".into(),
-            milestone: None,
-            depends_on: vec![],
-            order: 1,
-            from_outside: false,
-            closed: false,
-        });
-        w.issues.get_mut(issue).unwrap().stage = Stage::Working;
-        w.start_session(issue, Step::Author, &mut Default::default());
-    }
 
     pub(crate) fn stages(name: &str) -> serde_json::Value {
         json!([
@@ -137,34 +68,6 @@ pub(crate) mod tests {
             observation: observed(issue, commit),
             withdrawn: false,
         }
-    }
-
-    fn approve(w: &mut World, issue: &IssueId) -> Vec<Effect> {
-        let Some(review) = w.issues[issue].active_review().cloned() else {
-            return w.apply(&Event::ReviewFinished {
-                issue: issue.clone(),
-                round: 1,
-                verdict: Verdict::Approve,
-                failed: None,
-                open: None,
-                size: None,
-                opened: None,
-                took_ms: None,
-            });
-        };
-        w.apply(&Event::SeatReviewRecorded {
-            issue: issue.clone(),
-            stage: review.stage.clone(),
-            generation: review.generation,
-            round: review.round,
-            seat: review.seats[0].clone(),
-            agent: None,
-            verdict: Verdict::Approve,
-            failed: vec![],
-            open: vec![],
-            dispute: false,
-            report: None,
-        })
     }
 
     fn flows() -> (World, IssueId) {
@@ -218,13 +121,6 @@ pub(crate) mod tests {
             issue: issue.clone(),
             repo: Some(repo.clone()),
             commit: Some(format!("{repo}-merged")),
-        }
-    }
-
-    pub(crate) fn run(issue: &IssueId) -> Effect {
-        Effect::RunMergeCheck {
-            issue: issue.clone(),
-            repo: issue.project.clone(),
         }
     }
 

@@ -1,15 +1,12 @@
 use std::sync::{Arc, Mutex};
+pub(crate) use temet_work_command::fixture::setup::{DEFAULT_HEAD, synced};
 
 use super::*;
 use crate::corpus::{self, Half, Side, Subject};
 use crate::host::Host;
-use crate::ids::{AgentId, FolderId, GroupId, MachineId, MilestoneId};
+use crate::ids::{AgentId, GroupId};
 use crate::launch::Program;
 use crate::{IssueText, Part};
-
-const DEFAULT_HEAD: &str = "c0ffee0000000000000000000000000000000000";
-const FOLDER_HEAD: &str = "f01de70000000000000000000000000000000000";
-const PULL_HEAD: &str = "9a11ed0000000000000000000000000000000000";
 const ISSUE_TEXT: &str = "The Watch needs a new clock";
 
 /// Turns a start into a program and the program into an agent's start, as the
@@ -137,19 +134,6 @@ fn host() -> (Host, Captured<Effect>, Captured<String>) {
     (h, asked, tasks)
 }
 
-fn synced(key: &str) -> Event {
-    Event::IssueSynced {
-        labels: None,
-        issue: IssueId::new("ankh", key),
-        title: format!("Mend clock {key}"),
-        milestone: Some(MilestoneId::new("m1")),
-        depends_on: vec![],
-        order: 1,
-        from_outside: false,
-        closed: false,
-    }
-}
-
 #[test]
 fn an_agent_start_keeps_its_brief_base_and_issue_text() {
     let (mut h, asked, tasks) = host();
@@ -236,87 +220,4 @@ fn a_manifest_read_marks_its_texts_and_a_second_agent_sends_none() {
         corpus::unkept(h.world(), &ProjectId::new("ankh"), &half.files).is_empty(),
         "the read marked its text"
     );
-}
-
-fn world_with_folder() -> (World, IssueId, FolderId) {
-    let issue = IssueId::new("ankh", "1");
-    let folder = FolderId::new("f1");
-    let mut w = World::default();
-    for e in [
-        Event::ProjectAdded {
-            project: ProjectId::new("ankh"),
-            tracker: "fake".into(),
-            name: "city/ankh".into(),
-            code_host: None,
-            repo: None,
-        },
-        Event::FolderAdded {
-            folder: folder.clone(),
-            project: ProjectId::new("ankh"),
-            machine: MachineId::new("morpork"),
-            path: "/srv/ankh/f1".into(),
-            kind: Default::default(),
-        },
-        synced("1"),
-    ] {
-        w.apply(&e);
-    }
-    (w, issue, folder)
-}
-
-#[test]
-fn the_base_is_the_pull_head_then_the_folders_prepared_commit_then_the_default_head() {
-    let (mut w, issue, folder) = world_with_folder();
-    assert_eq!(crate::setup::base_of(&w, &issue, None), None);
-    assert_eq!(crate::setup::base_of(&w, &issue, Some(&folder)), None);
-    w.apply(&Event::ProjectFileRead {
-        project: ProjectId::new("ankh"),
-        commit: DEFAULT_HEAD.into(),
-        text: None,
-        briefs: Default::default(),
-    });
-    assert_eq!(
-        crate::setup::base_of(&w, &issue, None).as_deref(),
-        Some(DEFAULT_HEAD)
-    );
-    assert_eq!(
-        crate::setup::base_of(&w, &issue, Some(&folder)).as_deref(),
-        Some(DEFAULT_HEAD)
-    );
-    w.folders.get_mut(&folder).expect("folder").holder = Some(issue.clone());
-    w.apply(&Event::FolderPrepared {
-        folder: folder.clone(),
-        issue: issue.clone(),
-        commit: Some(FOLDER_HEAD.into()),
-    });
-    assert_eq!(
-        crate::setup::base_of(&w, &issue, Some(&folder)).as_deref(),
-        Some(FOLDER_HEAD)
-    );
-    assert_eq!(
-        crate::setup::base_of(&w, &issue, None).as_deref(),
-        Some(DEFAULT_HEAD)
-    );
-    w.issues
-        .get_mut(&issue)
-        .expect("issue")
-        .pulls
-        .insert(ProjectId::new("ankh"), "9".into());
-    w.apply(&Event::PullHead {
-        issue: issue.clone(),
-        repo: ProjectId::new("ankh"),
-        number: "9".into(),
-        head: PULL_HEAD.into(),
-    });
-    assert_eq!(
-        crate::setup::base_of(&w, &issue, Some(&folder)).as_deref(),
-        Some(PULL_HEAD)
-    );
-    assert_eq!(
-        crate::setup::base_of(&w, &issue, None).as_deref(),
-        Some(PULL_HEAD)
-    );
-    let mut freed = Vec::new();
-    w.release(vec![folder.clone()], &mut freed);
-    assert_eq!(w.folders[&folder].prepared_commit, None);
 }

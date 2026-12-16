@@ -40,9 +40,26 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// The folder that holds the core's crates.
+fn crates() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates")
+}
+
+/// Whether `file` is its crate's `src/fixture.rs` or in its `src/fixture/`.
+fn is_fixture(file: &Path) -> bool {
+    let inside = file.strip_prefix(crates()).expect("in a core crate");
+    let mut parts = inside.components().skip(1).map(|c| c.as_os_str());
+    parts.next().is_some_and(|src| src == "src")
+        && match (parts.next(), parts.next()) {
+            (Some(file), None) => file == "fixture.rs",
+            (Some(folder), Some(_)) => folder == "fixture",
+            (None, _) => false,
+        }
+}
+
 /// Every `.rs` file in the `src` of each crate the root `Cargo.toml` lists as the core's.
 fn core_files() -> Vec<std::path::PathBuf> {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let top = crates().join("..");
     let text = std::fs::read_to_string(top.join("Cargo.toml")).expect("the root Cargo.toml");
     let manifest: toml::Table = text.parse().expect("the root Cargo.toml is TOML");
     let core = manifest["workspace"]["metadata"]["core"]
@@ -54,7 +71,7 @@ fn core_files() -> Vec<std::path::PathBuf> {
             .strip_prefix("temet-work-")
             .expect("a core crate's name");
         let before = files.len();
-        rust_files(&top.join("crates").join(folder).join("src"), &mut files);
+        rust_files(&crates().join(folder).join("src"), &mut files);
         assert!(files.len() > before, "{name} has sources");
     }
     assert!(files.len() > 10, "{files:?}");
@@ -82,6 +99,19 @@ fn no_removed_role_sentence_is_in_the_cores_code() {
 
 #[test]
 fn no_issue_format_headings_are_in_the_cores_code() {
+    for (file, fixture) in [
+        ("world/src/fixture.rs", true),
+        ("world/src/fixture/flow.rs", true),
+        ("world/src/fixture/flow/stages.rs", true),
+        ("world/src/fixtures.rs", false),
+        ("world/src/fixture_flow.rs", false),
+        ("world/src/fixtures/flow.rs", false),
+        ("world/src/flow/fixture.rs", false),
+        ("world/src/flow/fixture/stages.rs", false),
+        ("src/fixture/lib.rs", false),
+    ] {
+        assert_eq!(is_fixture(&crates().join(file)), fixture, "{file}");
+    }
     let headings = [
         "What it is for",
         "What changes",
@@ -99,7 +129,7 @@ fn no_issue_format_headings_are_in_the_cores_code() {
     let tests=regex::Regex::new(r"(?ms)^([ \t]*)#\[cfg\(test\)\]\s*(?:#\[[^\n]+\]\s*)*(?:pub(?:\(crate\))?\s+)?mod\s+\w+\s*\{").unwrap();
     let continuation = regex::Regex::new(r"\\\r?\n\s*").unwrap();
     for path in core_files() {
-        if path.to_string_lossy().ends_with("_tests.rs") {
+        if path.to_string_lossy().ends_with("_tests.rs") || is_fixture(&path) {
             continue;
         }
         let source = std::fs::read_to_string(&path).unwrap();

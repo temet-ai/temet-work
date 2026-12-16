@@ -2,6 +2,10 @@
 //! stops there, a hold wins, the kept order is followed, and a time set for an action takes
 //! effect once.
 
+pub(crate) use temet_work_command::fixture::world_milestone::{
+    WATCH, city, command_of, hog, person, pid, ran, wi, wsync,
+};
+
 use super::*;
 use crate::milestone_run::{Action, RunState};
 use crate::records::Record;
@@ -9,33 +13,6 @@ use crate::view::StageWord;
 
 #[path = "world_waits_tests.rs"]
 mod waits;
-
-const WATCH: &str = "ankh-morpork/watch";
-
-fn pid() -> ProjectId {
-    ProjectId::new(WATCH)
-}
-
-fn hog() -> MilestoneId {
-    MilestoneId::new("Hogswatch")
-}
-
-fn wi(key: &str) -> IssueId {
-    IssueId::new(WATCH, key)
-}
-
-fn wsync(key: &str, milestone: &str, order: u64) -> Event {
-    Event::IssueSynced {
-        labels: None,
-        issue: wi(key),
-        title: format!("issue {key}"),
-        milestone: Some(MilestoneId::new(milestone)),
-        depends_on: vec![],
-        order,
-        from_outside: false,
-        closed: false,
-    }
-}
 
 fn wrefiner(key: &str) -> Effect {
     Effect::StartAgent {
@@ -75,51 +52,6 @@ fn wchecks(key: &str) -> Event {
     }
 }
 
-/// The night watch taking Hogswatch and Soul Cake of `ankh-morpork/watch`, refining `at_once`
-/// issues at a time, with two folders.
-fn city(at_once: usize) -> World {
-    let (w, _) = World::replay(&[
-        Event::ProjectAdded {
-            project: pid(),
-            tracker: "fake".into(),
-            name: "watch".into(),
-            code_host: None,
-            repo: None,
-        },
-        Event::GroupCreated {
-            group: GroupId::new("watch"),
-            name: "Night watch".into(),
-            projects: vec![pid()],
-            areas: Vec::new(),
-            milestones: vec![hog(), MilestoneId::new("Soul Cake")],
-            refining_at_once: at_once,
-            model: None,
-            queue_low: None,
-            investigate_every: None,
-            does: None,
-            agents: Default::default(),
-        },
-        Event::FolderAdded {
-            folder: FolderId::new("w1"),
-            project: pid(),
-            machine: MachineId::new("morpork"),
-            path: "/srv/watch/w1".into(),
-            kind: Default::default(),
-        },
-    ]);
-    w
-}
-
-fn ran(action: Action, until: Option<StageWord>) -> Event {
-    Event::MilestoneRunSet {
-        project: pid(),
-        milestone: hog(),
-        action,
-        until,
-        until_stage: None,
-    }
-}
-
 fn run_of(w: &World) -> crate::milestone_run::MilestoneRun {
     crate::view::View::new(w, &BTreeMap::new())
         .milestones
@@ -127,41 +59,6 @@ fn run_of(w: &World) -> crate::milestone_run::MilestoneRun {
         .find(|m| m.id == hog())
         .map(|m| m.run)
         .expect("Hogswatch is listed")
-}
-
-fn person(w: &World, command: &Command) -> Result<Vec<Event>, String> {
-    w.events(None, command)
-}
-
-fn command_of(action: Action, at_ms: Option<u64>) -> Command {
-    let (project, milestone) = (pid(), hog());
-    match action {
-        Action::Run => Command::RunMilestone {
-            guard: crate::version::Guard::FORCE,
-            project,
-            milestone,
-            until: None,
-            at_ms,
-        },
-        Action::Resume => Command::ResumeMilestone {
-            guard: crate::version::Guard::FORCE,
-            project,
-            milestone,
-            at_ms,
-        },
-        Action::Pause => Command::PauseMilestone {
-            guard: crate::version::Guard::FORCE,
-            project,
-            milestone,
-            at_ms,
-        },
-        Action::Stop => Command::StopMilestone {
-            guard: crate::version::Guard::FORCE,
-            project,
-            milestone,
-            at_ms,
-        },
-    }
 }
 
 #[test]
@@ -619,80 +516,6 @@ fn issues_start_in_the_kept_order_and_a_time_set_for_an_action_takes_effect_once
     assert!(w.milestone_actions_due(u64::MAX).is_empty());
     assert_eq!(w.milestone_due_ms(0), None);
     assert_eq!(run_of(&w).state, RunState::Paused);
-}
-
-#[test]
-fn a_milestone_command_is_a_persons_and_refused_where_it_changes_nothing() {
-    let mut w = city(1);
-    w.apply(&wsync("1", "Hogswatch", 1));
-    w.apply(&ran(Action::Pause, None));
-    let agent = AgentId::new("author-1");
-    let at = |action| command_of(action, Some(1));
-    let mut unknown_project = command_of(Action::Pause, None);
-    if let Command::PauseMilestone { project, .. } = &mut unknown_project {
-        *project = ProjectId::new("sto-lat/watch");
-    }
-    let mut unknown_milestone = command_of(Action::Pause, None);
-    if let Command::PauseMilestone { milestone, .. } = &mut unknown_milestone {
-        *milestone = MilestoneId::new("Soul Cake Tuesday");
-    }
-    let until_done = Command::RunMilestone {
-        guard: crate::version::Guard::FORCE,
-        project: pid(),
-        milestone: hog(),
-        until: Some("done".into()),
-        at_ms: None,
-    };
-    let none_set = Command::CancelMilestoneAt {
-        guard: crate::version::Guard::FORCE,
-        project: pid(),
-        milestone: hog(),
-        action: Action::Stop,
-    };
-    let cases: [(Option<&AgentId>, Command, Option<&str>); 8] = [
-        (
-            Some(&agent),
-            command_of(Action::Run, None),
-            Some("is a person's"),
-        ),
-        (None, unknown_project, Some("there is no project")),
-        (None, unknown_milestone, Some("has no milestone")),
-        (
-            None,
-            command_of(Action::Pause, None),
-            Some("already paused"),
-        ),
-        (None, until_done, Some("a run goes up to")),
-        (None, none_set, Some("has no time set")),
-        (None, command_of(Action::Stop, None), None),
-        (None, command_of(Action::Resume, None), None),
-    ];
-    for (by, command, says) in cases {
-        let got = w.events(by, &command);
-        match says {
-            None => assert!(got.is_ok(), "{command:?}: {got:?}"),
-            Some(says) => {
-                let why = got.expect_err(&format!("{command:?}"));
-                assert!(why.contains(says), "{command:?}: {why}");
-            }
-        }
-    }
-    assert!(
-        person(&w, &at(Action::Pause)).is_ok(),
-        "a time may be set on a paused one"
-    );
-    w.apply(&ran(Action::Run, None));
-    assert!(
-        person(&w, &command_of(Action::Resume, None))
-            .expect_err("not paused")
-            .contains("is not paused")
-    );
-    w.apply(&ran(Action::Stop, None));
-    assert!(
-        person(&w, &command_of(Action::Stop, None))
-            .expect_err("stopped")
-            .contains("already stopped")
-    );
 }
 
 fn numbered_order_selects_the_first_ready_issue_without_moving_a_dependency() {

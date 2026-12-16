@@ -3,11 +3,17 @@
 //! same `temet-work` commands a person does.
 
 #[cfg(test)]
+#[cfg(test)]
 pub(crate) use temet_work_world::fixture::brief::before_stop;
 
 #[cfg(test)]
 #[cfg(test)]
+#[cfg(test)]
+#[cfg(test)]
 use temet_work_model::brief::RULE_POINTER;
+pub(crate) use temet_work_model::brief::closed_issue;
+#[cfg(test)]
+#[cfg(test)]
 #[cfg(test)]
 #[cfg(test)]
 pub(crate) use temet_work_model::brief::issue_notes_part;
@@ -18,13 +24,16 @@ pub use temet_work_model::brief::{
     request_verdict, resume_after_end, resume_message, resumed_by_person, review_hearing,
     revision_hearing, told, told_on, write, written,
 };
-pub(crate) use temet_work_model::brief::{MOST_POINTS, closed_issue, numbered, reply_flags};
 
+#[cfg(test)]
 #[cfg(test)]
 use crate::fit;
 #[cfg(test)]
 #[cfg(test)]
+#[cfg(test)]
+#[cfg(test)]
 use crate::ids::IssueId;
+#[cfg(test)]
 #[cfg(test)]
 use crate::model::{Issue, Role};
 

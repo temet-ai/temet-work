@@ -1,12 +1,10 @@
 //! The loop's state as plain text, for the command line, for agents and for
 //! tests: one section per kind of object, one line per object.
 
-pub(crate) use temet_work_world::text::stage_line;
-use temet_work_world::text::start_wait;
-
-pub(crate) use temet_work_model::text::clean;
 use temet_work_model::text::{after_rounds, event_detail, indented, round_blocks};
 pub use temet_work_model::text::{agent_state, stage};
+pub(crate) use temet_work_world::text::stage_line;
+use temet_work_world::text::start_wait;
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
