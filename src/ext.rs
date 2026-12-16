@@ -2,7 +2,16 @@
 //! of the machine file is a program the daemon starts once and speaks to through the
 //! subprocess bridge (`docs/extensions.md`).
 
+use std::path::Path;
+
 use crate::config::ExtensionConf;
+
+#[cfg(any(
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+pub mod install;
 
 /// The extensions this daemon started. Cloning shares their programs.
 #[derive(Clone, Default)]
@@ -20,69 +29,167 @@ impl Extensions {
     pub fn none() -> Self {
         Self::default()
     }
+
+    /// The runners started.
+    #[cfg(feature = "runner-bridge")]
+    pub fn runners(&self) -> &[bridge::runner::Bridged] {
+        &self.runners
+    }
+
+    /// The same programs for a read-only run, such as `temet-work check`: a runtime or a
+    /// tracker is asked nothing its `acts` holds. A runner's are held by its part.
+    #[must_use]
+    pub fn read_only(self) -> Self {
+        Self {
+            #[cfg(feature = "harness-bridge")]
+            runtimes: self.runtimes.iter().map(|r| r.read_only()).collect(),
+            #[cfg(feature = "tracker-bridge")]
+            trackers: self.trackers.iter().map(|t| t.read_only()).collect(),
+            ..self
+        }
+    }
 }
 
-/// Starts each extension of `conf` and asks it what it is. One that cannot be
-/// started, or is of another family or of a major version this build does not
-/// speak, is refused in one line naming it, and none is kept.
+/// How `e`, an entry of the machine file at `config`, is started: by its command, or as its
+/// manifest says with what it is granted.
+#[cfg(any(
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+fn launch(e: &ExtensionConf, config: &Path) -> Result<bridge::launch::Launch, String> {
+    match &e.manifest {
+        Some(manifest) => granted(&bridge::manifest::Manifest::read(manifest)?, e, config),
+        None => Ok(e.command.clone().into()),
+    }
+}
+
+/// How the extension of `manifest` is started with what `e` grants it. No grant reaches the
+/// machine file at `config` or this machine's temet-work configuration, which holds the
+/// person token.
+#[cfg(any(
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+fn granted(
+    manifest: &bridge::manifest::Manifest,
+    e: &ExtensionConf,
+    config: &Path,
+) -> Result<bridge::launch::Launch, String> {
+    use bridge::manifest::{Asked, Entry};
+    let grants = e.grants.clone();
+    let entry = Entry {
+        family: e.family.clone(),
+        acts: e.acts.clone(),
+        grants: Asked {
+            net: grants.net,
+            commands: grants.commands,
+            read: grants.read,
+            write: grants.write,
+            env: grants.env,
+            secrets: Vec::new(),
+        },
+        secrets: grants.secrets,
+    };
+    let ours = crate::config::default_config();
+    let kept_out: Vec<_> = ours
+        .parent()
+        .into_iter()
+        .chain([config])
+        .map(Into::into)
+        .collect();
+    manifest.granted(&entry, &kept_out)
+}
+
+/// `NAME=REF` as the name of a secret in a manifest and where it is.
+#[cfg(any(
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+fn named_secret(text: &str) -> Option<(String, String)> {
+    let (name, reference) = text.split_once('=')?;
+    let named = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    named.then(|| (name.into(), reference.into()))
+}
+
+/// [`start_from`], for the machine file this process reads ([`crate::config::machine_file`]).
 pub fn start(conf: &[ExtensionConf]) -> Result<Extensions, String> {
+    start_from(conf, &crate::config::machine_file())
+}
+
+/// Starts each extension of `conf`, the machine file at `config`, and asks it what it is. One
+/// that cannot be started, or is of another family or of a major version this build does not
+/// speak, is refused in one line naming it, and none is kept.
+pub fn start_from(conf: &[ExtensionConf], config: &Path) -> Result<Extensions, String> {
     let mut out = Extensions::default();
     for e in conf {
-        let added = match e.family.as_str() {
-            "runtime" => runtime(&mut out, e),
-            "runner" => runner(&mut out, e),
-            "tracker" => tracker(&mut out, e),
-            other => Err(format!(
-                "family is runtime, runner or tracker, not \"{other}\""
-            )),
-        };
-        added.map_err(|why| format!("[[extension]] {}: {why}", e.id))?;
+        one(&mut out, e, config).map_err(|why| format!("[[extension]] {}: {why}", e.id))?;
     }
     Ok(out)
 }
 
-#[cfg(feature = "harness-bridge")]
-fn runtime(out: &mut Extensions, e: &ExtensionConf) -> Result<(), String> {
-    out.runtimes
-        .push(bridge::harness::start(&e.id, e.command.clone())?);
+/// Starts `e`, an entry of the machine file at `config`, and adds it to `out`.
+#[cfg(any(
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+fn one(out: &mut Extensions, e: &ExtensionConf, config: &Path) -> Result<(), String> {
+    add(out, e, || launch(e, config))
+}
+
+#[cfg(not(any(
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+)))]
+fn one(_: &mut Extensions, e: &ExtensionConf, _: &Path) -> Result<(), String> {
+    Err(unbuilt(&e.family))
+}
+
+/// Starts `e` as `launch` says and adds it to `out`.
+#[cfg(any(
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+fn add(
+    out: &mut Extensions,
+    e: &ExtensionConf,
+    launch: impl FnOnce() -> Result<bridge::launch::Launch, String>,
+) -> Result<(), String> {
+    match e.family.as_str() {
+        #[cfg(feature = "harness-bridge")]
+        "runtime" => out.runtimes.push(bridge::harness::start(&e.id, launch()?)?),
+        #[cfg(feature = "runner-bridge")]
+        "runner" => out.runners.push(bridge::runner::start(&e.id, launch()?)?),
+        #[cfg(feature = "tracker-bridge")]
+        "tracker" => {
+            let tracker = bridge::tracker::start(&e.id, launch()?, e.secret.clone())?;
+            out.trackers.push(tracker);
+        }
+        other => return Err(unbuilt(other)),
+    }
     Ok(())
 }
 
-#[cfg(not(feature = "harness-bridge"))]
-fn runtime(_: &mut Extensions, _: &ExtensionConf) -> Result<(), String> {
-    Err("this build has no bridge for runtimes: it was built without harness-bridge".into())
-}
-
-#[cfg(feature = "runner-bridge")]
-fn runner(out: &mut Extensions, e: &ExtensionConf) -> Result<(), String> {
-    out.runners
-        .push(bridge::runner::start(&e.id, e.command.clone())?);
-    Ok(())
-}
-
-#[cfg(not(feature = "runner-bridge"))]
-fn runner(_: &mut Extensions, _: &ExtensionConf) -> Result<(), String> {
-    Err("this build has no bridge for runners: it was built without runner-bridge".into())
-}
-
-#[cfg(feature = "tracker-bridge")]
-fn tracker(out: &mut Extensions, e: &ExtensionConf) -> Result<(), String> {
-    out.trackers.push(bridge::tracker::start(
-        &e.id,
-        e.command.clone(),
-        e.secret.clone(),
-    )?);
-    Ok(())
-}
-
-#[cfg(not(feature = "tracker-bridge"))]
-fn tracker(_: &mut Extensions, _: &ExtensionConf) -> Result<(), String> {
-    Err("this build has no bridge for trackers: it was built without tracker-bridge".into())
+/// Why this build starts no extension of `family`.
+fn unbuilt(family: &str) -> String {
+    let bridge = match family {
+        "runtime" => "harness-bridge",
+        "runner" => "runner-bridge",
+        "tracker" => "tracker-bridge",
+        other => return format!("family is runtime, runner or tracker, not \"{other}\""),
+    };
+    format!("this build has no bridge for a {family}: it was built without {bridge}")
 }
 
 /// How `temet-work ext test` is called.
-pub const USAGE: &str =
-    "usage: temet-work ext test [--project NAME] [--writable KEY] [--secret REF] PROGRAM [ARG...]";
+pub const USAGE: &str = "usage: temet-work ext test [--project NAME] [--writable KEY] \
+                         [--secret REF] PROGRAM [ARG...], where a temet-ext.toml or its folder \
+                         stands for the program it names";
 
 /// What `ext test` is told about a tracker before its program: the project
 /// the checks read, the issue they may change, and where its token is.
@@ -170,14 +277,24 @@ impl temet_work_conformance::tracker::Harness for Given {
     feature = "tracker-bridge"
 ))]
 pub fn test(args: &[String]) -> Result<String, String> {
-    let (given, command) = options(args).map_err(|e| format!("fail: {e}"))?;
+    let (mut given, command) = options(args).map_err(|e| format!("fail: {e}"))?;
     let program = &command[0];
-    let id = std::path::Path::new(program)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| program.clone());
-    let command = &from_here(command).map_err(|e| format!("fail: {e}"))?;
-    let found = bridge::rpc::Rpc::new(&id, "", 0, 0, command.to_vec())
+    let path = Path::new(program);
+    let (id, launch) = if path.is_dir() || path.ends_with(bridge::manifest::FILE) {
+        let asked = whole(path, command, given.secret.take()).map_err(|e| format!("fail: {e}"))?;
+        (
+            asked.id.clone(),
+            launch(&asked, &crate::config::machine_file()).map_err(|e| format!("fail: {e}"))?,
+        )
+    } else {
+        let id = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| program.clone());
+        let command = from_here(command).map_err(|e| format!("fail: {e}"))?;
+        (id, command.into())
+    };
+    let found = bridge::rpc::Rpc::new(&id, "", 0, 0, launch.clone())
         .discovered()
         .map_err(|why| format!("fail: {why}"))?;
     let for_tracker = given.project.is_some() || given.writable.is_some() || given.secret.is_some();
@@ -190,13 +307,13 @@ pub fn test(args: &[String]) -> Result<String, String> {
     }
     let checked = match found.family.as_str() {
         "harness" => {
-            let runtime = bridge::harness::start(&id, command.to_vec())
-                .map_err(|why| format!("fail: {why}"))?;
+            let runtime =
+                bridge::harness::start(&id, launch).map_err(|why| format!("fail: {why}"))?;
             temet_work_conformance::harness::check(&runtime)
         }
         "runner" => {
-            let runner = bridge::runner::start(&id, command.to_vec())
-                .map_err(|why| format!("fail: {why}"))?;
+            let runner =
+                bridge::runner::start(&id, launch).map_err(|why| format!("fail: {why}"))?;
             let polled = runner.clone();
             let mut plain = temet_work_conformance::runner::Plain {
                 folder: std::env::current_dir().map_err(|e| format!("fail: {e}"))?,
@@ -211,8 +328,11 @@ pub fn test(args: &[String]) -> Result<String, String> {
             if let Some(reference) = &given.secret {
                 bridge::tracker::resolve(reference).map_err(|why| format!("fail: {why}"))?;
             }
-            let tracker = bridge::tracker::start(&id, command.to_vec(), given.secret)
+            let mut tracker = bridge::tracker::start(&id, launch, given.secret)
                 .map_err(|why| format!("fail: {why}"))?;
+            if given.writable.is_none() {
+                tracker = tracker.read_only();
+            }
             temet_work_conformance::tracker::check(
                 &tracker,
                 &Given {
@@ -233,6 +353,46 @@ pub fn test(args: &[String]) -> Result<String, String> {
         .map_err(|step| format!("fail: {} contract: {step}", found.family))
 }
 
+/// The extension of the manifest at `path`, granted all it asks for, with `secret` as its one
+/// secret: how `ext test` starts it.
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+fn whole(path: &Path, command: &[String], secret: Option<String>) -> Result<ExtensionConf, String> {
+    let manifest = bridge::manifest::Manifest::read(path)?;
+    if command.len() > 1 {
+        return Err("a manifest's run has its arguments; give none after it".into());
+    }
+    let secrets = match (secret, manifest.asks.secrets.as_slice()) {
+        (None, _) => Default::default(),
+        (Some(reference), [name]) => [(name.clone(), reference)].into(),
+        (Some(_), asked) => {
+            return Err(format!(
+                "--secret is for the one secret a manifest asks for; this one asks for {}",
+                asked.len()
+            ));
+        }
+    };
+    let asks = manifest.asks;
+    Ok(ExtensionConf {
+        family: manifest.family,
+        id: manifest.id,
+        manifest: Some(manifest.file),
+        grants: crate::config::ExtensionGrants {
+            net: asks.net,
+            commands: asks.commands,
+            read: asks.read,
+            write: asks.write,
+            env: asks.env,
+            secrets,
+        },
+        ..ExtensionConf::default()
+    })
+}
+
 /// `command` with a program given as a relative path (`./my-ext`) made absolute from
 /// the current folder. A bare name is left to be found on `PATH`.
 #[cfg(all(
@@ -244,7 +404,7 @@ pub fn test(args: &[String]) -> Result<String, String> {
 fn from_here(command: &[String]) -> Result<Vec<String>, String> {
     let mut out = command.to_vec();
     if let Some(program) = out.first_mut() {
-        let path = std::path::Path::new(program.as_str());
+        let path = Path::new(program.as_str());
         if path.is_relative() && path.components().count() > 1 {
             let here = std::env::current_dir()
                 .map_err(|e| format!("cannot read the current folder: {e}"))?;

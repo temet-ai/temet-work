@@ -616,7 +616,7 @@ fn commit(dir: &Path) -> Result<String, String> {
 }
 
 /// Writes `text` to `path` whole: a temporary file, then a rename.
-fn write_whole(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_whole(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }

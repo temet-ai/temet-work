@@ -249,6 +249,38 @@ fn ext_test_with(options: &[&str], example: &str, flags: &[&str]) -> std::proces
     feature = "tracker-bridge"
 ))]
 #[test]
+fn a_manifest_stands_for_its_program_and_is_granted_only_at_a_terminal() {
+    for (options, example) in [
+        (&["--project", "night-watch"][..], "tracker"),
+        (
+            &["--project", "night-watch", "--writable", "2"][..],
+            "tracker/temet-ext.toml",
+        ),
+        (&[][..], "runtime"),
+    ] {
+        let out = ext_test_with(options, example, &[]);
+        assert!(
+            out.status.success(),
+            "by its manifest, {options:?}: {out:?}"
+        );
+    }
+    let out = temet_work(&["ext", "install", "tests/ext/tracker"])
+        .output()
+        .expect("runs");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("run it at a terminal"),
+        "{out:?}"
+    );
+}
+
+#[cfg(all(
+    feature = "ext-test",
+    feature = "harness-bridge",
+    feature = "runner-bridge",
+    feature = "tracker-bridge"
+))]
+#[test]
 fn the_example_extensions_report_their_results_and_require_their_own_flags() {
     each::cases!(
         ext_test_passes_the_example_runtime_fails_a_broken_one_naming_the_test_and_takes_no_project_for_it,

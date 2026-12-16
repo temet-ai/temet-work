@@ -36,6 +36,11 @@ a small model, so quotes here are its extracts, not raw page text.
 
 ## Recommendation
 
+This section is the proposal of 26 November 2026, before anything was built. "The contracts",
+"The subprocess bridge", "Manifests and grants" and "Confinement on Linux" below say what
+exists. Installing from a repository, the gallery topic, checks as extensions, WebAssembly and
+the author kits do not exist yet.
+
 Runners and agent runtimes start terminals and processes, and checks run commands, so a
 WebAssembly sandbox would protect nothing for them; Zed's own language servers are started
 by Zed, not by the Wasm code. A tracker is the one kind that is mostly network calls, and
@@ -65,7 +70,8 @@ paths, and secrets by name; a secret is passed per call. Installing shows them, 
 user can narrow them in config. Calls that change something are listed in `acts` and held
 back in read-only runs. A subprocess runs as the user: the host passes only the granted
 secrets and environment and sets the folder, and confines it further only where the
-operating system allows (Landlock on Linux). The docs say so plainly.
+operating system allows (Landlock on Linux). The docs say so plainly. This is built
+("Manifests and grants").
 
 **The same contract tests.** A `temet-work-conformance` crate runs each part's contract
 tests against any service: in process for services in this repository, and through the
@@ -73,26 +79,15 @@ subprocess bridge for an outside extension. `temet-work ext test ./my-ext` runs 
 against recorded fixtures with no daemon and no live service, the way `herdr-app check`
 works.
 
-**Install and discovery.** `temet-work ext install owner/repo[/subdir]` shows the kinds,
-grants, acts and the command it runs before it installs into
-`~/.config/temet-work/ext/<id>/`. The GitHub topic `temet-work-ext` is the gallery. An
-extension whose major version the host does not speak is refused, the last good version
-stays, and the reason goes to `<id>.error`.
+**Install and discovery.** What exists is `temet-work ext install PATH` for a folder on this
+machine (`docs/commands.md`): it shows what the manifest asks for and adds the extension to the
+machine file, and copies nothing. The proposal went further, and this part is not built:
+`temet-work ext install owner/repo[/subdir]` would fetch a repository into
+`~/.config/temet-work/ext/<id>/`, with the GitHub topic `temet-work-ext` as the gallery, and an
+update whose major version the host does not speak would leave the last good version in place.
 
-**What an author writes:**
-
-```toml
-# temet-ext.toml
-id = "acme.linear"
-version = "0.1.0"
-kinds = { tracker = "1" }
-protocol_versions = ["tracker/1.0"]
-run = ["linear-tracker"]
-[grants]
-net = ["api.linear.app"]
-secrets = ["LINEAR_TOKEN"]
-acts = ["tracker.comment", "tracker.close"]
-```
+**What an author writes** is a program and its `temet-ext.toml` ("Manifests and grants"). A
+call and its answer look like this.
 
 The params and the result are the tracker's `wire::Request::Issues` and
 `wire::Reply::Issues` ("The contracts", below); the envelope is the bridge's.
@@ -102,12 +97,14 @@ The params and the result are the tracker's `wire::Request::Issues` and
 ← {"jsonrpc":"2.0","id":7,"result":[{"key":"ENG-41","title":"…","body":"","milestone":null,"depends_on":[],"order":41,"closed":false}]}
 ```
 
-A Rust author implements the same trait as the services in this repository and calls
-`serve`; TypeScript and Python authors get generated types and a `serve` helper.
+An author answers these lines in any language. Not built: a `serve` helper for Rust, which would
+take the trait the services in this repository implement, and generated types with the same
+helper for TypeScript and Python.
 
-**What it costs.** A subprocess tracker is not sandboxed until Wasm arrives: its grants are
-shown at install and confined only as far as the operating system allows. Three thin
-author kits (Rust, TypeScript, Python) have to follow the generated schemas.
+**What it costs.** A subprocess is held to its grants only as far as the operating system
+allows: on Linux with Landlock its paths and programs, and nothing on macOS ("Confinement on
+Linux"). A WebAssembly tracker would be held to its hosts too. The author kits would have to
+follow the generated schemas.
 
 ## The contracts
 
@@ -327,7 +324,8 @@ the names of its environment's variables, and `--drop-milestones` lists none, wh
 contract. `temet-work ext test PROGRAM [ARG...]` runs the family's checks from
 `temet-work-conformance` through the bridge; a tracker takes `--project NAME`,
 `--writable KEY` and `--secret REF` before the program (`docs/commands.md`).
-`crates/conformance/tests/bridge.rs` runs them against the three examples and checks every
+Each example has a `temet-ext.toml` beside it, and `ext test` takes that or its folder in place of
+the program. `crates/conformance/tests/bridge.rs` runs them against the three examples and checks every
 line they exchange against the committed schema.
 
 Not built yet: a usage reader for a bridged runtime, which has none, as Gemini CLI,
@@ -347,7 +345,7 @@ run = ["clacks", "--quiet"]       # a file in this folder, and its arguments
 acts = ["tracker.comment", "tracker.close"]  # its calls that change something
 
 [grants]
-net = ["clacks.example.com"]              # hosts, or *.example.com
+net = ["clacks.invalid"]                  # hosts, or *.clacks.invalid
 commands = [["git", "fetch", "*"]]        # programs it starts, with their arguments
 read = ["./watch.json", "~/.config/clacks"]
 write = ["~/.local/state/clacks"]         # read too
@@ -373,7 +371,7 @@ them at the end. A list has at most 64 items and a command at most 32 words.
 
 The machine file grants each item by name. What it does not grant the program does not get. It
 may grant part of what the manifest asks for: a path under one asked for, one host of
-`*.example.com`, a command with its arguments filled in, or a `read` of something asked for in
+`*.clacks.invalid`, a command with its arguments filled in, or a `read` of something asked for in
 `write`. A grant the manifest does not ask for is refused. Paths are compared after their links
 are followed, and the followed path is the one granted, so a link out of a folder that was
 asked for is not part of it. Each granted path has to be there. At each start of the program the
@@ -403,7 +401,8 @@ On a kernel with Landlock, a program with a manifest is held to its grants
 
 The other files beside the manifest are not readable unless `read` lists them, and neither are
 `/proc`, `/etc/ssl/private`, the home folder or the daemon's configuration. A granted path may
-not hold or be in temet-work's configuration folder. On NixOS the libraries are in `/nix/store`,
+not be, hold or be in temet-work's configuration folder (`~/.config/temet-work`), and may not be
+or hold the machine file in use, wherever `--config` puts it. This is checked on every system. On NixOS the libraries are in `/nix/store`,
 which the manifest has to ask for. A granted command that starts helpers of its own, as `git`
 does, needs each helper in `commands` by its path.
 
