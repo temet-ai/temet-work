@@ -4,7 +4,7 @@
 use gpui::{
     App, Entity, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
 };
-use temet_work_core::machine::{MachineAgent, MachineChange};
+use temet_work_view::machine::{MachineAgent, MachineChange};
 
 use crate::components::controls::button::{Button, Size as ButtonSize, Variant};
 use crate::components::controls::input_group::{InputGroup, Size};

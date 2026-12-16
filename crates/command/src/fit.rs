@@ -3,11 +3,7 @@
 //! out and names the command that prints it.
 
 #[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
 pub use temet_work_model::fit::ITEM_CHARS;
-#[cfg(test)]
 #[cfg(test)]
 pub use temet_work_model::fit::LIMIT;
 #[cfg(test)]

@@ -7,14 +7,3 @@ pub use temet_work_model::cases::{
     CaseRow, CaseState, CaseWhole, DIFF_BYTES, Found, Implement, Listed, Refusal, Side, TESTS_VAR,
     TRIES_PER_PASS, TextFrom, Tried, case_text, judge, list_text, listed, side,
 };
-
-#[cfg(test)]
-#[cfg(test)]
-use crate::effect::Effect;
-#[cfg(test)]
-#[cfg(test)]
-use crate::ids::{MachineId, ProjectId};
-
-#[cfg(test)]
-#[path = "cases_tests.rs"]
-mod tests;

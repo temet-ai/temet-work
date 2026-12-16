@@ -20,12 +20,12 @@ use temet_work_app::pages::project::{FactValue, Grouping, Project, ProjectView};
 use temet_work_app::sample;
 use temet_work_app::theme::values::Rgba;
 use temet_work_app::view_map::{self, ago, due, notice, project_view, show, show_with};
-use temet_work_core::View;
-use temet_work_core::ids::{IssueId, ProjectId};
+use temet_work_view::View;
+use temet_work_view::ids::{IssueId, ProjectId};
 
-const CURRENT: &str = include_str!("../../crates/core/tests/fixtures/view.json");
-const BEFORE_COSTS: &str = include_str!("../../crates/core/tests/fixtures/view-156.json");
-const BEFORE_STATES: &str = include_str!("../../crates/core/tests/fixtures/view-before-161.json");
+const CURRENT: &str = include_str!("../../crates/view/tests/fixtures/view.json");
+const BEFORE_COSTS: &str = include_str!("../../crates/view/tests/fixtures/view-156.json");
+const BEFORE_STATES: &str = include_str!("../../crates/view/tests/fixtures/view-before-161.json");
 
 /// Five minutes after the fixtures' latest change.
 const NOW: u64 = 1_795_001_200_000;
@@ -186,7 +186,7 @@ fn a_projects_groups_list_their_running_agents_by_id_and_issue() {
     );
     let mut view = parse(CURRENT);
     for agent in &mut view.agents {
-        agent.state = temet_work_core::view::StateWord::Ended;
+        agent.state = temet_work_view::view::StateWord::Ended;
     }
     let page = watch(&view);
     let left: Vec<_> = nav_row(&page).groups[0]
@@ -288,7 +288,7 @@ fn with_snuff() -> View {
     let mut view = parse(CURRENT);
     for issue in &mut view.issues {
         if issue.id == "watch#1" || issue.id == "watch#4" {
-            issue.milestone = Some(temet_work_core::ids::MilestoneId::new("Snuff"));
+            issue.milestone = Some(temet_work_view::ids::MilestoneId::new("Snuff"));
         }
     }
     view
@@ -375,7 +375,7 @@ fn the_board_has_a_lane_per_milestone_closed_when_no_group_takes_it() {
     let mut history = temet_work_app::sample::stages_runs();
     let review = history
         .iter_mut()
-        .find(|stage| matches!(stage.stage, temet_work_core::model::Stage::InReview { .. }))
+        .find(|stage| matches!(stage.stage, temet_work_view::model::Stage::InReview { .. }))
         .unwrap();
     review.name = Some("review".into());
     let mut plan_review = review.clone();
@@ -405,14 +405,14 @@ fn the_board_has_a_lane_per_milestone_closed_when_no_group_takes_it() {
 
     let implement = history
         .iter_mut()
-        .find(|stage| matches!(stage.stage, temet_work_core::model::Stage::Fixing { .. }))
+        .find(|stage| matches!(stage.stage, temet_work_view::model::Stage::Fixing { .. }))
         .unwrap();
     let run = &mut implement.runs[0];
     run.agent = detail.card.stages[2].agent.clone();
     let now = temet_work_app::sample::NOW_MS;
     run.started_ms = now - 4 * 60_000;
     run.ended_ms = None;
-    run.end = temet_work_core::runs::RunEnd::Running;
+    run.end = temet_work_view::runs::RunEnd::Running;
     let stages = temet_work_app::stages::card(
         &detail.card,
         Some(&temet_work_app::stages::Read::Loop(history)),
@@ -749,8 +749,8 @@ fn a_check_with_no_state_draws_no_status() {
 
 #[test]
 fn an_issues_review_rounds_keep_their_points_and_replies() {
-    use temet_work_core::model::PointState;
-    use temet_work_core::view::VerdictWord;
+    use temet_work_view::model::PointState;
+    use temet_work_view::view::VerdictWord;
     let page = watch(&parse(CURRENT));
     let detail = &page.details["watch#4"];
     assert_eq!(detail.round, 3);
@@ -793,7 +793,7 @@ fn an_issues_review_rounds_keep_their_points_and_replies() {
 
 #[test]
 fn an_older_review_with_bare_points_maps_with_open_points_and_an_approval() {
-    use temet_work_core::view::VerdictWord;
+    use temet_work_view::view::VerdictWord;
     let page = watch(&parse(BEFORE_STATES));
     let rounds = &page.details["watch#4"].card.reviews;
     assert_eq!(
@@ -835,10 +835,10 @@ fn the_daemons_problems_are_listed() {
 #[test]
 fn a_problem_belongs_to_what_its_key_names_in_the_daemons_own_forms() {
     use temet_work_app::problem_key::{Subject, subject};
-    use temet_work_core::effect::Effect;
-    use temet_work_core::files::File;
-    use temet_work_core::ids::{AgentId, FolderId, GroupId};
-    use temet_work_core::{flow, health, work_health};
+    use temet_work_view::effect::Effect;
+    use temet_work_view::files::File;
+    use temet_work_view::ids::{AgentId, FolderId, GroupId};
+    use temet_work_view::{flow, health, work_health};
     const WATCH: &str = "ankh-morpork/watch";
     const GUILD: &str = "ankh-morpork/guild";
     let mut world = sample::world();
@@ -1191,7 +1191,7 @@ fn each_issue_of_the_fixtures_shows_its_own_stage() {
 
 #[test]
 fn each_stage_word_of_the_view_has_its_own_stage() {
-    use temet_work_core::view::StageWord;
+    use temet_work_view::view::StageWord;
     let words = [
         ("new", "new"),
         ("refining", "refining"),
@@ -1226,7 +1226,7 @@ fn each_stage_word_of_the_view_has_its_own_stage() {
 
 #[test]
 fn every_state_word_of_the_view_has_a_status() {
-    use temet_work_core::view::StateWord;
+    use temet_work_view::view::StateWord;
     assert_eq!(view_map::agent_status(StateWord::Ended), None);
     assert_eq!(
         view_map::agent_status(StateWord::Unknown),
@@ -1521,7 +1521,7 @@ fn a_view_without_assignments_lists_no_agent_to_assign() {
 }
 
 /// The agent `id` of the view.
-fn agent_mut<'a>(view: &'a mut View, id: &str) -> &'a mut temet_work_core::view::Agent {
+fn agent_mut<'a>(view: &'a mut View, id: &str) -> &'a mut temet_work_view::view::Agent {
     view.agents
         .iter_mut()
         .find(|a| a.id.0 == id)
@@ -1577,7 +1577,7 @@ fn an_agents_time_in_state_is_how_long_since_its_state_last_changed() {
 
 #[test]
 fn between_views_each_series_moves_on_by_the_clock_and_ends_in_the_state_now() {
-    use temet_work_core::view::StateWord;
+    use temet_work_view::view::StateWord;
     let mut view = parse(CURRENT);
     let as_of = view.as_of_ms.expect("the fixture has a time");
     let author = agent_mut(&mut view, "author-2");
@@ -1696,7 +1696,7 @@ fn two_live_agents_in_one_folder_share_it_and_an_ended_one_changes_neither() {
     without.agents.retain(|a| a.id.0 != "author-5");
     assert_eq!(rows(&without, NOW), all);
     let mut alone = view.clone();
-    agent_mut(&mut alone, "author-4").state = temet_work_core::view::StateWord::Ended;
+    agent_mut(&mut alone, "author-4").state = temet_work_view::view::StateWord::Ended;
     assert_eq!(shared(&rows(&alone, NOW), "author-2"), None);
 }
 
@@ -1719,8 +1719,8 @@ fn an_older_view_maps_its_agents_with_empty_cells() {
 
 #[test]
 fn creations_join_their_milestone_until_the_issue_arrives() {
-    use temet_work_core::ids::MilestoneId;
-    use temet_work_core::view::{WriteLine, WriteState};
+    use temet_work_view::ids::MilestoneId;
+    use temet_work_view::view::{WriteLine, WriteState};
     let mut v = parse(CURRENT);
     let row = |id: &str, state| WriteLine {
         id: id.into(),
@@ -1775,7 +1775,7 @@ fn creations_join_their_milestone_until_the_issue_arrives() {
 
 /// The sample's world as a window that follows nothing holds it: the daemon's summary alone.
 fn summarised(world: &View) -> View {
-    let whole = temet_work_core::follow::Snapshot::of(world, 1);
+    let whole = temet_work_view::follow::Snapshot::of(world, 1);
     whole.heard_by(&Default::default()).view()
 }
 
@@ -1787,7 +1787,7 @@ fn all_projects_counts_and_squares_come_from_the_summary() {
         .iter_mut()
         .find(|i| i.id == "ankh-morpork/watch#18")
         .expect("in the world")
-        .stopped = Some(temet_work_core::ids::AgentId::new("author-12"));
+        .stopped = Some(temet_work_view::ids::AgentId::new("author-12"));
     let mut hooks = world
         .decisions
         .iter()
@@ -1934,15 +1934,15 @@ fn the_agents_page_orders_by_machine_then_urgency() {
         .clone();
     for n in 1..=6u64 {
         let mut more = ended.clone();
-        more.id = temet_work_core::ids::AgentId::new(format!("ended-{n}"));
+        more.id = temet_work_view::ids::AgentId::new(format!("ended-{n}"));
         more.state_since_ms = Some(sample::NOW_MS - n * 60_000);
         view.agents.insert(0, more);
     }
     let mut lost = ended.clone();
-    lost.id = temet_work_core::ids::AgentId::new("author-1");
-    lost.machine = temet_work_core::ids::MachineId::new("quirm");
+    lost.id = temet_work_view::ids::AgentId::new("author-1");
+    lost.machine = temet_work_view::ids::MachineId::new("quirm");
     view.agents.push(lost);
-    agent_mut(&mut view, "author-12").state = temet_work_core::view::StateWord::Errored;
+    agent_mut(&mut view, "author-12").state = temet_work_view::view::StateWord::Errored;
     let machines = view_map::all_agents(&view, sample::NOW_MS);
     let listed: Vec<_> = machines
         .iter()

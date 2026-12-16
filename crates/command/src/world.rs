@@ -9,23 +9,17 @@ pub use temet_work_model::world::{
 };
 
 #[cfg(test)]
-#[cfg(test)]
 use crate::effect::Effect;
-#[cfg(test)]
 #[cfg(test)]
 use crate::event::Event;
 #[cfg(test)]
-#[cfg(test)]
 use crate::ids::{AgentId, DecisionId, FolderId, GroupId, IssueId, ProjectId};
-#[cfg(test)]
 #[cfg(test)]
 use crate::model::{
     Agent, AgentState, DecisionKind, FolderKind, Issue, PointState, Role, Stage, Step,
 };
 #[cfg(test)]
-#[cfg(test)]
 use crate::settings::{Scope, Value};
-#[cfg(test)]
 #[cfg(test)]
 use std::collections::BTreeMap;
 

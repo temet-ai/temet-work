@@ -6,12 +6,12 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use gpui::SharedString;
-use temet_work_core::View;
-use temet_work_core::follow::{Item, Mirror};
-use temet_work_core::ids::ProjectId;
-use temet_work_core::milestone_run::MilestoneRun;
-use temet_work_core::model::{CheckState, Cost, Point};
-use temet_work_core::view::{
+use temet_work_view::View;
+use temet_work_view::follow::{Item, Mirror};
+use temet_work_view::ids::ProjectId;
+use temet_work_view::milestone_run::MilestoneRun;
+use temet_work_view::model::{CheckState, Cost, Point};
+use temet_work_view::view::{
     Agent, Decision, Group, Issue, MachineLine, Milestone as ViewMilestone, ProjectStage,
     StageLook, StageRowState, StageWord, StateWord, StatusWord,
 };
@@ -689,7 +689,7 @@ pub fn all_projects(
             live.entry(issue).or_default().push(a.state);
         }
     }
-    let square = |p: &temet_work_core::view::Project, i: &Issue| {
+    let square = |p: &temet_work_view::view::Project, i: &Issue| {
         let agents = live.get(i.id.as_str()).map_or(&[][..], Vec::as_slice);
         if agents.is_empty() && i.stopped.is_none() {
             return None;
@@ -1274,7 +1274,7 @@ fn detail(view: &View, issue: &Issue, counts: &Counts) -> IssueDetail {
             .collect(),
         choices: issue.choices.clone(),
         offers: issue.offers.clone(),
-        id: temet_work_core::ids::IssueId::parse(&issue.id),
+        id: temet_work_view::ids::IssueId::parse(&issue.id),
         moves: issue.moves.iter().cloned().map(s).collect(),
         board_moves: issue
             .board_moves()
@@ -1415,9 +1415,9 @@ fn milestones(view: &View, project: &ProjectId, now_ms: u64, counts: &Counts) ->
 /// Adds creations to the list until the tracker supplies the issue itself.
 pub fn with_creations<'a>(
     mut cards: Vec<Milestone>,
-    writes: impl Iterator<Item = &'a temet_work_core::view::WriteLine>,
+    writes: impl Iterator<Item = &'a temet_work_view::view::WriteLine>,
 ) -> Vec<Milestone> {
-    use temet_work_core::view::WriteState;
+    use temet_work_view::view::WriteState;
     for w in writes {
         let done = if let WriteState::Done { made } = &w.state {
             Some(*made)

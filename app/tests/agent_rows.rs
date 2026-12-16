@@ -16,9 +16,9 @@ use temet_work_app::components::nav::agent_row::{
 };
 use temet_work_app::pages::project::Project;
 use temet_work_app::{assets, theme, view_map};
-use temet_work_core::View;
+use temet_work_view::View;
 
-const FIXTURE: &str = include_str!("../../crates/core/tests/fixtures/view.json");
+const FIXTURE: &str = include_str!("../../crates/view/tests/fixtures/view.json");
 /// A minute after the fixture's view was taken.
 const NOW: u64 = 1_795_002_100_000;
 

@@ -2,8 +2,8 @@
 //! shown, the queue of its issues and where a run would stop. It draws nothing.
 
 use chrono::{Local, Offset, TimeZone};
-use temet_work_core::milestone_run::{Action, RunState, UNTIL, parse_at as parse_in_zone};
-use temet_work_core::view::StageWord;
+use temet_work_view::milestone_run::{Action, RunState, UNTIL, parse_at as parse_in_zone};
+use temet_work_view::view::StageWord;
 
 use crate::components::labels::run_dots::Dot;
 use crate::components::labels::stage_tag::Stage;
@@ -111,7 +111,7 @@ pub fn run_tip(name: &str, state: RunState, set: &[(Action, String)]) -> String 
         .join(" ")
 }
 
-pub fn scheduled(p: &temet_work_core::milestone_run::Pending, now_ms: u64) -> String {
+pub fn scheduled(p: &temet_work_view::milestone_run::Pending, now_ms: u64) -> String {
     let mut time = at_words(p.at_ms, now_ms);
     if let Some(name) = &p.until_stage {
         time.push_str(", up to ");

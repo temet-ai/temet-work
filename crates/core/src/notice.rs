@@ -14,9 +14,7 @@ pub(crate) use temet_work_model::notice::{Observed, told_otherwise};
 #[cfg(test)]
 use crate::event::Event;
 #[cfg(test)]
-#[cfg(test)]
 use crate::ids::{IssueId, ProjectId};
-#[cfg(test)]
 #[cfg(test)]
 use crate::model::Stage;
 #[cfg(test)]

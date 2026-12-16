@@ -1,6 +1,8 @@
-//! What works on temet-work's world above its commands: views, scores and the host. It gives
-//! the names of the crates below it under its own paths. It does no I/O, names no tool or
-//! service, and holds no UI type.
+//! What works on temet-work's world above its views: scores and the host. It gives the names of
+//! the crates below it under its own paths. It does no I/O, names no tool or service, and holds
+//! no UI type.
+
+pub use temet_work_view::{PublicView, Reply, Request, View};
 
 pub use temet_work_command::{Commands, Peer, Sender};
 
@@ -46,7 +48,6 @@ pub mod links;
 pub mod list;
 pub mod listing;
 pub mod machine;
-mod memo;
 pub mod merge_check;
 pub mod milestone_run;
 pub mod model;
@@ -56,7 +57,6 @@ pub mod notice;
 pub mod objects;
 pub mod offering;
 pub mod outage;
-mod outcome;
 pub mod pane;
 pub mod placement;
 pub mod plans;
@@ -89,7 +89,7 @@ pub mod stage_check;
 pub mod stage_run;
 pub mod stagecheck;
 pub mod stagetext;
-pub mod starts;
+pub use temet_work_view::starts;
 pub mod steps;
 pub mod stream;
 pub mod summary;
@@ -114,16 +114,6 @@ pub mod work_health;
 pub mod workflow;
 pub mod world;
 pub mod write;
-pub use command::Request;
 pub use host::{Host, Performed, Reported};
-pub use public::PublicView;
-pub use reply::Reply;
-pub use view::View;
 
 pub mod role_choice;
-
-#[cfg(test)]
-#[test]
-fn editable_workflow_reaches_only_the_followed_issue_detail() {
-    follow::tests::editable_workflow_reaches_only_the_followed_issue_detail();
-}

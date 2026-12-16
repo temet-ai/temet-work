@@ -10,6 +10,7 @@ publish.workspace = true
 temet-work-model.workspace = true
 temet-work-world.workspace = true
 temet-work-command.workspace = true
+temet-work-view.workspace = true
 jiff.workspace = true
 regex.workspace = true
 serde.workspace = true
@@ -19,6 +20,7 @@ serde_json.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+temet-work-view = { workspace = true, features = ["fixture"] }
 temet-work-command = { workspace = true, features = ["fixture"] }
 temet-work-world = { workspace = true, features = ["fixture"] }
 temet-work-model = { workspace = true, features = ["fixture"] }

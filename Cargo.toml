@@ -3,7 +3,7 @@
 # services, each one outside tool, serving the parts it can (crates/services/github
 # serves the tracker and the code host); and the conformance crate, which runs each
 # family's contract against every adapter (crates/conformance).
-members = ["crates/core", "crates/command", "crates/world", "crates/model", "crates/parts/*", "crates/services/*", "crates/conformance"]
+members = ["crates/core", "crates/view", "crates/command", "crates/world", "crates/model", "crates/parts/*", "crates/services/*", "crates/conformance"]
 resolver = "3"
 
 # The core's crates, each with the core crates it may depend on. scripts/check-changed and
@@ -12,7 +12,8 @@ resolver = "3"
 temet-work-model = []
 temet-work-world = ["temet-work-model"]
 temet-work-command = ["temet-work-model", "temet-work-world"]
-temet-work-core = ["temet-work-model", "temet-work-world", "temet-work-command"]
+temet-work-view = ["temet-work-model", "temet-work-world", "temet-work-command"]
+temet-work-core = ["temet-work-model", "temet-work-world", "temet-work-command", "temet-work-view"]
 
 [workspace.package]
 version = "0.1.0-alpha.1"
@@ -61,6 +62,7 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 schemars = "1"
 base64 = "0.22"
 temet-work-core = { path = "crates/core" }
+temet-work-view = { path = "crates/view" }
 temet-work-command = { path = "crates/command" }
 temet-work-world = { path = "crates/world" }
 temet-work-model = { path = "crates/model" }
@@ -228,6 +230,9 @@ debug = "line-tables-only"
 # this the core's tests go over their 15 s on CI's slower machines. Debug assertions and
 # overflow checks stay on.
 [profile.test.package.temet-work-core]
+opt-level = 1
+
+[profile.test.package.temet-work-view]
 opt-level = 1
 
 [profile.test.package.temet-work-command]

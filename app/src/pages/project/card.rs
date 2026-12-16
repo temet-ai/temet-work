@@ -5,9 +5,9 @@
 use std::rc::Rc;
 
 use gpui::{App, Context, SharedString, Task};
-use temet_work_core::ids::IssueId;
-use temet_work_core::workflow::EditableWorkflow;
-use temet_work_core::{Command, Reply};
+use temet_work_view::ids::IssueId;
+use temet_work_view::workflow::EditableWorkflow;
+use temet_work_view::{Command, Reply};
 
 use super::{Project, SAMPLE_DATA, Toasted};
 use crate::components::Intent;
@@ -357,7 +357,7 @@ impl Project {
         {
             if let Ok(text) = answer
                 && let Ok(Reply::Applied {
-                    version: temet_work_core::version::Version::Revision(saved),
+                    version: temet_work_view::version::Version::Revision(saved),
                     ..
                 }) = serde_json::from_str(&text)
             {

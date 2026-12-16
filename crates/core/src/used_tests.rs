@@ -2,94 +2,23 @@
 //! just before the end, what a resumed agent added over its predecessor, and the
 //! sums by role.
 
+pub(crate) use temet_work_view::fixture::used::{agent, ankh, ended, setup, started, used};
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::effect::Effect;
 use crate::host::Host;
-use crate::ids::{GroupId, MachineId, ProjectId};
+use crate::ids::MachineId;
 use crate::model::{Reading, Stage};
 use crate::{Due, Outcome, Part};
-
-fn ankh(key: &str) -> IssueId {
-    IssueId::new("ankh", key)
-}
-
-fn agent(id: &str) -> AgentId {
-    AgentId::new(id)
-}
 
 fn reading(total_tokens: u64, cost_cents: Option<u64>) -> Reading {
     Reading {
         context_tokens: 10_000,
         context_window: Some(200_000),
         total_tokens,
-        cost_cents,
-        requests: None,
-    }
-}
-
-fn setup() -> Vec<Event> {
-    vec![
-        Event::GroupCreated {
-            group: GroupId::new("watch"),
-            name: "Night watch".into(),
-            projects: vec![ProjectId::new("ankh")],
-            areas: Vec::new(),
-            milestones: Vec::new(),
-            refining_at_once: 2,
-            model: None,
-            queue_low: None,
-            investigate_every: None,
-            does: None,
-            agents: Default::default(),
-        },
-        Event::IssueSynced {
-            labels: None,
-            issue: ankh("1"),
-            title: "The lamp on Treacle Mine Road".into(),
-            milestone: None,
-            depends_on: Vec::new(),
-            order: 1,
-            from_outside: false,
-            closed: false,
-        },
-    ]
-}
-
-fn started(id: &str, role: Role, runtime: &str, model: &str) -> Event {
-    Event::AgentStarted {
-        effort: None,
-        brief: None,
-        base: None,
-        issue_text: None,
-        agent: agent(id),
-        group: GroupId::new("watch"),
-        role,
-        issue: Some(ankh("1")),
-        machine: MachineId::new("morpork"),
-        folder: None,
-        fresh: None,
-        secret_digest: None,
-        runtime: Some(runtime.into()),
-        model: Some(model.into()),
-        session_id: None,
-    }
-}
-
-fn ended(id: &str, lost: bool) -> Event {
-    Event::AgentChanged {
-        agent: agent(id),
-        state: AgentState::Ended,
-        lost,
-    }
-}
-
-fn used(id: &str, tokens: u64, cost_cents: Option<u64>) -> Event {
-    Event::AgentUsed {
-        agent: agent(id),
-        tokens,
         cost_cents,
         requests: None,
     }
@@ -497,52 +426,4 @@ fn a_parked_end_logs_its_parked_reading_and_an_end_with_none_or_a_second_end_log
     assert_eq!(counts("reviewer-1"), 1);
     let u = h.world().agents[&agent("reviewer-1")].used.expect("used");
     assert_eq!(u.tokens, 40_000, "the one logged first stays");
-}
-
-#[test]
-fn the_sums_are_by_role_then_runtime_and_model_and_leave_out_agents_with_no_reading() {
-    let (w, _) = World::replay(&sums());
-    assert_eq!(
-        by_role(&w, &ankh("1")),
-        vec![
-            RoleUse {
-                role: "author".into(),
-                runtime: Some("vimes".into()),
-                model: Some("sonnet".into()),
-                agents: 2,
-                tokens: 180_000,
-                cost_cents: Some(300),
-            },
-            RoleUse {
-                role: "reviewer".into(),
-                runtime: Some("carrot".into()),
-                model: Some("gpt-5".into()),
-                agents: 1,
-                tokens: 50_000,
-                cost_cents: None,
-            },
-        ]
-    );
-    assert!(by_role(&w, &ankh("2")).is_empty());
-}
-
-/// The events of issue 1 of ankh with two ended authors on vimes/sonnet, one
-/// of which reported a cost, a reviewer on carrot/gpt-5 that reported none, and
-/// a refiner that ended with no reading.
-pub(crate) fn sums() -> Vec<Event> {
-    let mut events = setup();
-    events.extend([
-        started("refiner-1", Role::Refiner, "vimes", "sonnet"),
-        ended("refiner-1", false),
-        started("author-1", Role::Author, "vimes", "sonnet"),
-        used("author-1", 100_000, Some(300)),
-        ended("author-1", false),
-        started("author-2", Role::Author, "vimes", "sonnet"),
-        used("author-2", 80_000, None),
-        ended("author-2", false),
-        started("reviewer-1", Role::Reviewer, "carrot", "gpt-5"),
-        used("reviewer-1", 50_000, None),
-        ended("reviewer-1", false),
-    ]);
-    events
 }

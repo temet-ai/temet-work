@@ -2,7 +2,7 @@
 //! not carry, and the issues the repository closed in the last week.
 
 use serde_json::Value;
-use temet_work_core::{Reply, version::Version};
+use temet_work_view::{Reply, version::Version};
 
 /// An issue the repository closed this week.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,7 +16,7 @@ pub struct ClosedIssue {
 /// What a `repo` answer says that the list draws.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RepoFacts {
-    pub labels: Vec<temet_work_core::pane::Label>,
+    pub labels: Vec<temet_work_view::pane::Label>,
     /// Each milestone's number and title.
     pub milestones: Vec<(u64, String)>,
     /// The issues closed in the last week.
@@ -70,7 +70,7 @@ impl RepoFacts {
             .unwrap_or_default()
             .iter()
             .filter_map(|l| {
-                Some(temet_work_core::pane::Label {
+                Some(temet_work_view::pane::Label {
                     name: l["name"].as_str()?.to_string(),
                     colour: l["color"].as_str().unwrap_or_default().to_string(),
                 })

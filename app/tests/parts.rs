@@ -11,8 +11,8 @@ use std::path::Path;
 use temet_work_app::pages::part::Counts;
 use temet_work_app::pages::project::{Project, ProjectView, ViewMode};
 use temet_work_app::view_map;
-use temet_work_core::View;
-use temet_work_core::ids::ProjectId;
+use temet_work_view::View;
+use temet_work_view::ids::ProjectId;
 /// The page as the window maps `view` at `now`.
 fn mapped(view: &View, now: u64) -> ProjectView {
     view_map::project_view(view, Some(&ProjectId::new("watch")), now).expect("watch maps")

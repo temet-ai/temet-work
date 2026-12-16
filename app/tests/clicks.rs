@@ -32,15 +32,15 @@ use temet_work_app::composites::navigation::group_list::{
 use temet_work_app::composites::projects::add_project_dialog::{AddEvent, AddScreen};
 use temet_work_app::pages::project::{Grouping, Project, ViewMode};
 use temet_work_app::{assets, sample, theme, view_map};
-use temet_work_core::Command;
-use temet_work_core::files::{AddAnswers, QUESTIONS, RepoSays};
-use temet_work_core::follow::Followed;
-use temet_work_core::ids::{AgentId, IssueId, ProjectId};
-use temet_work_core::machine::MachineChange;
-use temet_work_core::model::Check;
-use temet_work_core::model::Step;
-use temet_work_core::version::{Guard, Version};
-use temet_work_core::view::StageWord;
+use temet_work_view::Command;
+use temet_work_view::files::{AddAnswers, QUESTIONS, RepoSays};
+use temet_work_view::follow::Followed;
+use temet_work_view::ids::{AgentId, IssueId, ProjectId};
+use temet_work_view::machine::MachineChange;
+use temet_work_view::model::Check;
+use temet_work_view::model::Step;
+use temet_work_view::version::{Guard, Version};
+use temet_work_view::view::StageWord;
 
 /// The page in a test window, drawn.
 fn page() -> (Entity<Project>, &'static mut VisualTestContext) {
@@ -1762,8 +1762,8 @@ fn a_card_dragged_to_another_stage_sends_the_move() {
         }]
     );
 
-    let mut previous: temet_work_core::View =
-        serde_json::from_str(include_str!("../../crates/core/tests/fixtures/view.json")).unwrap();
+    let mut previous: temet_work_view::View =
+        serde_json::from_str(include_str!("../../crates/view/tests/fixtures/view.json")).unwrap();
     previous.projects.retain(|p| p.id.0 == "watch");
     previous.projects[0].stages.clear();
     previous.issues.retain(|i| i.id == "watch#4");
@@ -1775,8 +1775,8 @@ fn a_card_dragged_to_another_stage_sends_the_move() {
     assert!(issue.moves.iter().any(|m| m == "implement"));
     issue.moves = vec!["plan".into(), "build".into()];
     issue.move_lanes = vec![
-        temet_work_core::view::StageWord::New,
-        temet_work_core::view::StageWord::Ready,
+        temet_work_view::view::StageWord::New,
+        temet_work_view::view::StageWord::Ready,
     ];
     let fallback = view_map::project_view(&previous, None, sample::NOW_MS).unwrap();
     assert!(fallback.columns.is_none());
@@ -2035,8 +2035,8 @@ type Follows = Rc<RefCell<Vec<(Followed, bool)>>>;
 
 #[test]
 fn each_pane_opened_or_closed_and_each_project_chosen_tells_the_daemon_once() {
-    let view: temet_work_core::View =
-        serde_json::from_str(include_str!("../../crates/core/tests/fixtures/view.json"))
+    let view: temet_work_view::View =
+        serde_json::from_str(include_str!("../../crates/view/tests/fixtures/view.json"))
             .expect("the view parses");
     let follows: Follows = Rc::default();
     let into = follows.clone();
@@ -2223,8 +2223,8 @@ mod milestone_list {
     use temet_work_app::list_state::IssueStatus;
     use temet_work_app::pages::part::Counts;
     use temet_work_app::pages::project::{Milestone, ProjectView};
-    use temet_work_core::ids::MilestoneId;
-    use temet_work_core::milestone_run::{Action, MilestoneRun, RunState};
+    use temet_work_view::ids::MilestoneId;
+    use temet_work_view::milestone_run::{Action, MilestoneRun, RunState};
 
     const REPO: &str = "ankh-morpork/watch";
 
@@ -2391,7 +2391,7 @@ mod milestone_list {
 
     #[test]
     fn creating_from_the_list_sends_only_on_submit() {
-        use temet_work_core::write::Write;
+        use temet_work_view::write::Write;
         let mut v = view(false);
         v.tracker_id = Some("github".into());
         v.tracker_name = Some(REPO.into());
@@ -2669,7 +2669,7 @@ mod milestone_list {
         assert!(
             matches!(
                 writes.as_slice(),
-                [Command::Write { repo, guard, write: temet_work_core::write::Write::Move { issue: 12, milestone: Some(3) }, .. }] if repo == REPO && guard.expect == Some(temet_work_core::version::Version::Token("repo-baseline-12".into()))
+                [Command::Write { repo, guard, write: temet_work_view::write::Write::Move { issue: 12, milestone: Some(3) }, .. }] if repo == REPO && guard.expect == Some(temet_work_view::version::Version::Token("repo-baseline-12".into()))
             ),
             "{writes:?}"
         );
@@ -2850,8 +2850,8 @@ mod milestone_list {
     fn pause(at_ms: Option<u64>) -> Command {
         let (project, milestone) = hogswatch();
         Command::PauseMilestone {
-            guard: temet_work_core::version::Guard {
-                expect: Some(temet_work_core::version::Version::Revision(17)),
+            guard: temet_work_view::version::Guard {
+                expect: Some(temet_work_view::version::Version::Revision(17)),
                 force: false,
             },
             project,
@@ -2863,8 +2863,8 @@ mod milestone_list {
     fn run_until(until: Option<StageWord>) -> Command {
         let (project, milestone) = hogswatch();
         Command::RunMilestone {
-            guard: temet_work_core::version::Guard {
-                expect: Some(temet_work_core::version::Version::Revision(17)),
+            guard: temet_work_view::version::Guard {
+                expect: Some(temet_work_view::version::Version::Revision(17)),
                 force: false,
             },
             project,
@@ -2942,7 +2942,7 @@ mod milestone_list {
     #[test]
     fn a_stage_in_the_menus_strip_runs_the_milestone_to_it() {
         use temet_work_app::runs;
-        use temet_work_core::milestone_run::{Action, Pending};
+        use temet_work_view::milestone_run::{Action, Pending};
         let mut data = running(view(false));
         let run = &mut data.milestones[1].run;
         run.until_stage = Some("plan-review".into());
@@ -3306,7 +3306,7 @@ fn check_queued_stage_edits(
         panic!("expected the picker save")
     };
     assert_eq!(held.borrow().len(), 1, "one write for the typing pause");
-    let answer_text = serde_json::to_string(&temet_work_core::Reply::Applied {
+    let answer_text = serde_json::to_string(&temet_work_view::Reply::Applied {
         version: Version::Revision(at + 3),
         text: "saved".into(),
     })
@@ -3352,11 +3352,11 @@ fn check_queued_stage_edits(
 }
 
 fn editor_snapshot(
-    workflow: &temet_work_core::model::IssueWorkflow,
+    workflow: &temet_work_view::model::IssueWorkflow,
     inherited: bool,
     row: &str,
-) -> temet_work_core::follow::Snapshot {
-    use temet_work_core::follow::{Key, Snapshot};
+) -> temet_work_view::follow::Snapshot {
+    use temet_work_view::follow::{Key, Snapshot};
     let mut snapshot = Snapshot::of(&sample::stages_view(), 1);
     let item = snapshot
         .items
@@ -3385,8 +3385,8 @@ fn editor_snapshot(
 fn stage_editor_saves_a_guarded_workflow_from_the_picker() {
     use serde_json::json;
     use std::time::Duration;
-    use temet_work_core::Reply;
-    use temet_work_core::model::WorkflowStages;
+    use temet_work_view::Reply;
+    use temet_work_view::model::WorkflowStages;
 
     for (case, row, inherited, planned, revision) in [
         ("saved", "implement", false, false, 35),
@@ -3420,7 +3420,7 @@ fn stage_editor_saves_a_guarded_workflow_from_the_picker() {
             2
         } else {
             base.stages = Some(WorkflowStages::Checked(
-                temet_work_core::flow::default_set().0.stages,
+                temet_work_view::flow::default_set().0.stages,
             ));
             if !inherited {
                 let mut stages = base.stages.as_ref().unwrap().to_values();
@@ -3601,7 +3601,7 @@ fn issue_agents_read_only_the_open_active_screen_and_resume_with_a_toast() {
                 return gpui::Task::ready(if read_calls.borrow().len() == 2 {
                     Err("pseudopolis is unavailable".into())
                 } else {
-                    Ok(temet_work_core::Reply::Done {
+                    Ok(temet_work_view::Reply::Done {
                         text: sample::AGENT_SCREEN.into(),
                     })
                 });
@@ -3786,13 +3786,13 @@ fn pane_reads_are_once_per_version_throttled_and_retry_and_labels_are_local() {
         .iter()
         .filter_map(|c| match c {
             Command::Write {
-                write: temet_work_core::write::Write::Labels { labels, .. },
+                write: temet_work_view::write::Write::Labels { labels, .. },
                 guard,
                 ..
             } => {
                 assert_eq!(
                     guard.expect,
-                    Some(temet_work_core::version::Version::Token(
+                    Some(temet_work_view::version::Version::Token(
                         "sample-repo-12".into()
                     ))
                 );
@@ -3849,8 +3849,8 @@ mod all_pages {
     use temet_work_app::composites::navigation::side_nav::SideNavPlace;
     use temet_work_app::pages::part::Counts;
     use temet_work_app::pages::project::Screen;
-    use temet_work_core::View;
-    use temet_work_core::follow::{Following, Snapshot};
+    use temet_work_view::View;
+    use temet_work_view::follow::{Following, Snapshot};
 
     const WATCH: &str = "ankh-morpork/watch";
     const WATCH_CARD: &str = "project-card-ankh-morpork/watch";
@@ -3888,7 +3888,7 @@ mod all_pages {
                     let screen = matches!(command, Command::Screen { .. });
                     read.borrow_mut().push(command);
                     gpui::Task::ready(if screen {
-                        Ok(temet_work_core::Reply::Done {
+                        Ok(temet_work_view::Reply::Done {
                             text: sample::AGENT_SCREEN.into(),
                         })
                     } else {

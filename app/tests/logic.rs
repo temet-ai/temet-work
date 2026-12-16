@@ -27,11 +27,11 @@ use temet_work_app::runs::{self, QueueIssue};
 use temet_work_app::sample;
 use temet_work_app::theme;
 use temet_work_app::theme::size::{AgentColumns, IssueColumns};
-use temet_work_core::Command;
-use temet_work_core::ids::IssueId;
-use temet_work_core::milestone_run::{Action, RunState};
-use temet_work_core::model::Check;
-use temet_work_core::view::StageWord;
+use temet_work_view::Command;
+use temet_work_view::ids::IssueId;
+use temet_work_view::milestone_run::{Action, RunState};
+use temet_work_view::model::Check;
+use temet_work_view::view::StageWord;
 
 fn columns() -> IssueColumns {
     IssueColumns {
@@ -196,7 +196,7 @@ fn the_issues_code_and_done_facts_are_written_as_the_radar_page_writes_them() {
 
 #[test]
 fn opening_an_issue_selects_it_and_closing_clears_it() {
-    use temet_work_core::version::{Guard, Version};
+    use temet_work_view::version::{Guard, Version};
     let mut view = sample::project_view();
     let key = SharedString::from("clacks#210");
     view.details.get_mut(&key).expect("issue details").version = 19;
@@ -911,8 +911,8 @@ fn list_state_cases() {
         HIDDEN, IssueStatus, Kept, MILESTONES, ORDER, StatusFacts, VIEW, hidden_body, matches,
         moved_before, order_apply, order_body, record_id, status_of,
     };
-    use temet_work_core::ids::ProjectId;
-    use temet_work_core::records::Record;
+    use temet_work_view::ids::ProjectId;
+    use temet_work_view::records::Record;
 
     let ids: [(&str, Option<u64>, &str); 4] = [
         ("Soul Cake", None, "Soul_Cake"),
@@ -1244,7 +1244,7 @@ fn pane_read_in_flight_coalesces_changes_and_rejects_invalid_data() {
     use temet_work_app::pane_reads::{PaneReads, ReadKind};
     let mut reads = PaneReads::default();
     reads.open(
-        temet_work_core::ids::IssueId::new("ankh-morpork/watch", "12"),
+        temet_work_view::ids::IssueId::new("ankh-morpork/watch", "12"),
         0,
     );
     assert!(

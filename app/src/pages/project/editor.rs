@@ -8,7 +8,7 @@ use gpui::{Context, SharedString, Task};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use temet_work_core::{
+use temet_work_view::{
     Command, Reply,
     follow::{Change, Followed, Item},
     model::{IssueWorkflow, WorkflowStages},
@@ -157,7 +157,7 @@ impl Project {
             let reply = read.await;
             page.update(cx, |p, cx| {
                 match reply {
-                    Ok(temet_work_core::Reply::Text {
+                    Ok(temet_work_view::Reply::Text {
                         key: returned,
                         text: Some(text),
                         ..
@@ -382,7 +382,7 @@ impl Project {
     fn refresh_editor(
         &mut self,
         key: &SharedString,
-        issue: temet_work_core::ids::IssueId,
+        issue: temet_work_view::ids::IssueId,
         cx: &mut Context<Self>,
     ) {
         let Some(reader) = self.reader.clone() else {

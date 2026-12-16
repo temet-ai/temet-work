@@ -17,7 +17,7 @@ use gpui::{
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use temet_work_core::{
+use temet_work_view::{
     Command, Reply,
     ids::{MilestoneId, ProjectId},
     view::{WriteLine, WriteState},

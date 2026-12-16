@@ -187,7 +187,7 @@ impl RenderOnce for StageEditor {
         let previous = f
             .previous
             .as_ref()
-            .filter(|(_, before)| before != &temet_work_core::records::text_key(&brief));
+            .filter(|(_, before)| before != &temet_work_view::records::text_key(&brief));
         let marker = previous.map(|(n, _)| {
             let comparison = comparison.clone();
             let compare = self.compare.clone();

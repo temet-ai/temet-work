@@ -4,7 +4,6 @@
 pub use temet_work_world::schedule_report::{Deliveries, Orders, SENT_MS, WINDOW_MS, WRITE_MS};
 
 #[cfg(test)]
-#[cfg(test)]
 pub use temet_work_model::schedule_report::SKEW_MS;
 pub use temet_work_model::schedule_report::{
     COMMENT_BYTES, Call, Comment, Conversation, Delivered, Delivery, Ended, FakeThreads, Fault,

@@ -1,0 +1,29 @@
+[package]
+name = "temet-work-view"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# The values and helpers that this crate's tests share with those of the crates above
+# (src/fixture.rs). Only a dev-dependency turns it on.
+fixture = ["temet-work-model/fixture", "temet-work-world/fixture", "temet-work-command/fixture"]
+
+[dependencies]
+temet-work-model.workspace = true
+temet-work-world.workspace = true
+temet-work-command.workspace = true
+serde.workspace = true
+# A repository's state, which the part that holds repositories gives as JSON
+# and the daemon's reply carries whole (`Reply::Repo`).
+serde_json.workspace = true
+
+[dev-dependencies]
+temet-work-model = { workspace = true, features = ["fixture"] }
+temet-work-world = { workspace = true, features = ["fixture"] }
+temet-work-command = { workspace = true, features = ["fixture"] }
+
+[lints]
+workspace = true

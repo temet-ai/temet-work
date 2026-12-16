@@ -7,7 +7,6 @@ pub(crate) use crate::fixture::brief::before_stop;
 
 pub use temet_work_model::brief::closed_issue;
 #[cfg(test)]
-#[cfg(test)]
 pub use temet_work_model::brief::issue_notes_part;
 pub use temet_work_model::brief::{
     Analysing, Covered, Held, Investigating, MARKER, Pulled, RULING, Rules, STOP, Workplace,
@@ -16,7 +15,6 @@ pub use temet_work_model::brief::{
     request_verdict, resume_after_end, resume_message, resumed_by_person, review_hearing,
     revision_hearing, told, told_on, write, written,
 };
-#[cfg(test)]
 #[cfg(test)]
 use temet_work_model::brief::{
     INVESTIGATOR_READS, LEAVE_THE_CHECKOUT, LEAVE_THE_FOLDER, hold_to_the_issue, how_to_judge,
@@ -28,15 +26,12 @@ use temet_work_model::brief::{checks, cut_pointer, fix_parts, revision_parts, ro
 pub(crate) use temet_work_model::brief::{discussion, moved_prompt, stage};
 
 #[cfg(test)]
-#[cfg(test)]
 use std::path::PathBuf;
 
 use crate::fit::{self, Part};
 #[cfg(test)]
-#[cfg(test)]
 use crate::ids::IssueId;
 use crate::model::{Issue, Role};
-#[cfg(test)]
 #[cfg(test)]
 use crate::placement::ReadersFolder;
 

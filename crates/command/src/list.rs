@@ -7,19 +7,15 @@ pub use temet_work_model::list::{
 };
 
 #[cfg(test)]
-#[cfg(test)]
 use crate::World;
-#[cfg(test)]
 #[cfg(test)]
 use crate::ids::IssueId;
 #[cfg(test)]
 use crate::ids::ProjectId;
 #[cfg(test)]
-#[cfg(test)]
 use crate::version;
 #[cfg(test)]
 use crate::version::MirrorObject;
-#[cfg(test)]
 #[cfg(test)]
 use crate::write::{LabelAction, Write, Written};
 #[cfg(test)]

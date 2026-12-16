@@ -17,14 +17,14 @@ use gpui::{
     App, AppContext, AsyncApp, BackgroundExecutor, Context, Entity, EventEmitter, FutureExt, Task,
     Timeout, WeakEntity,
 };
-use temet_work_core::command::{
+use temet_work_view::command::{
     COMMAND_DEADLINE, FIRST_VIEW_DEADLINE, RECONNECT_FROM, RECONNECT_UP_TO,
 };
-use temet_work_core::follow::{Change, Followed, Key, Mirror};
-use temet_work_core::ids::IssueId;
-use temet_work_core::launch::person_token_path;
-use temet_work_core::records::Record;
-use temet_work_core::{Command, Reply, Request, View};
+use temet_work_view::follow::{Change, Followed, Key, Mirror};
+use temet_work_view::ids::IssueId;
+use temet_work_view::launch::person_token_path;
+use temet_work_view::records::Record;
+use temet_work_view::{Command, Reply, Request, View};
 
 mod decode;
 mod recovery;
@@ -139,7 +139,7 @@ pub enum DaemonEvent {
     /// The issues whose kept workflow or steps changed.
     News(Vec<IssueId>),
     /// A command moved to another progress state.
-    Progress(temet_work_core::follow::CommandProgress),
+    Progress(temet_work_view::follow::CommandProgress),
     /// A fresh summary arrived after the previous watch ended.
     Reconnected,
     /// The app this window opened shows a board.
@@ -203,10 +203,10 @@ impl EventEmitter<DaemonEvent> for Daemon {}
 
 impl Daemon {
     /// Asks the daemon at the socket this process's environment names, by the core's rule
-    /// ([`temet_work_core::socket::path`]).
+    /// ([`temet_work_view::socket::path`]).
     pub fn new(cx: &mut Context<Self>) -> Self {
         let var = |name: &str| std::env::var_os(name);
-        let path = temet_work_core::socket::path(
+        let path = temet_work_view::socket::path(
             var("TEMET_WORK_SOCKET"),
             var("XDG_RUNTIME_DIR"),
             var("HOME"),
@@ -637,7 +637,7 @@ enum Heard {
     Records(Vec<Record>),
     /// The issues whose workflow or steps changed.
     News(Vec<IssueId>),
-    Progress(temet_work_core::follow::CommandProgress),
+    Progress(temet_work_view::follow::CommandProgress),
     /// News of kinds this app can't read.
     LeftOut(BTreeSet<String>),
     /// The daemon does not know something the window asked to follow.

@@ -3,10 +3,4 @@
 //! out and names the command that prints it.
 
 #[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-#[cfg(test)]
-pub(crate) use temet_work_model::fit::ITEM_CHARS;
-#[cfg(test)]
-#[cfg(test)]
 pub(crate) use temet_work_model::fit::{LIMIT, layout};

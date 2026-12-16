@@ -2329,6 +2329,7 @@ dependencies = [
  "serde_json",
  "temet-work-command",
  "temet-work-model",
+ "temet-work-view",
  "temet-work-world",
  "toml",
 ]
@@ -2345,6 +2346,17 @@ dependencies = [
  "serde_json",
  "sha2",
  "toml",
+]
+
+[[package]]
+name = "temet-work-view"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "temet-work-command",
+ "temet-work-model",
+ "temet-work-world",
 ]
 
 [[package]]

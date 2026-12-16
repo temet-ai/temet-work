@@ -13,7 +13,6 @@ use crate::settings::Scope;
 fn an_arbiters_send_back_escalates_a_move_restarts_the_ladder_and_a_replay_keeps_its_steps() {
     a_replay_of_the_log_gives_the_same_steps_runtime_model_effort_and_text();
     a_step_before_the_model_rule_stays_and_a_later_author_keeps_its_stages_model();
-    a_daemon_records_the_model_rule_once_while_it_decides_the_global_stream();
 }
 
 fn a_replay_of_the_log_gives_the_same_steps_runtime_model_effort_and_text() {
@@ -116,33 +115,4 @@ fn a_step_before_the_model_rule_stays_and_a_later_author_keeps_its_stages_model(
     let steps = climb(&mut run);
     assert!(steps.is_empty(), "{steps:?}");
     assert_eq!(run.author(), runs("alpha", "opus", Some("high")));
-}
-
-fn a_daemon_records_the_model_rule_once_while_it_decides_the_global_stream() {
-    let claims = |global| {
-        Some(crate::Claims {
-            daemon: "vimes".into(),
-            global,
-            ..Default::default()
-        })
-    };
-    let recorded = |host: &crate::Host| {
-        host.logged()
-            .iter()
-            .filter(|(_, e)| matches!(e, Event::StageModelsKept))
-            .count()
-    };
-    let mut host = crate::Host::new(World::default(), Vec::new());
-    host.set_claims(claims(false));
-    host.keep_stage_models(1).expect("a start");
-    host.recover(2).expect("a round");
-    assert_eq!(recorded(&host), 0, "another daemon decides the stream");
-    host.set_claims(claims(true));
-    host.recover(3).expect("a round");
-    host.recover(4).expect("a round");
-    assert_eq!(recorded(&host), 1, "it took the stream over");
-    host.reload(World::default());
-    host.recover(5).expect("a round");
-    host.recover(6).expect("a round");
-    assert_eq!(recorded(&host), 1, "the commit that held it failed");
 }

@@ -55,12 +55,12 @@ use temet_work_app::composites::projects::add_project_dialog::{AddDraft, AddScre
 use temet_work_app::daemon::{Problem, Recovery};
 use temet_work_app::pages::project::{Grouping, Project, Screen, ViewMode};
 use temet_work_app::{launch, sample, theme, view_map};
-use temet_work_core::View;
-use temet_work_core::files::{self, RepoSays};
-use temet_work_core::model::Step;
+use temet_work_view::View;
+use temet_work_view::files::{self, RepoSays};
+use temet_work_view::model::Step;
 
 /// The view fixture the live shots draw: Discworld data from the core's tests.
-const FIXTURE: &str = include_str!("../../crates/core/tests/fixtures/view.json");
+const FIXTURE: &str = include_str!("../../crates/view/tests/fixtures/view.json");
 /// The fixture's latest change and five minutes on: the clock the shots use.
 const NOW_MS: u64 = 1_795_001_200_000;
 /// A minute after the fixture's view was taken (`as_of_ms`, 1795002040000): the Agents shot's
@@ -866,13 +866,13 @@ fn main() -> gpui::Result<()> {
         }
         if s.creating {
             fixture.projects[0].tracker_id = Some("github".into());
-            fixture.writes.push(temet_work_core::view::WriteLine {
+            fixture.writes.push(temet_work_view::view::WriteLine {
                 id: "boots".into(),
-                project: temet_work_core::ids::ProjectId::new("watch"),
+                project: temet_work_view::ids::ProjectId::new("watch"),
                 kind: "issue".into(),
                 title: "Replace the night watch boots".into(),
-                milestone: Some(temet_work_core::ids::MilestoneId::new("The Clacks")),
-                state: temet_work_core::view::WriteState::Pending,
+                milestone: Some(temet_work_view::ids::MilestoneId::new("The Clacks")),
+                state: temet_work_view::view::WriteState::Pending,
             });
         }
         let chosen = fixture
@@ -917,7 +917,7 @@ fn main() -> gpui::Result<()> {
                 }
                 if s.name.ends_with("-details") {
                     if page.screen() == &Screen::Project {
-                        let all = temet_work_core::follow::Snapshot::of(&fixture, 0);
+                        let all = temet_work_view::follow::Snapshot::of(&fixture, 0);
                         page.set_open_issues(view_map::open_issues(&all));
                     }
                     let first = page.problems().next().map(|p| p.report);
@@ -1187,7 +1187,7 @@ fn milestones_page() -> Project {
     use temet_work_app::pages::project::{
         FactValue, IssueDetail, IssueFact, Milestone, ProjectView,
     };
-    use temet_work_core::milestone_run::{Action, MilestoneRun, Pending, RunState};
+    use temet_work_view::milestone_run::{Action, MilestoneRun, Pending, RunState};
     let repo = "ankh-morpork/watch";
     let issue = |n: u64, title: &str, milestone: &str, stage, status| IssueSummary {
         squares: Vec::new(),

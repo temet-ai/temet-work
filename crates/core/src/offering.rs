@@ -2,6 +2,8 @@
 //! name, the gates every offering goes through by one function ([`crate::offering::offering_events`]),
 //! and what an analyst may not read (`docs/commands.md`, `docs/objects.md`).
 
+pub use temet_work_view::offering::is_analyst;
+
 use temet_work_command::offering::analyst_agent;
 pub use temet_work_command::offering::{
     hidden_from, hidden_paths, holdout_issue, next_offering, offer_offering, overturn_offering,
@@ -21,21 +23,17 @@ use crate::cases::Side;
 #[cfg(test)]
 use crate::corpus::Rule;
 #[cfg(test)]
-#[cfg(test)]
 use crate::effect::Effect;
 use crate::event::Event;
 use crate::experiment::{self, Judge, Origin, ReplayMeasure, Start};
-#[cfg(test)]
 #[cfg(test)]
 use crate::ids::MachineId;
 #[cfg(test)]
 use crate::ids::OfferingId;
 use crate::ids::{AgentId, IssueId, ProjectId};
 #[cfg(test)]
-#[cfg(test)]
 use crate::model::Step;
 use crate::model::{AgentState, Role, Stage};
-#[cfg(test)]
 #[cfg(test)]
 use crate::settings::Scope;
 use crate::trend::{DAY_MS, stage_of};
@@ -138,12 +136,6 @@ pub fn analysis_events(world: &World, now_ms: u64, start: bool) -> Vec<Event> {
         });
     }
     out
-}
-
-/// Whether `by` names an analyst: its `cases` reads list the working set
-/// alone and print a case without its hidden tests.
-pub fn is_analyst(world: &World, by: Option<&AgentId>) -> bool {
-    analyst_agent(world, by).is_some()
 }
 
 /// The holdout issues whose steps an analyst's `scores` read leaves out:

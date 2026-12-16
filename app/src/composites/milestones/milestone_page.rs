@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
-use temet_work_core::milestone_run::{Action, RunState};
+use temet_work_view::milestone_run::{Action, RunState};
 
 use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::controls::input_group::InputGroup;

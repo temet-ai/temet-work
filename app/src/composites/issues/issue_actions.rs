@@ -9,7 +9,7 @@ use gpui::{App, IntoElement, RenderOnce, SharedString, Window};
 use crate::components::labels::icon::IconName;
 use crate::components::labels::stage_tag::{Stage, stage_icon};
 use crate::components::overlays::{Menu, MenuItem};
-use temet_work_core::view::StageKind;
+use temet_work_view::view::StageKind;
 
 /// An agent in the Assign or Unassign list.
 #[derive(Clone, Debug, PartialEq, Eq)]

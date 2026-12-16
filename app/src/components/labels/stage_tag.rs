@@ -3,7 +3,7 @@
 
 use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div};
 
-use temet_work_core::view::StageKind;
+use temet_work_view::view::StageKind;
 
 use crate::components::labels::icon::IconName;
 use crate::components::labels::tag::draw;

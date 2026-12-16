@@ -4,7 +4,6 @@
 
 use crate::model::{Agent, Message, Stage};
 use crate::world::World;
-pub(crate) use temet_work_model::tell::PAGE;
 use temet_work_model::tell::{HEAR_BYTES, SEPARATOR};
 
 /// The messages `agent` takes while its turn goes on, oldest first: those waiting for

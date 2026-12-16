@@ -3,12 +3,12 @@
 //! data's agents on `assets/sample-view.json`, the stopped daemon's view; [`world`] is three projects.
 
 use gpui::SharedString;
-use temet_work_core::ids::{AgentId, GroupId, IssueId, MachineId};
-use temet_work_core::machine::{MachineAgent, MachineGroup, MachineProject, MachineView};
-use temet_work_core::model::{IssueStep, IssueWorkflow, Role, Stage as CoreStage};
-use temet_work_core::runs::{Run, RunEnd, RunVerdict, StageRuns};
-use temet_work_core::view::{StageWord, StateWord};
-use temet_work_core::{Command, Reply, View};
+use temet_work_view::ids::{AgentId, GroupId, IssueId, MachineId};
+use temet_work_view::machine::{MachineAgent, MachineGroup, MachineProject, MachineView};
+use temet_work_view::model::{IssueStep, IssueWorkflow, Role, Stage as CoreStage};
+use temet_work_view::runs::{Run, RunEnd, RunVerdict, StageRuns};
+use temet_work_view::view::{StageWord, StateWord};
+use temet_work_view::{Command, Reply, View};
 
 use crate::pages::project::ProjectView;
 use crate::view_map;
@@ -28,7 +28,7 @@ pub fn view() -> View {
 }
 
 pub fn status(view: &mut View, now: u64, full: bool) {
-    use temet_work_core::view::{AccountLine, MachineLine, TrackerState};
+    use temet_work_view::view::{AccountLine, MachineLine, TrackerState};
     view.as_of_ms = Some(now - 60_000);
     view.problems.remove("tracker");
     let ankh = MachineId::new("ankh");
@@ -62,7 +62,7 @@ pub fn status(view: &mut View, now: u64, full: bool) {
         },
     ];
     view.accounts = vec![AccountLine {
-        account: temet_work_core::model::Account::of("hex", ankh),
+        account: temet_work_view::model::Account::of("hex", ankh),
         failing: None,
         waiting: 0,
         next_continue_ms: None,
@@ -296,24 +296,24 @@ pub fn stages_view() -> View {
             workflow.runs = false;
             workflow.until = Some("patrol".into());
             workflow.at_ms = 47;
-            workflow.stages = Some(temet_work_core::model::WorkflowStages::from_values(vec![
+            workflow.stages = Some(temet_work_view::model::WorkflowStages::from_values(vec![
                 serde_json::json!({"name":"plan","brief":"Check the rota"}),
                 serde_json::json!({"name":"patrol","key":"round","agent":"carrot","program":"claude","model":"sonnet","after":"plan","brief":"Check the lamps"}),
             ]));
             aliases.insert("working".into(), "round".into());
         }
-        issue.editor = Some(temet_work_core::workflow::EditableWorkflow {
+        issue.editor = Some(temet_work_view::workflow::EditableWorkflow {
             workflow,
             inherited,
             aliases,
         });
         issue.offers = vec![
-            temet_work_core::role_choice::Offer {
+            temet_work_view::role_choice::Offer {
                 runtime: "claude".into(),
                 models: vec!["sonnet".into(), "opus".into()],
                 efforts: vec!["low".into(), "medium".into(), "high".into(), "max".into()],
             },
-            temet_work_core::role_choice::Offer {
+            temet_work_view::role_choice::Offer {
                 runtime: "codex".into(),
                 models: vec!["gpt-5".into()],
                 efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
@@ -321,7 +321,7 @@ pub fn stages_view() -> View {
         ];
         issue.choices = [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter]
             .into_iter()
-            .map(|role| temet_work_core::role_choice::RoleChoice {
+            .map(|role| temet_work_view::role_choice::RoleChoice {
                 role,
                 runtime: Some("claude".into()),
                 model: Some("sonnet".into()),
@@ -332,9 +332,9 @@ pub fn stages_view() -> View {
                     .map(|k| {
                         (
                             k.into(),
-                            temet_work_core::role_choice::SetBy {
+                            temet_work_view::role_choice::SetBy {
                                 source: "agent vimes of group watch".into(),
-                                version: Some(temet_work_core::version::Version::Token(
+                                version: Some(temet_work_view::version::Version::Token(
                                     "sample-version".into(),
                                 )),
                             },
@@ -363,7 +363,7 @@ pub fn stages_answer(command: &Command) -> Result<Reply, String> {
     let watch = |key: &str| IssueId::new("watch", key);
     match command {
         Command::Follow { what } => {
-            use temet_work_core::follow::{Following, Snapshot};
+            use temet_work_view::follow::{Following, Snapshot};
             let mut following = Following::default();
             following.follow(what);
             let snapshot = Snapshot::of(&stages_view(), 1).heard_by(&following);
@@ -421,7 +421,7 @@ pub fn stages_workflow() -> IssueWorkflow {
         agents: Default::default(),
         agents_commit: None,
         issue: IssueId::new("watch", "14"),
-        stages: Some(temet_work_core::model::WorkflowStages::from_values(stages)),
+        stages: Some(temet_work_view::model::WorkflowStages::from_values(stages)),
         planned: true,
         runs: true,
         until: None,
@@ -452,7 +452,7 @@ pub fn stages_steps() -> Vec<IssueStep> {
             "model": run.1,
             "effort": "high",
             "agent": agent,
-            "brief": temet_work_core::records::text_key("Check the night watch rota against each shift."),
+            "brief": temet_work_view::records::text_key("Check the night watch rota against each shift."),
         }))
         .expect("a step")
     };
@@ -597,7 +597,7 @@ pub fn agents_project_view() -> ProjectView {
     })
     .collect();
     for d in &mut view.decisions {
-        d.by = temet_work_core::ids::AgentId::new("vimes");
+        d.by = temet_work_view::ids::AgentId::new("vimes");
     }
     view_map::project_view(&view, None, NOW_MS).expect("the sample has a project")
 }
@@ -608,7 +608,7 @@ pub const AGENT_SCREEN: &str = "Night Watch · pseudopolis\n\n  Checking the rot
 pub fn pane_project_view() -> ProjectView {
     let mut view = stages_view();
     let id = "ankh-morpork/watch#12";
-    let project = temet_work_core::ids::ProjectId::new("ankh-morpork/watch");
+    let project = temet_work_view::ids::ProjectId::new("ankh-morpork/watch");
     view.projects.retain(|p| p.id.0 == "watch");
     view.projects[0].id = project.clone();
     view.projects[0].tracker_name = Some("ankh-morpork/watch".into());
@@ -618,7 +618,7 @@ pub fn pane_project_view() -> ProjectView {
     issue.id = id.into();
     issue.title = "Light the night watch route".into();
     issue.updated_ms = Some(NOW_MS);
-    issue.pulls = vec![temet_work_core::view::Pull {
+    issue.pulls = vec![temet_work_view::view::Pull {
         repo: project.clone(),
         number: "57".into(),
         merged: false,
@@ -632,7 +632,7 @@ pub fn pane_project_view() -> ProjectView {
         "n":1, "from":"Vimes", "from_role":"author", "to":"reviewer", "heard_by":"Angua", "not_heard":null,
         "text":"The route is ready for inspection.", "cut":false
     })).unwrap()];
-    issue.used = vec![temet_work_core::used::RoleUse {
+    issue.used = vec![temet_work_view::used::RoleUse {
         role: "author".into(),
         runtime: None,
         model: None,
@@ -647,17 +647,17 @@ pub fn pane_project_view() -> ProjectView {
         (
             "Each lamp is lit before dusk",
             "lantern inspection",
-            Some(temet_work_core::model::CheckState::Passed),
+            Some(temet_work_view::model::CheckState::Passed),
         ),
         (
             "The route has no dark stretches",
             "route check",
-            Some(temet_work_core::model::CheckState::Failed),
+            Some(temet_work_view::model::CheckState::Failed),
         ),
     ]
     .into_iter()
     .map(
-        |(done_when, proven_by, state)| temet_work_core::view::Check {
+        |(done_when, proven_by, state)| temet_work_view::view::Check {
             done_when: done_when.into(),
             proven_by: proven_by.into(),
             state,
@@ -722,7 +722,7 @@ pub fn pane_answer(command: &Command) -> Result<String, String> {
         }
         Command::Write {
             id,
-            write: temet_work_core::write::Write::Labels { issue, labels },
+            write: temet_work_view::write::Write::Labels { issue, labels },
             ..
         } => {
             json!({"reply":"write","id":id,"state":"done","kind":"labels","issue":issue,"labels":labels})

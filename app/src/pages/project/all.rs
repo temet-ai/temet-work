@@ -38,7 +38,7 @@ pub struct AllView {
     /// The machines, each with its agents.
     pub machines: Vec<GroupListGroup>,
     /// Every agent the view lists, for the pane of the one opened.
-    pub agents: Vec<temet_work_core::view::Agent>,
+    pub agents: Vec<temet_work_view::view::Agent>,
     /// The decisions that wait on the person, for the pane of the agent that took them.
     pub decisions: Vec<IssueDecision>,
 }

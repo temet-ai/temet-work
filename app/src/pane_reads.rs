@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use serde::de::DeserializeOwned;
-use temet_work_core::Command;
-use temet_work_core::ids::IssueId;
-use temet_work_core::pane::{FilesRead, IssueRead, Label, PullChecks, TimelineRead};
+use temet_work_view::Command;
+use temet_work_view::ids::IssueId;
+use temet_work_view::pane::{FilesRead, IssueRead, Label, PullChecks, TimelineRead};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReadKind {
@@ -86,7 +86,7 @@ pub struct PaneReads {
     pub picker_open: bool,
     pub labels: Vec<Label>,
     pub(crate) label_base: Vec<String>,
-    pub(crate) label_version: Option<temet_work_core::version::Version>,
+    pub(crate) label_version: Option<temet_work_view::version::Version>,
     pub(crate) label_write: Option<Command>,
     pub picker_error: Option<String>,
     pub picker_pending: bool,

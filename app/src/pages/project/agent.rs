@@ -4,9 +4,9 @@ use super::Project;
 use crate::composites::issues::agent_pane::AgentPane;
 use gpui::{Context, SharedString};
 use std::time::Duration;
-use temet_work_core::ids::AgentId;
-use temet_work_core::view::{Agent, StateWord};
-use temet_work_core::{Command, Reply};
+use temet_work_view::ids::AgentId;
+use temet_work_view::view::{Agent, StateWord};
+use temet_work_view::{Command, Reply};
 
 impl Project {
     /// Opens a live agent's screen and reads it while this pane remains open.
@@ -98,7 +98,7 @@ impl Project {
     }
 
     /// Shows a screen supplied by the screenshot fixture.
-    pub fn show_agent_screen(&mut self, agent: temet_work_core::view::Agent, screen: SharedString) {
+    pub fn show_agent_screen(&mut self, agent: temet_work_view::view::Agent, screen: SharedString) {
         self.back_to_issue();
         self.agent_pane = Some(AgentPane {
             agent,

@@ -8,7 +8,6 @@ use crate::event::Event;
 use crate::ids::{GroupId, IssueId, RuleId};
 use crate::model::{Measure, RuleState};
 #[cfg(test)]
-#[cfg(test)]
 use crate::model::{Stage, Tally};
 use crate::world::World;
 

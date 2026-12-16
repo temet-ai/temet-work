@@ -2,6 +2,8 @@
 //! and did, each against a budget. A reading over its budget opens a problem, which
 //! clears once the reading is back within it.
 
+pub use temet_work_view::health::{CLIENT_KEY, KEY, Reading};
+
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 
@@ -10,12 +12,6 @@ use serde::{Deserialize, Serialize};
 use crate::command::Command;
 use crate::event::Event;
 use crate::starts::Restarts;
-
-/// What the key of each health problem starts with.
-pub const KEY: &str = "health: ";
-
-/// The key of each problem a client reports with `report_problem`.
-pub const CLIENT_KEY: &str = "client: ";
 
 /// How long a client's problem stays without being reported again.
 pub const CLIENT_TERM_MS: u64 = 30 * 60_000;
@@ -157,23 +153,6 @@ impl Measure {
             _ => format!("{value} in the last {} minutes", self.minutes()),
         }
     }
-}
-
-/// One reading against its budget.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Reading {
-    /// What it counts.
-    pub what: String,
-    /// Where it comes from: a project and a command, a record, a lease; empty for the loop.
-    pub source: String,
-    /// Its value.
-    pub value: u64,
-    /// Its budget.
-    pub budget: u64,
-    /// The window it is over, in words.
-    pub window: String,
-    /// Whether it is over its budget.
-    pub over: bool,
 }
 
 /// Counts per minute over the last hour.

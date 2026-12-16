@@ -4,7 +4,6 @@
 
 use temet_work_model::flow::DEFAULT;
 #[cfg(test)]
-#[cfg(test)]
 pub use temet_work_model::flow::PARSES;
 pub(crate) use temet_work_model::flow::built;
 pub use temet_work_model::flow::{
@@ -14,7 +13,6 @@ pub use temet_work_model::flow::{
 };
 
 use std::collections::BTreeMap;
-#[cfg(test)]
 #[cfg(test)]
 use std::path::Path;
 use std::path::PathBuf;

@@ -2,9 +2,10 @@
 //! decided: merges, overturns, moves, re-runs, corrections and reverts. They are
 //! a fold over the timed log ([`Scorer::apply`]) through a private [`World`].
 
+pub use temet_work_view::scores::issue_value;
+
 pub use temet_work_command::scores::{ISSUE_KEYS, since_ms};
 
-#[cfg(test)]
 #[cfg(test)]
 use temet_work_world::scores::client_rounds;
 use temet_work_world::scores::{
@@ -19,7 +20,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::effect::Effect;
 use crate::event::Event;
 use crate::ids::{AgentId, IssueId, ProjectId};
-#[cfg(test)]
 #[cfg(test)]
 use crate::model::StepKind;
 use crate::model::{
@@ -1024,28 +1024,6 @@ fn mean(name: &'static str, values: &[f64]) -> Option<Measure> {
         interval,
         n: values.len(),
     })
-}
-
-/// One issue's value of the score `key` ([`ISSUE_KEYS`]): a rate's is 1 or
-/// 0, read as the rate reads it. None when the issue has none: a rate whose
-/// outcome is not known, or a mean whose value was not recorded.
-pub fn issue_value(i: &IssueScore, key: &str) -> Option<f64> {
-    let flag = |b: bool| if b { 1.0 } else { 0.0 };
-    match key {
-        "merged" => i.merged.filter(|m| i.done || *m).map(flag),
-        "reverted" => i.merged.filter(|m| *m).and(i.reverted).map(flag),
-        "rounds" => Some(f64::from(i.rounds.values().sum::<u32>())),
-        "ci_failures" => Some(f64::from(i.ci_failures)),
-        "escalations" => Some(f64::from(i.escalations)),
-        "overturns" => Some(f64::from(i.overturns)),
-        "moves" => Some(f64::from(i.moves)),
-        "again" => Some(f64::from(i.again)),
-        "corrections" => i.corrections.map(f64::from),
-        "wall_hours" => i.wall_ms.map(|w| w as f64 / 3_600_000.0),
-        "tokens" => i.tokens.map(|t| t as f64),
-        "cost_cents" => i.cost_cents.map(|c| c as f64),
-        _ => None,
-    }
 }
 
 fn issue_measures(list: &[&IssueScore]) -> Vec<Measure> {

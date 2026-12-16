@@ -3,14 +3,4 @@
 //! and review rounds, and what the reply says.
 
 #[cfg(test)]
-pub(crate) use temet_work_command::moves::stage_move;
-
-#[cfg(test)]
-use crate::model::Issue;
-#[cfg(test)]
-use crate::world::World;
-
-#[cfg(test)]
-pub(crate) fn may_move(world: &World, issue: &Issue, stage: &str) -> Result<(), String> {
-    stage_move(world, issue, stage).map(|_| ())
-}
+pub(crate) use temet_work_view::fixture::moves::may_move;
