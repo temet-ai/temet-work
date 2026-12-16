@@ -1,6 +1,8 @@
 //! Eval cases: the split, the canaries, the versions, a new merge, the build
 //! slot and who may read them.
 
+pub(crate) use temet_work_model::fixture::cases::{HOLDOUT, WORKING, ankh, run};
+
 use super::*;
 use crate::claims::Claims;
 use crate::command::Command;
@@ -9,19 +11,9 @@ use crate::ids::{AgentId, FolderId, GroupId, IssueId};
 use crate::model::{IssueStep, StepKind};
 use crate::sender::{Peer, Sender};
 use crate::settings::Value;
-use crate::tests_changed::{RunOutcome, TestRun};
+use crate::tests_changed::RunOutcome;
 
 const MAC: &str = "mac";
-
-fn ankh() -> ProjectId {
-    ProjectId::new("ankh")
-}
-
-/// The keys of ankh whose case is in the holdout, from the fixed hash.
-const HOLDOUT: [&str; 7] = ["6", "8", "11", "14", "23", "29", "37"];
-
-/// The keys of ankh whose case is in the working set.
-const WORKING: [&str; 7] = ["1", "2", "3", "4", "5", "7", "9"];
 
 /// Project ankh with a work folder on the Mac, its `case_test` set, and its
 /// cases asked for.
@@ -88,22 +80,6 @@ fn found(key: &str) -> Event {
     }
 }
 
-fn run(base: RunOutcome, head: RunOutcome) -> BugRun {
-    BugRun {
-        command: "sh tests/check.sh".into(),
-        base: "b".into(),
-        head: "h".into(),
-        at_base: TestRun {
-            outcome: base,
-            tail: "the base said so".into(),
-        },
-        at_head: TestRun {
-            outcome: head,
-            tail: "the head said so".into(),
-        },
-    }
-}
-
 fn ran(key: &str, base: RunOutcome, head: RunOutcome) -> Event {
     Event::CaseRan {
         project: ankh(),
@@ -163,45 +139,6 @@ fn keep(w: &mut World, key: &str) {
 
 fn case<'a>(w: &'a World, key: &str) -> &'a Case {
     w.cases.get(&(ankh(), key.to_string())).expect("the case")
-}
-
-#[test]
-fn each_case_is_on_the_side_its_fixed_hash_gives_and_the_judge_keeps_only_a_test_that_fails_at_the_base_and_passes_at_the_head()
- {
-    for k in HOLDOUT {
-        assert_eq!(side(&ankh(), k), Side::Holdout, "ankh#{k}");
-    }
-    for k in WORKING {
-        assert_eq!(side(&ankh(), k), Side::Working, "ankh#{k}");
-    }
-    for n in 0..200 {
-        let k = n.to_string();
-        assert_eq!(side(&ankh(), &k), side(&ankh(), &k));
-    }
-    let holdout = (0..1000)
-        .filter(|n| side(&ankh(), &n.to_string()) == Side::Holdout)
-        .count();
-    assert!((150..=250).contains(&holdout), "{holdout} of 1000");
-
-    use RunOutcome::{Failed, NotRun, Passed};
-    assert_eq!(judge(&run(Failed, Passed)), Ok(()));
-    assert_eq!(judge(&run(Passed, Passed)), Err(Refusal::PassesAtBase));
-    assert_eq!(
-        judge(&run(Failed, Failed)),
-        Err(Refusal::FailsAtHead {
-            tail: "the head said so".into()
-        })
-    );
-    let not_run = judge(&run(NotRun, NotRun)).unwrap_err();
-    assert!(!not_run.is_final(), "{not_run:?}");
-    let mut cut = run(Failed, NotRun);
-    cut.at_head.tail = "Compiling ankh\n  SIGTERM (1/2) watch::rota\n\nit ran over its limit of 600 s and was ended\n".into();
-    assert_eq!(
-        judge(&cut).unwrap_err().reason(),
-        "not run: at the head: it ran over its limit of 600 s and was ended"
-    );
-    assert!(!judge(&run(Failed, NotRun)).unwrap_err().is_final());
-    assert_eq!(Refusal::PassesAtBase.reason(), "passes at the base commit");
 }
 
 #[test]

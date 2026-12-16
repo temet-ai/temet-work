@@ -2,6 +2,8 @@
 //! issue. A followed project adds its issues without their heavy fields, and a followed issue
 //! adds those. [`Snapshot::diff`] names what changed; [`Following`] says which items are heard.
 
+pub use temet_work_model::follow::Followed;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -12,18 +14,6 @@ use crate::view::{
     Agent, Check, Decision, Group, Issue, MessageLine, Milestone, NoteLine, OutcomeCount,
     PersonCheck, Project, Review, StageRow, StageWord, StateWord, StatusWord, View,
 };
-
-/// What a connection follows besides the summary.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Followed {
-    /// Every open issue of one project, without their heavy fields.
-    Project(ProjectId),
-    /// One issue's heavy fields.
-    Issue(IssueId),
-    /// The open tracker rows of one project, with pending edits.
-    List(ProjectId),
-}
 
 /// Where an item sits in a [`Snapshot`].
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

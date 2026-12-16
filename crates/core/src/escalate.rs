@@ -2,13 +2,12 @@
 //! `effort_cap`, then to its agent's `escalate_to`, else from a plan's model to its group's
 //! agent. A conflict, a closed pull request and a refused merge never escalate.
 
+use temet_work_model::escalate::DEFAULT_CAP;
+
 use crate::ids::IssueId;
 use crate::model::{Agent, AgentSpec, Escalation, Issue, Role, Step};
 use crate::stages::Chosen;
 use crate::world::World;
-
-/// The effort cap when no `effort_cap` is set.
-const DEFAULT_CAP: &str = "high";
 
 impl World {
     /// The step `issue`'s author takes for a send-back of round `round` for

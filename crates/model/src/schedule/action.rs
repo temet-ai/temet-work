@@ -101,7 +101,7 @@ pub struct Handover {
 
 impl Handover {
     /// What a run does, in words.
-    pub(super) fn words(&self) -> String {
+    pub fn words(&self) -> String {
         let mut out = if self.pause { "pause" } else { "run" }.to_owned();
         out.push_str(&format!(" each open milestone that matches {}", self.which));
         if let Some(until) = &self.until {

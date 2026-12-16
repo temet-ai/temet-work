@@ -25,7 +25,7 @@ impl Documents {
         serde_json::to_string(&self).map_err(|e| e.to_string())
     }
 
-    pub(crate) fn compose(repository: Result<Answer, String>, local: LocalDocuments) -> Answer {
+    pub fn compose(repository: Result<Answer, String>, local: LocalDocuments) -> Answer {
         Answer::Later(Box::new(move || {
             let tracked = repository.and_then(Answer::wait).and_then(|text| {
                 serde_json::from_str::<Self>(&text).map_err(|_| "invalid document list".to_owned())

@@ -5,8 +5,7 @@ use crate::ids::{IssueId, MachineId, ProjectId};
 use crate::model::{Group, Issue, Role, Stage, Step};
 use crate::selection::{CommandInput, CommandStart, Deferred, StageStart};
 use crate::{Effect, Event, Stream, World};
-
-pub const START_CLAIM: &str = "this daemon does not hold the active issue claim";
+use temet_work_model::workflow::start::START_CLAIM;
 
 impl World {
     pub(crate) fn stage_start(

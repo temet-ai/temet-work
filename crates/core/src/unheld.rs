@@ -1,30 +1,12 @@
 //! Work seen by this daemon that no live issue holds.
 
+pub use temet_work_model::unheld::{Observation, PullId};
+
 use crate::World;
 use crate::ids::{FolderId, IssueId, MachineId, ProjectId};
 use crate::model::{Role, Stage};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct PullId {
-    pub host: String,
-    pub repo: String,
-    pub number: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Observation {
-    /// An open pull from this repository, or a terminal state without a branch.
-    Pull { id: PullId, branch: Option<String> },
-    Worktree {
-        project: ProjectId,
-        machine: MachineId,
-        folder: FolderId,
-        path: String,
-        dirty: bool,
-    },
-}
 
 const PULL: &str = "unheld pull ";
 const TREE: &str = "unheld worktree ";

@@ -74,14 +74,18 @@ and runs them against every adapter in this repository; only the root package de
 for `temet-work ext test`. This table is the design; the one after it says what each crate holds today.
 
 The core is the crates that `[workspace.metadata.core]` in the root `Cargo.toml` lists, each
-with the core crates it may depend on. Today that is `temet-work-core` alone. Every rule about
+with the core crates it may depend on. Today those are `temet-work-model` and `temet-work-core`.
+The model holds the values and the rules that need no world, and the core holds the world, the
+loop and the host. The core gives each name that moved to the model under its old path, so a
+part names `temet_work_core` alone. Every rule about
 the core holds for each of them: no I/O, no tool or service name, no dependency on a part. A
 core crate is the package `temet-work-<name>` in `crates/<name>`. `scripts/check-changed` and
 `tests/parts.rs` read the same list.
 
 | Crate | Depends on | Holds |
 |---|---|---|
-| `temet-work-core` | nothing in the workspace | The objects (area, project, milestone, issue, plan, check, group, agent, decision, rule, experiment), the settings chain (`docs/settings.md`), the work loop as a pure state machine (an event goes in, state and effects come out), commands, and view data with a text form. The scores of issues and steps (`scores`), a pure fold of the event log with the build's catalog. Experiments (`experiment`): which arm each issue that joins one gets, which experiments are due, and whether a variant is kept, judged from the scores the daemon folds from the stored log and hands it. The `Part` contract. Eval cases (`cases.rs`): the split by a hash of each case's id, the judge of a case's runs, its versions and canaries, and the slot a case's run takes after every issue. Analyses and offerings (`offering.rs`, `trend.rs`): which score groups fell in a trend read, when a group's analysis starts and ends, what an offering may name, the gates it goes through, and what an analyst may not read. No I/O, no tool or service names, no UI types. |
+| `temet-work-model` | nothing in the workspace | The types the core works with and the functions that take no `World`: ids, objects, events, effects, commands, settings values, launches and the `Outcome` of a part's work; reading a stage file, a project's and a machine's keys (`files::KEYS`) and schedules; and the text of a brief (`brief`). Its `fixture` feature holds the values its tests share with the core's, and only a dev-dependency turns it on. |
+| `temet-work-core` | `temet-work-model` | With the types of the model: the objects (area, project, milestone, issue, plan, check, group, agent, decision, rule, experiment), the settings chain (`docs/settings.md`), the work loop as a pure state machine (an event goes in, state and effects come out), commands, and view data with a text form. The scores of issues and steps (`scores`), a pure fold of the event log with the build's catalog. Experiments (`experiment`): which arm each issue that joins one gets, which experiments are due, and whether a variant is kept, judged from the scores the daemon folds from the stored log and hands it. The `Part` contract. Eval cases (`cases.rs`): the split by a hash of each case's id, the judge of a case's runs, its versions and canaries, and the slot a case's run takes after every issue. Analyses and offerings (`offering.rs`, `trend.rs`): which score groups fell in a trend read, when a group's analysis starts and ends, what an offering may name, the gates it goes through, and what an analyst may not read. No I/O, no tool or service names, no UI types. |
 | `tracker` | core | The tracker contract, its wire types and the schema made from them (`tracker::wire`, `schema/tracker/v1.json`), and a fake. Its contract tests are in `temet-work-conformance`. |
 | `runner` | core | The runner contract: start a labelled terminal, read it, send to it, wait on it, follow its events. Its wire types and schema (`runner::wire`), and a fake; its contract tests are in `temet-work-conformance`. |
 | `harness` | core | The harness contract: start an agent's session in a harness (Claude Code, Codex, Gemini CLI, opencode, Antigravity CLI) with a brief, a model and an effort, say which models, efforts and permissions each takes, which paths each loads as instructions, tell working from idle, start a session as an agent file where the harness takes one (`agent_args`) and say whether its usage reading gives a running cost (`reports_cost`). Its wire types and schema (`harness::wire`), and a fake; its contract tests are in `temet-work-conformance`. |
@@ -554,7 +558,7 @@ the store and rebuilt by replay. Outages do not change which account an agent ch
 
 Every fresh start and resume passes the same final gate in the host, after its program is
 prepared. It rechecks the daemon's claim, current role demand, existing live sessions,
-quota pause and launch history. `crates/core/src/lifecycle.rs` supplies role demand to
+quota pause and launch history. `crates/model/src/lifecycle.rs` supplies role demand to
 launch, waiting and cleanup decisions, including an arbiter answering an open question
 while an issue is being refined.
 
@@ -779,7 +783,7 @@ Each session gets its stage instructions followed by
 facts (the issue, the approved plan, the earlier points, the head, the checkout it works in)
 and the commands that record a result and reach the issue's other sessions. What stays in
 `brief.rs` is those facts and the commands' forms; `crates/core/tests/no_role_text.rs` lists
-the judging and behaviour sentences taken out of `crates/core/src` and fails when one comes
+the judging and behaviour sentences taken out of the core's crates and fails when one comes
 back, and temet-herdr runs the same check over its `src/`. The investigator, which runs no
 stage, keeps its own text.
 
@@ -1071,7 +1075,7 @@ asked for (`Due::next_ms`) or the next investigation may start, and with nothing
 something comes in. Nothing runs on a fixed clock.
 
 A part decides on the loop, and `carry_out` returns its I/O as work
-(`Outcome::Later { events, work }`, `crates/core/src/work.rs`). The events are applied at once,
+(`Outcome::Later { events, work }`, `crates/model/src/host.rs`). The events are applied at once,
 so an agent being started is numbered before the next one; the work runs as a future
 on the runtime, or, when it blocks, on the daemon's pool of blocking threads, at most 32 pieces
 at once, which a read of code a socket request asks for (`change`, `show`, `search`, `screen`,
@@ -1365,6 +1369,7 @@ analyst as another user or in a sandbox would stop that.
 | No part names another part's crate or id, or a service's crate, and no core crate names one. | `no_part_names_another_and_core_names_none` |
 | No core crate names a tool or service (GitHub, GitLab, Jira, Linear, herdr, tmux, Claude, Codex, mike, Slack). | `core_names_no_tool_or_service` |
 | Only a front end uses a UI library. | `no_ui_library_outside_a_front_end` |
+| An analyst may read no scorer file of any core crate (`offering::SCORER_PATHS`). | `the_scorers_of_every_core_crate_are_kept_from_an_analyst` |
 | Only the postgres service depends on a database driver (sqlx, tokio-postgres, diesel, rusqlite and the rest in `DB_DRIVERS`). | `only_the_postgres_service_uses_a_database_driver` |
 | Each part, and each service in each part it serves, has one feature line in `Cargo.toml` and one `#[cfg]` block in `src/lib.rs`, and the root takes a service with none of its parts on. | `the_root_registers_each_part_and_service_behind_its_feature` |
 | `parts()` returns exactly the parts compiled in. | `tests/mix.rs` |

@@ -1,5 +1,7 @@
 //! Admission of sessions and project commands on a machine.
 
+pub use temet_work_model::capacity::Slot;
+
 use crate::ids::{MachineId, ProjectId};
 use crate::model::{AgentState, Role};
 use crate::{Effect, Stream, World};
@@ -8,14 +10,6 @@ use std::collections::BTreeSet;
 #[cfg(test)]
 thread_local! {
     pub(crate) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub struct Slot {
-    pub owner: Stream,
-    pub machine: MachineId,
-    pub command: bool,
-    pub job: String,
 }
 
 impl World {

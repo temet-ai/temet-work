@@ -2,6 +2,8 @@
 //! send one, how it reaches a running agent or the resumed session of an ended
 //! one, and the wait of an agent whose question is not answered yet.
 
+pub(crate) use temet_work_model::fixture::tell::{agent, watch_12};
+
 use crate::command::Command;
 use crate::effect::Effect;
 use crate::event::Event;
@@ -11,14 +13,6 @@ use crate::settings::Choice;
 use crate::world::{LOCAL, World};
 
 pub(crate) const SESSION: &str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
-
-pub(crate) fn watch_12() -> IssueId {
-    IssueId::new("watch", "12")
-}
-
-pub(crate) fn agent(id: &str) -> AgentId {
-    AgentId::new(id)
-}
 
 /// The start of `id`, of `role`, on `issue`, with the runtime `runtime` and
 /// the session [`SESSION`]. An author runs in `w1` on morpork, a reader in

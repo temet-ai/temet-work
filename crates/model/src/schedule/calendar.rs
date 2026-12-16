@@ -68,7 +68,7 @@ fn minute_range(minutes: u16, window: Option<(u16, u16)>) -> impl Iterator<Item 
 }
 
 impl Timing {
-    pub(super) fn every(value: &str, at: Option<&str>) -> Result<Self, String> {
+    pub fn every(value: &str, at: Option<&str>) -> Result<Self, String> {
         let at = at
             .map(|value| -> Result<_, String> {
                 if let Some((a, b)) = value.split_once(['-', '–']) {
@@ -142,7 +142,7 @@ impl Timing {
         Ok(Self::Days { mask, minute, end })
     }
 
-    pub(super) fn cron(value: &str) -> Result<Self, String> {
+    pub fn cron(value: &str) -> Result<Self, String> {
         let parts: Vec<_> = value.split_whitespace().collect();
         let [m, h, d, month, w] = parts.as_slice() else {
             return Err("cron needs five fields for minute, hour, day, month and weekday".into());

@@ -2,13 +2,12 @@
 //! request: the issue waits ([`crate::model::MainRed`]) and one issue is filed
 //! for the check.
 
+use temet_work_model::main_red::FILER;
+
 use crate::effect::Effect;
 use crate::ids::IssueId;
 use crate::model::{MainRed, Stage, main_red_title};
 use crate::world::World;
-
-/// Who files the issue for a red default branch.
-const FILER: &str = "daemon";
 
 impl World {
     /// The open issue in `repo`'s project filed for `check`, if any.

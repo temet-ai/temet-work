@@ -2,6 +2,8 @@
 //! which agent a person may put on which issue, and what an accepted one does to
 //! the agents of both issues.
 
+use temet_work_model::assign::article;
+
 use crate::brief;
 use crate::effect::Effect;
 use crate::ids::{AgentId, IssueId};
@@ -422,13 +424,5 @@ impl World {
             ),
             i,
         ))
-    }
-}
-
-/// "a" or "an" before a role's name.
-fn article(role: Role) -> &'static str {
-    match role {
-        Role::Author | Role::Arbiter | Role::Investigator | Role::Analyst => "an",
-        Role::Refiner | Role::Reviewer => "a",
     }
 }

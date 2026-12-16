@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use temet_work_core::redact::text;
+use temet_work_model::redact::text;
 
 #[test]
 fn redaction_replaces_only_complete_credential_shapes() {
