@@ -623,7 +623,7 @@ A notice tells of one condition that waits on a person, from when it began until
 | `start_failed` | An agent's terminal did not start. It clears when a later start of the same role, stage and reviewer seat is up, or when the issue no longer needs that agent |
 | `stage_held` | A person stopped the issue, its workflow stops or waits for a person before the next stage, an outside issue waits to be taken in, or a pull request waits for a person to merge it. Issues that wait for another issue, a slot, a check or a paused milestone give none |
 | `flow_file` | A project's `.temet/flow.toml` cannot be read or has a problem. It clears when the file reads or is removed, or the project leaves |
-| `problem` | Any other line of the Problems list, except unheld pulls and worktrees, the notify part's own line, and a start that only waits its turn |
+| `problem` | Any other line of the Problems list, except unheld pulls and worktrees, the notify part's own line, and a start that only waits its turn. For a failed issue summary it leaves out what the program wrote |
 | `schedule_failed`, `schedule_missed` | A scheduled run failed or was missed |
 
 The id stays the same while the condition lasts, through a daemon's restart and when another

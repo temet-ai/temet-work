@@ -180,17 +180,22 @@ and Codex have such a check. Gemini CLI and opencode always count as signed in. 
 a later input of the same issue ends the earlier input's second try. While
 `summaries_per_hour` is 0 the second call waits.
 
+The sign-in check runs after the program has exited. When a login ends between the two, a
+call that did reach the model can count as one that did not, and its input is called a
+second time.
+
 A failure recorded before the daemon kept this is not called again. Its history says that
 the program failed, and leaves out whether the call had reached the model. The issue gets
 a new call when its title, body, stage or latest step result changes.
 
-Each call counts against the limit until an hour after it finishes. Work has 30 seconds to start and 30 seconds to
-run. A lost reservation counts until an hour after the daemon records the loss.
+Each call counts against the limit until an hour after it finishes. Work has 30 seconds
+to start and 30 seconds to run. A lost reservation counts until an hour after the daemon
+records the loss.
 Problems lists each failure with the first line the program wrote, as in
 `ankh#1 model process failed: Not logged in · Please run /login`. The notice of it, and
-the message to each `notify` address, hold only `ankh#1 model process failed`. A late reply for an
-earlier fingerprint is discarded. While waiting or after a failure the issue keeps its
-last successful summary.
+the message to each `notify` address, hold only `ankh#1 model process failed`. A late
+reply for an earlier fingerprint is discarded. While waiting or after a failure the issue
+keeps its last successful summary.
 
 ## What each runtime takes
 

@@ -4458,6 +4458,49 @@ fn failed_summaries_say_why_and_unsent_ones_get_one_more_call() {
             )),
         ),
         (
+            "tokens after a word and an escape",
+            Some(failed(
+                Failure::Exit,
+                false,
+                &[
+                    "\u{1b}[0m",
+                    "\u{9b}1;31m",
+                    "\u{1b}(B",
+                    "\u{1b}c",
+                    "\u{1b}7",
+                    "\u{1b}",
+                    "\u{1b}[",
+                    "\u{7}",
+                    "\u{1b}]0;Watch\u{7}",
+                ]
+                .map(|escape| format!("key{escape}{token}"))
+                .join(" "),
+            )),
+            false,
+            Some(format!(
+                "model process failed: {}",
+                ["", "", "", "c", "7", "", "", "", ""]
+                    .map(|left| format!("key{left}{masked}"))
+                    .join(" ")
+            )),
+        ),
+        (
+            "a token with an escape in it",
+            Some(failed(
+                Failure::Exit,
+                false,
+                &format!(
+                    "caf\u{e9} \u{203a} key\u{1b}[1m{}\u{1b}[0m{}",
+                    &token[..9],
+                    &token[9..]
+                ),
+            )),
+            false,
+            Some(format!(
+                "model process failed: caf\u{e9} \u{203a} key{masked}"
+            )),
+        ),
+        (
             "a token over the cut",
             Some(failed(Failure::Exit, false, &format!("{far} {token}"))),
             false,
@@ -4485,6 +4528,9 @@ fn failed_summaries_say_why_and_unsent_ones_get_one_more_call() {
         let failure = reply.as_ref().and_then(|r| r.as_ref().err()).map(|f| f.why);
         calls.1.lock().unwrap().extend(reply);
         calls.complete(&mut host, 2);
+        let kept = format!("{:?}{:?}", host.logged(), host.world().objects());
+        assert!(kept.contains("SummarySettled"), "{case}");
+        assert!(!kept.contains(&token), "{case}");
         let line = why.map(|why: String| format!("{id} {why}"));
         let shown = |h: &Host| h.problems().get("summary ankh#1").cloned();
         assert_eq!(shown(&host), line, "{case}");

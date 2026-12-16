@@ -2358,7 +2358,8 @@ posts one message:
   and the option taken;
 - each time a notice begins (`docs/commands.md`, "Notices"), with the notice's text alone: a
   start that failed, a stage held for a person, such as a pull request to merge, a stage file
-  that does not read, a problem line, or a scheduled run that failed or was missed. A notice
+  that does not read, a problem line, or a scheduled run that failed or was missed. For a
+  failed issue summary it leaves out what the program wrote. A notice
   about a project goes to that project's webhook. One about no project goes once to every
   distinct webhook any project names. A notice that stays, changes its text, is dismissed or
   ends sends nothing more; a condition that clears and comes back sends again.

@@ -266,6 +266,21 @@ pub fn command(
     Ok(cmd)
 }
 
+/// `bytes` as text. A stray byte from 0x80 to 0x9F is the control character it is on an
+/// 8-bit terminal, and any other malformed part is U+FFFD.
+fn decoded(bytes: &[u8]) -> String {
+    let mut text = String::new();
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        match chunk.invalid() {
+            [] => {}
+            [byte @ 0x80..=0x9f] => text.push(char::from(*byte)),
+            _ => text.push(char::REPLACEMENT_CHARACTER),
+        }
+    }
+    text
+}
+
 /// Keeps the first [`ERRORS`] bytes written to it and takes the rest.
 #[derive(Clone, Default)]
 struct Kept(Arc<Mutex<Vec<u8>>>);
@@ -273,7 +288,7 @@ struct Kept(Arc<Mutex<Vec<u8>>>);
 impl Kept {
     fn first_line(&self) -> String {
         let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        first_line(&String::from_utf8_lossy(&bytes))
+        first_line(&decoded(&bytes))
     }
 }
 
@@ -527,6 +542,24 @@ mod tests {
             assert_eq!(ask(&runtime, &call, 1, start), expected, "{case}");
             assert!(began.elapsed() < Duration::from_secs(2), "{case}");
             assert_eq!(runtime.checks.into_inner(), checks, "{case}");
+        }
+        let token = format!("ghp_{}", "b".repeat(36));
+        let masked = "[redacted:github]";
+        for (bytes, expected) in [
+            ([b"key\x9b1;31m", token.as_bytes()], format!("key{masked}")),
+            ([b"key\x1bc", token.as_bytes()], format!("keyc{masked}")),
+            (
+                [b"key\xff", token.as_bytes()],
+                format!("key\u{fffd}{token}"),
+            ),
+            (
+                ["caf\u{e9} \u{15b} \u{203a} ".as_bytes(), b"\xe2\x9bmore"],
+                "caf\u{e9} \u{15b} \u{203a} \u{fffd}more".into(),
+            ),
+        ] {
+            let mut kept = Kept::default();
+            kept.write_all(&bytes.concat()).unwrap();
+            assert_eq!(kept.first_line(), expected, "{bytes:?}");
         }
         let keyed = Scripted {
             program: "/bin/sh",

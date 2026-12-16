@@ -530,7 +530,8 @@ For a failed call the daemon keeps the kind of failure and one line of text, at 
 240 bytes: the first line that is not blank of the program's standard error and, when the
 program exited with a failure, that of its standard output, or the operating system's
 reason when the program could not be started. A program that failed after the model
-answered can leave a line of that answer. Recognized credential formats and the user
+answered can leave a line of that answer. Terminal escapes and control characters are
+removed from it. Recognized credential formats, also right after an escape, and the user
 and password of a web address are masked in it first, and nothing else is. The rest of
 what the program wrote is dropped. The line is kept in the event log and in the issue's
 summary history in PostgreSQL, until a later call for the issue replaces it in the

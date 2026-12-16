@@ -46,6 +46,17 @@ fn token(word: &str) -> Option<&'static str> {
     (word.len() >= prefix.len() + min).then_some(kind)
 }
 
+/// The length and kind of the credential `s` starts with.
+pub(crate) fn at_start(s: &str) -> Option<(usize, &'static str)> {
+    let words = |from: usize, most: usize| {
+        let rest = s.as_bytes()[from..].iter().take(most);
+        rest.take_while(|b| word(**b)).count()
+    };
+    let head = words(0, 128);
+    let kind = token(&s[..head])?;
+    Some((head + words(head, usize::MAX), kind))
+}
+
 fn first(s: &str) -> Option<(usize, usize, &'static str)> {
     let bytes = s.as_bytes();
     let mut i = 0;
