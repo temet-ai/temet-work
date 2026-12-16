@@ -12,6 +12,7 @@ before you change code.
 | Name the folders a branch works in, before its first commit | `scripts/scope crates/<crate> ...` |
 | Test the crate you changed, as you work | `cargo nextest run -p <crate>` |
 | Lint and test what the branch changed, as CI does | `scripts/check-changed` (`--plan` says what it would run) |
+| Check what `scripts/check-changed` picks, after changing it or the core's list in `Cargo.toml` | `scripts/test-check-changed` |
 | Check the comments the branch adds to `.rs` files (`--staged` for the staged change) | `scripts/check-comments` |
 | Check the Claude Code plugin in `plugin/` after changing it, its guide or a command it shows | `scripts/check-plugin` |
 | Licences and advisories | `cargo deny check` |

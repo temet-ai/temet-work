@@ -73,6 +73,12 @@ checks of the four families an outside extension can serve (tracker, code host, 
 and runs them against every adapter in this repository; only the root package depends on it,
 for `temet-work ext test`. This table is the design; the one after it says what each crate holds today.
 
+The core is the crates that `[workspace.metadata.core]` in the root `Cargo.toml` lists, each
+with the core crates it may depend on. Today that is `temet-work-core` alone. Every rule about
+the core holds for each of them: no I/O, no tool or service name, no dependency on a part. A
+core crate is the package `temet-work-<name>` in `crates/<name>`. `scripts/check-changed` and
+`tests/parts.rs` read the same list.
+
 | Crate | Depends on | Holds |
 |---|---|---|
 | `temet-work-core` | nothing in the workspace | The objects (area, project, milestone, issue, plan, check, group, agent, decision, rule, experiment), the settings chain (`docs/settings.md`), the work loop as a pure state machine (an event goes in, state and effects come out), commands, and view data with a text form. The scores of issues and steps (`scores`), a pure fold of the event log with the build's catalog. Experiments (`experiment`): which arm each issue that joins one gets, which experiments are due, and whether a variant is kept, judged from the scores the daemon folds from the stored log and hands it. The `Part` contract. Eval cases (`cases.rs`): the split by a hash of each case's id, the judge of a case's runs, its versions and canaries, and the slot a case's run takes after every issue. Analyses and offerings (`offering.rs`, `trend.rs`): which score groups fell in a trend read, when a group's analysis starts and ends, what an offering may name, the gates it goes through, and what an analyst may not read. No I/O, no tool or service names, no UI types. |
@@ -1307,17 +1313,17 @@ analyst as another user or in a sandbox would stop that.
 
 | Rule | Test |
 |---|---|
-| No part depends on another part, and the core depends on no part. | `tests/parts.rs` `no_part_depends_on_another_and_core_depends_on_none` |
-| Every crate but the core is a part in `crates/parts/<name>`, a service in `crates/services/<name>`, or the conformance crate in `crates/conformance`. | `every_crate_is_the_core_a_part_or_a_service_in_its_folder` |
+| A part depends on no other part, and a core crate only on the core crates `[workspace.metadata.core]` lets it. | `tests/parts.rs` `no_part_depends_on_another_and_core_depends_on_none`, and on made-up crates `the_rules_hold_for_every_crate_of_a_core_of_several` |
+| Every core crate is listed there and is in `crates/<name>`. Every other crate is a part in `crates/parts/<name>`, a service in `crates/services/<name>`, or the conformance crate in `crates/conformance`. | `every_crate_is_the_core_a_part_or_a_service_in_its_folder` |
 | The conformance crate depends on the core and the parts, dev-depends on the core, the parts and the services, and nothing but the root package, for `temet-work ext test`, depends on it; the root `Cargo.toml` turns on no service's `fixture` feature. | `the_conformance_crate_tests_the_parts_and_services_and_nothing_uses_it` |
-| The desktop app, `app/`, is a workspace of its own and depends on the core only. | `the_app_depends_on_the_core_only` |
+| The desktop app, `app/`, is a workspace of its own and depends on the core's crates only. | `the_app_depends_on_the_core_only` |
 | Each committed `schema/<family>/v<major>.json` is the one the family's wire types make. | `crates/conformance/tests/schema.rs` `the_committed_schemas_are_current` |
 | Each method of a family's traits is a request in its schema or listed in `<family>::wire::IN_PROCESS`, and each request is a trait method. | `every_trait_method_is_on_the_wire_or_in_process` |
 | Every service runs the contract of each family it serves in the conformance crate. | `crates/conformance/tests/every_adapter.rs` `every_service_runs_the_contract_of_each_family_it_serves` |
 | A service depends on the parts it serves only. | `a_service_depends_on_the_parts_it_serves_only` |
 | A service serves each part from a module of the part's name (`github::tracker`), behind a feature of that name, that names no other part. | `a_service_serves_each_part_from_a_module_of_its_name` |
-| No part names another part's crate or id, or a service's crate, and the core names none. | `no_part_names_another_and_core_names_none` |
-| The core names no tool or service (GitHub, GitLab, Jira, Linear, herdr, tmux, Claude, Codex, mike, Slack). | `core_names_no_tool_or_service` |
+| No part names another part's crate or id, or a service's crate, and no core crate names one. | `no_part_names_another_and_core_names_none` |
+| No core crate names a tool or service (GitHub, GitLab, Jira, Linear, herdr, tmux, Claude, Codex, mike, Slack). | `core_names_no_tool_or_service` |
 | Only a front end uses a UI library. | `no_ui_library_outside_a_front_end` |
 | Only the postgres service depends on a database driver (sqlx, tokio-postgres, diesel, rusqlite and the rest in `DB_DRIVERS`). | `only_the_postgres_service_uses_a_database_driver` |
 | Each part, and each service in each part it serves, has one feature line in `Cargo.toml` and one `#[cfg]` block in `src/lib.rs`, and the root takes a service with none of its parts on. | `the_root_registers_each_part_and_service_behind_its_feature` |
@@ -1386,7 +1392,7 @@ it is the one reason the root package depends on `temet-work-conformance`.
 | Every store service runs the store part's contract (`store::tests::check`); the daemon's writer is tested over the store's fake (`tests/writer.rs`). The event log's tests write a fresh file per test under `CARGO_TARGET_TMPDIR`. | `crates/parts/store/src/tests.rs` |
 | The postgres service's tests run against the PostgreSQL test server, `temet-work-test-pg` on 127.0.0.1:5433, which `scripts/test-postgres up` starts in Docker without flushing to disk, and which `scripts/check-changed` and CI start whenever they test the crate or the root package. The root package's tests that start a `temet-workd` give each daemon a database of its own the same way (`tests/with_database`), name it in the machine file as `[store] database = "env:TEMET_WORK_TEST_STORE"`, and move an older log in with `temet-workd import` first. Each test copies a database of its own from a template made once from the migrations, in milliseconds, and drops it after. A test of several named cases (`tests/common`) runs them on its one database, emptying every table between cases, and names each case that fails. A reader there waits for every older transaction on the server, in any database, so the crate's tests run one at a time (`.config/nextest.toml`) and a test reads with a short deadline instead of once. They count each method's statements in `pg_stat_statements`, check that the frequent reads can use their indexes, compare every migration with `migrations/CHECKSUMS`, and CI runs squawk on each migration a change adds (`crates/services/postgres/.squawk.toml`). | `.cargo/config.toml` (`TEMET_WORK_TEST_DATABASE`), `crates/services/postgres/tests/` |
 | A crate's tests test that crate with its own fixtures. A change that fails another crate's tests is a coupling fault to fix, not a snapshot to record again. | |
-| While working, run only the changed crate: `cargo nextest run -p <crate>`. CI runs the crates a change touches and the crates that depend on them, with the budget; the root package, the integration layer, when it or the core changed, and on main for every change; the workspace and `cargo deny` when a shared file changed; nothing for `.md` files and `docs/`. | `scripts/check-changed`, `.github/workflows/ci.yml` |
+| While working, run only the changed crate: `cargo nextest run -p <crate>`. CI runs the crates a change touches, the crates that build with them and the crates whose tests use one of those, with the budget; the root package, the integration layer, when it or a core crate changed, and on main for every change; the workspace and `cargo deny` when a shared file changed; nothing for `.md` files and `docs/`. A dev-dependency is not followed on to the crates that depend on the one that has it. | `scripts/check-changed`, `scripts/test-check-changed`, `.github/workflows/ci.yml` |
 | Every test runs sandboxed (`TEMET_WORK_SANDBOX=1`) and in UTC. | `.cargo/config.toml` |
 
 ## What comes next

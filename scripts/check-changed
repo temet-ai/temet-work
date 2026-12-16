@@ -13,15 +13,22 @@ or REV) and the working tree, untracked files included. Each file counts as foll
 - a .md file anywhere, or anything under docs/: nothing to check;
 - a shared file (the root Cargo.toml, Cargo.lock, .cargo/, .config/, deny.toml, CI and the
   check scripts): the whole workspace, cargo deny and the desktop app;
-- a file in a crate's folder: that crate, and the workspace crates that depend on it;
+- a file in a crate's folder: that crate, the workspace crates that build with it, and the
+  crates whose tests alone use one of those;
 - a file under schema/, the families' committed contracts: the conformance crate, whose
   tests check them;
 - src/, tests/ or build.rs: the root package, the integration layer;
 - tests/ext/, the example extensions: the bridge and the conformance crate too, whose
   tests start them.
 
-The root package is checked when its own files change or the core does, not for a change
-in any other crate on a pull request. With --integration (CI on a push to main) it is
+A dependency a crate builds with, optional ones too since every check runs with
+--all-features, is followed on to the crates that depend on that crate. A dev-dependency is
+not: it changes that crate's tests and nothing that builds with the crate. One that is both
+counts as built with.
+
+The core is the crates [workspace.metadata.core] in the root Cargo.toml lists. The root
+package is checked when its own files change or a core crate does, not for a change in any
+other crate on a pull request. With --integration (CI on a push to main) it is
 checked whenever a crate changed, so its tests run once for every change that lands. A
 crate's Cargo.toml also brings cargo deny. The desktop app, a workspace of its own in app/,
 is checked when app/ or a crate it uses changes.
@@ -69,20 +76,40 @@ def changed_files(base):
 
 
 def workspace():
-    meta = json.loads(subprocess.run(
+    return crates_of(json.loads(subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--no-deps"],
-        cwd=ROOT, check=True, capture_output=True, text=True).stdout)
+        cwd=ROOT, check=True, capture_output=True, text=True).stdout), ROOT)
+
+
+def crates_of(meta, top):
+    """Each package of `cargo metadata` by name: its folder under `top`, the workspace crates it
+    builds with, those only its tests use, and whether it is one of the core's."""
+    core = set((meta.get("metadata") or {}).get("core") or {})
+    missing = core - {p["name"] for p in meta["packages"]}
+    if missing or not core:
+        sys.exit("check-changed: [workspace.metadata.core] in Cargo.toml names "
+                 + (f"no crate of the workspace: {', '.join(sorted(missing))}" if missing else "no crate"))
     crates = {}
     for p in meta["packages"]:
-        folder = Path(p["manifest_path"]).parent.relative_to(ROOT).as_posix()
-        deps = {d["name"] for d in p["dependencies"] if d.get("path")}
-        crates[p["name"]] = {"folder": "" if folder == "." else folder + "/", "deps": deps}
+        folder = Path(p["manifest_path"]).parent.relative_to(top).as_posix()
+        ours = [d for d in p["dependencies"] if d.get("path")]
+        deps = {d["name"] for d in ours if d.get("kind") != "dev"}
+        crates[p["name"]] = {
+            "folder": "" if folder == "." else folder + "/",
+            "deps": deps,
+            "dev_deps": {d["name"] for d in ours} - deps,
+            "core": p["name"] in core,
+        }
     return crates
 
 
-def app_uses(crates):
-    """The workspace crates the desktop app builds with, through path dependencies."""
-    text = (ROOT / "app" / "Cargo.toml").read_text() if (ROOT / "app" / "Cargo.toml").exists() else ""
+def app_manifest():
+    path = ROOT / "app" / "Cargo.toml"
+    return path.read_text() if path.exists() else ""
+
+
+def app_uses(crates, text):
+    """The workspace crates the desktop app, whose manifest is `text`, builds with."""
     used = {name for name, c in crates.items() if c["folder"] and f'"../{c["folder"].rstrip("/")}"' in text}
     todo = list(used)
     while todo:
@@ -93,9 +120,8 @@ def app_uses(crates):
     return used
 
 
-def plan(files, crates, integration=False):
+def plan(files, crates, integration=False, app_text=None):
     root = next(n for n, c in crates.items() if c["folder"] == "")
-    core = next((n for n in crates if n.endswith("-core")), None)
     reasons, touched, manifests, full, app = [], set(), False, False, False
     for f in files:
         if f.endswith(".md") or f.startswith("docs/"):
@@ -132,13 +158,17 @@ def plan(files, crates, integration=False):
             if n not in affected and n != root and c["deps"] & affected:
                 affected.add(n)
                 grew = True
-    if root in touched or (core and core in touched) or (integration and affected):
+    tests_only = {n for n, c in crates.items()
+                  if n not in affected and n != root and c["dev_deps"] & affected}
+    affected |= tests_only
+    if any(n == root or crates[n]["core"] for n in touched) or (integration and affected):
         affected.add(root)
-    app = app or full or bool(touched & app_uses(crates))
+    app = app or full or bool(touched & app_uses(crates, app_manifest() if app_text is None else app_text))
     for n in sorted(touched):
         reasons.append(f"{crates[n]['folder'] or 'the root package'}: changed")
     for n in sorted(affected - touched):
-        reasons.append(f"{n}: depends on a changed crate")
+        reasons.append(f"{n}: its tests use a changed crate" if n in tests_only
+                       else f"{n}: depends on a changed crate")
     return {
         "rust": full or bool(affected),
         "full": full,

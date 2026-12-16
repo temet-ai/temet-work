@@ -6,6 +6,11 @@
 members = ["crates/core", "crates/parts/*", "crates/services/*", "crates/conformance"]
 resolver = "3"
 
+# The core's crates, each with the core crates it may depend on. scripts/check-changed and
+# tests/parts.rs read this list; a core crate is the package temet-work-NAME in crates/NAME.
+[workspace.metadata.core]
+temet-work-core = []
+
 [workspace.package]
 version = "0.1.0-alpha.1"
 edition = "2024"

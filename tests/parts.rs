@@ -3,6 +3,7 @@
 //! (`docs/architecture.md`).
 
 mod each;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const APP: &str = env!("CARGO_PKG_NAME");
@@ -12,7 +13,7 @@ const APP: &str = env!("CARGO_PKG_NAME");
 /// `the_app_depends_on_the_core_only`.
 const FRONT_ENDS: [&str; 0] = [];
 
-/// Tools and services only parts know. The core names none of them, in code,
+/// Tools and services only parts know. No core crate names any of them, in code,
 /// comments or tests.
 const DOMAIN_WORDS: [&str; 10] = [
     "github", "gitlab", "jira", "linear", "herdr", "tmux", "claude", "codex", "mike", "slack",
@@ -74,8 +75,23 @@ struct Krate {
     serves: Vec<String>,
 }
 
-fn core() -> String {
-    format!("{APP}-core")
+/// Each core crate with the core crates it may depend on, as
+/// `[workspace.metadata.core]` in the root `Cargo.toml` lists them.
+type Core = BTreeMap<String, Vec<String>>;
+
+fn core() -> Core {
+    let text = std::fs::read_to_string(root().join("Cargo.toml")).expect("Cargo.toml");
+    let top: toml::Table = text.parse().expect("Cargo.toml is TOML");
+    top["workspace"]["metadata"]["core"]
+        .as_table()
+        .expect("[workspace.metadata.core] is a table")
+        .iter()
+        .map(|(name, under)| {
+            let under = under.as_array().expect("a core crate's list").iter();
+            let name_of = |v: &toml::Value| v.as_str().expect("a crate's name").to_string();
+            (name.clone(), under.map(name_of).collect())
+        })
+        .collect()
 }
 
 fn conformance() -> String {
@@ -98,6 +114,7 @@ fn workspace() -> Vec<Krate> {
             .unwrap_or_else(|e| panic!("{} is TOML: {e}", path.display()))
     };
     let top = manifest(root());
+    let core = core();
     let shared = top
         .get("workspace")
         .and_then(|w| w.get("dependencies"))
@@ -143,7 +160,7 @@ fn workspace() -> Vec<Krate> {
                 .expect("a package name")
                 .to_string();
             let folder = dir.parent().unwrap_or(&dir).to_path_buf();
-            let kind = if name == core() {
+            let kind = if core.contains_key(&name) {
                 Kind::Core
             } else if name == conformance() {
                 Kind::Conformance
@@ -289,9 +306,35 @@ fn lines_naming(k: &Krate, words: &[&str], whole: bool) -> Vec<String> {
     found
 }
 
+/// What is wrong with the core's list for the crates of `ws`: a name it lists that is no
+/// crate there, or not in `crates/<name>`, and a crate it lets one depend on unlisted.
+fn core_list_faults(ws: &[Krate], core: &Core) -> Vec<String> {
+    let mut found = Vec::new();
+    if core.is_empty() {
+        found.push("[workspace.metadata.core] lists no crate".to_string());
+    }
+    for (name, under) in core {
+        let folder = name.strip_prefix(&format!("{APP}-")).unwrap_or_default();
+        match ws.iter().find(|k| k.name == *name) {
+            None => found.push(format!("{name} is no crate of the workspace")),
+            Some(k) if k.dir != root().join("crates").join(folder) => {
+                found.push(format!(
+                    "{name} is in {}, and a core crate {APP}-NAME is in crates/NAME",
+                    k.dir.display()
+                ));
+            }
+            Some(_) => {}
+        }
+        for u in under.iter().filter(|u| !core.contains_key(*u)) {
+            found.push(format!("{name} may depend on {u}, which is no core crate"));
+        }
+    }
+    found
+}
+
 fn every_crate_is_the_core_a_part_or_a_service_in_its_folder() {
     let ws = workspace();
-    let mut found = Vec::new();
+    let mut found = core_list_faults(&ws, &core());
     for k in &ws {
         let folder = k
             .dir
@@ -330,29 +373,142 @@ fn every_crate_is_the_core_a_part_or_a_service_in_its_folder() {
     );
 }
 
-fn no_part_depends_on_another_and_core_depends_on_none() {
-    let ws = workspace();
-    let ours: Vec<String> = ws.iter().map(|k| k.name.clone()).collect();
+/// Each dependency between crates of `ws`, of any kind, that a part or a core crate may
+/// not have: a part depends on core crates only, and a core crate on the ones `core` lets it.
+fn part_and_core_dependency_faults(ws: &[Krate], core: &Core) -> Vec<String> {
     let mut found = Vec::new();
-    for k in ws.iter().filter(|k| k.kind == Kind::Part) {
-        for d in k.deps.iter().filter(|d| ours.contains(d) && **d != core()) {
-            found.push(format!(
-                "{} depends on {d}: parts meet only through {}",
-                k.name,
-                core()
-            ));
+    for k in ws {
+        let ours = k.deps.iter().filter(|d| ws.iter().any(|o| o.name == **d));
+        match k.kind {
+            Kind::Part => found.extend(ours.filter(|d| !core.contains_key(*d)).map(|d| {
+                format!(
+                    "{} depends on {d}: parts meet only through the core",
+                    k.name
+                )
+            })),
+            Kind::Core => found.extend(
+                ours.filter(|d| !core.get(&k.name).is_some_and(|under| under.contains(d)))
+                    .map(|d| format!("{} depends on {d}", k.name)),
+            ),
+            _ => {}
         }
     }
-    let c = ws.iter().find(|k| k.kind == Kind::Core).expect("the core");
-    for d in c.deps.iter().filter(|d| ours.contains(d)) {
-        found.push(format!("{} depends on {d}", c.name));
-    }
+    found
+}
+
+fn no_part_depends_on_another_and_core_depends_on_none() {
+    let found = part_and_core_dependency_faults(&workspace(), &core());
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-fn a_service_depends_on_the_parts_it_serves_only() {
-    let ws = workspace();
-    let parts = named(&ws, Kind::Part);
+fn the_rules_hold_for_every_crate_of_a_core_of_several() {
+    let name = |short: &str| format!("{APP}-{short}");
+    let krate = |name: String, kind, folder: &str, deps: &[String], serves: &[&str]| Krate {
+        dir: root().join(folder),
+        name,
+        kind,
+        deps: deps.to_vec(),
+        normal_deps: Vec::new(),
+        dev_deps: Vec::new(),
+        serves: serves.iter().map(|s| s.to_string()).collect(),
+    };
+    let (model, world, top) = (name("model"), name("world"), name("core"));
+    let core: Core = [
+        (model.clone(), vec![]),
+        (world.clone(), vec![model.clone()]),
+        (top.clone(), vec![model.clone(), world.clone()]),
+    ]
+    .into();
+    let of = |model_deps: &[String], world_deps: &[String], part: &[String], service: &[String]| {
+        vec![
+            krate(model.clone(), Kind::Core, "crates/model", model_deps, &[]),
+            krate(world.clone(), Kind::Core, "crates/world", world_deps, &[]),
+            krate(
+                top.clone(),
+                Kind::Core,
+                "crates/core",
+                &[model.clone(), world.clone()],
+                &[],
+            ),
+            krate(
+                "clacks".into(),
+                Kind::Part,
+                "crates/parts/clacks",
+                part,
+                &[],
+            ),
+            krate("post".into(), Kind::Part, "crates/parts/post", &[], &[]),
+            krate(
+                "pigeon".into(),
+                Kind::Service,
+                "crates/services/pigeon",
+                service,
+                &["clacks"],
+            ),
+        ]
+    };
+    let under = [model.clone(), "serde".into()];
+    let part = [model.clone(), world.clone(), top.clone()];
+    let ws = of(&[], &under, &part, &["clacks".into()]);
+    let none: [String; 0] = [];
+    assert_eq!(core_list_faults(&ws, &core), none);
+    assert_eq!(part_and_core_dependency_faults(&ws, &core), none);
+    assert_eq!(service_dependency_faults(&ws), none);
+
+    let ws = of(
+        std::slice::from_ref(&world),
+        &[top.clone(), "clacks".into(), "pigeon".into()],
+        &[model.clone(), "post".into(), "pigeon".into()],
+        &["clacks".into(), model.clone(), "post".into()],
+    );
+    assert_eq!(
+        part_and_core_dependency_faults(&ws, &core),
+        [
+            format!("{model} depends on {world}"),
+            format!("{world} depends on {top}"),
+            format!("{world} depends on clacks"),
+            format!("{world} depends on pigeon"),
+            "clacks depends on post: parts meet only through the core".into(),
+            "clacks depends on pigeon: parts meet only through the core".into(),
+        ]
+    );
+    assert_eq!(
+        service_dependency_faults(&ws),
+        [
+            format!("pigeon depends on {model}, and serves only [\"clacks\"]"),
+            "pigeon depends on post, and serves only [\"clacks\"]".into(),
+        ]
+    );
+
+    let mut listed = core;
+    listed.insert(name("view"), vec![name("lantern")]);
+    let mut ws = ws;
+    ws[1].dir = root().join("crates/parts/world");
+    assert_eq!(
+        core_list_faults(&ws, &listed),
+        [
+            format!("{} is no crate of the workspace", name("view")),
+            format!(
+                "{} may depend on {}, which is no core crate",
+                name("view"),
+                name("lantern")
+            ),
+            format!(
+                "{world} is in {}, and a core crate {APP}-NAME is in crates/NAME",
+                ws[1].dir.display()
+            ),
+        ]
+    );
+    assert_eq!(
+        core_list_faults(&ws, &Core::new()),
+        ["[workspace.metadata.core] lists no crate"]
+    );
+}
+
+/// Each service of `ws` that serves no part, or a part there is none of, or depends on a
+/// crate of `ws` other than the parts it serves.
+fn service_dependency_faults(ws: &[Krate]) -> Vec<String> {
+    let parts = named(ws, Kind::Part);
     let ours: Vec<String> = ws.iter().map(|k| k.name.clone()).collect();
     let mut found = Vec::new();
     for k in ws.iter().filter(|k| k.kind == Kind::Service) {
@@ -379,6 +535,11 @@ fn a_service_depends_on_the_parts_it_serves_only() {
             ));
         }
     }
+    found
+}
+
+fn a_service_depends_on_the_parts_it_serves_only() {
+    let found = service_dependency_faults(&workspace());
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
@@ -454,12 +615,14 @@ fn no_part_names_another_and_core_names_none() {
 
 fn core_names_no_tool_or_service() {
     let ws = workspace();
-    let core = ws.iter().find(|k| k.kind == Kind::Core).expect("the core");
-    let found = lines_naming(core, &DOMAIN_WORDS, false);
+    let mut found = Vec::new();
+    for k in ws.iter().filter(|k| k.kind == Kind::Core) {
+        assert!(!sources(&k.dir).is_empty(), "{} has sources", k.name);
+        found.extend(lines_naming(k, &DOMAIN_WORDS, false));
+    }
     assert!(
         found.is_empty(),
-        "{} names a tool or service:\n{}",
-        core.name,
+        "the core names a tool or service:\n{}",
         found.join("\n")
     );
 }
@@ -531,9 +694,9 @@ fn a_part_that_depends_on_a_database_driver_is_found() {
         serves: Vec::new(),
     };
     let ws = [
-        krate("ledger", Kind::Part, &[core().as_str(), "sqlx", "serde"]),
+        krate("ledger", Kind::Part, &["temet-work-core", "sqlx", "serde"]),
         krate(DATABASE_SERVICE, Kind::Service, &["sqlx", "store"]),
-        krate("store", Kind::Part, &[core().as_str()]),
+        krate("store", Kind::Part, &["temet-work-core"]),
     ];
     assert_eq!(
         database_drivers_outside_the_service(&ws),
@@ -663,7 +826,7 @@ fn the_app_depends_on_the_core_only() {
         "app/Cargo.toml needs its own [workspace] table, so the main workspace does not build its UI library"
     );
     let members: Vec<String> = workspace().into_iter().map(|k| k.name).collect();
-    let allowed = [core()];
+    let allowed = core();
     let mut found = Vec::new();
     for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
         let Some(deps) = manifest.get(table).and_then(toml::Value::as_table) else {
@@ -680,15 +843,14 @@ fn the_app_depends_on_the_core_only() {
                 && (members.iter().any(|m| m == package)
                     || package.starts_with(&format!("{APP}-"))
                     || path.is_some());
-            if ours && !allowed.iter().any(|a| a == package) {
+            if ours && !allowed.contains_key(package) {
                 found.push(format!("[{table}] {name}"));
             }
         }
     }
     assert!(
         found.is_empty(),
-        "the app may depend on {} only:\n{}",
-        allowed.join(" and "),
+        "the app may depend on the core's crates only:\n{}",
         found.join("\n")
     );
 }
@@ -698,6 +860,7 @@ fn the_workspace_keeps_the_core_parts_services_and_front_ends_apart() {
     each::cases!(
         every_crate_is_the_core_a_part_or_a_service_in_its_folder,
         no_part_depends_on_another_and_core_depends_on_none,
+        the_rules_hold_for_every_crate_of_a_core_of_several,
         a_service_depends_on_the_parts_it_serves_only,
         a_service_serves_each_part_from_a_module_of_its_name,
         no_part_names_another_and_core_names_none,

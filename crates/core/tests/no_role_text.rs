@@ -1,5 +1,5 @@
 //! No role instruction is in the core's code: a stage's instructions come from the
-//! project's stage file. The sentences listed here were taken out of `crates/core/src`.
+//! project's stage file. The sentences listed here were taken out of the core's crates.
 
 use std::path::Path;
 
@@ -40,13 +40,30 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// Every `.rs` file in the `src` of each crate the root `Cargo.toml` lists as the core's.
+fn core_files() -> Vec<std::path::PathBuf> {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(top.join("Cargo.toml")).expect("the root Cargo.toml");
+    let manifest: toml::Table = text.parse().expect("the root Cargo.toml is TOML");
+    let core = manifest["workspace"]["metadata"]["core"]
+        .as_table()
+        .expect("[workspace.metadata.core] is a table");
+    let mut files = Vec::new();
+    for name in core.keys() {
+        let folder = name
+            .strip_prefix("temet-work-")
+            .expect("a core crate's name");
+        let before = files.len();
+        rust_files(&top.join("crates").join(folder).join("src"), &mut files);
+        assert!(files.len() > before, "{name} has sources");
+    }
+    assert!(files.len() > 10, "{files:?}");
+    files
+}
+
 #[test]
 fn no_removed_role_sentence_is_in_the_cores_code() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = Vec::new();
-    rust_files(&src, &mut files);
-    assert!(files.len() > 10, "{files:?}");
-    for file in files {
+    for file in core_files() {
         let text = std::fs::read_to_string(&file).expect("read a source file");
         let flat = text
             .lines()
@@ -79,14 +96,9 @@ fn no_issue_format_headings_are_in_the_cores_code() {
         assert_eq!(facts.issue_sections, headings);
         assert!(facts.filed_by);
     }
-    let mut files = Vec::new();
-    rust_files(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
     let tests=regex::Regex::new(r"(?ms)^([ \t]*)#\[cfg\(test\)\]\s*(?:#\[[^\n]+\]\s*)*(?:pub(?:\(crate\))?\s+)?mod\s+\w+\s*\{").unwrap();
     let continuation = regex::Regex::new(r"\\\r?\n\s*").unwrap();
-    for path in files {
+    for path in core_files() {
         if path.to_string_lossy().ends_with("_tests.rs") {
             continue;
         }
