@@ -9,7 +9,9 @@ use gpui::{App, Context, FocusHandle, IntoElement, SharedString, WeakEntity, Win
 use super::{Project, Screen, keep};
 use crate::composites::daemon::problem_count::ProblemCount;
 use crate::composites::daemon::problem_details::ProblemDetails;
-use crate::composites::daemon::problem_list::{Problem, ProblemList, RowsHeight, Scope, Target};
+use crate::composites::daemon::problem_list::{
+    Entry, Problem, ProblemList, RowsHeight, Scope, Target,
+};
 use crate::pages::part::{Build, Slot};
 use crate::problem_key;
 
@@ -49,6 +51,54 @@ impl Reports {
     }
 }
 
+/// How many problems of one fault make one row.
+const SHARED: usize = 4;
+
+/// The rows of `problems`, what stops work first: each fault that [`SHARED`] or more of them
+/// share in one row, with their own rows under it while `open` holds it.
+fn rows<'a>(problems: impl Iterator<Item = &'a Problem>, open: &BTreeSet<u64>) -> Vec<Entry> {
+    let mut faults: BTreeMap<(u8, String, String), Vec<&Problem>> = BTreeMap::new();
+    for p in problems {
+        let rank = problem_key::rank(&p.name);
+        let (about, reason) = problem_key::fault(&p.name, &p.text)
+            .unwrap_or_else(|| (p.name.to_string(), String::new()));
+        faults.entry((rank, about, reason)).or_default().push(p);
+    }
+    let mut rows = Vec::new();
+    for ((_, about, reason), of) in faults {
+        if of.len() >= SHARED {
+            let report = fault_report(&about, &reason);
+            let shown = open.contains(&report);
+            rows.push(Entry {
+                problem: Problem {
+                    name: about.into(),
+                    text: reason.into(),
+                    scope: Scope::Machine,
+                    target: None,
+                    report,
+                },
+                group: Some((of.iter().map(|p| p.report).collect(), shown)),
+            });
+            if !shown {
+                continue;
+            }
+        }
+        rows.extend(of.into_iter().cloned().map(Entry::from));
+    }
+    rows
+}
+
+/// The number a fault's row is pressed by, apart from every report's.
+fn fault_report(about: &str, reason: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    (about, reason).hash(&mut hash);
+    hash.finish() | FAULT
+}
+
+/// The bit a fault's number has and a report's has not.
+const FAULT: u64 = 1 << 63;
+
 /// The open issues the daemon has told the window of. It sends a project's once the window
 /// follows the project, and before that only those at work.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -67,6 +117,8 @@ pub(super) struct Opened {
     awaited: Option<Problem>,
     /// The problem whose details are on show, and the focus they took.
     details: Option<(Problem, Option<FocusHandle>)>,
+    /// The faults whose problems are drawn under their row.
+    faults: BTreeSet<u64>,
     /// The focus of the count in the page head.
     count: Option<FocusHandle>,
 }
@@ -86,9 +138,9 @@ pub(super) struct ProblemFacts {
 /// The open list: the problems of the page on show, and how many there are in all.
 #[derive(Clone, PartialEq)]
 pub(super) struct ProblemListFacts {
-    problems: Vec<Problem>,
+    problems: Vec<Entry>,
     /// Those of the page a person cleared, and whether their rows are on show.
-    cleared: Vec<Problem>,
+    cleared: Vec<Entry>,
     cleared_open: bool,
     /// The project or area they are of; none for every project's.
     of: Option<SharedString>,
@@ -210,10 +262,16 @@ impl Project {
         now.find(|p| p.report == report).cloned()
     }
 
-    /// Opens what the problem `report` is about: its issue in its project, at once or when the
+    /// Opens what the problem `report` is about, or shows and hides a fault's own problems: its issue in its project, at once or when the
     /// project's issues arrive, or its project. Any other problem shows its details, which give
     /// the focus back to `from`. A report no longer there opens nothing.
     pub fn open_problem(&mut self, report: u64, from: Option<FocusHandle>) {
+        if report & FAULT != 0 {
+            if !self.opened_problem.faults.remove(&report) {
+                self.opened_problem.faults.insert(report);
+            }
+            return;
+        }
         if let Some(problem) = self.report(report) {
             self.go_to(problem, from);
         }
@@ -344,7 +402,7 @@ impl Project {
     pub(super) fn problem_facts(&mut self, cx: &mut App) -> ProblemFacts {
         ProblemFacts {
             focus: self.count_focus(cx),
-            count: self.problems().count(),
+            count: rows(self.problems(), &BTreeSet::new()).len(),
             cleared: self.cleared_problems().count(),
             open: self.problems_open,
         }
@@ -362,8 +420,8 @@ impl Project {
             return;
         }
         let facts = ProblemListFacts {
-            problems: self.problems().cloned().collect(),
-            cleared: self.cleared_problems().cloned().collect(),
+            problems: rows(self.problems(), &self.opened_problem.faults),
+            cleared: rows(self.cleared_problems(), &self.opened_problem.faults),
             cleared_open: self.cleared_open,
             of: match &self.screen {
                 Screen::Project => Some(self.view.title.clone()),

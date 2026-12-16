@@ -2,6 +2,7 @@
 //! row each with what it is about and what is wrong. The rows scroll in an area of their own, as
 //! tall as the person drags it. A press on a row opens what it is about; Details and Clear do not.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::{
@@ -66,6 +67,42 @@ impl Problem {
     }
 }
 
+/// A row of the list: one problem, or one fault that many problems share.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub problem: Problem,
+    /// The reports of the problems a fault's row stands for, and whether their own rows are
+    /// drawn under it.
+    pub group: Option<(Vec<u64>, bool)>,
+}
+
+impl Entry {
+    /// The reports it stands for.
+    pub fn reports(&self) -> Vec<u64> {
+        match &self.group {
+            Some((reports, _)) => reports.clone(),
+            None => vec![self.problem.report],
+        }
+    }
+
+    /// What tells its row from the others.
+    fn key(&self) -> String {
+        match &self.group {
+            Some(_) => format!("{}: {}", self.problem.name, self.problem.text),
+            None => self.problem.name.to_string(),
+        }
+    }
+}
+
+impl From<Problem> for Entry {
+    fn from(problem: Problem) -> Self {
+        Self {
+            problem,
+            group: None,
+        }
+    }
+}
+
 pub(super) type OnPress = Rc<dyn Fn(&mut Window, &mut App)>;
 type OnReport = Rc<dyn Fn(u64, &mut Window, &mut App)>;
 type OnHeight = Rc<dyn Fn(Option<Pixels>, &mut Window, &mut App)>;
@@ -82,8 +119,8 @@ pub struct RowsHeight {
 pub struct ProblemList {
     height: Option<RowsHeight>,
     on_height: Option<OnHeight>,
-    problems: Vec<Problem>,
-    cleared: Vec<Problem>,
+    problems: Vec<Entry>,
+    cleared: Vec<Entry>,
     cleared_open: bool,
     of: Option<SharedString>,
     all: usize,
@@ -97,11 +134,12 @@ pub struct ProblemList {
 
 impl ProblemList {
     /// The problems, in the daemon's order.
-    pub fn new(problems: Vec<Problem>) -> Self {
+    /// The rows in the order given.
+    pub fn new(problems: Vec<impl Into<Entry>>) -> Self {
         Self {
             height: None,
             on_height: None,
-            problems,
+            problems: problems.into_iter().map(Into::into).collect(),
             cleared: Vec::new(),
             cleared_open: false,
             of: None,
@@ -156,7 +194,7 @@ impl ProblemList {
     /// and what shows or hides them.
     pub fn cleared(
         mut self,
-        cleared: Vec<Problem>,
+        cleared: Vec<Entry>,
         open: bool,
         toggle: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
@@ -233,7 +271,7 @@ struct Scroll {
 
 /// The row of `problem`, with `end` at its right, opened by `press`.
 fn row(
-    problem: Problem,
+    entry: Entry,
     cleared: bool,
     end: Vec<AnyElement>,
     stops: &Stops,
@@ -241,9 +279,26 @@ fn row(
     window: &Window,
     cx: &App,
 ) -> Div {
+    let Entry { problem, group } = entry;
     let selector = format!("problem-{}", problem.name);
     let report = problem.report;
-    let name = Text::new(TextRole::Code).child(problem.name);
+    let name = match &group {
+        None => problem.name,
+        Some((reports, _)) => format!("{} {}", reports.len(), problem.name).into(),
+    };
+    let mark = group.map(|(_, open)| {
+        Icon::new(if open {
+            IconName::Minus
+        } else {
+            IconName::Plus
+        })
+    });
+    let name = div()
+        .flex()
+        .items_center()
+        .gap(space::s2(cx))
+        .children(mark)
+        .child(Text::new(TextRole::Code).child(name));
     let mut row = if cleared {
         ListRow::new(Text::new(TextRole::Muted).child(name))
     } else {
@@ -288,29 +343,34 @@ impl RenderOnce for ProblemList {
                 .track_focus(&stop(id, window, cx))
                 .on_click(move |_, window, cx| press(window, cx))
         };
-        let reports: Vec<u64> = self.problems.iter().map(|p| p.report).collect();
+        let each = |entries: &[Entry]| -> BTreeSet<u64> {
+            entries.iter().flat_map(Entry::reports).collect()
+        };
+        let (reports, cleared_count) = (each(&self.problems), each(&self.cleared).len());
+        let reports: Vec<u64> = reports.into_iter().collect();
+        let listed = reports.len();
         let toggle = self
             .on_cleared
             .filter(|_| shown > 0 && cleared > 0)
             .map(|press| {
                 let verb = if self.cleared_open { "Hide" } else { "Show" };
-                button("problems-cleared", press).text(format!("{verb} {cleared} cleared"))
+                button("problems-cleared", press).text(format!("{verb} {cleared_count} cleared"))
             });
         let all = self
             .on_all
-            .filter(|_| self.all > shown)
-            .map(|press| button("problems-all", press).text(format!("Show all {}", self.all)));
+            .filter(|_| self.all > listed)
+            .map(|press| button("problems-all", press).text("Show every project's"));
         let close = self.on_close.map(|press| {
             button("problems-close", press)
                 .icon(IconName::Cross)
                 .tooltip("Close")
         });
-        let clear_all = self.on_clear.clone().filter(|_| shown > 1).map(|clear| {
+        let clear_all = self.on_clear.clone().filter(|_| listed > 1).map(|clear| {
             let newest = reports.iter().copied().max().unwrap_or_default();
             div().debug_selector(|| "problems-clear-all".into()).child(
                 small(("problems-clear-all", newest).into())
-                    .text(format!("Clear all {shown}"))
-                    .tooltip(format!("Clear the {shown} problems of {whose}"))
+                    .text(format!("Clear all {listed}"))
+                    .tooltip(format!("Clear the {listed} problems of {whose}"))
                     .track_focus(&stop("problems-clear-all", window, cx))
                     .on_click(move |_, window, cx| clear(&reports, window, cx)),
             )
@@ -318,11 +378,10 @@ impl RenderOnce for ProblemList {
         let (on_open, on_details, on_clear) = (self.on_open, self.on_details, self.on_clear);
         let listed = self.problems.into_iter().map(|p| (p, false));
         let also = self.cleared.into_iter().map(|p| (p, true));
-        let drawn: Vec<(Problem, bool)> =
-            listed.chain(also.filter(|_| self.cleared_open)).collect();
+        let drawn: Vec<(Entry, bool)> = listed.chain(also.filter(|_| self.cleared_open)).collect();
         let stops: Vec<Stops> = drawn
             .iter()
-            .map(|(p, _)| Stops::of(&p.name, window, cx))
+            .map(|(p, _)| Stops::of(&p.key(), window, cx))
             .collect();
         let labelled = self.cleared_open && shown > 0 && cleared > 0;
         let scroll = window.use_keyed_state("problems-scroll", cx, |_, _| Scroll::default());
@@ -337,9 +396,9 @@ impl RenderOnce for ProblemList {
         });
         let mut rows = Vec::with_capacity(drawn.len());
         for (i, (p, cleared)) in drawn.into_iter().enumerate() {
-            let report = p.report;
+            let (report, reports) = (p.problem.report, p.reports());
             let action = |part: &str, text: &str, focus: &FocusHandle, press: OnPress| {
-                let selector = format!("{part}-{}", p.name);
+                let selector = format!("{part}-{}", p.problem.name);
                 let id = ElementId::Name(format!("problem-{part}-{report}").into());
                 div()
                     .debug_selector(|| selector)
@@ -354,10 +413,13 @@ impl RenderOnce for ProblemList {
                     )
                     .into_any_element()
             };
-            let details = on_details.clone().map(|open| {
-                let press: OnPress = Rc::new(move |window, cx| open(report, window, cx));
-                action("details", "Details", &stops[i].details, press)
-            });
+            let details = on_details
+                .clone()
+                .filter(|_| p.group.is_none())
+                .map(|open| {
+                    let press: OnPress = Rc::new(move |window, cx| open(report, window, cx));
+                    action("details", "Details", &stops[i].details, press)
+                });
             let next = match i {
                 _ if i + 1 < shown => Some(i + 1),
                 _ => i.checked_sub(1),
@@ -368,7 +430,7 @@ impl RenderOnce for ProblemList {
                     if let Some(next) = next.as_ref().filter(|_| window.last_input_was_keyboard()) {
                         next.focus(window, cx);
                     }
-                    clear(&[report], window, cx);
+                    clear(&reports, window, cx);
                 });
                 action("clear", "Clear", &stops[i].clear, press)
             });
