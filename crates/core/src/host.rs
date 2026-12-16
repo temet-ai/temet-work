@@ -2,6 +2,10 @@
 //! the parts, which hand their I/O back as [`Work`]. The daemon commits a batch and starts its work
 //! only once the commit returns; [`Host::new`] runs work in place for tests, the daemon [`Host::defer`]s.
 
+pub(crate) use temet_work_world::host::of_a_stopped_agent;
+use temet_work_world::host::{BLOCKED, ERRORED, settle_here};
+pub use temet_work_world::host::{Reported, due_here};
+
 pub use temet_work_model::host::{Back, Batch, Finished, Flushed, Job, Outcome, Ticket};
 use temet_work_model::host::{Origin, RequestedWork};
 
@@ -15,19 +19,10 @@ use crate::notice::Notice;
 use crate::objects::Snapshot;
 use crate::records::claim_free;
 #[cfg(test)]
+#[cfg(test)]
 use crate::work::Note;
 use crate::work::{Due, Wake, Work};
 use crate::world::World;
-
-/// What a part reported when it was asked what is due and its work had run to
-/// its end ([`due_here`]): what a part's tests check.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Reported {
-    /// What it saw, as events.
-    pub events: Vec<Event>,
-    /// What is wrong for it now, if anything ([`crate::Part::problem`]).
-    pub problem: Option<String>,
-}
 
 /// A waiting command's ticket with what it got: the events its effect led to,
 /// or why it failed.
@@ -58,12 +53,6 @@ const LISTING_PROBLEM: &str = "machine file";
 
 /// How problems from giving up on an issue's agents are keyed.
 const GAVE_UP: &str = "gave up: ";
-
-/// How problems from an agent stopped at a prompt are keyed.
-const BLOCKED: &str = "blocked: ";
-
-/// How problems from an agent whose turn ended in an error are keyed.
-const ERRORED: &str = "errored: ";
 
 /// The most events and effects one call handles before it stops, so a loop
 /// between parts cannot hang the daemon.
@@ -259,12 +248,6 @@ pub fn catalog(parts: &[Box<dyn Part>]) -> BTreeMap<String, crate::settings::Cho
 /// out, so a caller can tell that from a part's refusal.
 pub fn no_part(effect: &Effect) -> String {
     format!("no part in this build can {}", effect.describe())
-}
-
-/// Whether the problem under `key` is one the host writes for a stopped agent
-/// ([`stopped`]).
-pub(crate) fn of_a_stopped_agent(key: &str) -> bool {
-    key.starts_with(BLOCKED) || key.starts_with(ERRORED)
 }
 
 /// The problem an agent stopped at a prompt or on an error is listed as, with
@@ -3482,52 +3465,11 @@ impl Host {
     }
 }
 
-/// Calls `part`'s [`Part::due`] as the host does, runs its work here to its end
-/// and settles it, and returns the events and the part's problem: what a
-/// part's own tests check, with no host.
-pub fn due_here(part: &mut dyn Part, world: &World, now_ms: u64) -> Reported {
-    let Due {
-        mut events, work, ..
-    } = part.due(world, now_ms);
-    for work in work {
-        let outcome = part.settled(work.wait(), world, now_ms);
-        if let Outcome::Done { events: more, .. } = settle_here(part, world, now_ms, outcome) {
-            events.extend(more);
-        }
-    }
-    Reported {
-        events,
-        problem: part.problem(),
-    }
-}
-
 /// Offers `effect` to `part` alone, as the host does, and runs any work it
 /// asks for here to its end and settles it, for a part's own tests.
 pub fn carry_out_here(part: &mut dyn Part, effect: &Effect, world: &World, now_ms: u64) -> Outcome {
     let outcome = part.carry_out(effect, world, now_ms);
     settle_here(part, world, now_ms, outcome)
-}
-
-/// Runs the work of a `Later` here and settles it, until the part is done.
-fn settle_here(part: &mut dyn Part, world: &World, now_ms: u64, outcome: Outcome) -> Outcome {
-    let mut before = Vec::new();
-    let mut outcome = outcome;
-    loop {
-        match outcome {
-            Outcome::Later { events, work } => {
-                before.extend(events);
-                outcome = part.settled(work.wait(), world, now_ms);
-            }
-            Outcome::Done { events, effects } => {
-                before.extend(events);
-                return Outcome::Done {
-                    events: before,
-                    effects,
-                };
-            }
-            other => return other,
-        }
-    }
 }
 
 #[cfg(test)]

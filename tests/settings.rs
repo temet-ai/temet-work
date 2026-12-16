@@ -24,27 +24,30 @@ const READERS: [(&str, bool); 11] = [
 ];
 
 /// Where the readers are written, so they pass a key on.
-const RESOLVER: &str = "crates/core/src/settings.rs";
+const RESOLVERS: [&str; 2] = [
+    "crates/world/src/settings.rs",
+    "crates/core/src/settings.rs",
+];
 
 /// The settings read without a reader, each read for a role, with the file and the
 /// words that read it.
 const READ_ELSEWHERE: [(&str, &str, &str); 6] = [
-    ("runtime", "crates/core/src/stages.rs", "task(\"runtime\")"),
-    ("model", "crates/core/src/stages.rs", "task(\"model\")"),
-    ("effort", "crates/core/src/stages.rs", "task(\"effort\")"),
+    ("runtime", "crates/world/src/stages.rs", "task(\"runtime\")"),
+    ("model", "crates/world/src/stages.rs", "task(\"model\")"),
+    ("effort", "crates/world/src/stages.rs", "task(\"effort\")"),
     (
         "brief",
-        "crates/core/src/stages.rs",
+        "crates/world/src/stages.rs",
         "\"brief\".to_string()",
     ),
     (
         "account",
-        "crates/core/src/accounts.rs",
+        "crates/world/src/accounts.rs",
         "Some(role), key.to_string()",
     ),
     (
         "variant",
-        "crates/core/src/variants.rs",
+        "crates/world/src/variants.rs",
         "Some(role), VARIANT.to_string()",
     ),
 ];
@@ -171,7 +174,7 @@ fn readers_match_per_role() {
     }
     for (file, text) in sources {
         for (name, takes_role) in READERS {
-            if file == RESOLVER && name == "resolve" {
+            if RESOLVERS.contains(&file.as_str()) && name == "resolve" {
                 continue;
             }
             let call = format!("{name}(");
@@ -184,7 +187,7 @@ fn readers_match_per_role() {
                 let here = format!("{file}:{line}: {name}");
                 let key = args.last().map_or("", String::as_str);
                 let Some(key) = key.strip_prefix('"').and_then(|k| k.strip_suffix('"')) else {
-                    if file != RESOLVER && name != "resolve" {
+                    if !RESOLVERS.contains(&file.as_str()) && name != "resolve" {
                         wrong.push(format!("{here} reads {key}; write the key as a literal"));
                     }
                     continue;

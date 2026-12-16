@@ -1,24 +1,12 @@
 //! What the daemon answers a [`Request`](crate::Request) with.
 
+pub use temet_work_world::reply::{Conflict, ConflictCode};
+
 use serde::{Deserialize, Serialize};
 
 use crate::follow::{CommandProgress, CommandState};
 use crate::version::Version;
 use crate::view::View;
-
-/// The current revision on a changed refusal.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Conflict {
-    pub code: ConflictCode,
-    pub current: Version,
-}
-
-/// The reason a precondition failed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConflictCode {
-    Changed,
-}
 
 /// The daemon's answer to one request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

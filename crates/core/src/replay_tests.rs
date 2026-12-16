@@ -359,7 +359,6 @@ fn rounds_pair_each_reviewed_step_with_the_reviews_after_it() {
 fn a_replay_launches_from_the_cases_recorded_setup_and_config_within_its_budget() {
     newest_setup_refuses_a_step_with_no_runtime();
     a_launch_names_the_result_file_and_forbids_a_push();
-    replay_budget_is_0_built_in_a_count_and_a_projects_value_wins();
     the_original_config_is_the_earliest_step_of_the_stage_on_the_cases_issue();
     recorded_files_come_first_and_a_variants_add_appends_to_their_text();
 }
@@ -393,50 +392,6 @@ fn a_launch_names_the_result_file_and_forbids_a_push() {
     ] {
         assert!(text.contains(want), "{want}: {text}");
     }
-}
-
-fn replay_budget_is_0_built_in_a_count_and_a_projects_value_wins() {
-    use crate::event::Event;
-    use crate::ids::ProjectId;
-    use crate::settings::{Scope, Value};
-    assert_eq!(
-        crate::settings::builtin(REPLAY_BUDGET),
-        Some(Value::Number(0))
-    );
-    assert_eq!(
-        crate::settings::parse_value(REPLAY_BUDGET, "0"),
-        Ok(Value::Number(0))
-    );
-    for bad in ["-1", "ten", "1.5"] {
-        assert!(
-            crate::settings::parse_value(REPLAY_BUDGET, bad).is_err(),
-            "{bad}"
-        );
-    }
-    let spec = crate::settings::spec(REPLAY_BUDGET).expect("a setting");
-    assert!(matches!(spec.agents, crate::settings::Agents::MayNot(_)));
-    let ankh = ProjectId::new("ankh");
-    let set = |scope, n| Event::SettingSet {
-        scope,
-        role: None,
-        key: REPLAY_BUDGET.into(),
-        value: Value::Number(n),
-        by: "person".into(),
-    };
-    let (w, _) = crate::World::replay(&[
-        set(Scope::Global, 200),
-        set(Scope::Project(ankh.clone()), 500),
-    ]);
-    let got = w
-        .resolve(&Scope::Project(ankh), None, REPLAY_BUDGET)
-        .expect("resolved");
-    assert_eq!(got.value, Value::Number(500));
-    let quirm = w.resolve(
-        &Scope::Project(ProjectId::new("quirm")),
-        None,
-        REPLAY_BUDGET,
-    );
-    assert_eq!(quirm.expect("resolved").value, Value::Number(200));
 }
 
 fn half(path: &str) -> crate::corpus::Half {

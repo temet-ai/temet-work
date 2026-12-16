@@ -2,6 +2,9 @@
 //! command line and the MCP server all send these. The loop checks each one
 //! against the issue's stage before it becomes an event.
 
+#[cfg(test)]
+pub(crate) use temet_work_world::fixture::command_plan_settings::refining;
+
 pub use temet_work_model::command::{At, Command, PERSON};
 
 use std::time::Duration;
@@ -13,10 +16,12 @@ use crate::effect::Effect;
 use crate::event::{Event, Verdict};
 use crate::ids::{AgentId, DecisionId, GroupId, IssueId, MilestoneId, ProjectId, RuleId};
 #[cfg(test)]
+#[cfg(test)]
 use crate::model::Plan;
 use crate::model::{
     CheckState, Cost, Decision, DecisionKind, Point, Role, Rule, RuleState, Stage, Step,
 };
+#[cfg(test)]
 #[cfg(test)]
 use crate::settings::Target;
 use crate::settings::{self, Agents, Scope};
@@ -283,23 +288,6 @@ fn renewal(world: &World, issue: &IssueId, round: u8) -> Option<Event> {
         return None;
     }
     fresh_author(world, issue)
-}
-
-impl World {
-    pub(crate) fn ruling_review(
-        &self,
-        issue: &IssueId,
-        by: Option<&AgentId>,
-    ) -> Option<&crate::model::ReviewState> {
-        let i = self.issues.get(issue)?;
-        let agent = by.and_then(|id| self.agents.get(id));
-        i.active_reviews().find(|r| {
-            r.arbitrating
-                && agent.is_none_or(|a| {
-                    a.stage.as_ref() == Some(&r.stage) && a.execution == Some(r.generation)
-                })
-        })
-    }
 }
 
 /// Refuses `rulings` of `issue`'s disputed points unless they rule each
@@ -4069,72 +4057,18 @@ mod tests {
 
 #[cfg(test)]
 #[cfg(test)]
-pub(crate) use plan_settings::{plan as test_plan, refining, staged};
+#[cfg(test)]
+#[cfg(test)]
+pub(crate) use plan_settings::{plan as test_plan, staged};
 
 #[cfg(test)]
 mod plan_settings {
+    pub(crate) use temet_work_world::fixture::command_plan_settings::{issue, refining};
+
     use super::*;
     use crate::ids::{GroupId, MachineId, ProjectId};
     use crate::model::Check;
     use crate::settings::Value;
-
-    fn issue() -> IssueId {
-        IssueId::new("ankh", "1")
-    }
-
-    /// ankh#1 is being refined by refiner-1.
-    pub(crate) fn refining() -> World {
-        let (w, _) = World::replay(&[
-            Event::ProjectAdded {
-                project: ProjectId::new("ankh"),
-                tracker: "t".into(),
-                name: "city/ankh".into(),
-                code_host: None,
-                repo: None,
-            },
-            Event::GroupCreated {
-                group: GroupId::new("watch"),
-                name: "Night watch".into(),
-                projects: vec![ProjectId::new("ankh")],
-                areas: Vec::new(),
-                milestones: vec![],
-                refining_at_once: 1,
-                model: None,
-                queue_low: None,
-                investigate_every: None,
-                does: None,
-                agents: Default::default(),
-            },
-            Event::IssueSynced {
-                labels: None,
-                issue: issue(),
-                title: "Mend the clock".into(),
-                milestone: None,
-                depends_on: vec![],
-                order: 1,
-                from_outside: false,
-                closed: false,
-            },
-            Event::AgentStarted {
-                effort: None,
-                brief: None,
-                base: None,
-                issue_text: None,
-                agent: AgentId::new("refiner-1"),
-                group: GroupId::new("watch"),
-                role: Role::Refiner,
-                issue: Some(issue()),
-                machine: MachineId::new("local"),
-                folder: None,
-                fresh: None,
-                secret_digest: None,
-                runtime: None,
-                model: None,
-                session_id: None,
-            },
-        ]);
-        w
-    }
 
     /// Names, for each role in `agents`, the agent group watch starts it as: its
     /// id, runtime and model, as the machine file's `[[agent]]`s do.
@@ -4346,7 +4280,6 @@ mod plan_settings {
         a_plain_model_is_logged_for_its_agents_runtime_and_one_for_another_runtime_is_refused();
         a_persons_model_overturns_the_refiners_an_unset_names_the_set_key_and_a_refiner_sets_only_the_authors();
         a_refiners_task_level_machine_is_overturned_kept_or_removed_by_a_person();
-        a_refiners_brief_says_its_model_is_the_authors();
     }
 
     fn a_plans_settings_are_the_refiners_task_level_events_first_and_its_model_is_the_authors() {
@@ -4885,31 +4818,6 @@ mod plan_settings {
         }
         assert_eq!(w.issues[&issue()].stage, Stage::Refining, "no plan is in");
         assert_eq!(w.issues[&issue()].plan, None);
-    }
-
-    fn a_refiners_brief_says_its_model_is_the_authors() {
-        let w = refining();
-        let launch = w
-            .launch(&GroupId::new("watch"), Role::Refiner, &issue(), None)
-            .expect("known");
-        let task = launch.brief.task;
-        assert!(
-            task.contains(
-                "A model you set is the author's only: the models of reviewers, arbiters and \
-                 refiners are a person's to set."
-            ),
-            "{task}"
-        );
-        assert!(
-            task.contains(
-                "Only a person sets runtime, runner, account, variant, permission, ci, merged_by, worktree_cap, warm, warm_life, effort_cap, \
-                 compact_at, subagent_model, sandbox, sandbox_hosts, context_budget, fresh_at, review_requests, \
-                 trial_issues, replay_budget, analyse_every, analyst_budget, eval_main_score, \
-                 eval_cost_ratio, case_test, investigate, setup, brief, webhook_channel, notify, \
-                 summary_model, summaries_per_hour, keep_agent_changes, keep_writes, image_branch:"
-            ),
-            "{task}"
-        );
     }
 
     fn an_agent_may_not_set_ci_cost_permission_runtime_or_runner_but_a_refiner_may_set_merge_and_model()
