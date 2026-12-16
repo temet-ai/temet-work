@@ -297,7 +297,9 @@ Runner 1.3 adds `runner.status`, which takes `terminal` and answers `{"status", 
 the terminal's status, read when the request comes, and its count of finished turns or null.
 Answer with an error when the terminal cannot be read now, not with what it last
 reported. The daemon asks it about a turn that tests an account paused at its usage limit.
-Without an answer, or without a count, the account stays paused until that turn ends.
+Without an answer, or without a count, the account stays paused until that turn ends. The
+bridge does not ask it of an extension that announces an earlier minor version, and answers
+`NotBuilt` itself, so there too the account stays paused until the turn ends.
 
 A tracker's calls wait on its program, so the tracker part runs them on a thread of the
 daemon's pool. The part reads a project's addresses on the daemon's loop, so the bridge never

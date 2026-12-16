@@ -78,7 +78,7 @@ fn an_extension_of_the_other_family_is_refused() {
         .err()
         .expect("refused");
     assert!(
-        refused.contains("extension colon is a runner extension speaking runner/1.0")
+        refused.contains("extension colon is a runner extension speaking runner/1.3")
             && refused.contains("configured as a harness extension"),
         "{refused}"
     );
