@@ -461,10 +461,11 @@ impl World {
         }
     }
 
-    /// A world started from what a store kept, holding `catalog`, the build's
-    /// offer for the settings that name a service. What no event carries is
-    /// left empty.
+    /// A world started from what a store kept, holding `catalog`, the offer for settings
+    /// that name a service. What no event carries is left empty. [`World::applied`] is never
+    /// below the events the streams of a shared store number.
     pub fn from_loaded(loaded: Loaded, catalog: BTreeMap<String, crate::settings::Choice>) -> Self {
+        let numbered: u64 = loaded.after.seqs.values().sum();
         let mut w = World {
             catalog,
             held_out: loaded.held_out,
@@ -707,6 +708,7 @@ impl World {
         }
         w.updated = Updated::restore(times, revisions, &w.issues);
         w.activity = Activity::restore(as_of, tracks);
+        w.applied = w.applied.max(numbered);
         w.index_leases();
         w.index_client_leases();
         for project in w.projects.keys().cloned().collect::<Vec<_>>() {

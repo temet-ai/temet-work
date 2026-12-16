@@ -1507,12 +1507,18 @@ pub fn history(harness: &mut dyn Harness) -> Result<(), String> {
             .put
             .insert(ObjectKey::Step(twelve(), step.step), Object::Step(step));
     }
+    let ahead = Object::Applied(events.len() as u64 + 1);
+    changed.changes.put.insert(ObjectKey::Applied, ahead);
     block_on(store.commit(vec![changed])).map_err(|e| format!("a step write failed: {e}"))?;
     let checked = block_on(crate::history::verify(store.as_ref(), Default::default()))
         .map_err(|e| format!("a verify failed: {e}"))?;
     ensure(
-        checked.differs == retained_steps,
-        &format!("verify missed a wrong stage or an impossible agent end: {checked:?}"),
+        checked.differs.first().is_some_and(|d| d == "Applied")
+            && checked.differs[1..] == retained_steps,
+        &format!(
+            "verify missed a count past every event, a wrong stage or an impossible agent end: \
+             {checked:?}"
+        ),
     )?;
 
     let key = ObjectKey::Round(twelve(), 0);

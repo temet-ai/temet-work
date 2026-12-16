@@ -238,9 +238,23 @@ pub async fn verify(
             found.retained.join(", ")
         ));
     }
+    if !found.behind.is_empty() {
+        out.push_str(&format!(
+            "{} as the daemon with the global claim last wrote them: other daemons committed \
+             every event since, and its next event counts them\n",
+            found.behind.join(", ")
+        ));
+    }
+    if !found.missing.is_empty() {
+        out.push_str(&format!(
+            "{} streams do not hold the events they number: {}\n",
+            found.missing.len(),
+            found.missing.join(", ")
+        ));
+    }
     if found.agrees() {
         out.push_str("the database holds what its events replay to\n");
-    } else {
+    } else if !found.differs.is_empty() {
         out.push_str(&format!(
             "{} objects differ from what the events replay to: {}\n",
             found.differs.len(),

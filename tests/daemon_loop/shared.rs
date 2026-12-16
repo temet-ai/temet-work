@@ -1750,6 +1750,7 @@ fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts
     );
 
     let mut carrot = Daemon::start(fake.daemon("carrot"), Wants::of);
+    assert_counts_once(&carrot, &fake);
     assert!(carrot.shared.claims().issues.contains(&issue("2")));
     assert_eq!(carrot.host.world().issues[&issue("2")].title, original);
     assert_eq!(version(&carrot), continuous);
@@ -1782,6 +1783,95 @@ fn a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts
         temet_work_core::version::version(&after, None, &target).unwrap(),
         continuous
     );
+}
+
+/// A store Vimes holds the global claim of and stopped on, with two events Carrot
+/// committed on its own origin since; and the count Vimes left.
+fn written_past() -> (Fake, u64) {
+    let fake = store();
+    let mut vimes = Daemon::start(fake.daemon("vimes"), |_| Wants::default());
+    vimes.host.handle(NOW + 1, Event::Held).expect("held");
+    vimes.commit().expect("kept");
+    let count = fake.events().len() as u64;
+    let mut carrot = Daemon::start(fake.daemon("carrot"), |_| Wants::default());
+    assert!(!carrot.shared.claims().global);
+    for at in [NOW + 2, NOW + 3] {
+        let listed = Event::MachineListed {
+            machine: MachineId::new("carrot"),
+            listing: Default::default(),
+        };
+        carrot.host.handle(at, listed).expect("listed");
+    }
+    carrot.commit().expect("kept on its own origin");
+    assert_eq!(fake.events().len() as u64, count + 2);
+    (fake, count)
+}
+
+/// What another daemon commits while the global claimant is stopped is told by the
+/// replay, counted at the claimant's next start, and excuses no other difference.
+fn events_committed_past_the_stopped_global_claimant_are_counted_when_it_returns() {
+    use temet_work_core::{Batch, Object, ObjectKey};
+
+    let (fake, count) = written_past();
+    let verify = || block_on(store::history::verify(&fake, Default::default())).expect("a replay");
+    let applied = format!("Applied ({count} of {})", count + 2);
+    for (case, stored, at, behind, differs) in [
+        ("as left", count, NOW + 1, vec![&*applied, "AsOf"], vec![]),
+        ("too low", count - 1, NOW + 1, vec!["AsOf"], vec!["Applied"]),
+        (
+            "too high",
+            count + 3,
+            NOW + 1,
+            vec!["AsOf"],
+            vec!["Applied"],
+        ),
+        ("too early", count, NOW, vec![&*applied], vec!["AsOf"]),
+        ("too late", count, NOW + 4, vec![&*applied], vec!["AsOf"]),
+        (
+            "as left again",
+            count,
+            NOW + 1,
+            vec![&*applied, "AsOf"],
+            vec![],
+        ),
+    ] {
+        let mut rows = Batch::default();
+        rows.changes.put.extend([
+            (ObjectKey::Applied, Object::Applied(stored)),
+            (ObjectKey::AsOf, Object::AsOf(Some(at))),
+        ]);
+        block_on(fake.commit(vec![rows])).expect("the rows are set");
+        let found = verify();
+        assert_eq!(found.behind, behind, "{case}");
+        assert_eq!(found.differs, differs, "{case}");
+        assert_eq!(found.agrees(), differs.is_empty(), "{case}");
+    }
+
+    let mut vimes = Daemon::start(fake.daemon("vimes"), |_| Wants::default());
+    assert_eq!(vimes.host.world().applied, count + 2);
+    vimes.host.handle(NOW + 4, Event::Resumed).expect("resumed");
+    vimes.commit().expect("kept");
+    let found = verify();
+    assert!(found.agrees() && found.behind.is_empty(), "{found:?}");
+
+    let (fake, _) = written_past();
+    fake.lose_last();
+    let found = block_on(store::history::verify(&fake, Default::default())).expect("a replay");
+    assert!(
+        !found.agrees() && found.missing.len() == 1 && found.missing[0].contains("origin carrot"),
+        "{found:?}"
+    );
+
+    let (fake, _) = written_past();
+    fake.write_unread(&Stream::Origin("carrot".into()), "Boiled");
+    let why = block_on(store::history::verify(&fake, Default::default())).expect_err("unread");
+    assert!(why.0.contains("Boiled"), "{why}");
+}
+
+/// Fails unless `daemon` counts each event the store or its next batch holds once.
+fn assert_counts_once(daemon: &Daemon, fake: &Fake) {
+    let events = fake.events().len() + daemon.host.logged().len();
+    assert_eq!(daemon.host.world().applied, events as u64);
 }
 
 /// A warm session that is ready, as the events of its start and end leave it.
@@ -2058,6 +2148,7 @@ fn a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload() {
     .expect("a read");
     carrot.shared.missed(carrot.host.world(), page);
     carrot.shared.catch_up(&mut carrot.host);
+    assert_counts_once(&carrot, &fake);
     assert_eq!(
         carrot.host.world().issues[&issue("2")].title,
         "Gaspode's lamp 2, mended"
@@ -2335,6 +2426,7 @@ fn two_daemons_on_one_store_follow_each_others_events() {
         a_sync_by_the_projects_claimant_reaches_the_daemon_holding_the_issue,
         a_sync_committed_while_the_issues_holder_is_stopped_reaches_it_when_it_starts_again,
         a_sync_followed_before_a_failed_commit_is_applied_again_after_the_reload,
+        events_committed_past_the_stopped_global_claimant_are_counted_when_it_returns,
         a_fork_that_failed_while_the_projects_holder_is_stopped_retires_its_warm_session,
     );
 }

@@ -448,6 +448,18 @@ impl World {
         self.apply_redacted_at(at_ms, &crate::redact::event(event))
     }
 
+    /// Applies a redacted event that [`World::applied`] counts already, as a load gave it:
+    /// the count stays, and the time of the last event does not go back.
+    pub fn apply_counted_at(&mut self, at_ms: u64, event: &Event) -> Vec<Effect> {
+        let last = self.activity.as_of_ms();
+        self.applied = self.applied.saturating_sub(1);
+        let out = self.apply_redacted_at(at_ms, event);
+        if last > Some(at_ms) {
+            *self.activity.parts_mut().0 = last;
+        }
+        out
+    }
+
     pub fn apply_redacted_at(&mut self, at_ms: u64, event: &Event) -> Vec<Effect> {
         let new_note = match event {
             Event::NoteWritten { note } if !self.notes.contains_key(&note.id) => {

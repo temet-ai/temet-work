@@ -231,6 +231,11 @@ impl Fake {
             .collect()
     }
 
+    /// Deletes the last event kept and leaves its stream's number, as a damaged store would.
+    pub fn lose_last(&self) {
+        self.inner().events.pop();
+    }
+
     /// Moves the fake's clock on by `ms`.
     pub fn advance(&self, ms: u64) {
         self.inner().now_ms += ms;
