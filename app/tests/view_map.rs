@@ -9,6 +9,7 @@ use temet_work_app::components::labels::stage_square::SquareLook;
 use temet_work_app::components::labels::stage_tag::Stage;
 use temet_work_app::components::labels::status_tag::Status;
 use temet_work_app::components::nav::agent_row::{ContextFill, Minute, Used};
+use temet_work_app::composites::daemon::problem_list::Scope;
 use temet_work_app::composites::decisions::decision_row::UndoCost;
 use temet_work_app::composites::issues::issue_actions::IssueActionsAgent;
 use temet_work_app::composites::navigation::group_list::GroupListAgent;
@@ -829,6 +830,59 @@ fn the_daemons_problems_are_listed() {
         problems,
         [("tracker".to_string(), "the clacks are down".to_string())]
     );
+
+    let mut world = sample::world();
+    let on = |id: &str| Scope::Project(id.to_string().into());
+    let (watch, guild) = (|| on("ankh-morpork/watch"), || on("ankh-morpork/guild"));
+    world.projects[2].code_url = Some("https://git.example.com/witches/broom".into());
+    world.agents[0].issue = Some("ankh-morpork/guild#3".into());
+    let author = world.agents[0].id.to_string();
+    world.agents[1].issue = None;
+    let idle = world.agents[1].id.to_string();
+    for (key, scope) in [
+        ("summary ankh-morpork/watch#12", watch()),
+        ("start a reviewer on ankh-morpork/watch#12", watch()),
+        ("gave up: ankh-morpork/watch#12: no author", watch()),
+        ("launch ankh-morpork/guild#3 author", guild()),
+        ("prepare /src/lamps for ankh-morpork/guild#3", guild()),
+        ("after merge of ankh-morpork/watch (2)", watch()),
+        ("ankh-morpork/watch's temet-work.toml at 5eed", watch()),
+        ("schedules of ankh-morpork/watch, nightly, waiting", watch()),
+        (
+            "schedules of ankh-morpork/watch's flow.toml at 5eed, entry 1",
+            watch(),
+        ),
+        ("run schedule nightly for ankh-morpork/guild", guild()),
+        ("health: work ankh-morpork/guild rounds", guild()),
+        ("session ankh-morpork/guild flow.toml stage sweep", guild()),
+        ("summary ankh-morpork#4", on("ankh-morpork")),
+        (
+            "file \"As ankh-morpork/watch#1\" in ankh-morpork/guild",
+            guild(),
+        ),
+        (
+            "unheld pull git.example.com witches/broom#7",
+            on("lancre/coven"),
+        ),
+        ("unheld pull git.example.com witches/hat#7", Scope::Unplaced),
+        (&format!("errored: {author}"), guild()),
+        (&format!("errored: {idle}"), Scope::Unplaced),
+        ("blocked: investigator-9", Scope::Unplaced),
+        ("summary quirm/post#4", Scope::Unplaced),
+        ("unheld worktree lamps-2 on ankh", Scope::Unplaced),
+        (
+            "remove the worktree /src/ankh-morpork/watch",
+            Scope::Unplaced,
+        ),
+        ("analyst of ankh-morpork/watch not started", Scope::Unplaced),
+        ("tracker", Scope::Machine),
+        ("disk on ankh", Scope::Machine),
+        ("quota claude account default", Scope::Machine),
+        ("failing account hex on ankh", Scope::Machine),
+        ("issue summaries", Scope::Machine),
+    ] {
+        assert_eq!(view_map::problem_scope(&world, key), scope, "{key}");
+    }
 }
 
 #[test]

@@ -24,6 +24,7 @@ pub struct PageFact {
 #[derive(IntoElement)]
 pub struct PageHeader {
     title: SharedString,
+    beside: Option<AnyElement>,
     facts: Vec<PageFact>,
     actions: Vec<AnyElement>,
     actions_label: Option<SharedString>,
@@ -33,10 +34,17 @@ impl PageHeader {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
+            beside: None,
             facts: Vec::new(),
             actions: Vec::new(),
             actions_label: None,
         }
+    }
+
+    /// What stands after the title on its line, such as ProblemCount.
+    pub fn beside(mut self, beside: impl IntoElement) -> Self {
+        self.beside = Some(beside.into_any_element());
+        self
     }
 
     /// Controls for the whole screen, at the right, in a row, such as a SegmentedControl, or a
@@ -84,7 +92,15 @@ impl RenderOnce for PageHeader {
             .child(
                 div()
                     .min_w_0()
-                    .child(Heading::new(self.title).size(HeadingSize::Page))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_x(space::s4(cx))
+                            .child(Heading::new(self.title).size(HeadingSize::Page))
+                            .children(self.beside),
+                    )
                     .children(facts),
             )
             .children((!self.actions.is_empty()).then(|| {

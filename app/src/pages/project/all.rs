@@ -3,11 +3,11 @@
 
 use gpui::{App, Context, IntoElement, ParentElement, SharedString, WeakEntity, Window};
 
+use super::problems::{ProblemFacts, count_view};
 use super::{Project, agent_pane_build, keep, keep_keyed, view_of};
 use crate::components::Intent;
 use crate::components::controls::segmented_control::{SegmentedControl, SegmentedControlOption};
 use crate::components::surfaces::app_shell::AppShell;
-use crate::composites::daemon::problem_list::ProblemList;
 use crate::composites::daemon::world_line::{WorldFacts, WorldLine};
 use crate::composites::issues::agent_pane::AgentPane;
 use crate::composites::issues::issue_pane::IssueDecision;
@@ -50,6 +50,7 @@ pub(super) struct AllHeaderFacts {
     agents: bool,
     /// Whether the View control is drawn; an area's page has none.
     views: bool,
+    problems: ProblemFacts,
 }
 
 /// The agent open in the side pane of the Agents page.
@@ -85,6 +86,7 @@ impl Project {
         self.close_manage();
         self.actions_open = false;
         self.screen = screen;
+        self.set_problems_open(false);
         self.forget_list();
     }
 
@@ -116,7 +118,7 @@ impl Project {
         cards
     }
 
-    fn all_title(&self) -> SharedString {
+    pub(super) fn all_title(&self) -> SharedString {
         let area = match &self.screen {
             Screen::Projects { area } => area.as_ref(),
             _ => None,
@@ -147,6 +149,7 @@ impl Project {
                 title: self.all_title(),
                 agents,
                 views: agents || whole,
+                problems: self.problem_facts(),
             };
             let built = page.clone();
             let build = || header_build(built);
@@ -231,10 +234,9 @@ impl Project {
     /// Puts the page across every project into `shell`.
     pub(super) fn all_page(&self, shell: AppShell, cx: &App) -> AppShell {
         let parts = &self.parts;
-        let problems = &self.view.problems;
         let mut shell = shell
             .children(parts.all_header.as_ref().map(|p| Part::view(p, cx)))
-            .children((!problems.is_empty()).then(|| ProblemList::new(problems.clone())))
+            .children(parts.problems.as_ref().map(|p| Part::view(p, cx)))
             .children(parts.world.as_ref().map(|p| Part::view(p, cx)))
             .children(parts.machines.as_ref().map(|p| Part::view(p, cx)));
         if !parts.project_order.is_empty() {
@@ -256,7 +258,7 @@ fn header_build(page: WeakEntity<Project>) -> Build<AllHeaderFacts> {
     const PROJECTS: &str = "projects";
     const AGENTS: &str = "agents";
     std::rc::Rc::new(move |f: &AllHeaderFacts, _: &mut Window, _: &mut App| {
-        let header = PageHeader::new(f.title.clone());
+        let header = PageHeader::new(f.title.clone()).beside(count_view(f.problems, &page));
         if !f.views {
             return header.into_any_element();
         }

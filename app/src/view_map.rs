@@ -24,7 +24,7 @@ use crate::components::lists::work_line::WorkFacts;
 use crate::components::nav::agent_row::{ContextFill, Minute, SharedFolder, Used};
 use crate::components::nav::project_colour::ProjectColour;
 use crate::composites::board::stage_board::{BoardColumn, BoardIssue, BoardLane};
-use crate::composites::daemon::problem_list::Problem;
+use crate::composites::daemon::problem_list::{Problem, Scope};
 use crate::composites::daemon::status_items::{StatusData, Tracker};
 use crate::composites::daemon::world_line::WorldFacts;
 use crate::composites::decisions::decision_row::{
@@ -115,6 +115,69 @@ fn number(id: &str) -> &str {
 /// The project of an issue id.
 fn project_of(id: &str) -> &str {
     id.split_once('#').map_or("", |(project, _)| project)
+}
+
+/// What the problem `key` of `view` is about, by the issue, the pull request, the agent or the
+/// project it names. A key that names one thing of no known project is [`Scope::Unplaced`], and
+/// one that names none of them is the machine's.
+pub fn problem_scope(view: &View, key: &str) -> Scope {
+    const UNPLACED: [&str; 8] = [
+        "unheld worktree ",
+        "remove the worktree ",
+        "switch ",
+        "release folder ",
+        "errored: ",
+        "blocked: ",
+        "start an ",
+        "analyst of ",
+    ];
+    const BEFORE_A_PROJECT: [&str; 6] = ["of", "for", "in", "tidy", "work", "session"];
+    let key = key.strip_prefix("gave up: ").unwrap_or(key);
+    let key = key.rsplit_once('"').map_or(key, |(_, rest)| rest);
+    let words: Vec<&str> = key
+        .split_whitespace()
+        .map(|word| word.trim_end_matches([',', ':']))
+        .collect();
+    let listed = |id: &str| {
+        view.projects
+            .iter()
+            .any(|p| p.id.0 == id || p.area.as_ref().is_some_and(|a| a.id.0 == id))
+            .then(|| Scope::Project(s(id)))
+    };
+    if let ["unheld", "pull", host, pull, ..] = words[..] {
+        let at = format!("{host}/{}", project_of(pull));
+        let mut on = view
+            .projects
+            .iter()
+            .filter(|p| p.code_url.as_deref().is_some_and(|url| address(url) == at));
+        return match (on.next(), on.next()) {
+            (Some(p), None) => Scope::Project(s(p.id.0.clone())),
+            _ => Scope::Unplaced,
+        };
+    }
+    let agent = view
+        .agents
+        .iter()
+        .find(|a| words.contains(&a.id.0.as_str()));
+    let unplaced = agent.is_some()
+        || words.iter().any(|word| !project_of(word).is_empty())
+        || UNPLACED.iter().any(|start| key.starts_with(start));
+    words
+        .iter()
+        .find_map(|word| listed(project_of(word)))
+        .or_else(|| listed(project_of(agent?.issue.as_deref()?)))
+        .or_else(|| listed(words.first()?.strip_suffix("'s")?))
+        .or_else(|| {
+            words
+                .windows(2)
+                .filter(|pair| !unplaced && BEFORE_A_PROJECT.contains(&pair[0]))
+                .find_map(|pair| listed(pair[1].strip_suffix("'s").unwrap_or(pair[1])))
+        })
+        .unwrap_or(if unplaced {
+            Scope::Unplaced
+        } else {
+            Scope::Machine
+        })
 }
 
 /// "2026-12-12" as "12 Dec"; a date in another form is kept as it is.
@@ -1551,6 +1614,7 @@ pub fn project_view_with(
             .map(|(name, text)| Problem {
                 name: s(name.clone()),
                 text: s(text.clone()),
+                scope: problem_scope(view, name),
             })
             .collect(),
         lanes: lanes(view, &milestones, &details, counts, columns.as_deref()),

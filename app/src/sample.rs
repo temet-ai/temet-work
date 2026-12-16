@@ -252,6 +252,27 @@ pub fn selected() -> Option<SharedString> {
 /// A world of three projects, edited by hand.
 const WORLD_VIEW: &str = include_str!("../assets/sample-world.json");
 
+/// Adds 97 problems to [`world`]: 60 of the watch, 35 of the guild, one of the daemon and one that
+/// names no project.
+pub fn add_problems(view: &mut View) {
+    let failed = "the summary was not written: the model gave no answer; it is tried again later";
+    for (project, issues) in [
+        ("ankh-morpork/watch", 1..=60),
+        ("ankh-morpork/guild", 1..=35),
+    ] {
+        for n in issues {
+            let name = format!("summary {project}#{n}");
+            view.problems.insert(name, failed.into());
+        }
+    }
+    let (name, text) = PROBLEMS[0];
+    view.problems.insert(name.into(), text.into());
+    view.problems.insert(
+        "unheld worktree lamps-2 on ankh".into(),
+        "uncommitted changes".into(),
+    );
+}
+
 /// Three projects with agents on two machines, one of them not reached, and one issue with a
 /// decision that waits on a person.
 pub fn world() -> View {

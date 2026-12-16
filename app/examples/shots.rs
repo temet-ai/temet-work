@@ -28,7 +28,9 @@ use temet_work_app::components::nav::agent_row::{
 use temet_work_app::components::surfaces::app_shell::AppShell;
 use temet_work_app::components::surfaces::cut_panel::CutPanel;
 use temet_work_app::composites::board::stage_board::{BoardIssue, BoardLane, StageBoard};
-use temet_work_app::composites::daemon::problem_list::{Problem as ListProblem, ProblemList};
+use temet_work_app::composites::daemon::problem_list::{
+    Problem as ListProblem, ProblemList, Scope as ProblemScope,
+};
 use temet_work_app::composites::decisions::decision_row::{
     Decision, DecisionOption, DecisionRow, OverturnDraft, UndoCost,
 };
@@ -448,6 +450,8 @@ struct Shot {
     /// The page in the main column.
     screen: fn() -> Screen,
     now: u64,
+    /// Whether the sample's problems are added, and whether their list is open.
+    problems: Option<bool>,
 }
 
 const fn shot(name: &'static str, theme: &'static str, source: Source) -> Shot {
@@ -460,6 +464,7 @@ const fn shot(name: &'static str, theme: &'static str, source: Source) -> Shot {
         source,
         screen: Screen::default,
         now: NOW_MS,
+        problems: None,
     }
 }
 
@@ -481,7 +486,40 @@ fn all_agents() -> Screen {
     Screen::Agents
 }
 
+fn one_area() -> Screen {
+    Screen::Projects {
+        area: Some("ankh-morpork".into()),
+    }
+}
+
+/// A [`world`] shot with the sample's 97 problems, their list `open` or not.
+const fn problems(
+    name: &'static str,
+    theme: &'static str,
+    screen: fn() -> Screen,
+    open: bool,
+) -> Shot {
+    Shot {
+        problems: Some(open),
+        ..world(name, theme, screen)
+    }
+}
+
 const SHOTS: &[Shot] = &[
+    problems("problems-all-dark", "dark", all_projects, false),
+    problems("problems-all-open-dark", "dark", all_projects, true),
+    problems("problems-area-open-light", "light", one_area, true),
+    problems("problems-agents-open-dark", "dark", all_agents, true),
+    problems("problems-project-dark", "dark", Screen::default, false),
+    Shot {
+        selected: Some("ankh-morpork/guild#3"),
+        ..problems("problems-project-open-dark", "dark", Screen::default, true)
+    },
+    Shot {
+        mode: ViewMode::Board,
+        selected: Some("ankh-morpork/guild#3"),
+        ..problems("problems-board-open-light", "light", Screen::default, true)
+    },
     world("live-dark-1440-all-projects", "dark", all_projects),
     world("live-light-1440-all-projects", "light", all_projects),
     world("live-dark-1440-all-agents", "dark", all_agents),
@@ -815,6 +853,9 @@ fn main() -> gpui::Result<()> {
             fixture.projects.retain(|p| p.id.0 == "watch");
             sample::status(&mut fixture, s.now, s.name.ends_with("-machines"));
         }
+        if s.problems.is_some() {
+            sample::add_problems(&mut fixture);
+        }
         if s.creating {
             fixture.projects[0].tracker_id = Some("github".into());
             fixture.writes.push(temet_work_core::view::WriteLine {
@@ -860,6 +901,7 @@ fn main() -> gpui::Result<()> {
                     Screen::Agents => page.show_agents(),
                     Screen::Project => {}
                 }
+                page.set_problems_open(s.problems == Some(true));
                 if s.creating {
                     page.set_issue_draft(temet_work_app::composites::issues::new_issue_form::Draft {
                         title:"Light the route to Pseudopolis Yard".into(),
@@ -2646,6 +2688,7 @@ impl Render for Gallery {
                     ListProblem {
                         name: st("tracker"),
                         text: st("GitHub answered 502 three times; the next read is in 2 min"),
+                        scope: ProblemScope::Machine,
                     },
                     ListProblem {
                         name: st("start reviewer on clacks#203"),
@@ -2653,6 +2696,7 @@ impl Render for Gallery {
                             "the runner could not open a terminal: no free slot on local; it \
                              tries again when one frees",
                         ),
+                        scope: ProblemScope::Project(st("clacks")),
                     },
                 ]))
                 .into_any_element(),

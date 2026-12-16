@@ -1224,6 +1224,11 @@ pub mod size {
     pub fn dialog_body_max(window: Pixels) -> Pixels {
         window * 0.7
     }
+    /// The rows of ProblemList at their tallest, about five problems of one line each.
+    pub fn problem_rows_max(cx: &App) -> Pixels {
+        steps(cx, 60.)
+    }
+
     /// RefineDialog's two columns of fields: shares of 3 and 2 of the row, then the Delete button at its own
     /// width. Laid out as flex bases that shrink by
     /// their share, they leave the same widths once the gaps and the Delete button are taken.

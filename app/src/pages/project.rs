@@ -1,4 +1,4 @@
-//! Project: one project's page, with SideNav at the left, the page head, the daemon's problems
+//! Project: one project's page, with SideNav at the left, the page head with the problems' count,
 //! and the issues as a board or a list in the middle, the issue open in the pane at the right,
 //! and the status row. The pane's actions menu and Add project send the daemon a person's requests.
 
@@ -45,7 +45,7 @@ use crate::composites::board::stage_board::{
 use crate::composites::daemon::connection_notice::{ConnectionNotice, OnAction};
 pub use crate::composites::daemon::connection_notice::{Notice, NoticeAction};
 use crate::composites::daemon::hold_control::{HoldCommand, HoldControl};
-use crate::composites::daemon::problem_list::{Problem, ProblemList};
+use crate::composites::daemon::problem_list::Problem;
 use crate::composites::daemon::status_items::{self, StatusData, StatusLights};
 use crate::composites::daemon::world_line::WorldFacts;
 use crate::composites::issues::issue_actions::{IssueActions, IssueActionsAgent};
@@ -87,6 +87,8 @@ mod create;
 use create::Creation;
 mod editor;
 mod list;
+mod problems;
+use problems::{ProblemFacts, ProblemListFacts, count_view};
 mod run;
 pub use card::Reader;
 use card::{CardState, PaneCard};
@@ -125,7 +127,7 @@ pub struct ProjectView {
     pub title: SharedString,
     /// Where the project's issues and code live.
     pub facts: Vec<PageFact>,
-    /// What the daemon reports wrong now.
+    /// What the daemon reports wrong now, on every project.
     pub problems: Vec<Problem>,
     /// The milestones with open issues, for the list.
     pub milestones: Vec<Milestone>,
@@ -498,6 +500,8 @@ pub struct Project {
     on_notice: Option<OnAction>,
     /// Which of the [`NOTICES`] show their details.
     details_open: [bool; NOTICES.len()],
+    /// Whether the list of problems is on show.
+    problems_open: bool,
     /// The command copied last from a notice.
     copied: Option<SharedString>,
     /// The issue open in the pane; none with the pane closed.
@@ -619,6 +623,7 @@ impl Project {
             no_projects: None,
             on_notice: None,
             details_open: Default::default(),
+            problems_open: false,
             copied: None,
             selected: None,
             mode: ViewMode::List,
@@ -706,7 +711,9 @@ impl Project {
         self.dirty = true;
         self.blank = view.is_none();
         self.no_projects = None;
-        self.view = view.unwrap_or_default();
+        let project = std::mem::replace(&mut self.view, view.unwrap_or_default()).project;
+        let moved = self.on_project() && project != self.view.project;
+        self.set_problems_open(self.problems_open && !moved);
         self.creation.reconcile(&self.view);
         if let Some(pane) = &mut self.agent_pane {
             let agents = if self.screen == Screen::Agents {
@@ -761,6 +768,9 @@ impl Project {
         self.screen = Screen::Project;
         if back {
             self.back_to_issue();
+        }
+        if back || &self.view.project != id {
+            self.set_problems_open(false);
         }
         self.following.project = Some(ProjectId::new(id.to_string()));
         if self.chosen.as_ref() == Some(id) && &self.view.project == id {
@@ -1926,6 +1936,7 @@ struct HeaderFacts {
     facts: Vec<PageFact>,
     mode: ViewMode,
     grouping: Grouping,
+    problems: ProblemFacts,
 }
 
 /// The status row: the daemon's line, whether it answers, and the person's hold or resume.
@@ -2018,7 +2029,7 @@ struct PageFacts {
     notice: Option<Notice>,
     no_projects: Option<Notice>,
     newer_build: Option<Notice>,
-    problems: Vec<Problem>,
+    problems_open: bool,
     mode: ViewMode,
     grouping: Grouping,
     shown: Option<SharedString>,
@@ -2042,6 +2053,7 @@ struct Parts {
     nav: Option<Entity<Part<NavFacts>>>,
     agents: Keyed<AgentFacts>,
     header: Option<Entity<Part<HeaderFacts>>>,
+    problems: Option<Entity<Part<ProblemListFacts>>>,
     status: Option<Entity<Part<StatusFacts>>>,
     lights: Option<Entity<StatusLights>>,
     pane: Option<Entity<Part<PaneFacts>>>,
@@ -2184,7 +2196,7 @@ impl Project {
     }
 
     /// How often each part of the page has been drawn and its facts changed, by its id, such as
-    /// `nav`, `header`, `agent:PROJECT/AGENT`, `card:KEY`, `panel:NAME` and `row:KEY`; across
+    /// `nav`, `header`, `problems`, `agent:PROJECT/AGENT`, `card:KEY`, `panel:NAME` and `row:KEY`; across
     /// every project `world`, `card:project:ID` and `machines`.
     pub fn part_counts(&self, cx: &App) -> BTreeMap<String, Counts> {
         fn one<F: Clone + PartialEq + 'static>(
@@ -2202,6 +2214,9 @@ impl Project {
         }
         if let Some(part) = &p.header {
             one(&mut all, "header".into(), part, cx);
+        }
+        if let Some(part) = &p.problems {
+            one(&mut all, "problems".into(), part, cx);
         }
         if let Some(part) = &p.status {
             one(&mut all, "status".into(), part, cx);
@@ -2261,7 +2276,7 @@ impl Project {
             notice: self.notice.clone(),
             no_projects: self.no_projects.clone(),
             newer_build: self.newer_build.clone(),
-            problems: self.view.problems.clone(),
+            problems_open: self.problems_open,
             mode: self.mode,
             grouping: self.grouping,
             shown: self.shown().map(|i| i.key.clone()),
@@ -2290,12 +2305,14 @@ impl Project {
         let focus = self.actions_focus(cx);
         self.sync_nav(&page, drawing, cx);
         self.sync_all(&page, drawing, cx);
+        self.sync_problems(&page, drawing, cx);
         let view = &self.view;
         let header = HeaderFacts {
             title: view.title.clone(),
             facts: view.facts.clone(),
             mode: self.mode,
             grouping: self.grouping,
+            problems: self.problem_facts(),
         };
         let lights = self.parts.lights.get_or_insert_with(|| {
             let page = page.clone();
@@ -3053,6 +3070,7 @@ fn header_build(page: WeakEntity<Project>) -> Build<HeaderFacts> {
             );
         }
         PageHeader::new(f.title.clone())
+            .beside(count_view(f.problems, &page))
             .facts(f.facts.clone())
             .actions_label("View")
             .actions(actions)
@@ -3863,7 +3881,6 @@ impl Render for Project {
                 .into_any_element();
         }
 
-        let view = &self.view;
         let board = self.mode == ViewMode::Board;
         let editing = self
             .selected
@@ -3877,7 +3894,7 @@ impl Render for Project {
             .side_editor(editing)
             .children(notice)
             .children(parts.header.as_ref().map(|p| Part::view(p, cx)))
-            .children((!view.problems.is_empty()).then(|| ProblemList::new(view.problems.clone())));
+            .children(parts.problems.as_ref().map(|p| Part::view(p, cx)));
         match self.mode {
             ViewMode::Board => {
                 if let Some(board) = &parts.board {
