@@ -1,6 +1,9 @@
 //! The loop's state as plain text, for the command line, for agents and for
 //! tests: one section per kind of object, one line per object.
 
+pub(crate) use temet_work_world::text::stage_line;
+use temet_work_world::text::start_wait;
+
 pub(crate) use temet_work_model::text::clean;
 use temet_work_model::text::{after_rounds, event_detail, indented, round_blocks};
 pub use temet_work_model::text::{agent_state, stage};
@@ -9,10 +12,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::IssueText;
-use crate::flow::Flow;
 use crate::ids::{GroupId, IssueId};
 use crate::model::{Agent, AgentState, Issue, Role, Stage, Step};
-use crate::placement::{Hold, StartWait, Unlisted, Why};
+use crate::placement::StartWait;
 use crate::world::World;
 
 pub fn functions(world: &World, by: Option<&crate::ids::AgentId>, id: &IssueId) -> String {
@@ -311,44 +313,6 @@ pub fn moved(
 /// An issue's stage, and "out of scope" when its group no longer covers it.
 pub(crate) fn issue_stage(world: &World, issue: &Issue) -> String {
     stage_line(world, issue, &world.issue_flow(&issue.id)).1
-}
-
-/// The stage name and the line describing the issue's place.
-pub(crate) fn stage_line(world: &World, issue: &Issue, flow: &Flow) -> (String, String) {
-    let (name, mut at) = match flow.place(issue) {
-        Some(place) => {
-            let mut at = format!("{}, round {}", place.stage, place.round);
-            if place.waiting {
-                at.push_str(", waiting to start");
-            }
-            if place.with_arbiter {
-                at.push_str(", with the arbiter");
-            }
-            if let Some(state) = &issue.flow {
-                for rev in &state.siblings {
-                    let round = state.stage_rounds.get(&rev.stage).copied().unwrap_or(1);
-                    let _ = write!(at, " / {}, round {round}", rev.stage);
-                    if rev.arbitrating {
-                        at.push_str(", with the arbiter");
-                    }
-                }
-            }
-            (place.stage, at)
-        }
-        None => {
-            let name = stage(issue.stage);
-            (name.clone(), name)
-        }
-    };
-    if let Some(why) = issue.move_wait() {
-        let _ = write!(at, ", {why}");
-    }
-    if world.out_of_scope(issue) {
-        at.push_str(", out of scope");
-    } else if let Some(why) = world.milestone_wait(issue, flow) {
-        let _ = write!(at, ", {why}");
-    }
-    (name, at)
 }
 
 /// Where an agent works, after its id: ` on ISSUE`, with `, assigned by a person`
@@ -979,49 +943,6 @@ fn role_line(world: &World, i: &Issue, step: Step) -> String {
         ),
         None => format!("{}: group {group} names no agent: {what}", role.name()),
     }
-}
-
-pub(crate) fn unlisted_reason(group: &GroupId, unlisted: &Unlisted) -> String {
-    match unlisted {
-        Unlisted::Project(p) => format!("{p} is not a project of {group}"),
-        Unlisted::Area(a) => format!("{a} is not an area of {group}"),
-        Unlisted::Milestone(m) => format!("{m} is not a milestone of {group}"),
-        Unlisted::NoMilestone => "it has no milestone".to_string(),
-    }
-}
-
-fn through_issues(through: &[IssueId]) -> String {
-    let through: Vec<String> = through.iter().map(ToString::to_string).collect();
-    match through.split_last() {
-        None => String::new(),
-        Some((only, [])) => format!(" through {only}"),
-        Some((last, rest)) => format!(" through {} and {last}", rest.join(", ")),
-    }
-}
-
-/// Why a ready issue waits, after its key: `waiting on klatch#5, never synced`.
-pub(crate) fn start_wait(w: &StartWait) -> String {
-    let group = &w.group;
-    let (on, through, hold) = match &w.why {
-        Why::OutOfScope(unlisted) => {
-            let what = unlisted_reason(group, unlisted);
-            return format!("waiting, out of scope ({what})");
-        }
-        Why::On { on, through, hold } => (on, through, hold),
-    };
-    let through = through_issues(through);
-    let why = match hold {
-        Hold::NeverSynced => "never synced".to_string(),
-        Hold::OutOfScope(None) => "out of scope (no group covers it)".to_string(),
-        Hold::OutOfScope(Some(m)) => {
-            format!("out of scope ({m} is not a milestone of {group})")
-        }
-        Hold::NotDone(at) => format!("not done ({})", stage(*at)),
-    };
-    let on = on
-        .unmatched()
-        .map_or_else(|| on.to_string(), str::to_string);
-    format!("waiting on {on}{through}, {why}")
 }
 
 /// The settings in effect over `target` for `role`, one per line with the level

@@ -10,20 +10,6 @@ use crate::model::{NOTE_BYTES, Note, NoteKind, Role, Stage, Step};
 use crate::text::clean;
 use crate::world::World;
 
-impl World {
-    pub(crate) fn note_chain<'a>(&'a self, note: &'a Note) -> std::collections::BTreeSet<&'a str> {
-        let mut seen = std::collections::BTreeSet::new();
-        let mut current = Some(note);
-        while let Some(n) = current {
-            if n.issue != note.issue || !seen.insert(n.id.as_str()) {
-                break;
-            }
-            current = n.replaces.as_ref().and_then(|id| self.notes.get(id));
-        }
-        seen
-    }
-}
-
 pub(crate) fn result_edits(world: &World, note: &Note) -> Vec<crate::Event> {
     use crate::Event;
     use crate::model::{Message, ResultChange};
@@ -273,19 +259,6 @@ fn note_step_refusal(world: &World, issue: &IssueId, step: u32) -> Result<(), St
     Ok(())
 }
 
-impl World {
-    /// The notes on `issue` this world holds, oldest first, without those a
-    /// later note replaces.
-    pub fn notes_on(&self, issue: &IssueId) -> Vec<&Note> {
-        let on = || self.notes.values().filter(|n| n.issue == *issue);
-        let replaced: std::collections::BTreeSet<&str> =
-            on().filter_map(|n| n.replaces.as_deref()).collect();
-        let mut out: Vec<&Note> = on().filter(|n| !replaced.contains(n.id.as_str())).collect();
-        out.sort_by_key(|n| (n.at, n.id.clone()));
-        out
-    }
-}
-
 /// The latest result note written by an eligible producer agent for `issue` and `role`
 /// in the current stage execution, ignoring findings, handoffs and other roles' notes.
 pub fn producer_result_note<'w>(
@@ -305,67 +278,6 @@ pub fn producer_result_note<'w>(
                 .and_then(|id| world.agents.get(id))
                 .is_some_and(|agent| agent.execution == generation && !world.before_move(agent))
     })
-}
-
-impl World {
-    /// The notes on `issue` that a fresh agent of `role` there starts with: the
-    /// latest `handoff` of its role, then the notes of the roles it judges or
-    /// follows, oldest first.
-    pub fn brief_notes_for(&self, issue: &IssueId, role: Role) -> Vec<&Note> {
-        let on = self.notes_on(issue);
-        let handoff = on
-            .iter()
-            .rev()
-            .find(|n| n.kind == NoteKind::Handoff && n.role() == Some(role))
-            .copied();
-        let pre_worktree = self
-            .issues
-            .get(issue)
-            .is_some_and(crate::model::Issue::in_pre_worktree_review);
-        let source_note = self
-            .issues
-            .get(issue)
-            .and_then(|i| i.active_review())
-            .and_then(|r| r.source_note.as_deref());
-        let read: &[Role] = match role {
-            Role::Reviewer if pre_worktree => &[Role::Refiner],
-            Role::Reviewer => &[Role::Author],
-            Role::Arbiter if pre_worktree => &[Role::Refiner, Role::Reviewer],
-            Role::Arbiter => &[Role::Author, Role::Reviewer],
-            Role::Refiner => &[Role::Refiner],
-            Role::Author | Role::Investigator | Role::Analyst => &[],
-        };
-        handoff
-            .into_iter()
-            .chain(on.into_iter().filter(|n| {
-                Some(n.id.as_str()) != handoff.map(|h| h.id.as_str())
-                    && if n.kind == NoteKind::Result
-                        && ((pre_worktree && n.role() == Some(Role::Refiner))
-                            || (source_note.is_some() && n.role() == Some(Role::Author)))
-                    {
-                        source_note == Some(n.id.as_str())
-                    } else {
-                        n.role().is_some_and(|r| read.contains(&r))
-                    }
-            }))
-            .collect()
-    }
-
-    /// The notes on `agent`'s issue written by others since the last message
-    /// reached it, or since it started: what its next message tells it.
-    pub fn notes_since(&self, agent: &AgentId) -> Vec<&Note> {
-        let Some(a) = self.agents.get(agent) else {
-            return Vec::new();
-        };
-        let Some(issue) = &a.issue else {
-            return Vec::new();
-        };
-        let since = a.started.max(a.heard);
-        self.notes_on(issue)
-            .into_iter()
-            .filter(|n| n.at > since && n.by.as_ref() != Some(agent))
-            .collect()
-    }
 }
 
 #[cfg(test)]

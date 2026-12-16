@@ -1,99 +1,15 @@
 use crate::command::Commands as _;
 use std::collections::BTreeMap;
+pub(crate) use temet_work_world::fixture::notes::{
+    SESSION, ankh, id, in_review, review_events, written,
+};
 
-use crate::brief::{self, Workplace};
+use crate::brief;
 use crate::command::Command;
 use crate::event::Event;
-use crate::ids::{AgentId, GroupId, IssueId, MachineId, ProjectId};
+use crate::ids::{AgentId, MachineId, ProjectId};
 use crate::model::{NOTE_BYTES, Note, NoteKind, Plan, Role, Stage};
 use crate::world::World;
-
-const SESSION: &str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
-
-fn ankh(key: &str) -> IssueId {
-    IssueId::new("ankh", key)
-}
-
-fn id(n: u32) -> String {
-    format!("0193a1b2-7c3d-4e4f-8a5b-{n:012x}")
-}
-
-fn started(agent: &str, role: Role, key: &str) -> Event {
-    Event::AgentStarted {
-        effort: None,
-        brief: None,
-        base: None,
-        issue_text: None,
-        agent: AgentId::new(agent),
-        group: GroupId::new("watch"),
-        role,
-        issue: Some(ankh(key)),
-        machine: MachineId::new("morpork"),
-        folder: None,
-        fresh: None,
-        secret_digest: None,
-        runtime: None,
-        model: None,
-        session_id: Some(SESSION.into()),
-    }
-}
-
-/// Issues 1 and 2 of ankh in review round 1: author-1 and reviewer-1 on 1,
-/// author-2 on 2, and pull request 51's head known.
-fn in_review() -> World {
-    review_events(true)
-}
-
-fn review_events(with_agents: bool) -> World {
-    let mut events = vec![Event::GroupCreated {
-        group: GroupId::new("watch"),
-        name: "Night watch".into(),
-        projects: vec![ProjectId::new("ankh")],
-        areas: Vec::new(),
-        milestones: Vec::new(),
-        refining_at_once: 2,
-        model: None,
-        queue_low: None,
-        investigate_every: None,
-        does: None,
-        agents: Default::default(),
-    }];
-    for key in ["1", "2"] {
-        events.push(Event::IssueSynced {
-            labels: None,
-            issue: ankh(key),
-            title: format!("The lamp on Treacle Mine Road {key}"),
-            milestone: None,
-            depends_on: Vec::new(),
-            order: 1,
-            from_outside: false,
-            closed: false,
-        });
-        events.push(Event::PlanWritten {
-            issue: ankh(key),
-            plan: Plan::default(),
-        });
-        events.push(started(&format!("author-{key}"), Role::Author, key));
-    }
-    events.push(Event::PullRequestReady {
-        issue: ankh("1"),
-        pull: Some("51".into()),
-        pulls: BTreeMap::new(),
-        replies: Vec::new(),
-        tests: None,
-    });
-    events.push(Event::PullHead {
-        issue: ankh("1"),
-        repo: ProjectId::new("ankh"),
-        number: "51".into(),
-        head: "c0ffee".into(),
-    });
-    events.push(started("reviewer-1", Role::Reviewer, "1"));
-    if !with_agents {
-        events.retain(|e| !matches!(e, Event::AgentStarted { .. }));
-    }
-    World::replay(&events).0
-}
 
 fn note(issue: &str, n: u32, kind: &str, text: &str) -> Command {
     Command::Note {
@@ -204,25 +120,6 @@ fn a_note_is_recorded_once_with_its_session_and_heads_and_one_it_cannot_keep_is_
     assert_eq!(kept.len(), 1, "{kept:?}");
 }
 
-/// Note `n` on ankh#1 by `by` of `role`, written at applied count `at`.
-fn written(n: u32, by: &str, role: Role, kind: NoteKind, at: u64, text: &str) -> Note {
-    Note {
-        id: id(n),
-        issue: ankh("1"),
-        kind,
-        by: Some(AgentId::new(by)),
-        stage: Some(crate::model::Step::of(role).name().to_string()),
-        round: None,
-        step: None,
-        session: None,
-        heads: BTreeMap::new(),
-        replaces: None,
-        at,
-        at_ms: 0,
-        text: text.into(),
-    }
-}
-
 fn with_notes(notes: &[Note]) -> World {
     let mut world = in_review();
     for n in notes {
@@ -327,125 +224,6 @@ fn each_role_reads_the_notes_it_needs_without_replaced_ones_and_hears_those_othe
     };
     assert_eq!(heard(&world, "reviewer-1"), ["The oil is watered down"]);
     assert_eq!(heard(&world, "author-1"), ["The wick is short"]);
-}
-
-#[test]
-fn a_brief_cuts_each_note_and_counts_those_that_do_not_fit() {
-    let world = in_review();
-    let issue = world.issues.get(&ankh("1")).expect("issue 1");
-    let long: String = "Vimes ".repeat(250);
-    let notes: Vec<Note> = (0..120)
-        .map(|n| {
-            written(
-                n,
-                "author-1",
-                Role::Author,
-                NoteKind::Finding,
-                u64::from(n),
-                &long,
-            )
-        })
-        .collect();
-    let task = brief::write(
-        Role::Reviewer,
-        issue,
-        None,
-        &[],
-        Workplace {
-            issue_notes: notes,
-            ..Workplace::default()
-        },
-        &[],
-        &[],
-    )
-    .task;
-    assert!(
-        task.contains("(cut here; temet-work notes ankh#1 prints it whole)"),
-        "{task}"
-    );
-    assert!(
-        task.contains("notes are left out here; temet-work notes ankh#1 prints every one."),
-        "{task}"
-    );
-    assert!(task.len() <= 100 * 1024, "{}", task.len());
-}
-
-/// Every role's brief on ankh#1 with no notes.
-fn briefs(world: &World) -> Vec<(Role, String)> {
-    let issue = world.issues.get(&ankh("1")).expect("issue 1");
-    [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter]
-        .into_iter()
-        .map(|role| {
-            let task = brief::write(role, issue, None, &[], Workplace::default(), &[], &[]).task;
-            (role, task)
-        })
-        .collect()
-}
-
-#[test]
-fn each_brief_says_how_to_record_each_kind_of_note_never_in_a_file_and_the_last_reminder_asks_for_a_handoff()
- {
-    for (role, task) in briefs(&in_review()) {
-        for said in [
-            "a result when your",
-            "a finding when you find",
-            "tried when you drop an approach",
-            "a handoff saying where the work stands",
-            "temet-work note ankh#1 --kind result|finding|tried|handoff -",
-        ] {
-            assert!(task.contains(said), "{role:?} lacks {said:?}:\n{task}");
-        }
-    }
-
-    let world = in_review();
-    let issue = world.issues.get(&ankh("1")).expect("issue 1");
-    let heard = [written(
-        1,
-        "reviewer-1",
-        Role::Reviewer,
-        NoteKind::Finding,
-        9,
-        "oil",
-    )];
-    let mut texts: Vec<String> = briefs(&world).into_iter().map(|(_, t)| t).collect();
-    texts.push(brief::next_round_hearing(
-        issue,
-        2,
-        &[],
-        &[],
-        &heard,
-        &Default::default(),
-    ));
-    texts.push(brief::fixes_hearing(
-        issue,
-        &[],
-        &["Refuse a dry lamp".to_string()],
-        &heard,
-    ));
-    for role in [Role::Refiner, Role::Author, Role::Reviewer, Role::Arbiter] {
-        texts.push(brief::nudge_before_stop(role, &ankh("1"), true));
-    }
-    for text in texts {
-        let lower = text.to_lowercase();
-        for kind in ["result", "finding", "handoff"] {
-            for line in lower.lines().filter(|l| l.contains(kind)) {
-                for to_a_file in ["to a file", "in a file", "into a file", ".md"] {
-                    assert!(
-                        !line.contains(to_a_file) || line.contains("not in files"),
-                        "{line}"
-                    );
-                }
-            }
-        }
-    }
-
-    let last = brief::nudge_before_stop(Role::Author, &ankh("1"), true);
-    assert!(
-        last.contains("temet-work note ankh#1 --kind handoff -"),
-        "{last}"
-    );
-    let earlier = brief::nudge_before_stop(Role::Author, &ankh("1"), false);
-    assert_eq!(earlier, brief::nudge(Role::Author, &ankh("1")));
 }
 
 fn synced(key: &str, closed: bool) -> Event {

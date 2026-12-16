@@ -1,0 +1,1032 @@
+//! A setting changes behaviour for exactly the scope it names.
+
+pub(crate) use crate::fixture::world_settings_scope::{blocked, id, name_agents, set, working};
+
+use super::*;
+use crate::event::{Event, Verdict};
+use crate::ids::{GroupId, MachineId};
+use crate::settings::{Level, Scope, Value};
+
+#[test]
+fn review_rounds_starts_and_notify_reach_only_what_they_are_set_for() {
+    review_rounds_on_one_issue_sends_only_that_issue_to_the_arbiter();
+    starts_changes_how_many_agents_of_a_role_are_tried_on_one_issue();
+}
+
+#[test]
+fn a_model_or_runtime_reaches_only_the_agents_and_runtimes_it_is_set_for() {
+    a_model_reaches_only_its_runtime();
+    a_runtimes_own_model_reaches_the_agents_of_that_runtime_only();
+    a_tasks_model_comes_before_its_agents_and_a_plain_one_is_its_runtimes_key();
+    a_reviewers_only_runtime_reaches_reviewers_and_not_authors();
+}
+
+#[test]
+fn with_no_settings_the_codes_values_hold_and_an_older_logs_retired_settings_replay_as_nothing() {
+    with_no_settings_every_value_is_the_one_the_code_had();
+    an_older_log_with_commands_and_a_group_model_reads_ci_and_keeps_the_model_unread();
+    an_older_logs_deploy_verify_and_run_in_settings_replay_as_nothing();
+}
+
+#[test]
+fn an_author_takes_a_folder_on_its_issues_machine_and_waits_ready_until_one_is_free() {
+    an_author_takes_a_folder_on_its_issues_machine_and_any_folder_without_one();
+    an_unpinned_issue_leaves_a_pinned_issue_its_only_folder();
+    an_unpinned_issue_still_takes_the_only_free_folder();
+    a_machine_for_one_role_or_one_task_wins_where_the_chain_says();
+    an_issue_waits_ready_for_a_folder_on_its_machine_and_starts_when_one_is_released();
+    an_issue_waiting_for_something_else_is_not_waiting_for_a_machine();
+    an_issue_across_repositories_takes_all_its_folders_on_its_machine_or_none();
+}
+
+#[test]
+fn a_reader_runs_on_its_machine_in_a_readers_folder_or_here_without_one() {
+    a_reader_runs_in_the_readers_folder_on_its_machine_not_in_the_authors_folder_there();
+    a_machine_no_folder_is_on_keeps_the_author_waiting_and_starts_its_readers_there();
+    a_project_with_no_folder_runs_a_reader_here_or_on_the_machine_named();
+}
+
+pub fn review_rounds_on_one_issue_sends_only_that_issue_to_the_arbiter() {
+    let mut w = working();
+    set(
+        &mut w,
+        Scope::Task(id("ankh", "1")),
+        None,
+        "review_rounds",
+        Value::Number(1),
+    );
+    let first = blocked(&mut w, &id("ankh", "1"), 1);
+    assert!(
+        first.iter().any(|e| matches!(
+            e,
+            Effect::StartAgent {
+                role: Role::Arbiter,
+                ..
+            }
+        )),
+        "one round was all it had: {first:?}"
+    );
+    let neighbour = blocked(&mut w, &id("ankh", "2"), 1);
+    assert!(
+        neighbour
+            .iter()
+            .any(|e| matches!(e, Effect::RequestFix { .. })),
+        "the neighbour still gets its second round: {neighbour:?}"
+    );
+    for round in 2..3 {
+        let sent = blocked(&mut w, &id("ankh", "2"), round);
+        assert!(sent.iter().any(|e| matches!(e, Effect::RequestFix { .. })));
+    }
+    let last = blocked(&mut w, &id("ankh", "2"), 3);
+    assert!(last.iter().any(|e| matches!(
+        e,
+        Effect::StartAgent {
+            role: Role::Arbiter,
+            ..
+        }
+    )));
+}
+
+/// The documented example with stand-in runtimes `alpha`, the default, and
+/// `beta`: group watch's reviewers on beta with gpt-x, its other roles on alpha
+/// with sonnet. ankh#1 is in no milestone, ankh#2 is in "Clocks".
+fn two_runtimes() -> World {
+    let mut w = working();
+    w.catalog.insert(
+        "runtime".into(),
+        crate::settings::Choice {
+            key: "runtime".into(),
+            allowed: vec!["alpha".into(), "beta".into()],
+            default: Some("alpha".into()),
+            takes: Default::default(),
+            accounts: Vec::new(),
+            resumes: Vec::new(),
+        },
+    );
+    name_agents(
+        &mut w,
+        &[
+            (Role::Refiner, "deep", "alpha", "sonnet", None),
+            (Role::Author, "deep", "alpha", "sonnet", None),
+            (Role::Reviewer, "wide", "beta", "gpt-x", None),
+            (Role::Arbiter, "deep", "alpha", "sonnet", None),
+        ],
+    );
+    w.apply(&Event::IssueSynced {
+        labels: None,
+        issue: id("ankh", "2"),
+        title: "ankh 2".into(),
+        milestone: Some(crate::ids::MilestoneId::new("Clocks")),
+        depends_on: vec![],
+        order: 1,
+        from_outside: false,
+        closed: false,
+    });
+    let text = |t: &str| Value::Text(t.into());
+    let clocks = Scope::Milestone {
+        of: ProjectId::new("ankh"),
+        name: "Clocks".into(),
+    };
+    set(&mut w, Scope::Global, None, "runtime", text("alpha"));
+    set(&mut w, Scope::Global, None, "model", text("fable"));
+    set(
+        &mut w,
+        Scope::Global,
+        Some(Role::Reviewer),
+        "runtime",
+        text("beta"),
+    );
+    set(
+        &mut w,
+        Scope::Project(ProjectId::new("ankh")),
+        None,
+        "model",
+        text("haiku"),
+    );
+    set(&mut w, clocks, None, "model", text("opus"));
+    w
+}
+
+/// The model in the brief of an agent of `role` on ankh's issue `key`.
+fn briefed(w: &World, role: Role, key: &str) -> Option<String> {
+    w.launch(&GroupId::new("watch"), role, &id("ankh", key), None)
+        .expect("known")
+        .brief
+        .model
+}
+
+pub fn a_model_reaches_only_its_runtime() {
+    let mut w = two_runtimes();
+    for key in ["1", "2"] {
+        assert_eq!(
+            briefed(&w, Role::Reviewer, key).as_deref(),
+            Some("gpt-x"),
+            "ankh#{key}"
+        );
+        assert_eq!(
+            briefed(&w, Role::Author, key).as_deref(),
+            Some("sonnet"),
+            "ankh#{key}"
+        );
+    }
+    set(
+        &mut w,
+        Scope::Task(id("ankh", "1")),
+        None,
+        "model.alpha",
+        Value::Text("fable".into()),
+    );
+    assert_eq!(briefed(&w, Role::Author, "1").as_deref(), Some("fable"));
+    assert_eq!(briefed(&w, Role::Arbiter, "1").as_deref(), Some("fable"));
+    assert_eq!(briefed(&w, Role::Reviewer, "1").as_deref(), Some("gpt-x"));
+    assert_eq!(briefed(&w, Role::Author, "2").as_deref(), Some("sonnet"));
+    set(
+        &mut w,
+        Scope::Task(id("ankh", "1")),
+        Some(Role::Author),
+        "runtime",
+        Value::Text("beta".into()),
+    );
+    assert_eq!(briefed(&w, Role::Author, "1"), None);
+    let launch = w
+        .launch(&GroupId::new("watch"), Role::Author, &id("ankh", "1"), None)
+        .expect("known");
+    assert_eq!(launch.brief.runtime.as_deref(), Some("beta"));
+}
+
+pub fn a_runtimes_own_model_reaches_the_agents_of_that_runtime_only() {
+    let mut w = two_runtimes();
+    set(
+        &mut w,
+        Scope::Task(id("ankh", "2")),
+        Some(Role::Reviewer),
+        "model.beta",
+        Value::Text("gpt-z".into()),
+    );
+    assert_eq!(briefed(&w, Role::Reviewer, "2").as_deref(), Some("gpt-z"));
+    assert_eq!(briefed(&w, Role::Reviewer, "1").as_deref(), Some("gpt-x"));
+    assert_eq!(briefed(&w, Role::Author, "2").as_deref(), Some("sonnet"));
+    set(
+        &mut w,
+        Scope::Task(id("ankh", "1")),
+        None,
+        "model.beta",
+        Value::Text("gpt-y".into()),
+    );
+    assert_eq!(briefed(&w, Role::Reviewer, "1").as_deref(), Some("gpt-y"));
+    assert_eq!(briefed(&w, Role::Author, "1").as_deref(), Some("sonnet"));
+}
+
+pub fn a_tasks_model_comes_before_its_agents_and_a_plain_one_is_its_runtimes_key() {
+    let mut w = two_runtimes();
+    let text = |t: &str| Value::Text(t.into());
+    let task = || Scope::Task(id("ankh", "1"));
+    set(&mut w, Scope::Global, None, "model.alpha", text("global"));
+    assert_eq!(briefed(&w, Role::Author, "1").as_deref(), Some("sonnet"));
+    w.apply(&Event::SettingSet {
+        scope: task(),
+        role: Some(Role::Author),
+        key: "model".into(),
+        value: text("opus"),
+        by: "refiner-1".into(),
+    });
+    assert_eq!(briefed(&w, Role::Author, "1").as_deref(), Some("opus"));
+    set(
+        &mut w,
+        task(),
+        Some(Role::Author),
+        "model.alpha",
+        text("own"),
+    );
+    assert_eq!(briefed(&w, Role::Author, "1").as_deref(), Some("own"));
+    assert!(
+        !w.settings.keys().any(|(_, _, key)| key == "model"),
+        "every plain model was bound to alpha"
+    );
+    let klatch_1 = || Scope::Task(id("klatch", "1"));
+    set(&mut w, klatch_1(), None, "model.alpha", text("everyone"));
+    set(
+        &mut w,
+        klatch_1(),
+        Some(Role::Author),
+        "model",
+        text("authors"),
+    );
+    let klatch = |w: &World, role| {
+        w.launch(&GroupId::new("watch"), role, &id("klatch", "1"), None)
+            .expect("known")
+            .brief
+            .model
+    };
+    assert_eq!(klatch(&w, Role::Author).as_deref(), Some("authors"));
+    assert_eq!(klatch(&w, Role::Arbiter).as_deref(), Some("everyone"));
+    assert_eq!(klatch(&w, Role::Reviewer).as_deref(), Some("gpt-x"));
+}
+
+pub fn a_reviewers_only_runtime_reaches_reviewers_and_not_authors() {
+    let mut w = working();
+    set(
+        &mut w,
+        Scope::Global,
+        Some(Role::Reviewer),
+        "runtime",
+        Value::Text("gamma".into()),
+    );
+    set(
+        &mut w,
+        Scope::Task(id("ankh", "1")),
+        Some(Role::Reviewer),
+        "runtime",
+        Value::Text("beta".into()),
+    );
+    let runtime = |role, project| {
+        w.launch(&GroupId::new("watch"), role, &id(project, "1"), None)
+            .expect("known")
+            .brief
+            .runtime
+    };
+    assert_eq!(runtime(Role::Reviewer, "ankh").as_deref(), Some("beta"));
+    assert_eq!(runtime(Role::Author, "ankh"), None);
+    assert_eq!(runtime(Role::Arbiter, "ankh"), None);
+    assert_eq!(runtime(Role::Reviewer, "klatch"), None);
+}
+
+pub fn starts_changes_how_many_agents_of_a_role_are_tried_on_one_issue() {
+    let mut w = working();
+    set(
+        &mut w,
+        Scope::Task(id("ankh", "1")),
+        None,
+        "starts",
+        Value::Number(1),
+    );
+    let author = |n: u32| Event::AgentStarted {
+        effort: None,
+        brief: None,
+        base: None,
+        issue_text: None,
+        agent: crate::ids::AgentId::new(format!("author-{n}")),
+        group: GroupId::new("watch"),
+        role: Role::Author,
+        issue: Some(id("ankh", "1")),
+        machine: MachineId::new("morpork"),
+        folder: None,
+        fresh: None,
+        secret_digest: None,
+        runtime: None,
+        model: None,
+        session_id: None,
+    };
+    for e in [author(1), author(2)] {
+        w.apply(&e);
+        w.apply(&Event::AgentChanged {
+            agent: match &e {
+                Event::AgentStarted { agent, .. } => agent.clone(),
+                _ => unreachable!(),
+            },
+            state: crate::model::AgentState::Ended,
+            lost: false,
+        });
+    }
+    let missing = w.missing();
+    assert_eq!(missing.given_up.len(), 1, "{missing:?}");
+    assert!(missing.given_up[0].starts_with("ankh#1"));
+    assert!(missing.start.iter().any(|e| matches!(
+        e,
+        Effect::StartAgent { issue, .. } if issue == &id("ankh", "2")
+    )));
+}
+
+pub fn with_no_settings_every_value_is_the_one_the_code_had() {
+    let w = working();
+    assert!(w.settings.is_empty());
+    let issue = id("ankh", "1");
+    let number = |key| w.setting_number(&issue, None, key);
+    assert_eq!(w.old_review_rounds(&issue), 3);
+    assert_eq!(number("starts"), 3);
+    assert_eq!(number("remind_after"), 10);
+    assert_eq!(number("reminders"), 2);
+    assert_eq!(
+        w.setting_count(&issue, Some(Role::Reviewer), "review_requests"),
+        None
+    );
+    assert_eq!(number("unpushed_wait"), 30);
+    assert_eq!(number("sync_every"), 60);
+    assert_eq!(number("ci_every"), 30);
+    assert!(w.setting_flag(&issue, None, "ci"));
+    assert_eq!(
+        w.setting_text(&issue, None, "merge").as_deref(),
+        Some("squash")
+    );
+    assert_eq!(
+        w.setting_text(&issue, None, "permission").as_deref(),
+        Some("auto")
+    );
+    for none in ["model", "deploy", "verify", "run_in"] {
+        assert_eq!(w.setting(&issue, None, none), None, "{none}");
+    }
+    let launch = w
+        .launch(&GroupId::new("watch"), Role::Author, &issue, None)
+        .expect("known");
+    assert_eq!(
+        (launch.brief.model, launch.brief.permission.as_str()),
+        (None, "auto")
+    );
+    let mut w = w;
+    for (scope, minutes) in [
+        (Scope::Global, 5),
+        (Scope::Project(ProjectId::new("ankh")), 10),
+        (Scope::Task(issue.clone()), 0),
+    ] {
+        set(&mut w, scope, None, "unpushed_wait", Value::Number(minutes));
+        assert_eq!(w.setting_number(&issue, None, "unpushed_wait"), minutes);
+    }
+    for round in 1..3 {
+        let sent = blocked(&mut w, &issue, round);
+        assert!(sent.iter().any(|e| matches!(e, Effect::RequestFix { .. })));
+    }
+    let last = blocked(&mut w, &issue, 3);
+    assert!(last.iter().any(|e| matches!(
+        e,
+        Effect::StartAgent {
+            role: Role::Arbiter,
+            ..
+        }
+    )));
+    assert_eq!(w.setting(&issue, None, "review_rounds"), None);
+}
+
+pub fn an_older_log_with_commands_and_a_group_model_reads_ci_and_keeps_the_model_unread() {
+    let mut w = working();
+    w.apply(&Event::ProjectCommandsSet {
+        project: ProjectId::new("ankh"),
+        deploy: Some("make deploy".into()),
+        verify: None,
+        run_in: Some("/srv".into()),
+        ci: Some(false),
+    });
+    w.apply(&Event::GroupCreated {
+        group: GroupId::new("watch"),
+        name: "Night watch".into(),
+        projects: vec![ProjectId::new("ankh")],
+        areas: Vec::new(),
+        milestones: Vec::new(),
+        refining_at_once: 1,
+        model: Some("haiku".into()),
+        queue_low: None,
+        investigate_every: None,
+        does: None,
+        agents: Default::default(),
+    });
+    let i = id("ankh", "1");
+    for key in ["deploy", "verify", "run_in"] {
+        assert_eq!(w.setting_text(&i, None, key), None, "{key}");
+    }
+    assert!(
+        !w.settings
+            .keys()
+            .any(|(_, _, key)| crate::settings::retired(key))
+    );
+    assert!(!w.setting_flag(&i, None, "ci"));
+    let kept = &w.settings[&(
+        Scope::Project(ProjectId::new("ankh")),
+        None,
+        "model".to_string(),
+    )];
+    assert_eq!(kept.value, Value::Text("haiku".into()));
+    assert_eq!(w.setting_text(&i, None, "model"), None);
+    let launch = w
+        .launch(&GroupId::new("watch"), Role::Author, &i, None)
+        .expect("known");
+    assert_eq!(launch.brief.model, None);
+}
+
+pub fn an_older_logs_deploy_verify_and_run_in_settings_replay_as_nothing() {
+    let ankh = || Scope::Project(ProjectId::new("ankh"));
+    let mut log = vec![Event::ProjectAdded {
+        project: ProjectId::new("ankh"),
+        tracker: "t".into(),
+        name: "city/ankh".into(),
+        code_host: None,
+        repo: None,
+    }];
+    for (key, value) in [
+        ("deploy", "make deploy"),
+        ("verify", "make smoke"),
+        ("run_in", "/srv/ankh"),
+    ] {
+        log.push(Event::SettingSet {
+            scope: ankh(),
+            role: None,
+            key: key.into(),
+            value: Value::Text(value.into()),
+            by: "person".into(),
+        });
+    }
+    log.push(Event::SettingUnset {
+        scope: ankh(),
+        role: None,
+        key: "verify".into(),
+        by: "person".into(),
+    });
+    log.push(Event::SettingSet {
+        scope: ankh(),
+        role: None,
+        key: "review_rounds".into(),
+        value: Value::Number(4),
+        by: "person".into(),
+    });
+    let (w, effects) = World::replay(&log);
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(w.settings.is_empty(), "{:?}", w.settings);
+    let i = id("ankh", "1");
+    assert_eq!(w.old_review_rounds(&i), 4);
+    for key in crate::settings::RETIRED {
+        assert_eq!(w.setting_text(&i, None, key), None, "{key}");
+    }
+}
+
+/// ankh with the work folders `folders` (id and machine), one group refining three
+/// at once, and issues ankh#1 and ankh#2 in milestone "Clocks", not yet planned.
+fn machines(folders: &[(&str, &str)]) -> World {
+    let mut events = vec![Event::ProjectAdded {
+        project: ProjectId::new("ankh"),
+        tracker: "t".into(),
+        name: "city/ankh".into(),
+        code_host: None,
+        repo: None,
+    }];
+    events.extend(
+        folders
+            .iter()
+            .map(|(folder, machine)| work_folder(folder, machine)),
+    );
+    events.push(Event::GroupCreated {
+        group: GroupId::new("watch"),
+        name: "Night watch".into(),
+        projects: vec![ProjectId::new("ankh")],
+        areas: Vec::new(),
+        milestones: Vec::new(),
+        refining_at_once: 3,
+        model: None,
+        queue_low: None,
+        investigate_every: None,
+        does: None,
+        agents: Default::default(),
+    });
+    events.extend(["1", "2"].map(|key| Event::IssueSynced {
+        labels: None,
+        issue: id("ankh", key),
+        title: format!("ankh {key}"),
+        milestone: Some(crate::ids::MilestoneId::new("Clocks")),
+        depends_on: vec![],
+        order: key.parse().unwrap_or_default(),
+        from_outside: false,
+        closed: false,
+    }));
+    World {
+        readers: Some(READERS.into()),
+        ..World::replay(&events).0
+    }
+}
+
+/// The daemon's readers' folder in the worlds of [`machines`].
+const READERS: &str = "/srv/readers";
+
+fn work_folder(folder: &str, machine: &str) -> Event {
+    Event::FolderAdded {
+        folder: FolderId::new(folder),
+        project: ProjectId::new("ankh"),
+        machine: MachineId::new(machine),
+        path: format!("/srv/{folder}"),
+        kind: Default::default(),
+    }
+}
+
+const BOTH: [(&str, &str); 2] = [("a-local", "local"), ("b-mac", "mac")];
+
+fn machine(w: &mut World, scope: Scope, role: Option<Role>, on: &str) -> Vec<Effect> {
+    w.apply(&Event::SettingSet {
+        scope,
+        role,
+        key: "machine".into(),
+        value: Value::Text(on.into()),
+        by: "person".into(),
+    })
+}
+
+fn ankh() -> Scope {
+    Scope::Project(ProjectId::new("ankh"))
+}
+
+fn task(key: &str) -> Scope {
+    Scope::Task(id("ankh", key))
+}
+
+fn plan(w: &mut World, key: &str) -> Vec<Effect> {
+    w.apply(&Event::PlanWritten {
+        issue: id("ankh", key),
+        plan: crate::model::Plan::default(),
+    })
+}
+
+fn author(key: &str, folder: &str) -> Effect {
+    Effect::StartAgent {
+        group: GroupId::new("watch"),
+        role: Role::Author,
+        issue: id("ankh", key),
+        folder: Some(FolderId::new(folder)),
+    }
+}
+
+/// The machine and folder path an agent of `role` on ankh#`key` would start in.
+fn place_of(w: &World, role: Role, key: &str) -> Option<(String, String)> {
+    let issue = id("ankh", key);
+    let held = (role == Role::Author)
+        .then(|| w.issues[&issue].folder.clone())
+        .flatten();
+    let launch = w.launch(&GroupId::new("watch"), role, &issue, held.as_ref())?;
+    let path = launch.brief.folder?.display().to_string();
+    Some((launch.machine.0, path))
+}
+
+fn at(machine: &str, folder: &str) -> Option<(String, String)> {
+    Some((machine.into(), format!("/srv/{folder}")))
+}
+
+/// The readers' folder of ankh, on `machine`.
+fn readers_on(machine: &str) -> Option<(String, String)> {
+    Some((machine.into(), format!("{READERS}/ankh")))
+}
+
+fn an_author_takes_a_folder_on_its_issues_machine_and_any_folder_without_one() {
+    let mut w = machines(&BOTH);
+    machine(&mut w, task("1"), None, "mac");
+    assert_eq!(plan(&mut w, "1"), vec![author("1", "b-mac")]);
+    assert_eq!(place_of(&w, Role::Author, "1"), at("mac", "b-mac"));
+    assert_eq!(plan(&mut w, "2"), vec![author("2", "a-local")]);
+    let mut w = machines(&[("a-mac", "mac"), ("b-local", "local")]);
+    assert_eq!(plan(&mut w, "1"), vec![author("1", "a-mac")]);
+}
+
+/// Free folders watch-mac (on mac) and watch-omit (local); WATCH-12 and
+/// WATCH-13 planned, depending on the open WATCH-11, with WATCH-13 pinned to
+/// the Mac. `held` is planned first and pinned here, so it holds watch-omit.
+fn pinned_below_unpinned(held: Option<&str>) -> World {
+    let watch = ProjectId::new("watch");
+    let mut events = vec![Event::ProjectAdded {
+        project: watch.clone(),
+        tracker: "t".into(),
+        name: "ankh-morpork/watch".into(),
+        code_host: None,
+        repo: None,
+    }];
+    for (folder, machine) in [("watch-mac", "mac"), ("watch-omit", "local")] {
+        events.push(Event::FolderAdded {
+            folder: FolderId::new(folder),
+            project: watch.clone(),
+            machine: MachineId::new(machine),
+            path: format!("/srv/{folder}"),
+            kind: Default::default(),
+        });
+    }
+    events.push(Event::GroupCreated {
+        group: GroupId::new("watch"),
+        name: "Night watch".into(),
+        projects: vec![watch],
+        areas: Vec::new(),
+        milestones: Vec::new(),
+        refining_at_once: 4,
+        model: None,
+        queue_low: None,
+        investigate_every: None,
+        does: None,
+        agents: Default::default(),
+    });
+    let blocker = id("watch", "WATCH-11");
+    events.extend(
+        held.into_iter()
+            .chain(["WATCH-11", "WATCH-12", "WATCH-13"])
+            .enumerate()
+            .map(|(order, key)| Event::IssueSynced {
+                labels: None,
+                issue: id("watch", key),
+                title: key.into(),
+                milestone: None,
+                depends_on: if matches!(key, "WATCH-12" | "WATCH-13") {
+                    vec![blocker.clone()]
+                } else {
+                    vec![]
+                },
+                order: order as u64,
+                from_outside: false,
+                closed: false,
+            }),
+    );
+    let mut w = World::replay(&events).0;
+    let pin = |w: &mut World, key: &str, on: &str| {
+        machine(w, Scope::Task(id("watch", key)), None, on);
+    };
+    let ready = |w: &mut World, key: &str| {
+        w.apply(&Event::PlanWritten {
+            issue: id("watch", key),
+            plan: crate::model::Plan::default(),
+        })
+    };
+    if let Some(key) = held {
+        pin(&mut w, key, "local");
+        ready(&mut w, key);
+        assert_eq!(
+            w.folders[&FolderId::new("watch-omit")].holder,
+            Some(id("watch", key))
+        );
+    }
+    pin(&mut w, "WATCH-13", "mac");
+    for key in ["WATCH-12", "WATCH-13"] {
+        assert_eq!(ready(&mut w, key), vec![], "WATCH-11 is open");
+    }
+    w
+}
+
+/// Closes WATCH-11, which makes WATCH-12 and WATCH-13 startable at once.
+fn close_blocker(w: &mut World) -> Vec<Effect> {
+    w.apply(&Event::IssueSynced {
+        labels: None,
+        issue: id("watch", "WATCH-11"),
+        title: "WATCH-11".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 1,
+        from_outside: false,
+        closed: true,
+    })
+}
+
+fn watch_author(key: &str, folder: &str) -> Effect {
+    Effect::StartAgent {
+        group: GroupId::new("watch"),
+        role: Role::Author,
+        issue: id("watch", key),
+        folder: Some(FolderId::new(folder)),
+    }
+}
+
+fn an_unpinned_issue_leaves_a_pinned_issue_its_only_folder() {
+    let mut w = pinned_below_unpinned(None);
+    let effects = close_blocker(&mut w);
+    let authors: Vec<&Effect> = effects
+        .iter()
+        .filter(|e| matches!(e, Effect::StartAgent { .. }))
+        .collect();
+    assert_eq!(
+        authors,
+        [
+            &watch_author("WATCH-12", "watch-omit"),
+            &watch_author("WATCH-13", "watch-mac")
+        ]
+    );
+    assert_eq!(w.machine_waits(), vec![]);
+}
+
+fn an_unpinned_issue_still_takes_the_only_free_folder() {
+    let mut w = pinned_below_unpinned(Some("WATCH-10"));
+    let effects = close_blocker(&mut w);
+    assert!(
+        effects.contains(&watch_author("WATCH-12", "watch-mac")),
+        "{effects:?}"
+    );
+    assert_eq!(
+        w.machine_waits(),
+        vec![crate::placement::Waiting {
+            issue: id("watch", "WATCH-13"),
+            machine: MachineId::new("mac"),
+            none_in: None,
+        }]
+    );
+}
+
+fn a_machine_for_one_role_or_one_task_wins_where_the_chain_says() {
+    let mut w = machines(&BOTH);
+    machine(&mut w, ankh(), None, "mac");
+    machine(&mut w, ankh(), Some(Role::Reviewer), "local");
+    assert_eq!(plan(&mut w, "1"), vec![author("1", "b-mac")]);
+    assert_eq!(place_of(&w, Role::Reviewer, "1"), readers_on("local"));
+    assert_eq!(place_of(&w, Role::Arbiter, "1"), readers_on("mac"));
+    machine(&mut w, task("1"), None, "mac");
+    assert_eq!(place_of(&w, Role::Reviewer, "1"), readers_on("mac"));
+    let r = w
+        .setting(&id("ankh", "1"), Some(Role::Reviewer), "machine")
+        .expect("set");
+    assert_eq!(r.level, Level::Task);
+    let mut w = machines(&BOTH);
+    machine(&mut w, ankh(), Some(Role::Author), "mac");
+    assert_eq!(plan(&mut w, "1"), vec![author("1", "b-mac")]);
+    assert_eq!(w.machine_for(&id("ankh", "1"), Role::Reviewer), None);
+    assert_eq!(place_of(&w, Role::Reviewer, "1"), readers_on("local"));
+}
+
+fn a_reader_runs_in_the_readers_folder_on_its_machine_not_in_the_authors_folder_there() {
+    let mut w = machines(&BOTH);
+    machine(&mut w, ankh(), None, "mac");
+    assert_eq!(plan(&mut w, "1"), vec![author("1", "b-mac")]);
+    assert_eq!(place_of(&w, Role::Reviewer, "1"), readers_on("mac"));
+    assert_eq!(w.machine_waits(), vec![]);
+}
+
+fn an_issue_waits_ready_for_a_folder_on_its_machine_and_starts_when_one_is_released() {
+    let mut w = machines(&[("a-local", "local"), ("b-mac", "mac"), ("c-local", "local")]);
+    machine(&mut w, task("1"), None, "mac");
+    machine(&mut w, task("2"), None, "mac");
+    assert_eq!(plan(&mut w, "1"), vec![author("1", "b-mac")]);
+    assert_eq!(plan(&mut w, "2"), vec![], "two local folders are free");
+    let second = &w.issues[&id("ankh", "2")];
+    assert_eq!((second.stage, &second.folder), (Stage::Ready, &None));
+    assert!(
+        w.folders
+            .values()
+            .all(|f| f.holder != Some(id("ankh", "2")))
+    );
+    assert!(w.missing().start.iter().all(|e| !matches!(
+        e,
+        Effect::StartAgent { issue, .. } if issue == &id("ankh", "2")
+    )));
+    assert_eq!(
+        w.machine_waits(),
+        vec![crate::placement::Waiting {
+            issue: id("ankh", "2"),
+            machine: MachineId::new("mac"),
+            none_in: None,
+        }]
+    );
+    assert_eq!(w.apply(&work_folder("d-local", "local")), vec![]);
+    let effects = w.apply(&Event::IssueSynced {
+        labels: None,
+        issue: id("ankh", "1"),
+        title: "ankh 1".into(),
+        milestone: None,
+        depends_on: vec![],
+        order: 1,
+        from_outside: false,
+        closed: true,
+    });
+    assert!(effects.contains(&author("2", "b-mac")), "{effects:?}");
+    assert_eq!(w.machine_waits(), vec![]);
+}
+
+fn a_machine_no_folder_is_on_keeps_the_author_waiting_and_starts_its_readers_there() {
+    let mut w = machines(&BOTH);
+    let mut fresh = machines(&BOTH);
+    let milestone = Scope::Milestone {
+        of: ProjectId::new("ankh"),
+        name: "Clocks".into(),
+    };
+    machine(&mut fresh, milestone, Some(Role::Refiner), "mac2");
+    let effects = fresh.apply(&Event::IssueSynced {
+        labels: None,
+        issue: id("ankh", "3"),
+        title: "ankh 3".into(),
+        milestone: Some(crate::ids::MilestoneId::new("Clocks")),
+        depends_on: vec![],
+        order: 3,
+        from_outside: false,
+        closed: false,
+    });
+    assert_eq!(
+        effects,
+        vec![Effect::StartAgent {
+            group: GroupId::new("watch"),
+            role: Role::Refiner,
+            issue: id("ankh", "3"),
+            folder: None,
+        }]
+    );
+    assert_eq!(fresh.issues[&id("ankh", "3")].stage, Stage::Refining);
+    assert_eq!(place_of(&fresh, Role::Refiner, "3"), readers_on("mac2"));
+    assert!(
+        fresh
+            .machine_waits()
+            .iter()
+            .all(|w| w.issue != id("ankh", "3"))
+    );
+
+    machine(&mut w, task("1"), Some(Role::Author), "mac2");
+    assert_eq!(plan(&mut w, "1"), vec![]);
+    assert_eq!(w.issues[&id("ankh", "1")].stage, Stage::Ready);
+    let waits = w.machine_waits();
+    assert!(
+        matches!(&waits[..], [w] if w.issue == id("ankh", "1") && w.none_in.is_some()),
+        "{waits:?}"
+    );
+
+    let mut w = machines(&BOTH);
+    set(&mut w, task("1"), None, "review_rounds", Value::Number(1));
+    machine(&mut w, task("1"), Some(Role::Reviewer), "mac2");
+    machine(&mut w, task("1"), Some(Role::Arbiter), "klatch");
+    plan(&mut w, "1");
+    let issue = id("ankh", "1");
+    let review = w.apply(&Event::PullRequestReady {
+        issue: issue.clone(),
+        pull: Some("1".into()),
+        pulls: Default::default(),
+        replies: Vec::new(),
+        tests: None,
+    });
+    assert_eq!(
+        review,
+        vec![Effect::StartReview {
+            issue: issue.clone(),
+            round: 1,
+        }]
+    );
+    assert_eq!(place_of(&w, Role::Reviewer, "1"), readers_on("mac2"));
+    assert_eq!(w.machine_waits(), vec![]);
+    let ruled = w.apply(&Event::ReviewFinished {
+        size: None,
+        opened: None,
+        took_ms: None,
+        issue: issue.clone(),
+        round: 1,
+        verdict: Verdict::Block {
+            points: vec!["fix it".into()],
+        },
+        failed: None,
+        open: None,
+    });
+    assert!(
+        ruled.contains(&Effect::StartAgent {
+            group: GroupId::new("watch"),
+            role: Role::Arbiter,
+            issue,
+            folder: None,
+        }),
+        "{ruled:?}"
+    );
+    assert_eq!(place_of(&w, Role::Arbiter, "1"), readers_on("klatch"));
+    assert_eq!(w.machine_waits(), vec![]);
+}
+
+fn an_issue_waiting_for_something_else_is_not_waiting_for_a_machine() {
+    let mut w = machines(&[("a-local", "local")]);
+    plan(&mut w, "1");
+    assert_eq!(plan(&mut w, "2"), vec![]);
+    assert_eq!(w.machine_waits(), vec![]);
+    let mut w = machines(&BOTH);
+    w.apply(&Event::IssueSynced {
+        labels: None,
+        issue: id("ankh", "2"),
+        title: "ankh 2".into(),
+        milestone: None,
+        depends_on: vec![id("ankh", "1")],
+        order: 2,
+        from_outside: false,
+        closed: false,
+    });
+    machine(&mut w, task("2"), None, "mac2");
+    machine(&mut w, task("2"), Some(Role::Refiner), "mac");
+    plan(&mut w, "2");
+    assert_eq!(w.machine_waits(), vec![]);
+}
+
+fn an_issue_across_repositories_takes_all_its_folders_on_its_machine_or_none() {
+    let project = |id: &str| Event::ProjectAdded {
+        project: ProjectId::new(id),
+        tracker: "t".into(),
+        name: format!("city/{id}"),
+        code_host: None,
+        repo: None,
+    };
+    let folder = |folder: &str, repo: &str, machine: &str| Event::FolderAdded {
+        folder: FolderId::new(folder),
+        project: ProjectId::new(repo),
+        machine: MachineId::new(machine),
+        path: format!("/srv/{folder}"),
+        kind: Default::default(),
+    };
+    let issue = id("guild", "1");
+    let (mut w, _) = World::replay(&[
+        project("ui"),
+        project("api"),
+        Event::AreaDefined {
+            area: ProjectId::new("guild"),
+            name: "Guild".into(),
+            projects: vec![ProjectId::new("ui"), ProjectId::new("api")],
+            tracker: "t".into(),
+            tracker_name: "GLD".into(),
+        },
+        folder("ui-local", "ui", "local"),
+        folder("ui-mac", "ui", "mac"),
+        folder("api-local", "api", "local"),
+        Event::GroupCreated {
+            group: GroupId::new("watch"),
+            name: "Night watch".into(),
+            projects: Vec::new(),
+            areas: vec![ProjectId::new("guild")],
+            milestones: Vec::new(),
+            refining_at_once: 1,
+            model: None,
+            queue_low: None,
+            investigate_every: None,
+            does: None,
+            agents: Default::default(),
+        },
+        Event::IssueSynced {
+            labels: None,
+            issue: issue.clone(),
+            title: "Both".into(),
+            milestone: None,
+            depends_on: vec![],
+            order: 1,
+            from_outside: false,
+            closed: false,
+        },
+    ]);
+    machine(&mut w, Scope::Task(issue.clone()), None, "mac");
+    let planned = w.apply(&Event::PlanWritten {
+        issue: issue.clone(),
+        plan: crate::model::Plan {
+            repos: vec![ProjectId::new("ui"), ProjectId::new("api")],
+            ..crate::model::Plan::default()
+        },
+    });
+    assert_eq!(planned, vec![]);
+    assert!(w.folders.values().all(|f| f.holder.is_none()));
+    assert_eq!(w.machine_waits()[0].none_in, Some(ProjectId::new("api")));
+    let effects = w.apply(&folder("api-mac", "api", "mac"));
+    assert!(
+        matches!(
+            &effects[..],
+            [Effect::StartAgent {
+                role: Role::Author,
+                ..
+            }]
+        ),
+        "{effects:?}"
+    );
+    let held: Vec<&str> = w
+        .folders
+        .values()
+        .filter(|f| f.holder.is_some())
+        .map(|f| f.id.0.as_str())
+        .collect();
+    assert_eq!(held, ["api-mac", "ui-mac"]);
+    assert_eq!(w.machine_waits(), vec![]);
+}
+
+fn a_project_with_no_folder_runs_a_reader_here_or_on_the_machine_named() {
+    let mut w = machines(&[]);
+    let launch = |w: &World| {
+        w.launch(
+            &GroupId::new("watch"),
+            Role::Refiner,
+            &id("ankh", "1"),
+            None,
+        )
+        .map(|l| l.machine.0)
+    };
+    assert_eq!(launch(&w).as_deref(), Some("local"));
+    machine(&mut w, ankh(), None, "local");
+    assert_eq!(launch(&w).as_deref(), Some("local"));
+    machine(&mut w, ankh(), None, "mac");
+    assert_eq!(launch(&w).as_deref(), Some("mac"));
+    assert_eq!(place_of(&w, Role::Refiner, "1"), readers_on("mac"));
+}

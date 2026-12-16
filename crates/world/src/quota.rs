@@ -1,0 +1,264 @@
+//! Account-wide quota waits. One persisted recovery probe may start a turn
+//! after the cooldown; other sessions and new launches stay paused.
+
+use temet_work_model::quota::AGAIN_MS;
+pub use temet_work_model::quota::{Key, Quota, RUNS_MS};
+
+use std::collections::BTreeMap;
+
+use crate::admission::Wait;
+use crate::ids::AgentId;
+use crate::launch::Launch;
+use crate::model::{Agent, AgentState};
+use crate::outage::Probe;
+use crate::{Event, World};
+
+impl World {
+    pub(crate) fn record_quota(&mut self, at_ms: Option<u64>, event: &Event) {
+        let (id, state) = match event {
+            Event::AgentChanged { agent, state, .. } => (agent, Some(state)),
+            Event::AgentNotStarted { agent, .. } => (agent, Some(&AgentState::Ended)),
+            Event::Continued { agent, .. } => (agent, None),
+            Event::QuotaTurnRan { agent } => return self.quota_turn_ran(agent),
+            _ => return,
+        };
+        let Some(a) = self.agents.get(id).filter(|a| a.state != AgentState::Ended) else {
+            return;
+        };
+        let Some(key) = Key::of(a) else { return };
+        let now = at_ms.unwrap_or(0);
+        if state.is_none() {
+            if let Some(q) = self
+                .quotas
+                .get_mut(&key)
+                .filter(|q| q.agent.as_ref() == Some(id))
+            {
+                q.sent = true;
+            }
+            return;
+        }
+        match state.expect("state") {
+            AgentState::Errored { line, limit: true } if !a.state.on_limit() => {
+                let q = self.quotas.entry(key).or_insert_with(|| Quota {
+                    failures: 0,
+                    retry_ms: now,
+                    line: String::new(),
+                    probe: None,
+                    agent: None,
+                    sent: false,
+                    limit_only: false,
+                });
+                if q.failures == 0 || q.agent.as_ref() == Some(id) {
+                    q.failures = q.failures.saturating_add(1);
+                    q.retry_ms = now.saturating_add(crate::limit::wait_ms(q.failures));
+                    q.probe = None;
+                    q.agent = None;
+                    q.sent = false;
+                    q.limit_only = false;
+                }
+                q.line.clone_from(line);
+            }
+            AgentState::Idle
+                if matches!(a.state, AgentState::Working { .. })
+                    && self
+                        .quotas
+                        .get(&key)
+                        .is_some_and(|q| q.agent.as_ref() == Some(id) && q.sent) =>
+            {
+                self.quotas.remove(&key);
+            }
+            ended @ (AgentState::Ended | AgentState::Errored { limit: false, .. }) => {
+                if let Some(q) = self
+                    .quotas
+                    .get_mut(&key)
+                    .filter(|q| q.agent.as_ref() == Some(id))
+                {
+                    let wait = if !q.limit_only {
+                        q.failures = q.failures.saturating_add(1);
+                        crate::limit::wait_ms(q.failures)
+                    } else if *ended == AgentState::Ended {
+                        AGAIN_MS
+                    } else {
+                        crate::limit::wait_ms(1)
+                    };
+                    q.retry_ms = now.saturating_add(wait);
+                    q.probe = None;
+                    q.agent = None;
+                    q.sent = false;
+                    q.limit_only = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens the account whose sent recovery turn `id` is still working on.
+    fn quota_turn_ran(&mut self, id: &AgentId) {
+        if let Some(a) = self.agents.get(id)
+            && matches!(a.state, AgentState::Working { .. })
+            && let Some(key) = Key::of(a)
+            && self
+                .quotas
+                .get(&key)
+                .is_some_and(|q| q.sent && q.agent.as_ref() == Some(id))
+        {
+            self.quotas.remove(&key);
+        }
+    }
+
+    pub(crate) fn bind_quota_probe(&mut self, event: &Event) {
+        let id = match event {
+            Event::AgentStarted { agent, .. } | Event::AgentAccount { agent, .. } => agent,
+            _ => return,
+        };
+        let Some(a) = self.agents.get(id) else { return };
+        let Some(key) = Key::of(a) else { return };
+        if matches!(event, Event::AgentAccount { .. })
+            && let Some(q) = self.quotas.get_mut(&Key::new(&key.runtime, None))
+            && q.agent.as_ref() == Some(id)
+            && !matches!(q.probe, Some(Probe::Agent { .. }))
+        {
+            q.agent = None;
+            q.sent = false;
+        }
+        if let Some(q) = self.quotas.get_mut(&key)
+            && q.agent.is_none()
+            && q.probe.as_ref().is_some_and(|p| p.matches(a))
+        {
+            q.agent = Some(id.clone());
+            q.sent = true;
+        }
+    }
+
+    fn pending_quota_probe(&self, q: &Quota) -> Option<String> {
+        if !q.sent {
+            return None;
+        }
+        let id = q.agent.as_ref()?;
+        let machine = self
+            .agents
+            .get(id)
+            .map_or("unknown host", |a| a.machine.0.as_str());
+        Some(format!("probe outcome unknown for {id} on {machine}"))
+    }
+
+    /// New launches wait unless the global stream selected this recovery start.
+    pub fn quota_launch_wait(&self, launch: &Launch, key: &Key) -> Option<Wait> {
+        self.quota_wait(key, |probe| probe.matches_launch(launch))
+    }
+
+    pub(crate) fn quota_wait(&self, key: &Key, starts: impl Fn(&Probe) -> bool) -> Option<Wait> {
+        let q = self.quotas.get(key)?;
+        if let Some(pending) = self.pending_quota_probe(q) {
+            return Some(Wait {
+                reason: format!("{key}: {pending}"),
+                until_ms: None,
+            });
+        }
+        let admitted = q.agent.is_none() && q.probe.as_ref().is_some_and(starts);
+        (!admitted).then(|| Wait {
+            reason: format!(
+                "{key}: quota exhausted; one recovery attempt after {} ms: {}",
+                q.retry_ms, q.line
+            ),
+            until_ms: Some(q.retry_ms),
+        })
+    }
+
+    /// The admitted existing session's recovery time, or its ordinary per-session wait.
+    pub fn quota_continue_ms(&self, agent: &Agent) -> Option<u64> {
+        let Some(key) = Key::of(agent) else {
+            return agent.continue_ms();
+        };
+        match self.quotas.get(&key) {
+            Some(q) if q.agent.as_ref() == Some(&agent.id) && !q.sent => Some(q.retry_ms),
+            Some(_) => None,
+            None => agent.continue_ms(),
+        }
+    }
+
+    /// Whether this session has the account's outstanding recovery turn.
+    pub fn quota_recovering(&self, agent: &AgentId) -> bool {
+        self.quotas
+            .values()
+            .any(|q| q.sent && q.agent.as_ref() == Some(agent))
+    }
+
+    /// Whether an ordinary message or reminder may start a turn on this account.
+    pub fn quota_paused(&self, agent: &Agent) -> bool {
+        Key::of(agent).is_some_and(|key| self.quotas.contains_key(&key))
+    }
+
+    /// The global stream chooses an existing limited session, or one eligible new start.
+    pub fn quota_events(&self, now_ms: u64) -> Vec<Event> {
+        if self.held || !self.decides(&crate::Stream::Global) {
+            return Vec::new();
+        }
+        let candidates = self.missing_without_outages().start;
+        self.quotas
+            .iter()
+            .filter_map(|(key, q)| {
+                if q.retry_ms > now_ms || q.sent {
+                    return None;
+                }
+                let existing = self
+                    .agents
+                    .values()
+                    .find(|a| {
+                        Key::of(a).as_ref() == Some(key)
+                            && matches!(a.state, AgentState::Errored { .. })
+                            && self.person_stopped(&a.id).is_none()
+                            && a.discussion.is_none()
+                            && (a.by_person || self.waiting_on(a))
+                    })
+                    .map(|a| Probe::Agent {
+                        agent: a.id.clone(),
+                    });
+                let probe = existing.or_else(|| {
+                    candidates
+                        .iter()
+                        .find(|e| {
+                            self.account_of_start(e)
+                                .is_some_and(|a| Key::new(&a.runtime, a.name.as_deref()) == *key)
+                        })
+                        .and_then(Probe::of)
+                });
+                (probe != q.probe).then(|| Event::QuotaProbe {
+                    account: key.clone(),
+                    retry_ms: q.retry_ms,
+                    limit_only: probe.is_some(),
+                    probe,
+                })
+            })
+            .collect()
+    }
+
+    /// The next account cooldown; an elapsed one waits for eligible work.
+    pub fn quota_due_ms(&self, now_ms: u64) -> Option<u64> {
+        self.quotas
+            .values()
+            .filter(|q| !q.sent && q.retry_ms > now_ms)
+            .map(|q| q.retry_ms)
+            .min()
+    }
+
+    /// Account quota waits and the only admitted recovery session, if any. A wait that
+    /// is over and has no work to try it with is no problem.
+    pub fn quota_problems(&self, now_ms: u64) -> BTreeMap<String, String> {
+        self.quotas
+            .iter()
+            .filter(|(_, q)| q.retry_ms > now_ms || q.probe.is_some() || q.agent.is_some())
+            .map(|(key, q)| {
+                let problem = self.pending_quota_probe(q).unwrap_or_else(|| {
+                    format!(
+                        "{}; retry after {} ms; recovery agent: {}",
+                        q.line,
+                        q.retry_ms,
+                        q.agent.as_ref().map_or("none", |a| a.0.as_str())
+                    )
+                });
+                (format!("quota {key}"), problem)
+            })
+            .collect()
+    }
+}

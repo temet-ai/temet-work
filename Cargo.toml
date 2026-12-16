@@ -3,14 +3,15 @@
 # services, each one outside tool, serving the parts it can (crates/services/github
 # serves the tracker and the code host); and the conformance crate, which runs each
 # family's contract against every adapter (crates/conformance).
-members = ["crates/core", "crates/model", "crates/parts/*", "crates/services/*", "crates/conformance"]
+members = ["crates/core", "crates/world", "crates/model", "crates/parts/*", "crates/services/*", "crates/conformance"]
 resolver = "3"
 
 # The core's crates, each with the core crates it may depend on. scripts/check-changed and
 # tests/parts.rs read this list; a core crate is the package temet-work-NAME in crates/NAME.
 [workspace.metadata.core]
 temet-work-model = []
-temet-work-core = ["temet-work-model"]
+temet-work-world = ["temet-work-model"]
+temet-work-core = ["temet-work-model", "temet-work-world"]
 
 [workspace.package]
 version = "0.1.0-alpha.1"
@@ -59,6 +60,7 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 schemars = "1"
 base64 = "0.22"
 temet-work-core = { path = "crates/core" }
+temet-work-world = { path = "crates/world" }
 temet-work-model = { path = "crates/model" }
 tracker = { path = "crates/parts/tracker" }
 codehost = { path = "crates/parts/codehost" }
@@ -224,6 +226,9 @@ debug = "line-tables-only"
 # this the core's tests go over their 15 s on CI's slower machines. Debug assertions and
 # overflow checks stay on.
 [profile.test.package.temet-work-core]
+opt-level = 1
+
+[profile.test.package.temet-work-world]
 opt-level = 1
 
 [profile.test.package.temet-work-model]
