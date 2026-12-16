@@ -26,7 +26,7 @@ const READERS: [(&str, bool); 11] = [
 /// Where the readers are written, so they pass a key on.
 const RESOLVERS: [&str; 2] = [
     "crates/world/src/settings.rs",
-    "crates/core/src/settings.rs",
+    "crates/command/src/settings.rs",
 ];
 
 /// The settings read without a reader, each read for a role, with the file and the
@@ -56,7 +56,7 @@ fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Every `.rs` file of the root package's and each crate's `src`, tests left out,
+/// Every `.rs` file of the root package's and each crate's `src`, tests and fixtures left out,
 /// by its path in the repository.
 fn sources() -> Vec<(String, String)> {
     let folders = |dir: PathBuf| -> Vec<PathBuf> {
@@ -81,7 +81,9 @@ fn sources() -> Vec<(String, String)> {
         for e in std::fs::read_dir(&dir).expect("a source folder").flatten() {
             let path = e.path();
             if path.is_dir() {
-                todo.push(path);
+                if !path.ends_with("src/fixture") {
+                    todo.push(path);
+                }
             } else if path.extension().is_some_and(|x| x == "rs")
                 && !path.to_string_lossy().ends_with("_tests.rs")
             {

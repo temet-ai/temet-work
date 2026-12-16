@@ -405,22 +405,31 @@ fn no_part_depends_on_another_and_core_depends_on_none() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-/// Each part of `ws`, and the conformance crate, that builds with the host's crate and is not
-/// in [`HOST_USERS`], and each name there that no longer does.
-fn host_dependency_faults(ws: &[Krate]) -> Vec<String> {
-    let host = format!("{APP}-core");
+/// The core crates a part's shipped code may build with.
+const FOR_PARTS: [&str; 2] = ["model", "world"];
+
+/// Each part of `ws`, and the conformance crate, that builds with a core crate above
+/// [`FOR_PARTS`] and is not in [`HOST_USERS`], and each name there that no longer does.
+fn host_dependency_faults(ws: &[Krate], core: &Core) -> Vec<String> {
+    let low = FOR_PARTS.map(|c| format!("{APP}-{c}"));
     let mut found = Vec::new();
     for k in ws
         .iter()
         .filter(|k| matches!(k.kind, Kind::Part | Kind::Conformance))
     {
-        let builds = k.normal_deps.contains(&host);
+        let high = k.normal_deps.iter();
+        let high: Vec<_> = high
+            .filter(|d| core.contains_key(*d) && !low.contains(d))
+            .collect();
         let listed = HOST_USERS.contains(&k.name.as_str());
-        if builds && !listed {
-            found.push(format!("{} builds with {host}: only its tests may", k.name));
-        } else if listed && !builds {
+        if !listed {
+            found.extend(
+                high.iter()
+                    .map(|d| format!("{} builds with {d}: only its tests may", k.name)),
+            );
+        } else if high.is_empty() {
             found.push(format!(
-                "{} no longer builds with {host}: take it off HOST_USERS",
+                "{} builds with no crate above the world: take it off HOST_USERS",
                 k.name
             ));
         }
@@ -429,7 +438,7 @@ fn host_dependency_faults(ws: &[Krate]) -> Vec<String> {
 }
 
 fn a_parts_shipped_code_builds_without_the_host() {
-    let found = host_dependency_faults(&workspace());
+    let found = host_dependency_faults(&workspace(), &core());
     assert!(found.is_empty(), "{}", found.join("\n"));
     let krate = |name: &str, normal: &[&str]| Krate {
         name: name.into(),
@@ -440,18 +449,21 @@ fn a_parts_shipped_code_builds_without_the_host() {
         dev_deps: vec![format!("{APP}-core")],
         serves: Vec::new(),
     };
-    let (world, host) = (format!("{APP}-world"), format!("{APP}-core"));
+    let [world, command, host] = ["world", "command", "core"].map(|c| format!("{APP}-{c}"));
+    let core: Core = [&world, &command, &host]
+        .map(|c| (c.clone(), vec![]))
+        .into();
     let ws = [
         krate("clacks", &[&world]),
-        krate("post", &[&world, &host]),
+        krate("post", &[&world, &command, "serde"]),
         krate("mirror", &[&host]),
         krate("store", &[&world]),
     ];
     assert_eq!(
-        host_dependency_faults(&ws),
+        host_dependency_faults(&ws, &core),
         [
-            format!("post builds with {host}: only its tests may"),
-            format!("store no longer builds with {host}: take it off HOST_USERS"),
+            format!("post builds with {command}: only its tests may"),
+            "store builds with no crate above the world: take it off HOST_USERS".into(),
         ]
     );
 }

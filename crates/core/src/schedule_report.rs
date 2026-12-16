@@ -4,6 +4,7 @@
 pub use temet_work_world::schedule_report::{Deliveries, Orders, SENT_MS, WINDOW_MS, WRITE_MS};
 
 #[cfg(test)]
+#[cfg(test)]
 pub(crate) use temet_work_model::schedule_report::SKEW_MS;
 pub use temet_work_model::schedule_report::{
     COMMENT_BYTES, Call, Comment, Conversation, Delivered, Delivery, Ended, FakeThreads, Fault,
@@ -12,15 +13,21 @@ pub use temet_work_model::schedule_report::{
 };
 
 #[cfg(test)]
+#[cfg(test)]
 use crate::ids::ProjectId;
+#[cfg(test)]
 #[cfg(test)]
 use crate::schedule::{Change, ResultOfRun};
 #[cfg(test)]
+#[cfg(test)]
 use crate::schedule_run::Execution;
+#[cfg(test)]
 #[cfg(test)]
 use crate::{Due, Event, Outcome, Stream, World};
 #[cfg(test)]
+#[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
 #[cfg(test)]
 use std::sync::Arc;
 

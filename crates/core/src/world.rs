@@ -2,6 +2,8 @@
 //! [`World::apply`] takes one event, changes the state and returns what the daemon
 //! must do. Nothing here reads a clock, a file or the network.
 
+pub use temet_work_command::world::next_decision;
+
 pub use temet_work_world::world::World;
 
 pub use temet_work_model::world::{
@@ -9,27 +11,23 @@ pub use temet_work_model::world::{
 };
 
 #[cfg(test)]
+#[cfg(test)]
 use crate::effect::Effect;
+#[cfg(test)]
 #[cfg(test)]
 use crate::event::{Event, Verdict};
 #[cfg(test)]
-use crate::ids::{
-    AgentId, DecisionId, FolderId, GroupId, IssueId, MachineId, MilestoneId, ProjectId,
-};
 #[cfg(test)]
-use crate::model::{
-    Agent, AgentState, DecisionKind, FolderKind, Issue, PointState, Role, Stage, Step,
-};
+use crate::ids::{AgentId, FolderId, GroupId, IssueId, MilestoneId, ProjectId};
+#[cfg(test)]
+#[cfg(test)]
+use crate::model::{AgentState, DecisionKind, Issue, Role, Stage};
+#[cfg(test)]
 #[cfg(test)]
 use crate::settings::{Scope, Value};
 #[cfg(test)]
+#[cfg(test)]
 use std::collections::BTreeMap;
-
-/// The number the next decision takes.
-pub fn next_decision(world: &World) -> u64 {
-    let held = world.decisions.keys().next_back().map_or(0, |d| d.0);
-    crate::claims::decision_number(world, held.max(world.counters.last_decision) + 1)
-}
 
 #[cfg(test)]
 #[path = "world_tests.rs"]
@@ -42,10 +40,6 @@ mod settings_scope;
 #[cfg(test)]
 #[path = "world_states_tests.rs"]
 mod states;
-
-#[cfg(test)]
-#[path = "world_stops_tests.rs"]
-mod stops;
 
 #[cfg(test)]
 #[path = "world_moves_tests.rs"]
@@ -84,13 +78,5 @@ mod rounds;
 mod one_round;
 
 #[cfg(test)]
-#[path = "world_revision_tests.rs"]
-mod revision;
-
-#[cfg(test)]
 #[path = "world_slots_tests.rs"]
 mod slots;
-
-#[cfg(test)]
-#[path = "world_main_red_tests.rs"]
-mod main_red_tests;

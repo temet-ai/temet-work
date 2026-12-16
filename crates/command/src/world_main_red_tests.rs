@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::model::MainRed;
-use crate::tell::tests::{in_review, watch_12};
+use crate::{fixture::tell::in_review, tell::tests::watch_12};
 
 fn red(check: &str) -> MainRed {
     MainRed {

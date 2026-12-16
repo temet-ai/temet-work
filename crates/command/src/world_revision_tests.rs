@@ -7,7 +7,10 @@ use crate::command::Commands as _;
 use super::*;
 use crate::command::Command;
 use crate::event::Verdict;
-use crate::tell::tests::{ended, in_review, started, watch_12};
+use crate::{
+    fixture::tell::{ended, in_review, started},
+    tell::tests::watch_12,
+};
 
 const HEAD_1: &str = "c0ffee0123456789abcdef0123456789abcdef01";
 const HEAD_2: &str = "feedface0123456789abcdef0123456789abcdef";

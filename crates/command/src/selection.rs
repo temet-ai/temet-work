@@ -1,8 +1,10 @@
 //! The graph an issue runs, with started executions kept through their round.
 
 #[cfg(test)]
+#[cfg(test)]
 pub(crate) use temet_work_world::selection::RESOLUTIONS;
 
+#[cfg(test)]
 #[cfg(test)]
 pub(crate) use temet_work_model::selection::Deferred;
 

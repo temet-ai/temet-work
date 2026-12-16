@@ -1,6 +1,8 @@
 //! The objects a batch reports: exactly those whose value changed, and a world
 //! started from the objects is the world their events replay to.
 
+pub(crate) use temet_work_command::fixture::world_moves_objects::{cased, timed};
+
 use super::*;
 use crate::objects::{Changes, ObjectKey, Snapshot};
 
@@ -385,105 +387,6 @@ fn logs() -> Vec<Vec<Event>> {
     all
 }
 
-/// An issue in review beside project watch's eval cases: one kept with its canary, one
-/// not run once, and one found whose run holds a command slot.
-fn cased() -> Vec<Event> {
-    use crate::cases::{Found, Listed, TextFrom};
-    use crate::tests_changed::{BugRun, RunOutcome, TestRun};
-    let watch = crate::ids::ProjectId::new("watch");
-    let found = |key: &str| Event::CaseFound {
-        project: watch.clone(),
-        key: key.into(),
-        found: Found {
-            pull: format!("1{key}"),
-            pull_ref: format!("refs/pull/1{key}/head"),
-            head: format!("head-{key}"),
-            merge: format!("merge-{key}"),
-            base: format!("base-{key}"),
-            tests: vec!["tests/check.sh".into()],
-            merged_ms: 0,
-        },
-    };
-    let ran = |key: &str, base: RunOutcome, head: RunOutcome| Event::CaseRan {
-        project: watch.clone(),
-        key: key.into(),
-        run: BugRun {
-            command: "sh tests/check.sh".into(),
-            base: format!("base-{key}"),
-            head: format!("head-{key}"),
-            at_base: TestRun {
-                outcome: base,
-                tail: "the base said so".into(),
-            },
-            at_head: TestRun {
-                outcome: head,
-                tail: "the head said so".into(),
-            },
-        },
-    };
-    let text = |key: &str| Event::CaseText {
-        project: watch.clone(),
-        key: key.into(),
-        from: Ok(TextFrom::Merge),
-    };
-    let mut log = in_review().log;
-    log.extend([
-        Event::SettingSet {
-            scope: crate::settings::Scope::Project(watch.clone()),
-            role: None,
-            key: crate::cases::CASE_TEST.into(),
-            value: crate::settings::Value::Text("sh tests/check.sh".into()),
-            by: "person".into(),
-        },
-        Event::CasesAsked {
-            project: watch.clone(),
-        },
-        Event::CasesListed {
-            project: watch.clone(),
-            at_ms: 1_000,
-            listed: ["1", "2", "3"]
-                .iter()
-                .enumerate()
-                .map(|(n, k)| Listed {
-                    key: (*k).to_string(),
-                    pulls: vec![format!("1{k}")],
-                    merged_ms: 10 + n as u64,
-                })
-                .collect(),
-        },
-        found("1"),
-        text("1"),
-        ran("1", RunOutcome::Failed, RunOutcome::Passed),
-        found("2"),
-        text("2"),
-        ran("2", RunOutcome::NotRun, RunOutcome::NotRun),
-        found("3"),
-    ]);
-    let (w, _) = World::replay(&log);
-    let effect = crate::Effect::RunCase {
-        project: watch,
-        key: "3".into(),
-    };
-    let slot = w.slot_for(&effect).unwrap();
-    log.push(Event::SlotRequested {
-        slot: slot.clone(),
-        ticket: 1,
-    });
-    log.push(Event::SlotGranted {
-        slot,
-        ticket: Some(1),
-    });
-    log
-}
-
-/// Each event of `log` with a time a second after the one before.
-fn timed(log: &[Event]) -> Vec<(u64, &Event)> {
-    (1..)
-        .map(|n| 1_700_000_000_000 + n * 1_000)
-        .zip(log)
-        .collect()
-}
-
 #[test]
 fn each_batch_reports_what_changed_and_a_world_started_from_its_objects_is_the_replayed_one() {
     each_batch_reports_exactly_the_objects_whose_value_changed();
@@ -502,12 +405,6 @@ fn a_done_issue_held_out_acts_reads_back_and_reopens_as_the_whole_one() {
     a_world_loaded_with_done_issues_held_out_acts_as_the_whole_one();
     a_held_out_issue_read_back_shows_as_the_whole_one();
     a_reopen_of_a_held_out_issue_removes_its_kept_plan_and_rounds();
-}
-
-#[test]
-fn the_cases_log_and_an_agents_start_keep_what_they_record() {
-    the_cases_log_holds_a_canary_a_try_and_a_held_slot();
-    a_loop_agents_start_records_its_effort();
 }
 
 fn each_batch_reports_exactly_the_objects_whose_value_changed() {
@@ -834,28 +731,6 @@ fn a_reopen_of_a_held_out_issue_removes_its_kept_plan_and_rounds() {
     assert!(again.held_out.is_empty());
 }
 
-fn the_cases_log_holds_a_canary_a_try_and_a_held_slot() {
-    let (w, _) = World::default().replay_at(timed(&cased()));
-    let cases: Vec<_> = w.cases.values().collect();
-    assert!(cases.iter().any(|c| c.canary_of.is_some()), "{cases:?}");
-    assert!(
-        cases.iter().any(|c| c.key == "2" && c.tried.is_some()),
-        "{cases:?}"
-    );
-    let effect = crate::Effect::RunCase {
-        project: crate::ids::ProjectId::new("watch"),
-        key: "3".into(),
-    };
-    let slot = w.slot_for(&effect).unwrap();
-    assert!(
-        cases.iter().any(|c| c.key == "3" && c.slot.is_none()),
-        "{cases:?}"
-    );
-    assert_eq!(w.holders(&slot.machine, true), [effect.describe()]);
-    let loaded = World::from_loaded(w.objects(), BTreeMap::new());
-    assert_eq!(loaded.holders(&slot.machine, true), [effect.describe()]);
-}
-
 fn a_world_started_from_its_objects_is_the_replayed_one() {
     let (mut active, mut execution) = crate::schedule::tests::matched_execution();
     let loaded = World::from_loaded(active.objects(), Default::default());
@@ -893,35 +768,6 @@ fn a_world_started_from_its_objects_is_the_replayed_one() {
         assert_eq!(a.apply_at(1, &next), b.apply_at(1, &next));
         assert_eq!(a, b);
     }
-}
-
-fn a_loop_agents_start_records_its_effort() {
-    let mut w = World::replay(&in_review().log).0;
-    w.apply(&Event::AgentStarted {
-        agent: agent("arbiter-3"),
-        group: crate::ids::GroupId::new("watch"),
-        role: crate::model::Role::Arbiter,
-        issue: Some(twelve()),
-        machine: crate::ids::MachineId::new(crate::world::LOCAL),
-        folder: None,
-        fresh: None,
-        secret_digest: None,
-        runtime: Some("night".into()),
-        model: Some("deep".into()),
-        session_id: Some("vimes-1".into()),
-        effort: Some("high".into()),
-        brief: Some("sha256:abc".into()),
-        base: Some("c0ffee".into()),
-        issue_text: Some("sha256:def".into()),
-    });
-    let a = &w.agents[&agent("arbiter-3")];
-    assert_eq!(a.effort.as_deref(), Some("high"));
-    assert_eq!(a.runtime.as_deref(), Some("night"));
-    assert_eq!(a.model.as_deref(), Some("deep"));
-    assert_eq!(a.session_id.as_deref(), Some("vimes-1"));
-    assert_eq!(a.base.as_deref(), Some("c0ffee"));
-    let loaded = World::from_loaded(w.objects(), w.catalog.clone());
-    assert_eq!(loaded.agents[&agent("arbiter-3")], *a);
 }
 
 #[test]

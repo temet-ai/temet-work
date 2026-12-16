@@ -1,18 +1,24 @@
 //! Commands following merges, one stage at a time in each project.
 
 #[cfg(test)]
+#[cfg(test)]
 use temet_work_world::after_merge::SCANS;
 
+#[cfg(test)]
 #[cfg(test)]
 use temet_work_model::after_merge::Due;
 pub use temet_work_model::after_merge::{Queue, Run};
 
 #[cfg(test)]
+#[cfg(test)]
 use crate::ids::{IssueId, ProjectId};
+#[cfg(test)]
 #[cfg(test)]
 use crate::model::{NoteKind, Stage};
 #[cfg(test)]
+#[cfg(test)]
 use crate::{Effect, World};
+#[cfg(test)]
 #[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
 

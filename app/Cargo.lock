@@ -6530,14 +6530,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "temet-work-core"
+name = "temet-work-command"
 version = "0.1.0-alpha.1"
 dependencies = [
  "base64 0.22.1",
+ "serde_json",
+ "temet-work-model",
+ "temet-work-world",
+]
+
+[[package]]
+name = "temet-work-core"
+version = "0.1.0-alpha.1"
+dependencies = [
  "jiff",
  "regex",
  "serde",
  "serde_json",
+ "temet-work-command",
  "temet-work-model",
  "temet-work-world",
  "toml 1.2.3+spec-1.1.0",

@@ -19,6 +19,7 @@ use crate::notice::Notice;
 use crate::objects::Snapshot;
 use crate::records::claim_free;
 #[cfg(test)]
+#[cfg(test)]
 use crate::work::Note;
 use crate::work::{Due, Wake, Work};
 use crate::world::World;

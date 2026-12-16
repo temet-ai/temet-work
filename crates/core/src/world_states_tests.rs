@@ -2,118 +2,22 @@
 //! learns them: from the plan, the author's ready, the reviewer's verdict and a
 //! change that goes back to its author before it was judged.
 
+pub(crate) use temet_work_command::fixture::world_states::{
+    block, events, plan, ready, refining, review, run, started, watch4,
+};
+
 use crate::command::Commands as _;
 
 use std::collections::BTreeMap;
 
 use super::*;
 use crate::command::Command;
-use crate::ids::{AgentId, DecisionId, FolderId, GroupId, IssueId, MachineId, ProjectId};
-use crate::model::{Check, CheckState, Plan, PointState};
-use crate::settings::{Scope, Value};
+use crate::ids::DecisionId;
+use crate::model::{CheckState, PointState};
 use crate::view::View;
 
 use CheckState::{Failed, Passed, Running, Waiting};
 use PointState::{Open, Resolved};
-
-fn watch4() -> IssueId {
-    IssueId::new("watch", "4")
-}
-
-fn started(agent: &str, role: Role) -> Event {
-    Event::AgentStarted {
-        effort: None,
-        brief: None,
-        base: None,
-        issue_text: None,
-        agent: AgentId::new(agent),
-        group: GroupId::new("night-watch"),
-        role,
-        issue: Some(watch4()),
-        machine: MachineId::new("pseudopolis"),
-        folder: None,
-        fresh: None,
-        secret_digest: None,
-        runtime: None,
-        model: None,
-        session_id: None,
-    }
-}
-
-/// `watch#4` being refined by refiner-1, with author-2, reviewer-3 and
-/// arbiter-5 started, and `rounds` review rounds before an arbiter rules.
-fn refining(rounds: u64) -> World {
-    let events = [
-        Event::ProjectAdded {
-            project: ProjectId::new("watch"),
-            tracker: "fake".into(),
-            name: "ankh-morpork/watch".into(),
-            code_host: None,
-            repo: None,
-        },
-        Event::FolderAdded {
-            folder: FolderId::new("yard-1"),
-            project: ProjectId::new("watch"),
-            machine: MachineId::new("pseudopolis"),
-            path: "/srv/pseudopolis-yard/watch".into(),
-            kind: Default::default(),
-        },
-        Event::SettingSet {
-            scope: Scope::Project(ProjectId::new("watch")),
-            role: None,
-            key: "review_rounds".into(),
-            value: Value::Number(rounds),
-            by: "person".into(),
-        },
-        Event::GroupCreated {
-            group: GroupId::new("night-watch"),
-            name: "Night Watch".into(),
-            projects: vec![ProjectId::new("watch")],
-            areas: Vec::new(),
-            milestones: Vec::new(),
-            refining_at_once: 1,
-            model: None,
-            queue_low: None,
-            investigate_every: None,
-            does: None,
-            agents: Default::default(),
-        },
-        Event::IssueSynced {
-            labels: None,
-            issue: watch4(),
-            title: "Ring the bells".into(),
-            milestone: None,
-            depends_on: Vec::new(),
-            order: 4,
-            from_outside: false,
-            closed: false,
-        },
-        started("refiner-1", Role::Refiner),
-    ];
-    World::replay(&events).0
-}
-
-/// The events `command` from `by` becomes, or why it is refused. A reviewer
-/// hears of its round first.
-fn events(w: &mut World, by: &str, command: &Command) -> Result<Vec<Event>, String> {
-    if matches!(command, Command::Review { .. }) {
-        w.apply(&Event::Told {
-            issue: watch4(),
-            upto: 0,
-        });
-    }
-    w.events(Some(&AgentId::new(by)), command)
-}
-
-/// Runs `command` from `by`, applies what it becomes and returns what that asks
-/// for.
-fn run(w: &mut World, by: &str, command: &Command) -> Vec<Effect> {
-    events(w, by, command)
-        .unwrap_or_else(|e| panic!("{by} is refused: {e}"))
-        .iter()
-        .flat_map(|e| w.apply(e))
-        .collect()
-}
 
 fn refused(w: &mut World, by: &str, command: &Command) -> String {
     events(w, by, command).expect_err("refused")
@@ -134,51 +38,8 @@ fn planned(rounds: u64) -> World {
     w
 }
 
-fn plan() -> Command {
-    Command::Plan {
-        issue: watch4(),
-        plan: Plan {
-            checks: vec![
-                Check::new("the bell rings at midnight", "listening at the tower"),
-                Check {
-                    state: Some(Passed),
-                    ..Check::new("the rope holds", "hanging a troll from it")
-                },
-            ],
-            ..Plan::default()
-        },
-    }
-}
-
-fn ready(replies: &[&str]) -> Command {
-    Command::Ready {
-        issue: watch4(),
-        pull: Some("41".into()),
-        pulls: BTreeMap::new(),
-        replies: replies.iter().map(ToString::to_string).collect(),
-    }
-}
-
 fn approve() -> Command {
     review(None, &[], &[])
-}
-
-fn block(points: &[&str], failed: &[usize], open: &[usize]) -> Command {
-    review(Some(points), failed, open)
-}
-
-fn review(points: Option<&[&str]>, failed: &[usize], open: &[usize]) -> Command {
-    Command::Review {
-        issue: watch4(),
-        verdict: match points {
-            None => Verdict::Approve,
-            Some(points) => Verdict::Block {
-                points: points.iter().map(ToString::to_string).collect(),
-            },
-        },
-        failed: failed.to_vec(),
-        open: open.to_vec(),
-    }
 }
 
 /// The state of each of `watch#4`'s checks, as the view shows them.
@@ -237,8 +98,6 @@ fn an_authors_replies_answer_each_point_and_reach_the_next_round_and_every_arbit
     the_first_ready_after_a_block_carries_one_reply_for_each_point();
     after_a_fix_ruling_the_replies_answer_the_reviewers_last_block();
     the_next_round_resolves_each_point_or_keeps_it_open();
-    an_arbiter_is_given_every_review_round_with_each_reply_and_state();
-    a_second_arbiter_is_given_every_review_round_with_the_replies_to_the_ruled_one();
 }
 
 fn a_new_plan_shows_each_check_as_waiting_and_the_log_holds_it() {
@@ -586,154 +445,4 @@ fn the_next_round_resolves_each_point_or_keeps_it_open() {
         ]
     );
     assert!(rounds[2].is_empty(), "an approve raises no point");
-}
-
-/// The arbiter's brief as the world writes it when `effects` ask for one, which
-/// must be for `agent`, who then starts.
-fn arbiter_brief(w: &mut World, effects: &[Effect], agent: &str) -> String {
-    let group = effects
-        .iter()
-        .find_map(|e| match e {
-            Effect::StartAgent {
-                group,
-                role: Role::Arbiter,
-                ..
-            } => Some(group.clone()),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("no arbiter is asked for: {effects:?}"));
-    let launch = w
-        .launch(&group, Role::Arbiter, &watch4(), None)
-        .expect("a launch");
-    assert_eq!(launch.agent, AgentId::new(agent));
-    w.apply(&started(agent, Role::Arbiter));
-    launch.brief.task
-}
-
-/// `watch#4` blocked in each of its three rounds, round 2 keeping a point of
-/// round 1 open and round 3 one of round 2, with what the third block asks for.
-fn blocked_three_times() -> (World, Vec<Effect>) {
-    let mut w = refining(3);
-    run(&mut w, "refiner-1", &plan());
-    w.apply(&started("author-2", Role::Author));
-    w.apply(&started("reviewer-3", Role::Reviewer));
-    run(&mut w, "author-2", &ready(&[]));
-    run(
-        &mut w,
-        "reviewer-3",
-        &block(&["the bell is cracked", "the rope is frayed"], &[], &[]),
-    );
-    run(
-        &mut w,
-        "author-2",
-        &ready(&["recast the bell", "the rope stays: it was checked"]),
-    );
-    run(
-        &mut w,
-        "reviewer-3",
-        &block(&["the clapper is loose"], &[], &[2]),
-    );
-    run(
-        &mut w,
-        "author-2",
-        &ready(&["tightened it", "a new rope is on order"]),
-    );
-    let effects = run(
-        &mut w,
-        "reviewer-3",
-        &block(&["the tower leans"], &[], &[1]),
-    );
-    (w, effects)
-}
-
-/// Rounds 1 and 2 of [`blocked_three_times`] as an arbiter's brief lists them.
-const FIRST_TWO_ROUNDS: &str = "Review rounds:\n  \
-    Round 1: blocked\n    Change: unread; files opened: unread; took: unread\n    \
-    1. the bell is cracked\n       The author's reply: recast the bell\n       \
-    State: resolved by round 2\n    \
-    2. the rope is frayed\n       The author's reply: the rope stays: it was checked\n       \
-    State: kept open by round 2\n  \
-    Round 2: blocked\n    Change: unread; files opened: unread; took: unread\n    \
-    1. the clapper is loose\n       The author's reply: tightened it\n       \
-    State: kept open by round 3\n    \
-    2. the rope is frayed\n       The author's reply: a new rope is on order\n       \
-    State: resolved by round 3\n";
-
-fn an_arbiter_is_given_every_review_round_with_each_reply_and_state() {
-    let (mut w, effects) = blocked_three_times();
-    let brief = arbiter_brief(&mut w, &effects, "arbiter-1");
-    let third = "  Round 3: blocked\n    Change: unread; files opened: unread; took: unread\n    \
-        1. the tower leans\n       The author's reply: none on record\n       \
-        State: not judged by a later round\n    \
-        2. the clapper is loose\n       The author's reply: none on record\n       \
-        State: not judged by a later round\n  \
-        The points of round 3 are the dispute: the author's answers to them are in the \
-        issue's messages, not here.\n";
-    assert!(
-        brief.contains(&format!("{FIRST_TWO_ROUNDS}{third}")),
-        "{brief}"
-    );
-    let (_, last) = brief.split_once("Round 3: blocked").expect("round 3");
-    assert!(!last.contains("kept open"), "{brief}");
-    assert!(!last.contains("resolved by"), "{brief}");
-    assert!(
-        brief.contains(
-            "Read the pull request with temet-work change watch#4 (with --by-commit for each \
-             commit), its files with temet-work show PROJECT PATH --at watch#4, and CI's results \
-             with temet-work ci watch#4. Read the review rounds listed above, with the author's \
-             replies; temet-work issue watch#4 lists the rounds again. Decide whether it merges."
-        ),
-        "{brief}"
-    );
-    assert!(
-        !brief.contains("the review points and the author's answers"),
-        "{brief}"
-    );
-}
-
-fn a_second_arbiter_is_given_every_review_round_with_the_replies_to_the_ruled_one() {
-    let (mut w, effects) = blocked_three_times();
-    arbiter_brief(&mut w, &effects, "arbiter-1");
-    run(
-        &mut w,
-        "arbiter-1",
-        &Command::Rule {
-            issue: watch4(),
-            approve: false,
-            reason: "a leaning tower drops its bell".into(),
-            question: None,
-        },
-    );
-    w.apply(&Event::AgentChanged {
-        agent: AgentId::new("arbiter-1"),
-        state: AgentState::Ended,
-        lost: false,
-    });
-    run(
-        &mut w,
-        "author-2",
-        &ready(&["propped the tower", "pinned the clapper"]),
-    );
-    let effects = run(
-        &mut w,
-        "reviewer-3",
-        &block(&["the prop is rotten"], &[], &[2]),
-    );
-    let brief = arbiter_brief(&mut w, &effects, "arbiter-2");
-    let later = "  Round 3: blocked\n    Change: unread; files opened: unread; took: unread\n    \
-        1. the tower leans\n       The author's reply: propped the tower\n       \
-        State: resolved by round 4\n    \
-        2. the clapper is loose\n       The author's reply: pinned the clapper\n       \
-        State: kept open by round 4\n  \
-        Round 4: blocked\n    Change: unread; files opened: unread; took: unread\n    \
-        1. the prop is rotten\n       The author's reply: none on record\n       \
-        State: not judged by a later round\n    \
-        2. the clapper is loose\n       The author's reply: none on record\n       \
-        State: not judged by a later round\n  \
-        The points of round 4 are the dispute: the author's answers to them are in the \
-        issue's messages, not here.\n";
-    assert!(
-        brief.contains(&format!("{FIRST_TWO_ROUNDS}{later}")),
-        "{brief}"
-    );
 }

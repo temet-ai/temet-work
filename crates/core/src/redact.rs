@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 #[cfg(test)]
+#[cfg(test)]
+#[cfg(test)]
 pub(crate) use temet_work_model::fixture::EXAMPLES;
 pub(crate) use temet_work_model::redact::in_place;
 pub use temet_work_model::redact::text;
