@@ -385,7 +385,7 @@ The program starts with these and nothing else:
 | Given | What |
 |---|---|
 | Variables | `PATH=/usr/local/bin:/usr/bin:/bin` and `LANG=C.UTF-8`, the same on every machine, and each granted variable with the daemon's value when it has one. Granting `PATH` or `LANG` gives the daemon's instead. `HOME` is not set unless it is granted. No `TEMET_WORK_*` variable can be. |
-| Secrets | `_meta.secrets`, an object of the granted secrets by name, in each call but `discover`. A manifest that asks for one secret gets it as `_meta.secret` as well. Each is read at each call from a variable or from a plain file of at most 64 KiB that only its owner may read. A call whose secret cannot be read is not sent. The values are taken out of the answer, or the error, of every family. |
+| Secrets | `_meta.secrets`, an object of the granted secrets by name, in each call but `discover`. A manifest that asks for one secret gets it as `_meta.secret` as well. Each is read at each call from a variable or from a plain file of at most 64 KiB that only its owner may read. A call whose secret cannot be read is not sent. The values are taken out of the answer, or the error, of every family, so a runtime that puts a granted secret in a program it returns, as a variable or an argument, has `[secret]` there instead. Such a runtime has to let the agent's program find its own credential. |
 | Folder | The manifest's folder. A runtime's call about a folder on this machine (`program`, `schedule_program`, `resume_program`, `trust`, `trust_program`, `has_session`, `has_session_program`) starts a program of its own in that folder, which ends after the answer. A folder that is on another machine is only named in the call. A runner holds its terminals, so it is one program, and a tracker's calls are about no folder. |
 
 ### Confinement on Linux
@@ -405,8 +405,7 @@ The other files beside the manifest are not readable unless `read` lists them, a
 `/proc`, `/etc/ssl/private`, the home folder or the daemon's configuration. A granted path may
 not hold or be in temet-work's configuration folder. On NixOS the libraries are in `/nix/store`,
 which the manifest has to ask for. A granted command that starts helpers of its own, as `git`
-does, needs each helper in `commands` by its path. A Python from a Debian package says it could
-not read `/etc/python3.N/sitecustomize.py` at its start and goes on, unless `read` has it.
+does, needs each helper in `commands` by its path.
 
 What is shown and not enforced, on any system: which host the program reaches, UDP, the
 arguments it gives a command, and Unix sockets. An interpreter it may start can run any script
