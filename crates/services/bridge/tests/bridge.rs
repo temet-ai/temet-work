@@ -411,3 +411,40 @@ fn a_runner_child_that_exits_reports_its_terminals_lost() {
         Some("watch#13")
     );
 }
+
+#[test]
+fn a_runtimes_call_about_a_folder_runs_there_when_it_has_a_manifest() {
+    use bridge::manifest::{Entry, Manifest};
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let entry = Entry {
+        family: "runtime".into(),
+        ..Entry::default()
+    };
+    let launch = Manifest::read(&folder.join("../../../tests/ext/runtime"))
+        .and_then(|m| m.granted(&entry, &[]))
+        .expect("granted");
+    let nobby = bridge::harness::start("nobby", launch).expect("starts");
+    nobby.rpc().record();
+    let shared = nobby.rpc().clone();
+    let at = folder.display().to_string();
+    assert_eq!(
+        nobby.trust_program(&folder).expect("a program").argv,
+        ["nobby-trust", at.as_str()]
+    );
+    assert!(shared.running() && shared.generation() == 1);
+    assert_eq!(nobby.rpc().recorded().len(), 1, "a placed call is recorded");
+    assert!(
+        nobby
+            .trust_program(std::path::Path::new("/nonexistent/watch"))
+            .is_some(),
+        "a folder on another machine is asked about all the same"
+    );
+    assert_eq!(
+        nobby.read_only().trust(&folder, &folder),
+        Err(
+            "extension nobby: harness.trust is in its acts, the calls that change something, and \
+             this run is read only"
+                .into()
+        )
+    );
+}

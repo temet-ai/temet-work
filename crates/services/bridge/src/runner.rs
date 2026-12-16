@@ -12,6 +12,7 @@ use runner::{
     Delivery, Feed, Program, Runner, RunnerError, Seen, Start, Status, TerminalId, Update, Wake,
 };
 
+use crate::launch::Launch;
 use crate::rpc::{self, Failed, Rpc};
 
 /// How often the feed's thread asks for updates.
@@ -63,11 +64,11 @@ struct Fed {
     retry: Mutex<(u32, Option<Instant>)>,
 }
 
-/// Starts the runner extension `id` as `command` and asks it what it is: an
+/// Starts the runner extension `id` as `launch` says and asks it what it is: an
 /// extension of another family or another major version is refused, naming
 /// both.
-pub fn start(id: &str, command: Vec<String>) -> Result<Bridged, String> {
-    let rpc = Rpc::new(id, wire::FAMILY, wire::MAJOR, wire::MINOR, command);
+pub fn start(id: &str, launch: impl Into<Launch>) -> Result<Bridged, String> {
+    let rpc = Rpc::new(id, wire::FAMILY, wire::MAJOR, wire::MINOR, launch);
     let minor = rpc
         .discover()?
         .protocol
@@ -90,6 +91,7 @@ fn runner_error(failed: Failed) -> RunnerError {
             .and_then(|d| serde_json::from_value::<RunnerError>(d).ok())
             .unwrap_or(RunnerError::Other(message)),
         Failed::Unanswered(why) | Failed::Stopped(why) => RunnerError::Other(why),
+        Failed::Refused(why) => RunnerError::Unreached(why),
     }
 }
 
@@ -97,6 +99,11 @@ impl Bridged {
     /// The transport, for a test that records what crosses it.
     pub fn rpc(&self) -> &Rpc {
         &self.inner.rpc
+    }
+
+    /// Its calls that change something ([`Rpc::acts`]).
+    pub fn acts(&self) -> std::collections::BTreeSet<String> {
+        self.inner.rpc.acts()
     }
 
     /// Sends `request`, starting the program again first when `restart` and

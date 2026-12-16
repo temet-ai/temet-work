@@ -330,9 +330,71 @@ contract. `temet-work ext test PROGRAM [ARG...]` runs the family's checks from
 `crates/conformance/tests/bridge.rs` runs them against the three examples and checks every
 line they exchange against the committed schema.
 
-Not built yet: grants and the narrowing of an extension's environment and folder (#83,
-with manifests), and a usage reader for a bridged runtime, which has none, as Gemini CLI,
+Not built yet: a usage reader for a bridged runtime, which has none, as Gemini CLI,
 opencode and Antigravity CLI have none.
+
+### Manifests and grants
+
+Built for issue #83, in `bridge::manifest` and `bridge::launch`. An extension says what it is
+and what it needs in `temet-ext.toml`, in the folder of its program:
+
+```toml
+id = "clacks"                     # a plain name
+version = "0.1.0"                 # its own version
+family = "tracker"                # runtime, runner or tracker
+protocol = "tracker/1.13"         # the contract it speaks, as discover answers it
+run = ["clacks", "--quiet"]       # a file in this folder, and its arguments
+acts = ["tracker.comment", "tracker.close"]  # its calls that change something
+
+[grants]
+net = ["clacks.example.com"]              # hosts, or *.example.com
+commands = [["git", "fetch", "*"]]        # programs it starts, with their arguments
+read = ["./watch.json", "~/.config/clacks"]
+write = ["~/.local/state/clacks"]         # read too
+env = ["CLACKS_REGION"]                   # variables of the daemon's
+secrets = ["CLACKS_TOKEN"]                # sent with each call, never a variable
+```
+
+This differs from the sketch under "Recommendation": one entry of the machine file is one
+family, so `family` and `protocol` take the place of `kinds` and `protocol_versions`, and
+`acts` is not under `[grants]`, because it takes nothing from the daemon.
+
+The manifest is refused when it does not parse, has a key this list lacks, is over 64 KiB, has
+a character a terminal does not show, names a family the build has no bridge for, or speaks
+another major version. `acts` takes the contract's own method names. A name it does not have is
+refused, unless the manifest speaks a newer minor version than the build. `run` names a file
+that is still in the manifest's folder once its links are followed.
+
+A path is whole (`/srv/clacks`), under the home folder (`~/NAME`), beside the manifest
+(`./NAME`) or `{folder}`, the folder a call is about. It has no `..`. The root, the home folder
+and any folder that holds the home folder are refused. In `commands`, the first word is a name
+on the program's `PATH` or a path, and `*` stands for any one argument, or for any number of
+them at the end. A list has at most 64 items and a command at most 32 words.
+
+The machine file grants each item by name. What it does not grant the program does not get. It
+may grant part of what the manifest asks for: a path under one asked for, one host of
+`*.example.com`, a command with its arguments filled in, or a `read` of something asked for in
+`write`. A grant the manifest does not ask for is refused. Paths are compared after their links
+are followed, and the followed path is the one granted, so a link out of a folder that was
+asked for is not part of it. Each granted path has to be there. At each start of the program the
+paths are followed again, and one that now leads elsewhere stops the start. The machine file may
+add to `acts` and cannot take from it.
+
+The program starts with these and nothing else:
+
+| Given | What |
+|---|---|
+| Variables | `PATH=/usr/local/bin:/usr/bin:/bin` and `LANG=C.UTF-8`, the same on every machine, and each granted variable with the daemon's value when it has one. Granting `PATH` or `LANG` gives the daemon's instead. `HOME` is not set unless it is granted. No `TEMET_WORK_*` variable can be. |
+| Secrets | `_meta.secrets`, an object of the granted secrets by name, in each call but `discover`. A manifest that asks for one secret gets it as `_meta.secret` as well. Each is read at each call from a variable or from a plain file of at most 64 KiB that only its owner may read. A call whose secret cannot be read is not sent. The values are taken out of the answer, or the error, of every family. |
+| Folder | The manifest's folder. A runtime's call about a folder on this machine (`program`, `schedule_program`, `resume_program`, `trust`, `trust_program`, `has_session`, `has_session_program`) starts a program of its own in that folder, which ends after the answer. A folder that is on another machine is only named in the call. A runner holds its terminals, so it is one program, and a tracker's calls are about no folder. |
+
+A call in `acts` is not made for a read-only run: `temet-work mcp --allow read`
+(`docs/commands.md`), a discussion session, `temet-work check`, and `temet-work ext test` of a
+tracker without `--writable`. The refusal comes before the program is started or asked. The
+daemon's own work, such as syncing issues and starting agents, is not a read-only run.
+
+An extension named by `command` in the machine file, with no manifest, starts as before
+(above), with no grants and no `acts`.
 
 ### One-shot harness calls
 

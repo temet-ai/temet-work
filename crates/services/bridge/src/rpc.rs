@@ -4,13 +4,17 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+
+use crate::launch::Launch;
+use crate::secret;
 
 /// How long a call waits for its answer, unless it says otherwise.
 pub const WAIT: Duration = Duration::from_secs(10);
@@ -26,10 +30,6 @@ type Handles = (
     Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>,
     Arc<AtomicBool>,
 );
-
-/// The variables an extension's program is started with, when the daemon has
-/// them; every other variable of the daemon's is left out.
-pub const PASSED_ON: &[&str] = &["PATH", "HOME", "LANG", "TMPDIR", "XDG_RUNTIME_DIR"];
 
 /// What `discover` answers: what the extension is.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -61,14 +61,18 @@ pub enum Failed {
     /// The program was not running, or exited before it answered, and the
     /// call was not to start it again. The text says which.
     Stopped(String),
+    /// Nothing was sent: the call is held back in a read-only run, or a secret
+    /// it carries cannot be read. The text says which.
+    Refused(String),
 }
 
 impl std::fmt::Display for Failed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Answered { message, .. } | Self::Unanswered(message) | Self::Stopped(message) => {
-                f.write_str(message)
-            }
+            Self::Answered { message, .. }
+            | Self::Unanswered(message)
+            | Self::Stopped(message)
+            | Self::Refused(message) => f.write_str(message),
         }
     }
 }
@@ -78,6 +82,8 @@ impl std::fmt::Display for Failed {
 #[derive(Clone)]
 pub struct Rpc {
     inner: Arc<Inner>,
+    /// Whether it refuses the calls a read-only run may not make.
+    read_only: bool,
 }
 
 struct Inner {
@@ -85,14 +91,16 @@ struct Inner {
     family: &'static str,
     major: u32,
     minor: u32,
-    command: Vec<String>,
+    launch: Launch,
+    /// The folder the child runs in, for a call about one.
+    folder: Option<PathBuf>,
     live: Mutex<Option<Live>>,
     next: AtomicU64,
     exits: Arc<AtomicU64>,
     stopped: AtomicBool,
     /// How many children have been started: the generation of the newest.
     spawns: AtomicU64,
-    recorded: Mutex<Option<Vec<Value>>>,
+    recorded: Arc<Mutex<Option<Vec<Value>>>>,
 }
 
 /// The running child.
@@ -126,14 +134,14 @@ pub fn intern(id: &str) -> &'static str {
 
 impl Rpc {
     /// The bridge to the extension `id` of `family`, whose contract this build
-    /// speaks at `major.minor`, run as `command`. Nothing is started until the
+    /// speaks at `major.minor`, started as `launch` says. Nothing is started until the
     /// first call.
     pub fn new(
         id: &str,
         family: &'static str,
         major: u32,
         minor: u32,
-        command: Vec<String>,
+        launch: impl Into<Launch>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -141,15 +149,72 @@ impl Rpc {
                 family,
                 major,
                 minor,
-                command,
+                launch: launch.into(),
+                folder: None,
                 live: Mutex::new(None),
                 next: AtomicU64::new(1),
                 exits: Arc::new(AtomicU64::new(0)),
                 stopped: AtomicBool::new(false),
                 spawns: AtomicU64::new(0),
-                recorded: Mutex::new(None),
+                recorded: Arc::default(),
             }),
+            read_only: false,
         }
+    }
+
+    /// This extension as a read-only run may call it: a call in its `acts` is refused
+    /// and never reaches the program.
+    #[must_use]
+    pub fn read_only(&self) -> Self {
+        Self {
+            read_only: true,
+            ..self.clone()
+        }
+    }
+
+    /// The methods of the family in its manifest's `acts` and the machine file's.
+    pub fn acts(&self) -> BTreeSet<String> {
+        let acts = self.inner.launch.granted.iter().flat_map(|g| &g.acts);
+        acts.filter_map(|a| Some(a.split_once('.')?.1.to_string()))
+            .collect()
+    }
+
+    /// Why a read-only run may not make the family's call `method`: it is in the
+    /// extension's `acts`. `None` when it may.
+    pub fn held_back(&self, method: &str) -> Option<String> {
+        let granted = self.inner.launch.granted.as_ref()?;
+        let name = format!("{}.{method}", self.inner.family);
+        granted.acts.contains(&name).then(|| {
+            format!(
+                "extension {}: {name} is in its acts, the calls that change something, and \
+                 this run is read only",
+                self.inner.id
+            )
+        })
+    }
+
+    /// The same extension with a child of its own that runs in `folder` and is given
+    /// `{folder}` as it, and that ends when this is dropped. `None` for an extension with no
+    /// manifest and for a folder that is not on this machine: those calls share one child.
+    pub fn in_folder(&self, folder: &Path) -> Option<Self> {
+        let inner = &self.inner;
+        (inner.launch.granted.is_some() && folder.is_dir()).then(|| Self {
+            inner: Arc::new(Inner {
+                id: inner.id,
+                family: inner.family,
+                major: inner.major,
+                minor: inner.minor,
+                launch: inner.launch.clone(),
+                folder: Some(folder.to_path_buf()),
+                live: Mutex::new(None),
+                next: AtomicU64::new(1),
+                exits: Arc::default(),
+                stopped: AtomicBool::new(false),
+                spawns: AtomicU64::new(0),
+                recorded: Arc::clone(&inner.recorded),
+            }),
+            read_only: self.read_only,
+        })
     }
 
     /// The extension's id.
@@ -219,6 +284,14 @@ impl Rpc {
                 found.protocol, self.inner.family, self.inner.major
             ));
         }
+        if let Some(granted) = &self.inner.launch.granted
+            && granted.protocol != found.protocol
+        {
+            return Err(format!(
+                "extension {id} speaks {}; its manifest says {}",
+                found.protocol, granted.protocol
+            ));
+        }
         Ok(found)
     }
 
@@ -237,20 +310,7 @@ impl Rpc {
     /// the answer's `result`, starting the program again first when it has
     /// exited.
     pub fn call(&self, method: &str, params: Value, wait: Duration) -> Result<Value, Failed> {
-        self.call_with(method, params, serde_json::Map::new(), wait)
-    }
-
-    /// [`Rpc::call`], with `meta`'s entries added to this one request's
-    /// `_meta`, such as a tracker's secret. They are sent to the program and
-    /// nowhere else: [`Rpc::record`] keeps the params without `_meta`.
-    pub fn call_with(
-        &self,
-        method: &str,
-        params: Value,
-        meta: serde_json::Map<String, Value>,
-        wait: Duration,
-    ) -> Result<Value, Failed> {
-        self.call_meta(method, params, meta, wait, true)
+        self.call_on(method, params, wait, true)
             .map(|(result, _)| result)
     }
 
@@ -264,15 +324,31 @@ impl Rpc {
         wait: Duration,
         restart: bool,
     ) -> Result<(Value, u64), Failed> {
-        self.call_meta(method, params, serde_json::Map::new(), wait, restart)
+        self.refused(method)?;
+        let secrets = match method {
+            "discover" => secret::Values::default(),
+            _ => secret::read(&self.inner.launch.secrets)
+                .map_err(|why| Failed::Refused(format!("extension {}: {why}", self.inner.id)))?,
+        };
+        self.send_call(method, params, &secrets, wait, restart)
     }
 
+    /// Refuses `method` when this is for a read-only run that may not make it.
+    fn refused(&self, method: &str) -> Result<(), Failed> {
+        match self.read_only.then(|| self.held_back(method)).flatten() {
+            Some(why) => Err(Failed::Refused(why)),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Rpc::call_on`] a running program, stopping it when `wait` is over.
     pub fn call_bounded(
         &self,
         method: &str,
         params: Value,
         wait: Duration,
     ) -> Result<(Value, u64), Failed> {
+        self.refused(method)?;
         let rpc = self.clone();
         let method = method.to_owned();
         let (tx, rx) = mpsc::channel();
@@ -309,11 +385,11 @@ impl Rpc {
         }
     }
 
-    fn call_meta(
+    fn send_call(
         &self,
         method: &str,
         params: Value,
-        meta: serde_json::Map<String, Value>,
+        secrets: &secret::Values,
         wait: Duration,
         restart: bool,
     ) -> Result<(Value, u64), Failed> {
@@ -332,13 +408,16 @@ impl Rpc {
             }
         };
         let kept = sent.clone();
-        let mut sent_meta = meta;
+        let mut sent_meta = serde_json::Map::new();
+        secrets.put(&mut sent_meta);
         sent_meta.insert("protocol".into(), self.protocol().into());
         sent_meta.insert("features".into(), json!([]));
         sent["_meta"] = Value::Object(sent_meta);
         let n = self.inner.next.fetch_add(1, Ordering::SeqCst);
         let line = json!({ "jsonrpc": "2.0", "id": n, "method": name, "params": sent });
-        let answer = self.send(n, &line, wait, restart);
+        let answer = self
+            .send(n, &line, wait, restart)
+            .map(|(answer, generation)| (secrets.taken_out(answer), generation));
         if let Some(calls) = lock(&self.inner.recorded).as_mut() {
             let mut call = json!({ "method": method, "params": kept });
             if let Ok((v, _)) = &answer {
@@ -486,36 +565,21 @@ impl Rpc {
         ))
     }
 
-    /// Starts the child, with the variables [`PASSED_ON`] only, in the home
-    /// folder, and the thread that reads its answers.
+    /// Starts the child as its [`Launch`] says, and the thread that reads its answers.
     fn spawn(&self) -> Result<Live, Failed> {
         let inner = &self.inner;
-        let Some((program, args)) = inner.command.split_first() else {
-            return Err(Failed::Unanswered(format!(
-                "extension {}: its command is empty",
-                inner.id
-            )));
-        };
-        let mut command = Command::new(program);
+        let failed = |why| Failed::Unanswered(format!("extension {}: {why}", inner.id));
+        let mut command = inner
+            .launch
+            .command(inner.folder.as_deref())
+            .map_err(failed)?;
         command
-            .args(args)
-            .env_clear()
-            .envs(
-                PASSED_ON
-                    .iter()
-                    .filter_map(|k| Some((*k, std::env::var_os(k)?))),
-            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        if let Some(home) = std::env::var_os("HOME") {
-            command.current_dir(home);
-        }
         let mut child = command.spawn().map_err(|e| {
-            Failed::Unanswered(format!(
-                "extension {}: cannot start {program}: {e}",
-                inner.id
-            ))
+            let program = command.get_program().to_string_lossy();
+            failed(format!("cannot start {program}: {e}"))
         })?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();

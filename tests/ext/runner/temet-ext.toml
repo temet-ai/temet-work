@@ -1,0 +1,10 @@
+# What colon is and what it asks for (docs/extensions.md, "Manifests and grants").
+id = "colon"
+version = "0.1.0"
+family = "runner"
+protocol = "runner/1.3"
+run = ["colon"]
+acts = ["runner.start", "runner.exec", "runner.send", "runner.enter", "runner.stop"]
+
+[grants]
+commands = [["cat"], ["sh", "*"]]
