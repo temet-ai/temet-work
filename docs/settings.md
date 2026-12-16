@@ -174,15 +174,21 @@ The reservation commits before the call starts. A fingerprint is called once, wi
 exception. When its call is known not to have reached the model, it is called once more
 after the daemon next starts, and never again after that. A call is known not to have
 reached the model when its program could not be started, when its 30 seconds to start had
-passed, or when its program exited with a failure and the runtime's sign-in check then
-says nobody is signed in. Claude Code and Codex have such a check. Gemini CLI and opencode
-always count as signed in. A program failure that an older version recorded without its
-text, for an issue that has no summary, also gets that one more call. While
-`summaries_per_hour` is 0 the second call waits. Each call counts against the limit
-until an hour after it finishes. Work has 30 seconds to start and 30 seconds to
+passed, or when its program exited with a failure, the daemon had given it no API key or
+sign-in file, and the runtime's sign-in check then says nobody is signed in. Claude Code
+and Codex have such a check. Gemini CLI and opencode always count as signed in. A call for
+a later input of the same issue ends the earlier input's second try. While
+`summaries_per_hour` is 0 the second call waits.
+
+A failure recorded before the daemon kept this is not called again. Its history says that
+the program failed, and leaves out whether the call had reached the model. The issue gets
+a new call when its title, body, stage or latest step result changes.
+
+Each call counts against the limit until an hour after it finishes. Work has 30 seconds to start and 30 seconds to
 run. A lost reservation counts until an hour after the daemon records the loss.
 Problems lists each failure with the first line the program wrote, as in
-`ankh#1 model process failed: Not logged in · Please run /login`. A late reply for an
+`ankh#1 model process failed: Not logged in · Please run /login`. The notice of it, and
+the message to each `notify` address, hold only `ankh#1 model process failed`. A late reply for an
 earlier fingerprint is discarded. While waiting or after a failure the issue keeps its
 last successful summary.
 

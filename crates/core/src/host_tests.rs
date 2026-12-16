@@ -4377,7 +4377,8 @@ fn summary_fingerprints_call_once() {
     calls.idle(&mut calls.started_again(&next), 60_015, "lost");
     assert_eq!(calls.count(), 5);
     failed_summaries_say_why_and_unsent_ones_get_one_more_call();
-    older_summary_failures_load_and_get_one_call();
+    older_summary_failures_load_and_are_not_called_again();
+    an_input_is_called_again_only_for_its_own_unsent_call();
 }
 
 /// A world with one issue whose summary waits for its first call.
@@ -4402,6 +4403,12 @@ fn failed_summaries_say_why_and_unsent_ones_get_one_more_call() {
         })
     };
     let signed_out = || failed(Failure::Exit, true, "Not logged in\t· Please run /login");
+    let told = |h: &Host| -> Vec<String> {
+        let kept = h.world().notices.values().flat_map(|owned| &owned.live);
+        let mut texts: Vec<_> = kept.map(|live| live.notice.text.clone()).collect();
+        texts.sort();
+        texts
+    };
     let token = format!("ghp_{}", "a".repeat(36));
     let masked = crate::redact::text(&token);
     assert_ne!(masked, token);
@@ -4443,10 +4450,12 @@ fn failed_summaries_say_why_and_unsent_ones_get_one_more_call() {
             Some(failed(
                 Failure::Exit,
                 false,
-                &format!("\u{1b}[31m{token}\u{1b}[0m refused"),
+                &format!("\u{1b}[31m{token}\u{1b}[0m, \u{1b}(B{token}, \u{9b}1m{token}"),
             )),
             false,
-            Some(format!("model process failed: {masked} refused")),
+            Some(format!(
+                "model process failed: {masked}, {masked}, {masked}"
+            )),
         ),
         (
             "a token over the cut",
@@ -4473,12 +4482,15 @@ fn failed_summaries_say_why_and_unsent_ones_get_one_more_call() {
         let calls = SummaryCalls::default();
         let mut host = calls.host(world.clone());
         let twice = reply.clone();
+        let failure = reply.as_ref().and_then(|r| r.as_ref().err()).map(|f| f.why);
         calls.1.lock().unwrap().extend(reply);
         calls.complete(&mut host, 2);
         let line = why.map(|why: String| format!("{id} {why}"));
         let shown = |h: &Host| h.problems().get("summary ankh#1").cloned();
         assert_eq!(shown(&host), line, "{case}");
         calls.idle(&mut host, 3, case);
+        let kind = failure.map(|why| format!("summary {id}: {id} {}", why.reason()));
+        assert_eq!(told(&host), Vec::from_iter(kind.clone()), "{case}");
         host.reload(World::from_loaded(
             host.world().objects(),
             Default::default(),
@@ -4493,9 +4505,24 @@ fn failed_summaries_say_why_and_unsent_ones_get_one_more_call() {
         }
         calls.idle(&mut next, 6, case);
         assert_eq!(shown(&next), line, "{case}");
+        assert_eq!(told(&next), Vec::from_iter(kind), "{case}");
         calls.idle(&mut calls.started_again(&next), 7, case);
         assert_eq!(calls.count(), 1 + usize::from(again), "{case}");
     }
+
+    let calls = SummaryCalls::default();
+    let mut host = calls.host(world.clone());
+    for key in ["summary clock", "summary ankh#9"] {
+        host.set_problem(key, Some("The clock's answer".into()));
+    }
+    calls.complete(&mut host, 2);
+    assert_eq!(
+        told(&host),
+        [
+            "summary ankh#9: ankh#9 summary failed",
+            "summary clock: clock summary failed"
+        ]
+    );
 
     let calls = SummaryCalls::default();
     let mut host = calls.host(world);
@@ -4530,34 +4557,40 @@ fn failed_summaries_say_why_and_unsent_ones_get_one_more_call() {
     assert_eq!(calls.count(), 2);
 }
 
-fn older_summary_failures_load_and_get_one_call() {
+fn older_summary_failures_load_and_are_not_called_again() {
     use serde_json::json;
     let (world, id) = summary_waits();
     let fingerprint = world.summaries.inputs[&id].fingerprint.clone();
-    let row = |latest, failure: &str| json!({"attempted": [fingerprint], "latest": latest, "failure": failure});
-    let mut reasoned = row(json!(null), "Exit");
+    let row = |attempted: &[&str], failure: &str| json!({"attempted": attempted, "latest": null, "failure": failure});
+    let mut reasoned = row(&[&fingerprint], "Exit");
     reasoned["said"] = json!("");
-    let summary = json!(crate::summary::example());
-    for (case, row, count) in [
-        ("exit", row(json!(null), "Exit"), 1),
-        ("timeout", row(json!(null), "Timeout"), 0),
-        ("exit with an empty reason", reasoned, 0),
-        ("exit after a summary", row(summary, "Exit"), 0),
+    let mut summarized = row(&[&fingerprint], "Exit");
+    summarized["latest"] = json!(crate::summary::example());
+    for (case, row) in [
+        ("exit with an empty reason", reasoned),
+        ("exit after a summary", summarized),
+        ("exit", row(&[&fingerprint], "Exit")),
+        ("timeout", row(&[&fingerprint], "Timeout")),
+        (
+            "timeout, then another input's exit",
+            row(&[&fingerprint, "~other"], "Exit"),
+        ),
     ] {
         let mut world = world.clone();
         let history = serde_json::from_value(row.clone()).unwrap();
-        assert_eq!(json!(history), row, "{case}");
         world.summaries.history.insert(id.clone(), history);
         let calls = SummaryCalls::default();
         let mut host = calls.started_again(&Host::new(world, vec![]));
-        if count == 1 {
-            let silent = Err(crate::summary::Failure::Exit.into());
-            calls.1.lock().unwrap().push_back(silent);
-            calls.complete(&mut host, 2);
-        }
+        calls.idle(&mut host, 2, case);
+        let mut host = calls.started_again(&host);
         calls.idle(&mut host, 3, case);
-        calls.idle(&mut calls.started_again(&host), 4, case);
-        assert_eq!(calls.count(), count, "{case}");
+        assert_eq!(json!(host.world().summaries.history[&id]), row, "{case}");
+        assert!(host.problems().contains_key("summary ankh#1"), "{case}");
+        let changed = host.world().observe_body(&id, "The new clock").unwrap();
+        host.handle(4, changed).unwrap();
+        calls.complete(&mut host, 4);
+        assert!(host.problems().is_empty(), "{case}");
+        assert_eq!(calls.count(), 1, "{case}");
     }
     let reservation = json!({"issue": id, "fingerprint": fingerprint, "started_ms": 41});
     for older in [
@@ -4566,6 +4599,57 @@ fn older_summary_failures_load_and_get_one_call() {
     ] {
         let event: Event = serde_json::from_value(older.clone()).unwrap();
         assert_eq!(json!(event), older);
+    }
+}
+
+fn an_input_is_called_again_only_for_its_own_unsent_call() {
+    use crate::summary::{Failed, Failure};
+    let failed = |why, unsent| Failed {
+        why,
+        said: None,
+        unsent,
+    };
+    for (first, second, again) in [
+        (failed(Failure::Timeout, false), None, 0),
+        (
+            failed(Failure::Timeout, false),
+            Some(failed(Failure::Exit, false)),
+            0,
+        ),
+        (
+            failed(Failure::Timeout, false),
+            Some(failed(Failure::Exit, true)),
+            0,
+        ),
+        (
+            failed(Failure::Exit, true),
+            Some(failed(Failure::Timeout, false)),
+            0,
+        ),
+        (failed(Failure::Exit, true), None, 1),
+    ] {
+        let case = format!("{first:?}, then {second:?}");
+        let (world, id) = summary_waits();
+        let calls = SummaryCalls::default();
+        let mut host = calls.host(world);
+        calls.1.lock().unwrap().push_back(Err(first));
+        calls.complete(&mut host, 2);
+        let body = |h: &Host, text| h.world().observe_body(&id, text).unwrap();
+        host.handle(3, body(&host, "The other clock")).unwrap();
+        if let Some(second) = second {
+            calls.1.lock().unwrap().push_back(Err(second));
+            calls.complete(&mut host, 4);
+        }
+        host.handle(5, body(&host, "The clock")).unwrap();
+        calls.idle(&mut host, 5, &case);
+        let before = calls.count();
+        let mut next = calls.started_again(&host);
+        if again == 1 {
+            calls.complete(&mut next, 6);
+        }
+        calls.idle(&mut next, 7, &case);
+        calls.idle(&mut calls.started_again(&next), 8, &case);
+        assert_eq!(calls.count(), before + again, "{case}");
     }
 }
 

@@ -132,16 +132,43 @@ fn start(call: CommandLine<'_>, prompt: &str) -> Result<String, Broken> {
     run(cmd, call.program, prompt)
 }
 
-/// Runs calls with `start` and keeps how the last one failed.
+/// The sign-in file `call` copies into its private folder, whether or not it is there.
+fn sign_in_file(
+    (var, path): (&str, &str),
+    get: impl Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
+    get(var)
+        .map(PathBuf::from)
+        .or_else(|| get("HOME").map(|p| PathBuf::from(p).join(path)))
+        .map(|home| home.join("auth.json"))
+}
+
+/// Whether the daemon hands `call` a key or a sign-in file, which a runtime's sign-in
+/// check may not count.
+fn hands_a_sign_in(call: &CommandLine<'_>, get: impl Fn(&str) -> Option<OsString>) -> bool {
+    call.keys
+        .iter()
+        .filter(|key| !matches!(**key, "HOME" | "USER"))
+        .any(|key| get(key).is_some_and(|v| !v.is_empty()))
+        || call
+            .auth
+            .and_then(|auth| sign_in_file(auth, &get))
+            .is_some_and(|file| file.is_file())
+}
+
+/// Runs calls with `start` and keeps how the last one failed, and whether it was handed
+/// a sign-in.
 struct Recorded<F> {
     start: F,
-    last: RefCell<Option<Broken>>,
+    last: RefCell<Option<(Broken, bool)>>,
 }
 
 impl<F: Fn(CommandLine<'_>, &str) -> Result<String, Broken>> Execute for Recorded<F> {
     fn execute(&self, call: CommandLine<'_>, prompt: &str) -> Result<String, Failure> {
+        let handed = hands_a_sign_in(&call, |key| std::env::var_os(key));
         let result = (self.start)(call, prompt);
-        self.last.replace(result.as_ref().err().cloned());
+        self.last
+            .replace(result.as_ref().err().map(|broken| (broken.clone(), handed)));
         result.map_err(|broken| broken.why)
     }
 }
@@ -167,12 +194,14 @@ pub(crate) fn ask(
     let result = runtime.one_shot(&call.model, &call.prompt, &run);
     result.map_err(|why| match run.last.into_inner() {
         None => why.into(),
-        Some(broken) => Failed {
+        Some((broken, handed)) => Failed {
             why,
             said: Some(broken.said),
             unsent: match broken.end {
                 End::NotStarted => true,
-                End::ExitedWithFailure => runtime.signed_in().is_ok_and(|s| !s.signed_in),
+                End::ExitedWithFailure => {
+                    runtime.signed_in().is_ok_and(|s| !s.signed_in) && !handed
+                }
                 End::Other => false,
             },
         },
@@ -218,16 +247,12 @@ pub fn command(
         std::fs::write(file, contents).map_err(|_| Failure::Exit)?;
     }
     if let Some((var, path)) = call.auth {
-        let home = get(var)
-            .map(PathBuf::from)
-            .or_else(|| get("HOME").map(|p| PathBuf::from(p).join(path)))
-            .ok_or(Failure::Exit)?;
+        let file = sign_in_file((var, path), &get).ok_or(Failure::Exit)?;
         let fresh = dir.join(path);
         std::fs::create_dir_all(&fresh).map_err(|_| Failure::Exit)?;
         cmd.env(var, &fresh);
-        if home.join("auth.json").is_file() {
-            std::fs::copy(home.join("auth.json"), fresh.join("auth.json"))
-                .map_err(|_| Failure::Exit)?;
+        if file.is_file() {
+            std::fs::copy(file, fresh.join("auth.json")).map_err(|_| Failure::Exit)?;
         }
     }
     if let Some(var) = call.fresh {
@@ -391,6 +416,7 @@ mod tests {
     struct Scripted<'a> {
         program: &'a str,
         script: &'a str,
+        keys: &'a [&'a str],
         signed_in: Result<bool, ()>,
         checks: std::sync::atomic::AtomicUsize,
     }
@@ -403,7 +429,12 @@ mod tests {
             crate::FakeHarness.program(brief)
         }
         fn one_shot(&self, _: &str, prompt: &str, run: &dyn Execute) -> Result<String, Failure> {
-            run.execute(CommandLine::new(self.program, &["-c", self.script]), prompt)
+            let args = ["-c", self.script];
+            let call = CommandLine {
+                keys: self.keys,
+                ..CommandLine::new(self.program, &args)
+            };
+            run.execute(call, prompt)
         }
         fn signed_in(&self) -> Result<crate::SignIn, String> {
             self.checks
@@ -488,6 +519,7 @@ mod tests {
             let runtime = Scripted {
                 program: "/bin/sh",
                 script,
+                keys: &["HOME", "USER", "WATCH_KEY_NOT_SET"],
                 signed_in,
                 checks: Default::default(),
             };
@@ -496,9 +528,23 @@ mod tests {
             assert!(began.elapsed() < Duration::from_secs(2), "{case}");
             assert_eq!(runtime.checks.into_inner(), checks, "{case}");
         }
+        let keyed = Scripted {
+            program: "/bin/sh",
+            script: "echo overloaded; exit 1",
+            keys: &["PATH"],
+            signed_in: Ok(false),
+            checks: Default::default(),
+        };
+        assert_eq!(
+            ask(&keyed, &call, 1, start),
+            exited(false, "overloaded"),
+            "a key the sign-in check does not see"
+        );
+        assert_eq!(keyed.checks.into_inner(), 1);
         let absent = Scripted {
             program: "/watch/none",
             script: "",
+            keys: &[],
             signed_in: Ok(false),
             checks: Default::default(),
         };
@@ -584,6 +630,22 @@ mod tests {
                 None,
             ),
         ];
+        let file = Some(("WATCH_HOME", ".codex"));
+        for (keys, auth, value, handed) in [
+            (&["HOME", "USER"][..], None, "k", false),
+            (&["HOME", "WATCH_KEY"], None, "k", true),
+            (&["WATCH_KEY"], None, "", false),
+            (&["WATCH_KEY"], file, "", true),
+            (&[], Some(("HOME", ".codex")), "", false),
+        ] {
+            let call = CommandLine { keys, auth, ..line };
+            let get = |key: &str| match key {
+                "HOME" => Some(home.into()),
+                "WATCH_KEY" => Some(value.into()),
+                _ => None,
+            };
+            assert_eq!(hands_a_sign_in(&call, get), handed, "{keys:?}, {auth:?}");
+        }
         for (name, call, own, file) in cases {
             for (proxy, kept) in [("set", &proxied[..]), ("empty", &[]), ("unset", &[])] {
                 let dir = scratch.0.join(format!("{name}-{proxy}"));

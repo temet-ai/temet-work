@@ -122,10 +122,6 @@ pub struct History {
 impl History {
     fn may_retry(&self, fingerprint: &str) -> bool {
         self.unsent.as_deref() == Some(fingerprint)
-            || (self.failure == Some(Failure::Exit)
-                && self.said.is_none()
-                && self.latest.is_none()
-                && self.attempted.contains(fingerprint))
     }
 }
 
@@ -258,9 +254,6 @@ impl Summaries {
             return;
         }
         history.unsent = None;
-        if history.failure == Some(Failure::Exit) {
-            history.said.get_or_insert_default();
-        }
         if self.current(r) {
             self.remove_pending(&r.issue);
         }
@@ -365,6 +358,17 @@ impl World {
             },
         );
         self.summaries.enqueue(id);
+    }
+
+    /// The line under the Problems key `key` of a failed summary, without what its program
+    /// wrote, even when its failure is not known; none for any other key.
+    pub(crate) fn summary_notice(&self, key: &str) -> Option<String> {
+        let id = key.strip_prefix("summary ")?;
+        let why = IssueId::parse(id).and_then(|id| self.summaries.history.get(&id)?.failure);
+        Some(format!(
+            "{id} {}",
+            why.map_or("summary failed", Failure::reason)
+        ))
     }
 
     /// Each issue whose current input may be tried once more, with its fingerprint.
