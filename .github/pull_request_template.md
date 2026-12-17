@@ -1,3 +1,6 @@
+<!-- Title: "type(N): description", as the issue is titled, N being the issue's number. With no issue,
+"type: description". The type is fix, feat, perf, refactor, docs, test or chore. -->
+
 ## What this changes
 
 <!-- What the change does for someone using temet-work, and why. Link the issue if there is one. -->

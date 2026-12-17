@@ -29,6 +29,7 @@ pub mod history;
 pub mod host;
 pub mod ids;
 pub mod investigation;
+pub mod issue_title;
 pub mod launch;
 pub mod leases;
 pub mod lifecycle;

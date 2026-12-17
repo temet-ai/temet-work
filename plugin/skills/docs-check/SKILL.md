@@ -42,9 +42,9 @@ The project is `$TEMET_WORK_PROJECT` in a scheduled run. Otherwise ask for its i
 6. If something is stale, file one issue with this exact title, so the daemon refuses a second one while the first is open:
 
    ```sh
-   temet-work file watch "Docs name what the code no longer has" - <<'BODY'
+   temet-work file watch "docs: the docs name what the code no longer has" - <<'BODY'
    ## What it is for
-   Readers of the docs are sent to things the code no longer has. Checked at COMMIT.
+   The docs name things the code no longer has at COMMIT, and should name only what it has.
 
    ## What changes
    - docs/lamps.md:14 names `--wick`. The flag is now `--oil` (src/lamps.rs:30).

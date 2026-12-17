@@ -1613,14 +1613,25 @@ The shipped flow and this repository use these settings.
 
 ```toml
 [project]
+issue_types = ["fix", "feat", "perf", "refactor", "docs", "test", "chore"]
 issue_sections = ["What it is for", "What changes", "Done when", "Out of scope"]
 filed_by = true
 ```
 
+With `issue_types`, a new issue's title is `type: description`, such as
+`fix: the gate stays open after dusk`. The type is one of the list, and the description has
+at most 80 characters. The daemon refuses another title and says how to write it. On the
+project's next sync it puts the issue's number in, as `fix(812): the gate stays open after
+dusk`. It does the same for an issue filed in the tracker itself, unless someone outside the
+project filed it. It writes each title once. A flow that omits `issue_types` takes any title and
+changes none.
+
 The daemon checks `file`, new mirror issues and analysts' code offers against
 the destination project. Headings use `##` or `###`. Case and a trailing colon
 do not matter. Lines inside fenced code blocks do not count. The investigator
-and analyst briefs list the requirements for each destination.
+and analyst briefs list the requirements for each destination. Where a project lists
+`issue_types`, they also ask for a first section of one sentence: what happens now, and what
+is expected instead. The daemon does not check that sentence.
 
 A custom flow that omits `issue_sections` requires no headings. Independently,
 omitting `filed_by` or setting it to false makes attribution optional. An issue created

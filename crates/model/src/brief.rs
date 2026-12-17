@@ -1811,6 +1811,16 @@ pub struct Covered {
 fn filing_rules(formats: &[(ProjectId, crate::flow::Facts)]) -> String {
     let mut text = String::new();
     for (project, facts) in formats {
+        if !facts.issue_types.is_empty() {
+            text.push_str(&format!(
+                "For {project}, write the title as \"type: description\". The type is one of {}. The \
+                 description says in at most {} characters what is wrong or missing. The issue's number \
+                 goes in once it is filed. Start the issue body's first section with one sentence that \
+                 says what happens now and what is expected instead.\n",
+                facts.issue_types.join(", "),
+                crate::issue_title::DESCRIPTION_CHARS,
+            ));
+        }
         if !facts.issue_sections.is_empty() {
             text.push_str(&format!(
                 "For {project}, include these headings in the issue body: ## {}.\n",

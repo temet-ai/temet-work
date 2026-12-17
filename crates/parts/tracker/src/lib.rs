@@ -1698,6 +1698,8 @@ pub struct Trackers {
     /// not yet hold as done.
     closing: BTreeSet<IssueId>,
     reopening: BTreeSet<IssueId>,
+    /// The titles the part has put an issue's key in, each written once.
+    keyed: BTreeSet<(IssueId, String)>,
     commented_closes: BTreeSet<IssueId>,
     /// The issues whose finding is being posted, or whose close after it runs.
     closing_findings: BTreeMap<IssueId, temet_work_world::finding::Closing>,
@@ -1802,7 +1804,7 @@ struct Checked {
     open: Vec<TrackedIssue>,
     milestones: Result<Vec<TrackedMilestone>, TrackerError>,
     /// The closes to ask for again: an issue the loop closed that is still
-    /// open, or whose close failed.
+    /// open, or whose close failed. With them, the titles to put a key in.
     closes: Vec<Effect>,
     /// Each dependency not listed, as written, and whether it is closed, or why
     /// that cannot be known.
@@ -2249,6 +2251,29 @@ impl Trackers {
             }
         }
         open
+    }
+
+    /// The retitles that put each open issue's key in its title, where the project lists
+    /// title types and the issue is not an outsider's.
+    fn key_titles(
+        &mut self,
+        world: &World,
+        source: &ProjectId,
+        open: &[TrackedIssue],
+    ) -> Vec<Effect> {
+        let format = world.issue_format(source);
+        open.iter()
+            .filter(|t| !t.from_outside && !t.closed)
+            .filter_map(|t| {
+                let title = format.keyed_title(&t.title, &t.key)?;
+                let issue = IssueId::new(source.0.clone(), t.key.as_str());
+                let retitle = Effect::Retitle {
+                    issue: issue.clone(),
+                    title: title.clone(),
+                };
+                (world.acts_on(&retitle) && self.keyed.insert((issue, title))).then_some(retitle)
+            })
+            .collect()
     }
 
     /// `open`, the issues the tracker of `source` lists now, with each link
@@ -3290,6 +3315,7 @@ impl Trackers {
                 .into_iter()
                 .map(|issue| Effect::Reopen { issue }),
         );
+        closes.extend(self.key_titles(world, &source, &open));
         let dependencies: Vec<(IssueId, String, Route)> =
             unknown_dependencies(world, &source, &open)
                 .into_iter()
@@ -6216,6 +6242,49 @@ mod tests {
             why,
             "the fake tracker did not take the title of issue 9 of ankh/morpork: not found: \
              ankh/morpork#9"
+        );
+    }
+
+    #[test]
+    fn a_sync_puts_an_issues_key_in_its_typed_title_with_one_write() {
+        let mut w = configured();
+        let shared = Shared(Arc::new(Mutex::new(fake())));
+        {
+            let mut fake = shared.fake();
+            fake.issues[0].1.title = "fix: the gate stays open".into();
+            let mut outside = issue("3", None);
+            outside.title = "fix: the bell is cracked".into();
+            outside.from_outside = true;
+            fake.issues.push(("ankh/morpork".into(), outside));
+        }
+        let mut part = Trackers::default().every(0);
+        part.add(Box::new(shared.clone()));
+        let mut asked = Vec::new();
+        for now in 0..4 {
+            let due = part.due(&w, now);
+            let mut events = due.events;
+            for work in due.work {
+                if let Outcome::Done {
+                    events: more,
+                    effects,
+                } = part.settled(work.wait(), &w, now)
+                {
+                    events.extend(more);
+                    asked.extend(effects);
+                }
+            }
+            apply(&mut w, &events);
+            if now == 2 {
+                assert_eq!(
+                    carry_out_here(&mut part, &asked[0], &w, now),
+                    Outcome::done()
+                );
+            }
+        }
+        assert_eq!(asked, [retitle("1", "fix(1): the gate stays open")]);
+        assert_eq!(
+            w.issues[&IssueId::new("ankh", "1")].title,
+            "fix(1): the gate stays open"
         );
     }
 

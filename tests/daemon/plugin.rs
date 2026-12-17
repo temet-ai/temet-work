@@ -216,7 +216,7 @@ fn plugin_skill_commands() {
     let report = || {
         Yard::as_run(Command::File {
             project: ProjectId::new("watch"),
-            title: "Docs name what the code no longer has".into(),
+            title: "docs: the docs name what the code no longer has".into(),
             body: "Filed by session watch-12.\n## What it is for\ndocs/lamps.md:4 names --wick\n\
                    ## What changes\nName --oil\n## Done when\nIt does\n## Out of scope\nSwans"
                 .into(),

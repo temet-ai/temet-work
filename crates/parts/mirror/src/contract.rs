@@ -55,7 +55,7 @@ pub fn issue_write(
     });
     let id = "kettle";
     let write: Write=serde_json::from_value(serde_json::json!({
-        "kind":"issue","title":"Replace the kettle",
+        "kind":"issue","title":"feat: replace the kettle",
         "body":"Filed by session watch-1.\n## What it is for\n## What changes\n## Done when\n## Out of scope",
         "depends_on":[7,7],"workflow":{"until":"plan-review"}
     })).unwrap();
@@ -145,7 +145,7 @@ impl Part for ReadBack {
         Outcome::Done {
             events: vec![temet_work_core::Event::IssueSynced {
                 issue: issue.clone(),
-                title: "Replace the kettle".into(),
+                title: "feat: replace the kettle".into(),
                 milestone: None,
                 labels: None,
                 order: 1,
