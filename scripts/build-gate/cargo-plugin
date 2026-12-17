@@ -5,7 +5,8 @@
 # ~/.local/bin/cargo-<plugin>. cargo finds plugins on PATH, and a plugin's own builds run through
 # $CARGO, the real cargo, so the cargo wrapper never sees them: `cargo insta test`, `cargo sqlx
 # prepare` and a script that runs cargo-nextest directly all come here instead. Inside a build
-# that holds a slot, or with BUILD_GATE=off, it runs the real plugin as it is.
+# that holds a slot it runs the real plugin as it is; with BUILD_GATE=off, at low priority
+# without waiting.
 self="${BASH_SOURCE[0]}"
 name="${0##*/}"
 real=""
@@ -22,7 +23,7 @@ if [[ -z "${real}" ]]; then
   exit 127
 fi
 lib="${HOME}/.local/share/temet-work/build-gate.sh"
-if [[ -n "${BUILD_GATE_HELD:-}" || "${BUILD_GATE:-}" == off || ! -r "${lib}" ]]; then
+if [[ -n "${BUILD_GATE_HELD:-}" || ! -r "${lib}" ]]; then
   exec "${real}" "$@"
 fi
 # shellcheck source=heavy-build.sh

@@ -6,7 +6,8 @@
 # A heavy subcommand (check, clippy, build, test, nextest, bench, install) waits for a build slot
 # and runs at low priority on half the processors, like every other heavy build on the machine.
 # Everything else, and any cargo started inside a build that holds a slot, goes straight to the
-# real cargo: the next cargo on PATH after this one. BUILD_GATE=off skips the gate.
+# real cargo: the next cargo on PATH after this one. BUILD_GATE=off skips the wait and the cap on
+# processors, never the low priority.
 self="${BASH_SOURCE[0]}"
 real=""
 IFS=: read -r -a cargo_gate_dirs <<< "${PATH}"
@@ -22,7 +23,7 @@ if [[ -z "${real}" ]]; then
   exit 127
 fi
 lib="${HOME}/.local/share/temet-work/build-gate.sh"
-if [[ -n "${BUILD_GATE_HELD:-}" || "${BUILD_GATE:-}" == off ]]; then
+if [[ -n "${BUILD_GATE_HELD:-}" ]]; then
   exec "${real}" "$@"
 fi
 if [[ ! -r "${lib}" ]]; then

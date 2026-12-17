@@ -55,8 +55,10 @@ heavy_build_run work cargo test -p my-crate     # or: heavy_build_run deploy car
 A script that also runs where the gate is not installed checks for the file first and runs
 the command as it is when the file is missing.
 
-`BUILD_GATE=off` runs a build without the gate. `BUILD_GATE_SLICE=` (empty) turns the scopes
-and the memory governor off.
+`BUILD_GATE=off` starts a build at once: it takes no slot, does not wait for memory and has no cap
+on processors. It still runs at low priority, in its slice and under the memory governor, so it
+gives way to the desktop and the sessions like any other build. `BUILD_GATE_SLICE=` (empty) turns
+the scopes and the memory governor off.
 
 ## What it does not cover
 

@@ -84,6 +84,12 @@ out="$(BUILD_GATE_DIR="$scratch/memdeploy" BUILD_GATE_FLOOR_MB=100000000 \
   bash -c 'source "$1"; heavy_build_run deploy echo ran' _ "$lib" 2>&1)"
 eq "a deploy build does not wait for memory" "ran" "$out"
 
+# ── BUILD_GATE=off: no wait and no job cap, still low priority ─────────────
+job off A work 1 & sleep 0.3; BUILD_GATE=off BUILD_GATE_JOBS=3 BUILD_GATE_DIR="$scratch/off" bash -c \
+  'source "$1"; heavy_build_run work sh -c "echo off ni\$(nice) jobs\${CARGO_BUILD_JOBS:-} >> \"$2\""' _ "$lib" "$scratch/off.log"
+wait
+eq "BUILD_GATE=off runs at once, at low priority, without the job cap" "start A,off ni19 jobs,end A," "$(order off)"
+
 # ── the job cap and the status ─────────────────────────────────────────────
 eq "the build runs on the job cap" "3" "$(BUILD_GATE_JOBS=3 BUILD_GATE_DIR="$scratch/jobs" \
   bash -c 'source "$1"; heavy_build_run work sh -c "echo \$CARGO_BUILD_JOBS"' _ "$lib")"
@@ -116,7 +122,13 @@ eq "a light subcommand goes straight to the real cargo" "real::--version" "$(shi
 out="$(shim +stable check -p x)"
 [[ "$out" =~ ^real:[0-9]+:\+stable\ check\ -p\ x$ ]] && ok "a heavy subcommand runs holding a slot, past the shim on PATH twice" \
   || bad "a heavy subcommand runs holding a slot, past the shim on PATH twice" "$out"
-eq "BUILD_GATE=off skips the gate" "real::test" "$(BUILD_GATE=off shim test)"
+printf '#!/bin/sh\nnice\n' > "$scratch/realbin/cargo-fakenice"
+chmod +x "$scratch/realbin/cargo-fakenice"
+cp "$root/scripts/build-gate/cargo-plugin" "$scratch/shimbin/cargo-fakenice"
+eq "BUILD_GATE=off keeps a plugin at low priority" "19" "$(HOME="$home" PATH="$shim_path" BUILD_GATE=off cargo-fakenice)"
+out="$(BUILD_GATE=off shim test)"
+[[ "$out" =~ ^real:[0-9]+:test$ ]] && ok "BUILD_GATE=off still sends cargo through the gate's priority" \
+  || bad "BUILD_GATE=off still sends cargo through the gate's priority" "$out"
 eq "inside a held build the shim passes through" "real:9:build" "$(BUILD_GATE_HELD=9 shim build)"
 out="$(HOME="$scratch/nohome" PATH="$shim_path" cargo check 2>&1)"
 [[ "$out" == *"runs without the build gate"* && "$out" == *"real::check" ]] \
