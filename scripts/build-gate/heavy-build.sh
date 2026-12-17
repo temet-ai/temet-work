@@ -33,7 +33,8 @@
 # Everywhere: nice 19 for work and 10 for deploy, an idle or lowest I/O class where ionice exists,
 # and at most half the processors per build (BUILD_GATE_JOBS, else CARGO_BUILD_JOBS).
 #
-# BUILD_GATE=off runs a build without the gate. BUILD_GATE_SLICE names the work slice; empty
+# BUILD_GATE=off starts a build at once, without a slot, the wait for memory or the job cap. It
+# keeps the priority, the scope and the governor. BUILD_GATE_SLICE names the work slice; empty
 # turns scopes and the governor off.
 
 # cargo's built-in aliases b, c and t count as build, check and test. run and doc stay exempt: a
@@ -284,22 +285,18 @@ heavy_build_govern() {
     done
 }
 
-# heavy_build_acquire <class> [what]: waits for the class's slot and takes it on fd 7, records
-# who holds it, exports BUILD_GATE_HELD and starts the governor. Inside a held build, or with
-# BUILD_GATE=off, it does nothing. It never fails: a gate that cannot work lets the build run.
-heavy_build_acquire() {
+# heavy_build_take_slot <class> [what]: waits for the class's slot and takes it on fd 7, and
+# records who holds it. Returns 1 when the gate's folder cannot be used.
+heavy_build_take_slot() {
     local class="${1:-work}" dir
-    HEAVY_BUILD_MINE=""
-    HEAVY_BUILD_GOVERNOR=""
-    [[ -z "${BUILD_GATE_HELD:-}" && "${BUILD_GATE:-}" != off ]] || return 0
     dir="$(heavy_build_dir)"
-    mkdir -p "${dir}" 2>/dev/null || return 0
+    mkdir -p "${dir}" 2>/dev/null || return 1
     if [[ "${class}" == deploy ]]; then
-        exec 7<>"${dir}/deploy" || return 0
+        exec 7<>"${dir}/deploy" || return 1
         if ! heavy_build_flock 7 try; then
             echo "heavy-build: another deploy build is running; this one starts when it ends:" >&2
             heavy_build_holders "${dir}" >&2
-            heavy_build_flock 7 wait || { exec 7>&-; return 0; }
+            heavy_build_flock 7 wait || { exec 7>&-; return 1; }
         fi
         HEAVY_BUILD_FILE="${dir}/deploy"
     else
@@ -308,6 +305,17 @@ heavy_build_acquire() {
     # No field may be empty: read with a tab IFS merges consecutive tabs.
     printf '%s\t%s\t%s\t%s\t%s\n' "$$" "$(date +%s)" "${BUILD_GATE_SESSION:-${CLAUDE_CODE_SESSION_ID:-none}}" \
         "${PWD}" "${2:-}" > "${HEAVY_BUILD_FILE}" 2>/dev/null || true
+    return 0
+}
+
+# heavy_build_acquire <class> [what]: takes the class's slot (with BUILD_GATE=off, none), exports
+# BUILD_GATE_HELD and starts the governor. Inside a held build it does nothing. It never fails: a
+# gate that cannot work lets the build run.
+heavy_build_acquire() {
+    HEAVY_BUILD_MINE=""
+    HEAVY_BUILD_GOVERNOR=""
+    [[ -z "${BUILD_GATE_HELD:-}" ]] || return 0
+    if [[ "${BUILD_GATE:-}" != off ]]; then heavy_build_take_slot "$@" || return 0; fi
     HEAVY_BUILD_MINE=1
     export BUILD_GATE_HELD="$$"
     if heavy_build_can_govern; then
@@ -331,18 +339,19 @@ heavy_build_release() {
 }
 
 # heavy_build_run <class> <command…>: the command through the gate, at the class's priority, on
-# the job cap. Returns the command's status.
+# the job cap (with BUILD_GATE=off, without the cap). Returns the command's status.
 heavy_build_run() {
     local class="${1:-work}" status=0 word
     shift
-    if [[ -n "${BUILD_GATE_HELD:-}" || "${BUILD_GATE:-}" == off ]]; then
+    if [[ -n "${BUILD_GATE_HELD:-}" ]]; then
         "$@" || status=$?
         return "${status}"
     fi
     local prefix=()
     while IFS= read -r word; do prefix+=("${word}"); done < <(heavy_build_priority "${class}")
+    [[ "${BUILD_GATE:-}" == off ]] || prefix+=(env "CARGO_BUILD_JOBS=$(heavy_build_jobs)")
     heavy_build_acquire "${class}" "$*"
-    "${prefix[@]}" env "CARGO_BUILD_JOBS=$(heavy_build_jobs)" "$@" 5>&- 6>&- 7>&- || status=$?
+    "${prefix[@]}" "$@" 5>&- 6>&- 7>&- || status=$?
     heavy_build_release
     return "${status}"
 }
