@@ -118,12 +118,14 @@ fn no_issue_format_headings_are_in_the_cores_code() {
         "Done when",
         "Out of scope",
     ];
+    let types = ["fix", "feat", "perf", "refactor", "docs", "test", "chore"];
     for text in [
         temet_work_core::flow::DEFAULT_FLOW,
         include_str!("../../../.temet/flow.toml"),
     ] {
         let facts = temet_work_core::flow::parse(text).unwrap().facts;
         assert_eq!(facts.issue_sections, headings);
+        assert_eq!(facts.issue_types, types);
         assert!(facts.filed_by);
     }
     let tests=regex::Regex::new(r"(?ms)^([ \t]*)#\[cfg\(test\)\]\s*(?:#\[[^\n]+\]\s*)*(?:pub(?:\(crate\))?\s+)?mod\s+\w+\s*\{").unwrap();

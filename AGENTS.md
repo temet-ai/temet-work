@@ -65,6 +65,10 @@ run for that push; a docs-only pull request reports the `rust` job as skipped.
   and never writes out a fixture another test already builds. Merging tests, or
   deleting one whose every assertion another test makes, loses no check. A crate over
   the budget is brought back under it by combining tests, never by raising the limit.
+- An issue is titled `type: description`, the type one of fix, feat, perf, refactor, docs, test and
+  chore, and the description at most 80 characters that say what is wrong or missing. Its text opens
+  with one sentence: what happens now, and what is expected instead. The daemon puts its number in, as
+  `fix(812): the gate stays open after dusk`. A pull request and its commits take the issue's title.
 - What review finds is fixed in the pull request under review, while the fix is cheap.
   Never file it as a new issue: issues filed on work just done keep the work from ever
   finishing.

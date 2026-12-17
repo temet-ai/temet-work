@@ -115,7 +115,7 @@ fn project_issue_format_applies_to_file_and_issue_write() {
         repo: "FAKE:CITY/Ankh".into(),
         guard: Default::default(),
         write: crate::write::Write::Issue {
-            title: "Boots".into(),
+            title: "fix: the boots leak".into(),
             body: body.into(),
             labels: vec![],
             milestone: None,
@@ -258,12 +258,14 @@ fn project_issue_format_applies_to_file_and_issue_write() {
     );
 }
 
+/// A filing of `title` as a fix, or of a blank title as it is.
 fn file(project: &str, title: &str, milestone: Option<&str>) -> Command {
+    let kind = if title.trim().is_empty() { "" } else { "fix: " };
     Command::File {
         labels: Vec::new(),
         part_of: None,
         project: ProjectId::new(project),
-        title: title.into(),
+        title: format!("{kind}{title}"),
         body: BODY.into(),
         milestone: milestone.map(String::from),
         depends_on: vec![IssueId::new("ankh", "1")],
@@ -287,7 +289,7 @@ fn file_takes_the_groups_last_milestone_by_default() {
             group: watch(),
             agent: me.clone(),
             source: ankh(),
-            title: "Wind the clock".into(),
+            title: "fix: Wind the clock".into(),
             body: BODY.into(),
             milestone: Some(MilestoneId::new("Second")),
             depends_on: vec![IssueId::new("ankh", "1")],
@@ -389,7 +391,7 @@ fn file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name()
         labels: Vec::new(),
         part_of: None,
         project: ankh(),
-        title: "Wind the clock".into(),
+        title: "fix: wind the clock".into(),
         body: BODY.into(),
         milestone: None,
         depends_on: vec![IssueId::new("ankh", "1"), IssueId::new("ankh", "1")],
@@ -402,7 +404,7 @@ fn file_links_each_issue_it_waits_for_once_and_refuses_one_no_tracker_can_name()
         labels: Vec::new(),
         part_of: None,
         project: ankh(),
-        title: "Wind the clock".into(),
+        title: "fix: wind the clock".into(),
         body: BODY.into(),
         milestone: None,
         depends_on: vec![IssueId::new("pseudopolis", "4")],
@@ -513,7 +515,7 @@ fn file_is_refused_for_a_milestone_the_group_does_not_take() {
     let piece = |milestone| Command::File {
         labels: Vec::new(),
         project: ankh(),
-        title: "Wind the clock".into(),
+        title: "feat: wind the clock".into(),
         body: BODY.into(),
         milestone,
         depends_on: vec![],
@@ -546,7 +548,18 @@ fn file_is_refused_for_an_open_issue_with_the_same_title() {
     let empty =
         crate::command::filing(&w, Some(&me), &file("ankh", " ", None)).expect_err("no title");
     assert_eq!(empty, "an issue needs a title");
+    let mut untyped = file("ankh", "Wind the clock", None);
+    if let Command::File { title, .. } = &mut untyped {
+        *title = "Wind the clock".into();
+    }
+    let why = crate::command::filing(&w, Some(&me), &untyped).expect_err("no type");
+    assert!(
+        why.starts_with("the title \"Wind the clock\" needs a type"),
+        "{why}"
+    );
     let mut w = w;
+    w.issues.get_mut(&IssueId::new("ankh", "1")).unwrap().title = "feat(1): issue 1".into();
+    assert!(crate::command::filing(&w, Some(&me), &file("ankh", "issue 1", None)).is_err());
     close_by_loop(&mut w, "ankh", "1");
     assert!(crate::command::filing(&w, Some(&me), &file("ankh", "issue 1", None)).is_ok());
 }

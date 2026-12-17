@@ -867,6 +867,8 @@ pub fn filing(world: &World, by: Option<&AgentId>, command: &Command) -> Result<
     if title.is_empty() {
         return Err("an issue needs a title".into());
     }
+    let format = world.issue_format(project);
+    format.check_title(title)?;
     if let Some(group) = group
         && let sources = world.group_sources(group)
         && !sources.contains(project)
@@ -921,7 +923,11 @@ pub fn filing(world: &World, by: Option<&AgentId>, command: &Command) -> Result<
             list.join(", ")
         ));
     }
-    let same = |t: &str| t.trim().eq_ignore_ascii_case(title);
+    let same = |t: &str| {
+        format
+            .title_description(t)
+            .eq_ignore_ascii_case(format.title_description(title))
+    };
     let titled = || {
         world
             .issues
@@ -956,7 +962,7 @@ pub fn filing(world: &World, by: Option<&AgentId>, command: &Command) -> Result<
         agent: by.cloned().unwrap_or_else(|| AgentId::new(PERSON)),
         source: project.clone(),
         title: title.to_string(),
-        body: world.issue_format(project).issue_body(
+        body: format.issue_body(
             body,
             by.and_then(|id| world.agents.get(id)?.session_id.as_deref()),
         )?,
@@ -1188,10 +1194,18 @@ fn check_after_version(
                     "write {id} was sent before with another write; an id names one write"
                 ));
             }
-            if let crate::write::Write::Issue { body, workflow, .. } = write {
+            if let crate::write::Write::Issue {
+                title,
+                body,
+                workflow,
+                ..
+            } = write
+            {
                 let project = world.issue_target(repo)?;
                 if let Some(project) = &project {
-                    world.issue_format(project).check_body(body)?;
+                    let format = world.issue_format(project);
+                    format.check_title(title)?;
+                    format.check_body(body)?;
                 }
                 if let Some(initial) = workflow {
                     let project = project.ok_or_else(|| {

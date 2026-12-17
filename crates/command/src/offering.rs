@@ -386,11 +386,11 @@ pub fn offer_offering(
             if title.trim().is_empty() {
                 return Err("a code change needs a title".into());
             }
+            let format = world.issue_format(&offer.project);
+            format.check_title(title)?;
             Change::Code {
                 title: title.trim().into(),
-                text: world
-                    .issue_format(&offer.project)
-                    .issue_body(text, analyst.and_then(|a| a.session_id.as_deref()))?,
+                text: format.issue_body(text, analyst.and_then(|a| a.session_id.as_deref()))?,
             }
         }
         Change::Lesson { lesson_kind, text } => {

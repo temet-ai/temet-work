@@ -1,11 +1,16 @@
 ---
 name: Work
 about: A change or a fix - what it is for, what changes, and what good looks like
+title: "fix: "
 ---
+
+<!-- Title: "type: description". The type is fix, feat, perf, refactor, docs, test or chore. The
+description says in at most 80 characters what is wrong or missing. The issue's number goes in once
+it is filed, as in "fix(812): the gate stays open after dusk". -->
 
 ## What it is for
 
-<!-- The work and why it is needed: what is wrong or missing today, and for whom. -->
+<!-- One sentence: what happens now, and what is expected instead. -->
 
 ## What changes
 

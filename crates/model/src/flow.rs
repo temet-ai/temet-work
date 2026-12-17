@@ -158,6 +158,8 @@ pub struct Run {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
     pub issue_sections: Vec<String>,
+    /// The types an issue's title starts with ([`crate::issue_title`]); any title when empty.
+    pub issue_types: Vec<String>,
     pub filed_by: bool,
     /// Whether an issue branch follows the default branch before review.
     pub rebase_before_review: Option<bool>,
@@ -194,6 +196,7 @@ impl Facts {
         let pick = |own: &Option<String>, d: Option<String>| own.clone().or(d);
         Facts {
             issue_sections: self.issue_sections.clone(),
+            issue_types: self.issue_types.clone(),
             filed_by: self.filed_by,
             rebase_before_review: self.rebase_before_review.or(d.rebase_before_review),
             branch: pick(&self.branch, d.branch),
@@ -415,6 +418,19 @@ pub fn parse(text: &str) -> Result<Flow, String> {
                     })
                     .collect::<Result<_, _>>()?,
                 Some(_) => return Err("issue_sections must be a list of headings".into()),
+            },
+            issue_types: match p.get("issue_types") {
+                None => Vec::new(),
+                Some(toml::Value::Array(items)) => items
+                    .iter()
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase()))
+                            .map(str::to_owned)
+                            .ok_or("issue_types needs words of lowercase letters")
+                    })
+                    .collect::<Result<_, _>>()?,
+                Some(_) => return Err("issue_types must be a list of words".into()),
             },
             filed_by: p
                 .get("filed_by")

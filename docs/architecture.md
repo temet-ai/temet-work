@@ -1205,7 +1205,7 @@ A check that fails on a pull request is read again on the default branch's head
 (`CodeHost::main_ci`, once for the repository whatever the number of pull requests that failed
 in the same read). When the same check fails there too, `ChecksFinished` carries it in `on_main`,
 not in `failing`: the issue waits as "main is red: CHECK" (`Issue::main_red`) with its round, its
-send-back count and its author's step unchanged, and one issue titled "Main is red: CHECK" is filed
+send-back count and its author's step unchanged, and one issue titled "Main is red: CHECK", with a `fix: ` type where the project lists `issue_types`, is filed
 in the repository's project, by the daemon, unless an open issue of that title or another held issue
 already covers it (`World::main_red`; a second pull request names the one filed). A report that
 also has checks failing only on the pull request goes back to the author with those. While issues

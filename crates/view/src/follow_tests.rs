@@ -679,7 +679,7 @@ fn creations_change_only_their_project_and_replay_without_a_sync() {
     let issue = Write::Issue {
         depends_on: Vec::new(),
         workflow: None,
-        title: "Boots".into(),
+        title: "fix: the boots leak".into(),
         body: format!(
             "Filed by session watch-12.\n## What it is for\n## What changes\n## Done when\n## Out of scope\n{NOTE}"
         ),

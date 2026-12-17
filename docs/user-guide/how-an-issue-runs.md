@@ -43,7 +43,7 @@ The author starts once:
 - a work folder is free in each repository the issue changes: a git worktree of your checkout that temet-work makes for the issue, or the checkout itself when the project says `authors = "main"`; a project with `authors = 2` has at most two authors working at once;
 - a machine that accepts the project has a free session ([Session and command slots](https://github.com/temet-ai/temet-work/blob/main/docs/configuration.md#session-and-command-slots)).
 
-The author works in that folder until the change merges, writes the code and opens a pull request in each repository with `Closes #N` in its description. Its brief tells it never to deploy to a shared or production machine. It then runs `temet-work ready ISSUE PULL`, without waiting for a deploy. When the stage has a `check` command, the daemon runs it at the submitted commit first, and a failure goes back to the author.
+The author works in that folder until the change merges, writes the code and opens a pull request in each repository with `Closes #N` in its description. The pull request has the issue's title, `fix(12): the gate stays open after dusk`, with the issue's number. Its brief tells it never to deploy to a shared or production machine. It then runs `temet-work ready ISSUE PULL`, without waiting for a deploy. When the stage has a `check` command, the daemon runs it at the submitted commit first, and a failure goes back to the author.
 
 ## Review
 

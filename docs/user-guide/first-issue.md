@@ -26,12 +26,16 @@ A group works the milestones it lists from the start; you do not have to run the
 
 ## Write the issue
 
-The refiner reads the issue and the code it touches, then writes a plan. The plan is a list of checks: one for each "Done when" line, each with the command, test or page that proves it. An issue the refiner can plan has four sections, the ones in temet-work's own issue template:
+The refiner reads the issue and the code it touches, then writes a plan. The plan is a list of checks: one for each "Done when" line, each with the command, test or page that proves it.
+
+Write the title as `type: description`, such as `fix: the gate stays open after dusk`. The type is one of `fix`, `feat`, `perf`, `refactor`, `docs`, `test` and `chore`, and the description says in at most 80 characters what is wrong or missing. Leave the number out. temet-work puts it in once the issue has one: `fix(12): the gate stays open after dusk`. A project with its own `.temet/flow.toml` sets its types there, or takes any title ([Issue format](../configuration.md#issue-format)).
+
+An issue the refiner can plan has four sections, the ones in temet-work's own issue template:
 
 ```markdown
 ## What it is for
 
-What is wrong or missing today, and for whom.
+One sentence: what happens now, and what is expected instead.
 
 ## What changes
 

@@ -45,7 +45,7 @@ fn kettle() -> Command {
             depends_on: Vec::new(),
             workflow: None,
             milestone_name: None,
-            title: "The Watch needs a new kettle".into(),
+            title: "feat: the Watch needs a new kettle".into(),
             body: "Nobby broke it.".into(),
             labels: Vec::new(),
             milestone: None,

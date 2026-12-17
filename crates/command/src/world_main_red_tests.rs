@@ -44,7 +44,7 @@ fn a_check_failing_on_main_holds_the_issue_and_files_one_issue_for_all_that_repo
     let (mut w, id) = awaiting_ci();
     let before = w.issues[&id].clone();
     let effects = w.apply(&finished(&id, &[], &["test"]));
-    assert_eq!(files(&effects), ["Main is red: test"], "{effects:?}");
+    assert_eq!(files(&effects), ["fix: Main is red: test"], "{effects:?}");
     assert!(
         !effects
             .iter()
@@ -78,7 +78,7 @@ fn a_check_failing_on_main_holds_the_issue_and_files_one_issue_for_all_that_repo
         group: GroupId::new("watch"),
         agent: AgentId::new("daemon"),
         issue: filed.clone(),
-        title: "Main is red: test".into(),
+        title: "fix: Main is red: test".into(),
         milestone: None,
         unlinked: Vec::new(),
     });
@@ -93,7 +93,7 @@ fn a_check_failing_on_main_holds_the_issue_and_files_one_issue_for_all_that_repo
     w.apply(&Event::IssueSynced {
         labels: None,
         issue: filed.clone(),
-        title: "Main is red: test".into(),
+        title: "fix(99): Main is red: test".into(),
         milestone: None,
         depends_on: Vec::new(),
         order: 99,
@@ -163,5 +163,5 @@ fn a_held_issue_is_released_by_the_recovery_and_a_new_head_and_own_failures_send
         ),
         "only its own failure goes to the author"
     );
-    assert_eq!(files(&effects), ["Main is red: test"]);
+    assert_eq!(files(&effects), ["fix: Main is red: test"]);
 }

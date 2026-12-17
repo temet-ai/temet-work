@@ -1034,7 +1034,7 @@ fn the_analysts_brief_names_its_reads_and_no_stage_change() {
     analysing(&mut w);
     w.apply(&crate::flow::tests::format_file(
         "ankh",
-        "issue_sections=['Why','Check']",
+        "issue_types=['fix','feat']\nissue_sections=['Why','Check']",
     ));
     let other = ProjectId::new("klatch");
     w.apply(&Event::ProjectAdded {
@@ -1053,6 +1053,12 @@ fn the_analysts_brief_names_its_reads_and_no_stage_change() {
     let task = launch.brief.task;
     assert!(
         task.contains("For ankh, include these headings in the issue body: ## Why, ## Check."),
+        "{task}"
+    );
+    assert!(
+        task.contains(
+            "For ankh, write the title as \"type: description\". The type is one of fix, feat."
+        ) && !task.contains("For klatch, write the title"),
         "{task}"
     );
     assert!(
@@ -1276,7 +1282,7 @@ fn a_code_variant_files_one_issue_and_is_kept_when_it_merges() {
         Some(&agent),
         &offer(
             Change::Code {
-                title: "Rota checks".into(),
+                title: "feat: rota checks".into(),
                 text: text.into(),
             },
             &k.working[..1],
@@ -1313,7 +1319,7 @@ fn a_code_variant_files_one_issue_and_is_kept_when_it_merges() {
         group: watch(),
         agent: agent.clone(),
         issue: issue.clone(),
-        title: "Rota checks".into(),
+        title: "feat: rota checks".into(),
         milestone: None,
         unlinked: Vec::new(),
     });
@@ -1333,7 +1339,7 @@ fn missing_closes_gives_nothing_for_an_offering_not_withdrawn_or_whose_issue_is_
         Some(&agent),
         &offer(
             Change::Code {
-                title: "Rota checks".into(),
+                title: "feat: rota checks".into(),
                 text: text.into(),
             },
             &k.working[..1],
@@ -1348,7 +1354,7 @@ fn missing_closes_gives_nothing_for_an_offering_not_withdrawn_or_whose_issue_is_
     w.apply(&Event::IssueSynced {
         labels: None,
         issue: issue.clone(),
-        title: "Rota checks".into(),
+        title: "feat: rota checks".into(),
         milestone: None,
         depends_on: vec![],
         order: 77,
@@ -1361,7 +1367,7 @@ fn missing_closes_gives_nothing_for_an_offering_not_withdrawn_or_whose_issue_is_
         group: watch(),
         agent,
         issue: issue.clone(),
-        title: "Rota checks".into(),
+        title: "feat: rota checks".into(),
         milestone: None,
         unlinked: Vec::new(),
     });
@@ -1381,7 +1387,7 @@ fn missing_closes_gives_nothing_for_an_offering_not_withdrawn_or_whose_issue_is_
     w.apply(&Event::IssueSynced {
         labels: None,
         issue: issue.clone(),
-        title: "Rota checks".into(),
+        title: "feat: rota checks".into(),
         milestone: None,
         depends_on: vec![],
         order: 77,

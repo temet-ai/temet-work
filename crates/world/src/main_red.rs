@@ -13,12 +13,15 @@ impl World {
     /// The open issue in `repo`'s project filed for `check`, if any.
     fn main_red_filed(&self, repo: &crate::ids::ProjectId, check: &str) -> Option<IssueId> {
         let title = main_red_title(check);
+        let format = self.issue_format(repo);
         self.issues
             .values()
             .find(|i| {
                 &i.id.project == repo
                     && i.stage != Stage::Done
-                    && i.title.trim().eq_ignore_ascii_case(&title)
+                    && format
+                        .title_description(&i.title)
+                        .eq_ignore_ascii_case(&title)
             })
             .map(|i| i.id.clone())
     }
@@ -63,7 +66,9 @@ impl World {
                     group: group.clone(),
                     agent: crate::ids::AgentId::new(FILER),
                     source: red.repo.clone(),
-                    title: main_red_title(&red.check),
+                    title: self
+                        .issue_format(&red.repo)
+                        .title_of("fix", main_red_title(&red.check)),
                     body: format!(
                         "The check {} fails on the default branch of {}, and on the pull request \
                          of {issue}. Pull requests that wait for it run their checks again once \
@@ -91,6 +96,8 @@ impl World {
         title: &str,
         filed: &IssueId,
     ) {
+        let format = self.issue_format(repo);
+        let title = format.title_description(title);
         for m in self
             .issues
             .values_mut()

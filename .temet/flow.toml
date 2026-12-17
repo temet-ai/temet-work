@@ -3,6 +3,7 @@
 # ~/.config/temet-work/config.toml are a person's to change (AGENTS.md, Rules).
 
 [project]
+issue_types = ["fix", "feat", "perf", "refactor", "docs", "test", "chore"]
 issue_sections = ["What it is for", "What changes", "Done when", "Out of scope"]
 filed_by = true
 
@@ -21,7 +22,11 @@ For each loop, timer or event handler the plan adds or changes, and each request
 makes on every pass, it states how often \
 it runs idle and busy and on how many machines, what each run costs, how a failure reaches a \
 person, and the test that holds it to that rate by counting its calls through a fake. \
-First read the issue against its sections: What it is for, What changes, Done when (each line \
+First read the issue's title. It reads `type(N): description`: the type is one of fix, feat, perf, \
+refactor, docs, test and chore, N is the issue's number, and the description says in at most 80 \
+characters what is wrong or missing. When it does not, correct it with `gh issue edit N --title`. \
+Then read the issue against its sections: What it is for (one sentence: what happens now, and what \
+is expected instead), What changes, Done when (each line \
 says how and where it is checked) and Out of scope. When one is missing or a Done when line \
 names no check or needs a deploy, add them below the filer's words, which stay unchanged under `## Asked` at the top \
 of the issue (add that heading when it is missing), with `gh issue edit N --body-file -`, \
@@ -87,7 +92,10 @@ Never deploy to a shared or production machine, and never wait for a deploy befo
 the pull request ready. \
 Look at a screenshot once and write down what it shows; \
 work from what you wrote, not by opening the image again. The review stage reviews the pull request in a session of its own: do not \
-run a reviewer agent yourself. Open the pull request with `Closes #N` in its description. On a later round, fix only what the review \
+run a reviewer agent yourself. Title the pull request and its commits as the issue is titled, \
+`type(N): description`, N being the issue's number and not the pull request's. When the change differs \
+from what the issue describes, keep `type(N): ` and describe the change in at most 80 characters. \
+Open the pull request with `Closes #N` in its description. On a later round, fix only what the review \
 points name, answer each by its number, and before you push run the check each point names \
 and the tests of the crates you touched."""
 

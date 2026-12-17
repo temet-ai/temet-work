@@ -10,6 +10,7 @@
 # folder the role files are in. A project may also set build, test, check and setup
 # commands; by default there are none.
 [project]
+issue_types = ["fix", "feat", "perf", "refactor", "docs", "test", "chore"]
 issue_sections = ["What it is for", "What changes", "Done when", "Out of scope"]
 filed_by = true
 branch = "issue-{n}"
@@ -19,8 +20,11 @@ agents = ".claude/agents"
 [[stage]]
 name = "plan"
 brief = """
-Write the plan for this issue. Read the issue against its sections: What it is for, What \
-changes, Done when (each line says how and where it is checked) and Out of scope. Where one \
+Write the plan for this issue. Its title reads `type(N): description`: the type is one of fix, feat, \
+perf, refactor, docs, test and chore, N is the issue's number, and the description says in at most \
+80 characters what is wrong or missing. Where the title does not, correct it. Read the issue \
+against its sections: What it is for (one sentence: what happens now, and what is expected \
+instead), What changes, Done when (each line says how and where it is checked) and Out of scope. Where one \
 is missing or a Done when line names no check or needs a deploy, add it below the filer's words and say in the \
 plan what you added. \
 No issue waits for a deploy before it merges: a Done when line is something the branch and \
@@ -58,7 +62,9 @@ Build the change the approved plan describes, in this issue's worktree, on its b
 the project's build and test commands before you push. \
 Never deploy to a shared or production machine, and never wait for a deploy before marking \
 the pull request ready. \
-Open the pull request with \
+Title the pull request and its commits as the issue is titled, `type(N): description`, N being the \
+issue's number and not the pull request's. When the change differs from what the issue describes, \
+keep `type(N): ` and describe the change in at most 80 characters. Open the pull request with \
 `Closes #N` in its description. On a later round, fix only the points the review or the \
 arbiter's ruling names, answer each by its number, and push to the same pull request."""
 

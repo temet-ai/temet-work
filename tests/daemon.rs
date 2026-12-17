@@ -4768,7 +4768,7 @@ agent = "clerk"
             labels: Vec::new(),
             part_of: None,
             project: temet_work_core::ids::ProjectId::new("ankh"),
-            title: title.into(),
+            title: format!("fix: {title}"),
             body: "Filed by session watch-12.\n## What it is for\n## What changes\n## Done when\n## Out of scope\nWind it nightly.".into(),
             milestone: None,
             depends_on: vec![IssueId::new("ankh", "1")],
@@ -4797,7 +4797,7 @@ agent = "clerk"
             Command::File {
             labels: Vec::new(),
             project: temet_work_core::ids::ProjectId::new(project),
-            title: title.into(),
+            title: format!("fix: {title}"),
             body: "Filed by session watch-12.\n## What it is for\nThe watch needs a clock.\n\n## What changes\nWind it.\n\n\
                    ## Done when\nIt strikes on time.\n\n## Out of scope\nBells.".into(),
             milestone: None,
@@ -5069,7 +5069,7 @@ agent = "clerk"
             group: GroupId::new("watch"),
             agent: AgentId::new("investigator-1"),
             issue: filed.clone(),
-            title: "Wind the clock".into(),
+            title: "fix: Wind the clock".into(),
             milestone: Some(temet_work_core::ids::MilestoneId::new("First")),
             unlinked: Vec::new(),
         }));
