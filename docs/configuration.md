@@ -3544,12 +3544,13 @@ in place of `~/.local/bin` into the units it writes.
 
 The restart rules are all in the drop-in, so they apply to the machine's own service unit too.
 The service restarts the daemon when it stops, after 5 s and then after a longer wait each
-time, up to 2 minutes (`RestartSec`, `RestartSteps`, `RestartMaxDelaySec`). After 5 starts in
-10 minutes (`StartLimitBurst`, `StartLimitIntervalSec`) systemd stops starting it, the unit
-shows in `systemctl --user --failed`, and `OnFailure` runs `temet-workd-failed.service`. That
-runs `temet-work daemon-failed`, which posts one message to each distinct `notify` address the
-machine file's projects name ("Notices to a webhook"), saying the daemon stopped, how often it
-started and why its last start failed.
+time, up to 2 minutes (`RestartSec`, `RestartSteps`, `RestartMaxDelaySec`). With
+`RestartMode=direct` a start that fails and is tried again does not run `OnFailure`. After 5
+starts in 10 minutes (`StartLimitBurst`, `StartLimitIntervalSec`) systemd stops starting it,
+the unit shows in `systemctl --user --failed`, and `OnFailure` runs
+`temet-workd-failed.service`. That runs `temet-work daemon-failed`, which posts one message to
+each distinct `notify` address the machine file's projects name ("Notices to a webhook"),
+saying the daemon stopped, how often it started and why its last start failed.
 
 Each start and each failed start is a line in `starts`, beside the event log
 (`~/.local/state/temet-work/starts`). `temet-work health` reads it and exits 1 when the daemon
