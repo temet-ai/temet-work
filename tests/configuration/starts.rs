@@ -54,6 +54,7 @@ fn the_shipped_unit_stops_where_health_fails_and_tells_the_webhooks() {
         (WINDOW_MS / 1_000).to_string()
     );
     assert_eq!(value("OnFailure"), "temet-workd-failed.service");
+    assert_eq!(value("RestartMode"), "direct");
     assert!(value("RestartMaxDelaySec").parse::<u64>().is_ok());
     let failed =
         std::fs::read_to_string(dir.join("temet-workd-failed.service")).expect("the failure unit");
