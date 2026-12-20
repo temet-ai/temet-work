@@ -4,8 +4,9 @@
 
 pub use temet_work_model::files::without_commit;
 pub use temet_work_model::files::{
-    AddAnswers, Authors, File, Given, KEYS, Key, MachineProject, NewAgent, NewGroup, PROJECT_FILE,
-    ProjectAnswers, ProjectFile, ProjectFileState, QUESTIONS, Question, RepoSays, comment,
-    commented_keys, find, home, misplaced, of_a_project_file, parse_project, quote, settings_table,
-    unknown, write_agent, write_group, write_machine_project, write_project, written,
+    AddAnswers, Authors, File, Given, KEYS, Key, Lacks, MachineProject, NewAgent, NewGroup,
+    PROJECT_FILE, ProjectAnswers, ProjectFile, ProjectFileState, QUESTIONS, Question, RepoSays,
+    comment, commented_keys, find, home, misplaced, of_a_project_file, parse_project, quote,
+    settings_table, unknown, write_agent, write_group, write_machine_project, write_project,
+    written,
 };

@@ -26,6 +26,11 @@ links to the project's tracker. When all pieces are done, the daemon posts a com
 parent naming the pieces and closes it in the tracker. When a person closes and reopens
 the parent, the daemon clears its list of pieces along with its plan.
 
+`temet-work add --create OWNER/NAME`, and Enroll in a client that sends the same, sends the
+folder's files that git does not ignore, and its history when it has one, to a new GitHub
+repository, private unless the person chose public. Nothing is sent without that flag or press, or
+when a file is named like a secret.
+
 The daemon keeps which projects' automatic work a person paused, each with the time, in the
 database's `facts` table under the kind `project_pause`, until the project is started again. The
 pause and the start are events that name the project and nothing else.

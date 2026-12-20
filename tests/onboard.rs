@@ -117,7 +117,7 @@ struct Fake {
 }
 
 impl Host for Fake {
-    fn create(&self, repo: &str) -> Result<String, String> {
+    fn create(&self, repo: &str, public: bool) -> Result<String, String> {
         let bare = self
             .dir
             .join(format!("{}.git", repo.replace([':', '/'], "-")));
@@ -132,7 +132,8 @@ impl Host for Fake {
                 bare.to_str().unwrap(),
             ],
         );
-        self.created.borrow_mut().push(repo.into());
+        let kind = if public { "public" } else { "private" };
+        self.created.borrow_mut().push(format!("{repo} {kind}"));
         Ok(bare.to_string_lossy().into_owned())
     }
     fn address(&self, repo: &str) -> String {
@@ -485,7 +486,10 @@ fn new_creates_the_repository_with_its_file_as_the_first_commit() {
     .unwrap()
     .0;
     let added = onboard::new(a, &machine, MACHINE, &host, None, false).expect("made");
-    assert_eq!(*host.created.borrow(), ["github:ankh-morpork/bells"]);
+    assert_eq!(
+        *host.created.borrow(),
+        ["github:ankh-morpork/bells private"]
+    );
     let log = Command::new("git")
         .arg("-C")
         .arg(&path)
@@ -708,11 +712,115 @@ fn add_enrolls_a_folder_with_no_question_in_a_group_of_its_own_that_begins_pause
     assert!(host.opened.borrow().is_empty());
 }
 
+/// One folder at a time that lacks git, a commit, an origin or a pushed branch.
+fn add_makes_a_private_repository_for_a_folder_that_has_none_only_when_told_to_and_never_with_a_secret()
+ {
+    let dir = folder("create");
+    let host = Fake {
+        dir: dir.clone(),
+        ..Fake::default()
+    };
+    let machine = dir.join("config.toml");
+    let outside = std::env::temp_dir().join(format!("tw-create-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&outside);
+    let place = Folder(outside);
+    let bare = |name: &str, steps: &[&[&str]]| {
+        let at = place.join(name);
+        std::fs::create_dir_all(at.join("docs")).unwrap();
+        std::fs::write(at.join("docs/shifts.md"), "Night\n").unwrap();
+        std::fs::write(at.join("notes.txt"), "Count the spoons\n").unwrap();
+        std::fs::write(at.join(".gitignore"), "notes.txt\n").unwrap();
+        for step in steps {
+            git(&at, step);
+        }
+        at
+    };
+    let enroll = |at: &Path, flags: &[&str], print: bool| {
+        onboard::add(answers(at, flags), &machine, "", &host, None, print)
+    };
+    let who = [
+        "-c",
+        "user.name=Sam Vimes",
+        "-c",
+        "user.email=vimes@example.com",
+    ];
+    let start = [&who[..], &["commit", "--quiet", "-m", "Start"]].concat();
+    let init: &[&str] = &["init", "--quiet", "--initial-branch", "main"];
+    let all: &[&str] = &["add", "--all"];
+    for (name, steps) in [
+        ("no-git", vec![]),
+        ("no-commit", vec![init]),
+        ("no-origin", vec![init, all, &start[..]]),
+    ] {
+        let at = bare(name, &steps);
+        let before = std::fs::read_dir(&at).unwrap().count();
+        let why = enroll(&at, &[], false).expect_err(name);
+        assert!(why.contains("--create OWNER/NAME"), "{name}: {why}");
+        assert!(why.contains("pushes 2 files"), "{name}: {why}");
+        let repo = format!("ankh-morpork/{name}");
+        let plan = enroll(&at, &["--create", &repo], true).expect("says what it would do");
+        assert!(onboard::printed(&plan, true).contains("private"), "{name}");
+        assert_eq!(std::fs::read_dir(&at).unwrap().count(), before, "{name}");
+        assert!(
+            host.created.borrow().is_empty(),
+            "{name}: nothing is made yet"
+        );
+
+        std::fs::write(at.join("docs/id_ed25519"), "KEY=1\n").unwrap();
+        if name != "no-origin" {
+            let why = enroll(&at, &["--create", &repo], false).expect_err("a secret");
+            assert!(why.contains("docs/id_ed25519"), "{why}");
+            assert!(host.created.borrow().is_empty());
+        }
+        std::fs::remove_file(at.join("docs/id_ed25519")).unwrap();
+
+        let made = enroll(&at, &["--create", &repo], false).expect(name);
+        assert_eq!(made.id, name);
+        assert_eq!(
+            host.created.borrow_mut().split_off(0),
+            [format!("github:{repo} private")]
+        );
+        let files = Command::new("git")
+            .arg("-C")
+            .arg(dir.join(format!("github-ankh-morpork-{name}.git")))
+            .args(["ls-tree", "-r", "--name-only", "main"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&files.stdout),
+            ".gitignore\ndocs/shifts.md\n",
+            "{name}: what git ignores stays here"
+        );
+        std::fs::remove_file(&machine).unwrap();
+    }
+
+    let half = bare("half", &[init, all, &start[..]]);
+    let origin = dir.join("half.git");
+    git(
+        &dir,
+        &[
+            "init",
+            "--quiet",
+            "--bare",
+            "-b",
+            "main",
+            origin.to_str().unwrap(),
+        ],
+    );
+    let address = address("ankh-morpork/half");
+    git(&half, &["remote", "add", "origin", &address]);
+    let instead = format!("url.{}.insteadOf", origin.display());
+    git(&half, &["config", &instead, &address]);
+    let on = enroll(&half, &["--create", "ankh-morpork/half"], false).expect("it goes on");
+    assert_eq!(on.said[0], "pushed its branch");
+    assert!(host.created.borrow().is_empty(), "it is not made twice");
+}
+
 /// A machine where one runtime is signed in.
 struct SignedIn(&'static str);
 
 impl Host for SignedIn {
-    fn create(&self, _: &str) -> Result<String, String> {
+    fn create(&self, _: &str, _: bool) -> Result<String, String> {
         Err("no repository is made".into())
     }
     fn address(&self, repo: &str) -> String {
@@ -912,6 +1020,7 @@ fn without_a_terminal_add_and_new_refuse_naming_the_flags_they_lack_and_new_asks
     let rota = dir.join("rota");
     std::fs::create_dir_all(&rota).unwrap();
     git(&rota, &["init", "--quiet"]);
+    std::fs::write(rota.join("README.md"), "# Rota\n").unwrap();
     let why = add(&dir, answers(&rota, &[]), &host, true).expect_err("no remote");
     assert!(
         why.contains("is not a git checkout with an origin"),
@@ -936,6 +1045,7 @@ fn new_and_add_validate_the_answers_and_only_prompt_at_a_terminal() {
         a_new_agent_the_build_would_refuse_is_refused_before_anything_is_written_and_no_group_writes_no_group_or_is_refused_beside_a_group_flag,
         at_a_terminal_add_asks_in_order_with_each_keys_comment_given_a_repository_and_no_path_asks_for_the_checkout_and_the_daemons_read_repo_answer_carries_the_group_and_agent_ids,
         add_enrolls_a_folder_with_no_question_in_a_group_of_its_own_that_begins_paused_and_once_only,
+        add_makes_a_private_repository_for_a_folder_that_has_none_only_when_told_to_and_never_with_a_secret,
         without_a_terminal_add_and_new_refuse_naming_the_flags_they_lack_and_new_asks_what_add_asks_in_order_at_a_terminal,
     );
 }
