@@ -200,6 +200,7 @@ pub fn says(repo: &str, paths: &[String]) -> RepoSays {
         groups: Vec::new(),
         agents: Vec::new(),
         no_effort: Vec::new(),
+        offers: Vec::new(),
     }
 }
 
@@ -873,6 +874,11 @@ pub fn answer(command: &temet_work_core::Command, host: &dyn Host) -> Result<Str
                             .collect()
                     })
                     .unwrap_or_default(),
+                offers: temet_work_core::World {
+                    catalog: build().catalog.clone(),
+                    ..temet_work_core::World::default()
+                }
+                .runtime_offers(),
                 ..read(source, path.as_deref())?
             };
             serde_json::to_string(&says).map_err(|e| e.to_string())

@@ -58,6 +58,7 @@ use temet_work_app::{launch, sample, theme, view_map};
 use temet_work_view::View;
 use temet_work_view::files::{self, RepoSays};
 use temet_work_view::model::Step;
+use temet_work_view::role_choice::Offer;
 
 /// The view fixture the live shots draw: Discworld data from the core's tests.
 const FIXTURE: &str = include_str!("../../crates/view/tests/fixtures/view.json");
@@ -223,7 +224,29 @@ fn rota_in_folder() -> RepoSays {
         groups: vec!["grand-trunk".into()],
         agents: vec!["steady".into()],
         no_effort: vec!["gemini".into()],
+        offers: offers(),
     }
+}
+
+/// The programs of a build with the models and efforts each takes.
+fn offers() -> Vec<Offer> {
+    [
+        (
+            "claude",
+            "opus sonnet haiku claude-*",
+            "low medium high xhigh max",
+        ),
+        ("codex", "gpt-6-luna gpt-6-astra", "low medium high xhigh"),
+        ("gemini", "gemini-2.5-pro", ""),
+        ("opencode", "", "low medium high"),
+        ("agy", "", ""),
+    ]
+    .map(|(runtime, models, efforts)| Offer {
+        runtime: runtime.into(),
+        models: models.split_whitespace().map(Into::into).collect(),
+        efforts: efforts.split_whitespace().map(Into::into).collect(),
+    })
+    .into()
 }
 
 /// What `read_repo` gives for `ROTA` with no checkout here: its name alone, nothing read, and
@@ -235,6 +258,7 @@ fn rota_unread() -> RepoSays {
         tracker: "github".into(),
         groups: vec!["grand-trunk".into()],
         agents: vec!["steady".into()],
+        offers: offers(),
         ..RepoSays::default()
     }
 }

@@ -17,6 +17,7 @@ use crate::components::controls::button::Button;
 use crate::components::controls::form_group::FormGroup;
 use crate::components::controls::input_group::InputGroup;
 use crate::components::controls::segmented_control::{SegmentedControl, SegmentedControlOption};
+use crate::components::controls::select_field::SelectField;
 use crate::components::feedback::callout::Callout;
 use crate::components::labels::icon::IconName;
 use crate::components::labels::text::{Text, TextRole};
@@ -142,6 +143,57 @@ pub fn fields(asked: &[&'static Question]) -> Vec<AddField> {
             help: q.help(),
         })
         .collect()
+}
+
+/// What the daemon offers for the question `flag`: the runtimes it has, then the models and the
+/// efforts of the runtime answered. None when it names none, as an older daemon's answer does.
+pub fn offered(flag: &str, says: &RepoSays, answers: &Answers) -> Vec<String> {
+    if flag == "runtime" {
+        return says.offers.iter().map(|o| o.runtime.clone()).collect();
+    }
+    let runtime = answers.get("runtime").map_or("", |a| a.trim());
+    let Some(offer) = says.offers.iter().find(|o| o.runtime == runtime) else {
+        return Vec::new();
+    };
+    match flag {
+        "model" => offer
+            .models
+            .iter()
+            .filter(|m| !m.contains('*'))
+            .cloned()
+            .collect(),
+        "effort" => offer.efforts.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// A row of `options` of which one answers the question `flag`.
+fn picks(
+    id: String,
+    flag: &'static str,
+    options: &[String],
+    value: &SharedString,
+    on_event: &Option<OnEvent>,
+) -> SegmentedControl {
+    let on_event = on_event.clone();
+    let options = options
+        .iter()
+        .map(|o| SegmentedControlOption {
+            label: o.clone().into(),
+            value: o.clone().into(),
+        })
+        .collect();
+    let mut control = SegmentedControl::new(SharedString::from(id), options)
+        .intent(Intent::Primary)
+        .on_value_change(move |value, window, cx| {
+            if let Some(handler) = on_event.as_ref() {
+                handler(&AddEvent::Answer(flag, value.clone()), window, cx);
+            }
+        });
+    if !value.trim().is_empty() {
+        control = control.value(value.trim().to_string());
+    }
+    control
 }
 
 /// The stages a `does` answer names, as `add` reads its flag.
@@ -387,9 +439,33 @@ impl RenderOnce for AddProjectDialog {
                 let rows = fields(&asked).into_iter().map(|f| {
                     let value = d.answers.get(f.flag).cloned().unwrap_or_default();
                     let why = problem(f.flag, &value);
-                    let input = {
+                    let flag = f.flag;
+                    let offered = offered(flag, &says, &d.answers);
+                    let input = if matches!(flag, "runtime" | "effort") && !offered.is_empty() {
+                        picks(
+                            format!("add-question-{flag}"),
+                            flag,
+                            &offered,
+                            &value,
+                            &on_event,
+                        )
+                        .into_any_element()
+                    } else if flag == "model" && !offered.is_empty() {
                         let on_event = on_event.clone();
-                        let flag = f.flag;
+                        SelectField::new(
+                            format!("add-question-{flag}"),
+                            value.to_string(),
+                            offered,
+                            move |text, _, window, cx| {
+                                if let Some(handler) = on_event.as_ref() {
+                                    let text = text.to_string().into();
+                                    handler(&AddEvent::Answer(flag, text), window, cx);
+                                }
+                            },
+                        )
+                        .into_any_element()
+                    } else {
+                        let on_event = on_event.clone();
                         InputGroup::new(SharedString::from(format!("add-question-{flag}")))
                             .fill(true)
                             .disabled(busy)
@@ -404,35 +480,27 @@ impl RenderOnce for AddProjectDialog {
                                     handler(&AddEvent::Answer(flag, text.clone()), window, cx);
                                 }
                             })
+                            .into_any_element()
                     };
-                    let groups = (f.flag == "group" && !says.groups.is_empty()).then(|| {
-                        let on_event = on_event.clone();
-                        let mut control = SegmentedControl::new(
-                            "add-groups",
-                            says.groups
-                                .iter()
-                                .map(|g| SegmentedControlOption {
-                                    label: g.clone().into(),
-                                    value: g.clone().into(),
-                                })
-                                .collect(),
-                        )
-                        .intent(Intent::Primary)
-                        .on_value_change(move |value, window, cx| {
-                            if let Some(handler) = on_event.as_ref() {
-                                handler(&AddEvent::Answer("group", value.clone()), window, cx);
-                            }
-                        });
-                        if !value.trim().is_empty() {
-                            control = control.value(value.trim().to_string());
-                        }
+                    let listed = match flag {
+                        "group" => &says.groups[..],
+                        "agent" => &says.agents[..],
+                        _ => &[],
+                    };
+                    let existing = (!listed.is_empty()).then(|| {
                         div()
                             .flex()
                             .items_center()
                             .gap(space::s4(cx))
                             .mt(space::s2(cx))
                             .child(Text::new(TextRole::Muted).child("Existing"))
-                            .child(control)
+                            .child(picks(
+                                format!("add-{flag}s"),
+                                flag,
+                                listed,
+                                &value,
+                                &on_event,
+                            ))
                     });
                     div()
                         .debug_selector(move || format!("add-field-{}", f.flag))
@@ -443,7 +511,7 @@ impl RenderOnce for AddProjectDialog {
                                 .help(f.help)
                                 .error(why)
                                 .child(input)
-                                .children(groups),
+                                .children(existing),
                         )
                 });
                 let actions = vec![

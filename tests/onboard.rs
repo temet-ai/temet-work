@@ -764,6 +764,10 @@ fn at_a_terminal_add_asks_in_order_with_each_keys_comment_given_a_repository_and
         Some("uv sync"),
         "and what the repository says"
     );
+    let claude = says.offers.iter().find(|o| o.runtime == "claude");
+    let claude = claude.expect("the build's runtimes");
+    assert!(claude.models.iter().any(|m| m == "opus"), "{claude:?}");
+    assert!(claude.efforts.iter().any(|e| e == "high"), "{claude:?}");
 }
 
 fn without_a_terminal_add_and_new_refuse_naming_the_flags_they_lack_and_new_asks_what_add_asks_in_order_at_a_terminal()

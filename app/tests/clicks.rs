@@ -1945,6 +1945,13 @@ fn rota_says() -> RepoSays {
         tracker: "github".into(),
         groups: vec!["grand-trunk".into(), "pseudopolis-yard".into()],
         agents: vec!["steady".into()],
+        offers: ["claude", "gemini"]
+            .map(|runtime| temet_work_view::role_choice::Offer {
+                runtime: runtime.into(),
+                models: vec!["opus".into()],
+                efforts: vec!["low".into(), "high".into()],
+            })
+            .into(),
         ..RepoSays::default()
     }
 }
@@ -2031,11 +2038,18 @@ fn add_project_asks_the_cores_questions_in_its_order_and_sends_what_add_runs() {
         ("path", "/home/vimes/src/rota"),
         ("authors", "3"),
         ("does", "refine"),
-        ("runtime", "claude"),
-        ("model", "opus"),
+        ("runtime", "gemini"),
+        ("model", "pro"),
     ] {
         add(vcx, &page, AddEvent::Answer(flag, text.into()));
     }
+    reveal(vcx, "option-claude");
+    click(vcx, "option-claude");
+    let model = vcx.read_entity(&page, |p, _| {
+        p.adding().and_then(|d| d.answers.get("model").cloned())
+    });
+    assert_eq!(model, None, "another runtime drops its model");
+    add(vcx, &page, AddEvent::Answer("model", "opus".into()));
     click(vcx, "add-next");
     assert!(
         !matches!(sent.borrow().last(), Some(Command::AddProject { .. })),
