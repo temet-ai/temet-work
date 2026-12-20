@@ -1,6 +1,7 @@
 //! One agent's identity, terminal screen and decisions in the issue pane's place.
 
 use crate::components::controls::button::{Button, Variant};
+use crate::components::labels::copy_text::copy_text;
 use crate::components::labels::heading::Heading;
 use crate::components::labels::icon::IconName;
 use crate::components::labels::state_mark::StateMark;
@@ -128,7 +129,8 @@ impl AgentPane {
                             .child(div().min_w_0().child(word)),
                     )
                     .children(self.stop_error.clone().map(|why| {
-                        Text::new(TextRole::Danger).child(format!("Not stopped: {why}"))
+                        Text::new(TextRole::Danger)
+                            .child(copy_text("agent-stop-error", format!("Not stopped: {why}")))
                     }))
                     .child(PropertyList::new(
                         on.chain([
@@ -140,11 +142,9 @@ impl AgentPane {
                         ])
                         .collect(),
                     ))
-                    .children(
-                        self.problem
-                            .clone()
-                            .map(|why| Text::new(TextRole::Note).child(why)),
-                    )
+                    .children(self.problem.clone().map(|why| {
+                        Text::new(TextRole::Note).child(copy_text("agent-problem", why))
+                    }))
                     .children(
                         (self.read || self.open).then(|| TerminalView::new(self.screen.clone())),
                     )

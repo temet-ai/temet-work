@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use crate::components::controls::button::{Button, Size, Variant};
+use crate::components::labels::copy_text::copy_text;
 use crate::components::labels::heading::{Heading, HeadingSize};
 use crate::components::labels::icon::IconName;
 use crate::components::labels::status_tag::{Status, StatusTag};
@@ -293,7 +294,10 @@ impl RenderOnce for IssuePane {
                                     .flex_none()
                                     .max_w_full()
                                     .debug_selector(|| "pane-title".to_string())
-                                    .child(Heading::new(self.title).size(HeadingSize::Pane)),
+                                    .child(
+                                        Heading::new(copy_text("pane-title-text", self.title))
+                                            .size(HeadingSize::Pane),
+                                    ),
                             )
                             .child(super::pane_parts::labels(
                                 &self.reads,

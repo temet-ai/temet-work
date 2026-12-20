@@ -9,6 +9,7 @@ pub mod daemon;
 pub mod daemons;
 pub mod diagnosis;
 pub mod install;
+pub mod kept_room;
 pub mod launch;
 pub mod list_state;
 pub mod live;

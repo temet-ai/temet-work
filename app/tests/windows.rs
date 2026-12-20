@@ -1,6 +1,7 @@
 //! Two daemons on sockets of their own and a window for each, under GPUI's test support with no
 //! screen: what a person sees of each, and which of them hears what the person does.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
@@ -13,13 +14,14 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyWindowHandle, Entity, Modifiers, MouseButton, TestAppContext, TestDispatcher,
-    VisualTestContext,
+    VisualTestContext, px,
 };
 use gpui_component::Root;
 use temet_work_app::components::overlays::stack;
 use temet_work_app::daemon::{LATE, Place};
+use temet_work_app::kept_room::{self, Kept, Sizes};
 use temet_work_app::pages::project::{Project, Screen, ViewMode};
-use temet_work_app::windows::{self, Ground};
+use temet_work_app::windows::{self, Ground, KeptRoom};
 use temet_work_app::{assets, daemons, sample, theme};
 use temet_work_view::follow::{Following, Snapshot};
 use temet_work_view::ids::{AgentId, DecisionId, IssueId};
@@ -252,12 +254,18 @@ impl App {
 
     /// The app with the window of `usual` open, its list of daemons kept at `file`.
     fn started(file: PathBuf, usual: &Fake) -> Self {
+        Self::started_in(file, usual, KeptRoom::default())
+    }
+
+    /// The same, with the place and sizes `room` keeps.
+    fn started_in(file: PathBuf, usual: &Fake, room: KeptRoom) -> Self {
         let mut app = Self::new();
         let ground = Ground {
             file: Some(file),
             usual: usual.path.clone(),
             started: usual.path.clone(),
             place: Rc::new(|_| Place::Custom),
+            room,
         };
         app.cx
             .update(|cx| windows::start(ground, None, cx))
@@ -834,4 +842,68 @@ fn what_a_person_cleared_or_opened_of_one_run_is_let_go_when_another_answers() {
             "{run} heard only its board's reads"
         );
     }
+}
+
+#[test]
+fn the_first_window_opens_as_it_was_left_and_a_drag_is_one_write() {
+    use StateWord::Working;
+    let folder = tempfile::Builder::new()
+        .prefix("tw-win-")
+        .tempdir()
+        .expect("a folder");
+    let fake = Fake::serve(
+        folder.path().join("main.sock"),
+        "patrol",
+        world([
+            ("author-1", "author", Working, None),
+            ("reviewer-1", "reviewer", Working, None),
+        ]),
+    );
+    let sizes = Sizes {
+        nav: Some(320.),
+        pane: Some(500.),
+        ..Sizes::default()
+    };
+    let place = kept_room::Place {
+        display: None,
+        x: 0.,
+        y: 0.,
+        width: 1300.,
+        height: 820.,
+        fills: kept_room::Fills::Window,
+    };
+    let written = Rc::new(RefCell::new(Vec::<Kept>::new()));
+    let writes = written.clone();
+    let room = KeptRoom {
+        kept: Kept {
+            place: Some(place),
+            sizes,
+        },
+        write: Some(Rc::new(move |kept| writes.borrow_mut().push(kept.clone()))),
+    };
+    let mut app = App::started_in(folder.path().join("app-daemons.json"), &fake, room);
+    let size = app.on("Default", |vcx| vcx.update(|w, _| w.viewport_size()));
+    assert_eq!(size, gpui::size(px(1300.), px(820.)));
+    let page = app.page("Default");
+    assert_eq!(page.read_with(app.cx, |p, _| p.sizes()), sizes);
+    app.pass(Duration::from_secs(5));
+    let placed = written.borrow_mut().split_off(0);
+    assert_eq!(placed.len(), 1, "the screen it was on is gone");
+    let place = placed[0].place.clone().expect("a place");
+    assert!(place.display.is_some());
+    assert_eq!((place.width, place.height), (1300., 820.));
+    app.pass(Duration::from_secs(5));
+    assert_eq!(written.borrow().len(), 0, "nothing was changed");
+
+    for width in 330..350 {
+        page.update(app.cx, |p, cx| {
+            p.set_nav_width(px(width as f32));
+            cx.notify();
+        });
+        app.pass(Duration::from_millis(10));
+    }
+    app.pass(Duration::from_secs(5));
+    let kept = written.borrow().clone();
+    assert_eq!(kept.len(), 1, "one drag");
+    assert_eq!(kept[0].sizes.nav, Some(349.));
 }

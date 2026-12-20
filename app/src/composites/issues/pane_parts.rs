@@ -13,6 +13,7 @@ use temet_work_view::view::NoteLine;
 
 use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::controls::fold_toggle::{FoldBody, FoldToggle};
+use crate::components::labels::copy_text::copy_text;
 use crate::components::labels::heading::Heading;
 use crate::components::labels::stage_square::SquareSize;
 use crate::components::labels::state_mark::{AgentState, StateMark};
@@ -387,7 +388,10 @@ pub fn read_card(
             div()
                 .flex()
                 .flex_col()
-                .child(Text::new(TextRole::Note).child(why.clone()))
+                .child(Text::new(TextRole::Note).child(copy_text(
+                    SharedString::from(format!("pane-why-{kind:?}")),
+                    why.clone(),
+                )))
                 .child(button(
                     format!("pane-retry-{kind:?}"),
                     "Try again",
@@ -511,17 +515,20 @@ pub fn read_card(
                 .map(|(p, f)| format!("{}: {}", p.project, f.path))
                 .collect::<Vec<_>>()
                 .join("\n");
-            for (_, f) in all.iter().take(8) {
+            for (n, (_, f)) in all.iter().take(8).enumerate() {
                 body = body.child(
                     Text::new(TextRole::Note)
                         .font_family(crate::theme::text::code_family(cx))
-                        .child(format!(
-                            "{}  +{} −{}",
-                            f.path,
-                            f.added.map(|n| n.to_string()).unwrap_or_else(|| "—".into()),
-                            f.removed
-                                .map(|n| n.to_string())
-                                .unwrap_or_else(|| "—".into())
+                        .child(copy_text(
+                            ("changed-file", n),
+                            format!(
+                                "{}  +{} −{}",
+                                f.path,
+                                f.added.map(|n| n.to_string()).unwrap_or_else(|| "—".into()),
+                                f.removed
+                                    .map(|n| n.to_string())
+                                    .unwrap_or_else(|| "—".into())
+                            ),
                         )),
                 );
             }
@@ -554,7 +561,7 @@ pub fn read_card(
                     .flex()
                     .flex_col()
                     .child(Text::new(TextRole::Note).child(date(entry.at_ms)))
-                    .child(div().child(entry.words.clone()))
+                    .child(copy_text(("activity-words", n), entry.words.clone()))
                     .children((!who.is_empty()).then(|| Text::new(TextRole::Note).child(who)));
                 body = body.child(row);
                 if let Some(about) = entry.about {

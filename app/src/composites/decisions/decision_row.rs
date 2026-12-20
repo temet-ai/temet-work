@@ -15,6 +15,7 @@ use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::controls::radio_group::{Radio, RadioGroup};
 use crate::components::controls::text_area::TextArea;
 use crate::components::feedback::callout::Callout;
+use crate::components::labels::copy_text::copy_text;
 use crate::components::labels::icon::IconName;
 use crate::components::labels::tag::Tag;
 use crate::components::labels::text::{Text, TextRole};
@@ -442,6 +443,7 @@ impl RenderOnce for DecisionRow {
             .children(top_action.map(|a| div().ml_auto().child(a)));
 
         let title = d.question.clone().unwrap_or_else(|| d.took.clone());
+        let title = copy_text(SharedString::from(format!("decision-title-{id}")), title);
         let mut row = ListRow::new(title)
             .meta_first(true)
             .strong(detailed)
@@ -485,7 +487,11 @@ impl RenderOnce for DecisionRow {
         } else {
             LabelWidth::Narrow
         };
-        row = row.child(PropertyList::new(items).label_width(width));
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("decision-facts-{id}")))
+                .child(PropertyList::new(items).label_width(width)),
+        );
         if act_deadline.is_some() {
             row = row.child(
                 div()

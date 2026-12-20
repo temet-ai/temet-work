@@ -311,7 +311,8 @@ The Alert asks with the primary intent and no icon. The Toast has the Notificati
 | NavNote | small muted text after a name, such as what a folded project holds | |
 | LooseProjects | the projects in no area, after the cards | |
 | RailArea, RailCell | the rail: each area's project tiles in a column, a rule between areas, each tile in a cell with its WaitingCount's icon | |
-| TerminalView | an agent's read-only terminal screen in the code face, preserving lines and columns with scrolling | Text |
+| TerminalView | an agent's read-only terminal screen in the code face, preserving lines and columns with scrolling; its lines can be selected | Text, CopyText |
+| CopyText | words a person can select with the mouse and copy, drawn as the text around them: an issue's title in its pane, a PropertyList's text values, a decision's question, a problem's details, what Activity says, changed files. Words that are themselves a button or a link are not | `gpui_base::SelectableText` |
 
 ## Composites
 

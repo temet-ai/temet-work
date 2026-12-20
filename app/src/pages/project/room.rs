@@ -1,13 +1,13 @@
 //! The room a person gives the window's parts: the widths and the height they dragged, the
-//! sections they folded, and the pane they closed last, to open again. The window alone keeps
-//! it, until it closes, and the daemon is told none of it.
+//! sections they folded, and the pane they closed last, to open again. The sizes are kept on this
+//! machine for the next window ([`crate::kept_room`]), and the daemon is told none of it.
 
 use std::collections::BTreeSet;
 use std::time::Instant;
 
 use gpui::{
     AnyElement, AnyView, App, Context, FocusHandle, IntoElement, Pixels, SharedString, Size,
-    WeakEntity, Window,
+    WeakEntity, Window, px,
 };
 
 use super::Project;
@@ -15,6 +15,7 @@ use crate::components::controls::button::{Button, Size as ButtonSize, Variant};
 use crate::components::motion;
 use crate::components::surfaces::app_shell::{Leaving, nav_place, side_place};
 use crate::composites::daemon::problem_list::RowsHeight;
+use crate::kept_room::Sizes;
 use crate::theme::size;
 
 /// The pane a person closed: an issue's, a milestone's or a listed agent's.
@@ -123,6 +124,28 @@ impl Project {
             most: most.clamp(range.0, range.1),
             range,
         }
+    }
+
+    /// The sizes the person gave the window's parts.
+    pub fn sizes(&self) -> Sizes {
+        let pixels = |size: Option<Pixels>| size.map(f32::from);
+        Sizes {
+            nav: pixels(self.nav_width),
+            nav_collapsed: self.nav_collapsed,
+            pane: pixels(self.room.pane),
+            editor: pixels(self.room.editor),
+            problems: pixels(self.room.problems),
+        }
+    }
+
+    /// Gives the window's parts the sizes a person gave them before.
+    pub fn set_sizes(&mut self, sizes: Sizes) {
+        self.nav_width = sizes.nav.map(px);
+        self.nav_collapsed = sizes.nav_collapsed;
+        self.room.pane = sizes.pane.map(px);
+        self.room.editor = sizes.editor.map(px);
+        self.room.problems = sizes.problems.map(px);
+        self.dirty = true;
     }
 
     /// Gives the left column, the pane and the list of problems the window's own sizes again.

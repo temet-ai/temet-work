@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use crate::components::controls::button::{Button, Variant};
+use crate::components::labels::copy_text::copy_text;
 use crate::components::labels::text::{Text, TextRole};
 use crate::components::overlays::dialog::Dialog;
 use crate::composites::daemon::problem_list::{OnPress, Problem, Target, stop};
@@ -106,7 +107,10 @@ impl RenderOnce for ProblemDetails {
                     .flex()
                     .flex_col()
                     .gap(space::s4(cx))
-                    .child(Text::new(TextRole::Code).child(self.problem.diagnostic()))
+                    .child(
+                        Text::new(TextRole::Code)
+                            .child(copy_text("problem-text", self.problem.diagnostic())),
+                    )
                     .children(self.gone.map(|issue| {
                         Text::new(TextRole::Muted).child(format!("{issue} is closed or not listed"))
                     })),
