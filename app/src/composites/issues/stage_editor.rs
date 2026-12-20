@@ -12,9 +12,13 @@ use crate::components::labels::{
     text::{Text, TextRole},
 };
 use crate::components::overlays::menu_divider::MenuDivider;
+use crate::components::overlays::stack;
 use crate::stage_edit::EditorFacts;
 use crate::theme::{Intent, space};
-use gpui::{App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, px};
+use gpui::{
+    App, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
+    div, px,
+};
 use std::rc::Rc;
 
 type Compare = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -41,6 +45,35 @@ impl StageEditor {
             change: Rc::new(change),
             compare: None,
         }
+    }
+}
+
+/// The brief as it was before the person typed in it, and as they left it.
+#[derive(Default)]
+struct Typed {
+    before: Option<String>,
+    now: String,
+}
+
+impl Typed {
+    /// Takes the brief on show: one the person did not type is what there is to go back to.
+    fn read(&mut self, brief: &str) {
+        if self.before.is_none() || self.now != brief {
+            self.before = Some(brief.to_string());
+            self.now = brief.to_string();
+        }
+    }
+
+    fn changed(&self) -> bool {
+        self.before
+            .as_ref()
+            .is_some_and(|before| *before != self.now)
+    }
+
+    fn put_back(&mut self) -> Option<String> {
+        let before = self.before.clone().filter(|before| *before != self.now)?;
+        self.now = before.clone();
+        Some(before)
     }
 }
 
@@ -86,7 +119,13 @@ impl RenderOnce for StageEditor {
             FormGroup::new()
                 .label("Program")
                 .help(f.sources.get(program).cloned().unwrap_or_default())
-                .child(div().flex().gap(space::s2(cx)).children(programs)),
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(space::s2(cx))
+                        .children(programs),
+                ),
         );
         for (key, label) in [
             ("agent", "Agent"),
@@ -206,19 +245,54 @@ impl RenderOnce for StageEditor {
                     })
                 })
         });
+        let typed = window.use_keyed_state(field_id("brief-typed"), cx, |_, _| Typed::default());
+        typed.update(cx, |typed, _| typed.read(&brief));
+        let put_back = {
+            let (change, typed) = (self.change.clone(), typed.clone());
+            move |window: &mut Window, cx: &mut App| {
+                let Some(before) = typed.update(cx, |typed, _| typed.put_back()) else {
+                    return false;
+                };
+                change("brief", &before, false, window, cx);
+                true
+            }
+        };
+        let undo = typed.read(cx).changed().then(|| {
+            let put_back = put_back.clone();
+            Button::new(field_id("brief-undo"))
+                .text("Undo")
+                .tooltip("The brief as it was when you opened this stage (Esc)")
+                .size(Size::Small)
+                .variant(Variant::Minimal)
+                .on_click(move |_, window, cx| {
+                    put_back(window, cx);
+                })
+        });
         let change = self.change.clone();
         let area = TextArea::new(field_id("brief"))
             .value(brief)
             .fill(true)
             .auto_resize(true)
-            .on_change(move |v, window, cx| change("brief", v, true, window, cx));
+            .on_change(move |v, window, cx| {
+                typed.update(cx, |typed, _| typed.now = v.to_string());
+                change("brief", v, true, window, cx);
+            });
+        let area = div()
+            .capture_key_down(move |event, window, cx| {
+                if event.keystroke.key == "escape" && !stack::took(cx) && put_back(window, cx) {
+                    cx.stop_propagation();
+                }
+            })
+            .child(area);
         let mut right = div().flex().flex_col().min_w_0().flex_1().child(
             div()
                 .flex()
                 .items_center()
                 .gap(space::s2(cx))
+                .min_h(px(24.))
                 .child(Text::new(TextRole::Label).child("Brief"))
-                .children(marker),
+                .children(marker)
+                .children(undo),
         );
         if show && let Some((n, _)) = previous {
             let before = FormGroup::new().label(format!("run {n}")).child(
