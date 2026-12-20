@@ -123,6 +123,26 @@ impl Project {
         self.creation.drafts.insert(project, draft);
     }
 
+    /// Opens the form again on the issue the write `id` was refused for, with why, unless the
+    /// person has gone on to something else. Whether it did.
+    fn refuse_draft(&mut self, id: &str, why: &str, cx: &mut Context<Self>) -> bool {
+        let here = self.creation.written.get(id);
+        let here = here.is_some_and(|(project, _)| *project == self.view.project);
+        if !here || !self.on_project() || self.shown().is_some() || self.creation.issue_open() {
+            return false;
+        }
+        self.write_again(&format!("write:{id}"), clock::epoch_ms(cx));
+        let project = self.view.project.clone();
+        match self.creation.drafts.get_mut(&project) {
+            Some(draft) if self.creation.issue.is_some() => {
+                draft.refused = Some(why.to_string().into());
+                self.dirty = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn issue_draft(&self) -> Option<&Draft> {
         self.creation.issue?;
         self.creation.drafts.get(&self.view.project)
@@ -173,6 +193,7 @@ impl Project {
             Edit::Title(v) => {
                 d.title = v;
                 d.invalid = false;
+                d.refused = None;
             }
             Edit::Body(v) => d.body = v,
             Edit::Milestone(m) => d.milestone = m,
@@ -305,7 +326,9 @@ impl Project {
                     if let Some(line) = page.creation.local.iter_mut().find(|w| w.id == id) {
                         line.state = WriteState::Failed { why: why.clone() };
                     }
-                    page.sent(Err(why));
+                    if !page.refuse_draft(&id, &why, cx) {
+                        page.sent(Err(why));
+                    }
                 }
             }
             cx.notify();

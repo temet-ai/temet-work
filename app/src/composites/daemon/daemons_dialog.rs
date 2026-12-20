@@ -134,6 +134,7 @@ impl RenderOnce for DaemonsDialog {
                 .child(div().flex_none().child(end))
                 .children(remove.map(|button| div().flex_none().child(button)))
         });
+        let filled = !self.draft.name.trim().is_empty() && !self.draft.socket.trim().is_empty();
         let add = DaemonsEvent::Add {
             name: self.draft.name.clone(),
             socket: self.draft.socket.clone(),
@@ -166,6 +167,7 @@ impl RenderOnce for DaemonsDialog {
                 Button::new("daemons-add")
                     .text("Add")
                     .intent(Intent::Primary)
+                    .disabled(!filled)
                     .on_click(press(add))
                     .into_any_element(),
             ])

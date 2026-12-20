@@ -25,6 +25,7 @@ use crate::list_state::{
     order_apply, order_body, record_id,
 };
 use crate::repo_state::RepoFacts;
+use temet_work_view::milestone_run::RunState;
 
 /// How long the list waits before it asks for a write again, in seconds.
 pub const ASK_EVERY: u64 = 5;
@@ -612,6 +613,18 @@ impl Project {
     }
 
     /// Which cards and rows the list draws, from the view, the stored records and the filter.
+    /// Opens the first issue the search found, as a press on its row does.
+    pub fn open_first_match(&mut self, cx: &mut Context<Self>) {
+        if self.list.query.trim().is_empty() {
+            return;
+        }
+        let found = self.plan(clock::epoch_ms(cx)).rows.into_iter().next();
+        if let Some(issue) = found {
+            self.select(&issue.key);
+            self.changed(cx);
+        }
+    }
+
     pub(super) fn plan(&self, now_ms: u64) -> Plan {
         let hidden = self.list.kept.hidden();
         let query = self.list.query.as_str();
@@ -679,12 +692,21 @@ impl Project {
             });
             let (run, preview) =
                 self.run_card(&m, ordered.iter().map(|i| i.stage).collect(), now_ms);
+            let untaken = |run: &RunFacts| m.note.is_some() && run.state == RunState::WithGroup;
+            let run = run.filter(|run| !untaken(run));
             let card = ListCard {
                 name: m.name.clone(),
                 id,
                 run,
                 preview,
-                words: words(m.work.len(), waiting, m.issues.len()).into(),
+                words: {
+                    let words = words(m.work.len(), waiting, m.issues.len());
+                    let note = m.note.as_ref().and_then(|n| n.split(" \u{b7} ").next());
+                    match note {
+                        Some(note) => format!("{words} \u{b7} {note}").into(),
+                        None => words.into(),
+                    }
+                },
                 folded,
                 empty,
                 lines: work.iter().map(|w| w.key.clone()).collect(),

@@ -149,6 +149,7 @@ impl InputGroup {
 
 impl RenderOnce for InputGroup {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let empty = self.value.as_ref().is_none_or(|v| v.is_empty());
         let value = self
             .value
             .or(Some(self.default_value).filter(|v| !v.is_empty()));
@@ -245,7 +246,7 @@ impl RenderOnce for InputGroup {
                 } else {
                     accent
                 })
-                .child(
+                .children((invalid || empty).then(|| {
                     crate::components::look::code(div(), cx)
                         .flex_none()
                         .text_size(text::small(cx))
@@ -258,8 +259,8 @@ impl RenderOnce for InputGroup {
                             "Title required"
                         } else {
                             "Enter → description"
-                        }),
-                );
+                        })
+                }));
         }
         if self.fill {
             el = el.w_full();

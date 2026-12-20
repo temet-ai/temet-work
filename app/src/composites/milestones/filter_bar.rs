@@ -64,6 +64,7 @@ type OnOpen = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 pub struct FilterBar {
     facts: FilterFacts,
     on_query: Option<OnQuery>,
+    on_enter: Option<OnPlain>,
     on_toggle: Option<OnStatus>,
     on_only: Option<OnStatus>,
     on_show_all: Option<OnPlain>,
@@ -76,6 +77,7 @@ impl FilterBar {
         Self {
             facts,
             on_query: None,
+            on_enter: None,
             on_toggle: None,
             on_only: None,
             on_show_all: None,
@@ -121,6 +123,12 @@ impl FilterBar {
         self
     }
 
+    /// Called when Enter is pressed in the search.
+    pub fn on_enter(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_enter = Some(Rc::new(handler));
+        self
+    }
+
     /// Called with whether the person asks the status panel open or shut.
     pub fn on_panel(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_panel = Some(Rc::new(handler));
@@ -137,6 +145,9 @@ impl RenderOnce for FilterBar {
             .placeholder("Search issues")
             .value(f.query.clone())
             .fill(true);
+        if let Some(handler) = self.on_enter.clone() {
+            search = search.on_enter(move |_, window, cx| handler(window, cx));
+        }
         if let Some(handler) = self.on_query.clone() {
             search = search.on_change(move |text, window, cx| handler(text, window, cx));
         }

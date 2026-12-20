@@ -31,12 +31,8 @@ impl RenderOnce for NextWork {
             return div().hidden().into_any_element();
         }
         let (open, start) = (self.on_open, self.on_start);
-        let mut heading = Heading::new("Next");
-        if let Some(why) = self.rows.iter().find_map(|row| row.barred.clone()) {
-            heading = heading.note(why);
-        }
         CutPanel::new()
-            .child(HeadRow::new(HeadRowKind::Panel).child(heading))
+            .child(HeadRow::new(HeadRowKind::Panel).child(Heading::new("Next")))
             .children(
                 self.rows
                     .into_iter()

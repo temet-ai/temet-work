@@ -4,12 +4,13 @@ use crate::components::controls::{
     button::{Button, Size, Variant},
     select::Select,
 };
+use crate::components::labels::heading::{Heading, HeadingSize};
 use crate::components::labels::icon::IconName;
-use crate::components::look::code;
+use crate::components::labels::text::{Text, TextRole};
 use crate::components::motion::grow;
 use crate::components::overlays::popover::{Placement, Popover};
 use crate::components::overlays::stack;
-use crate::theme::{Intent, colour, text};
+use crate::theme::{Intent, colour};
 use gpui::{
     App, FocusHandle, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     Styled, Window, div, px,
@@ -24,6 +25,8 @@ pub struct Draft {
     pub milestone: Option<String>,
     pub labels: Vec<String>,
     pub invalid: bool,
+    /// Why the issue written from this draft was refused.
+    pub refused: Option<SharedString>,
     pub picker: bool,
 }
 
@@ -51,15 +54,7 @@ pub struct NewIssueForm {
 
 impl RenderOnce for NewIssueForm {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let accent = colour::intent_text(cx, Intent::Primary);
-        let muted = colour::muted(cx);
-        let small = text::small(cx);
-        let note = |value: &'static str| {
-            code(div(), cx)
-                .text_color(muted)
-                .text_size(small)
-                .child(value)
-        };
+        let note = |value: &'static str| Text::new(TextRole::Note).child(value);
         let change = self.change.clone();
         let focus: Rc<std::cell::RefCell<Option<FocusHandle>>> = Rc::default();
         let description = focus.clone();
@@ -99,13 +94,13 @@ impl RenderOnce for NewIssueForm {
         let mut parts = vec![
             div()
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_between()
                 .child(
-                    code(div(), cx)
-                        .text_color(accent)
-                        .text_size(small)
-                        .child(format!("new issue on {}", self.project)),
+                    div()
+                        .min_w_0()
+                        .child(Heading::new("New issue").size(HeadingSize::Pane))
+                        .child(Text::new(TextRole::Note).child(self.project)),
                 )
                 .child(
                     Button::new("close-issue")
@@ -116,7 +111,17 @@ impl RenderOnce for NewIssueForm {
                         .on_click(move |_, _, cx| close(Edit::Cancel, cx)),
                 )
                 .into_any_element(),
-            title.into_any_element(),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .child(title)
+                .children(self.draft.refused.map(|why| {
+                    div()
+                        .debug_selector(|| "new-issue-refused".into())
+                        .child(Text::new(TextRole::Danger).child(why))
+                }))
+                .into_any_element(),
             div()
                 .flex()
                 .flex_col()
@@ -192,7 +197,11 @@ impl RenderOnce for NewIssueForm {
                         .text("Cancel")
                         .on_click(move |_, _, cx| cancel(Edit::Cancel, cx)),
                 )
-                .child(note("Ctrl+Enter creates · Esc cancels"))
+                .child(note(if cfg!(target_os = "macos") {
+                    "Cmd+Enter creates · Esc cancels"
+                } else {
+                    "Ctrl+Enter creates · Esc cancels"
+                }))
                 .into_any_element(),
         );
         div()
@@ -201,8 +210,8 @@ impl RenderOnce for NewIssueForm {
             .flex_col()
             .w_full()
             .min_w_0()
-            .px(px(24.))
-            .py(px(20.))
+            .px(px(12.))
+            .py(px(10.))
             .gap(px(14.))
             .capture_key_down(move |event, _, cx| {
                 let key = &event.keystroke;

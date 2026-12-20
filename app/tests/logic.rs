@@ -47,6 +47,21 @@ fn columns() -> IssueColumns {
 }
 
 #[test]
+fn a_problems_count_and_next_try_are_in_words() {
+    use temet_work_app::composites::daemon::problem_list::plainly;
+    let said = plainly("no answer; failed 29 time(s), next attempt at 1797773668441 ms; twice");
+    assert!(
+        said.starts_with("no answer; failed 29 times, next try at "),
+        "{said}"
+    );
+    assert!(said.ends_with("Dec; twice"), "{said}");
+    assert_eq!(
+        plainly("failed 1 time(s), next attempt at noon"),
+        "failed once, next attempt at noon"
+    );
+}
+
+#[test]
 fn the_sample_has_the_shape_of_the_radar_pages_data() {
     let view = sample::project_view();
     let issues: Vec<_> = view.milestones.iter().flat_map(|m| &m.issues).collect();

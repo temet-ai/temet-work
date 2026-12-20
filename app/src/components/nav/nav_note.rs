@@ -19,7 +19,7 @@ impl NavNote {
         }
     }
 
-    /// At the tiny size, as in a group's head.
+    /// At the tiny size, as in a group's head, where it wraps in the column.
     pub fn tiny(mut self, tiny: bool) -> Self {
         self.tiny = tiny;
         self
@@ -33,9 +33,12 @@ impl RenderOnce for NavNote {
         } else {
             text::small(cx)
         };
-        div()
-            .flex_none()
-            .text_color(colour::muted(cx))
+        let note = if self.tiny {
+            div().max_w_full()
+        } else {
+            div().flex_none()
+        };
+        note.text_color(colour::muted(cx))
             .text_size(size)
             .child(self.text)
     }
