@@ -9,7 +9,7 @@ use gpui::{
     App, ClickEvent, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
     StatefulInteractiveElement, Styled, Window, div,
 };
-use temet_work_view::files::{AddAnswers, Authors, QUESTIONS, Question, RepoSays};
+use temet_work_view::files::{AddAnswers, Authors, Lacks, QUESTIONS, Question, RepoSays};
 use temet_work_view::model::Step;
 
 use crate::components::Intent;
@@ -86,8 +86,16 @@ impl AddDraft {
 pub enum AddEvent {
     /// The folder or repository, as now typed.
     Source(SharedString),
+    /// Choose folder: the system's folder picker, whose folder is then read.
+    Choose,
     /// Read: ask the daemon what the source says.
     Read,
+    /// Enroll: sends `add_project` with the daemon's own defaults.
+    Enroll,
+    /// Change: the questions, filled with the defaults.
+    Change,
+    /// Open project: the one that has the folder, or the one just enrolled.
+    Open(SharedString),
     /// The answer to the question with this flag, as now typed or picked.
     Answer(&'static str, SharedString),
     Back,
@@ -132,6 +140,65 @@ pub struct AddField {
     pub label: &'static str,
     pub help: &'static str,
 }
+
+/// What Enroll sends for what the daemon read of the source: its defaults, or for a folder with no
+/// repository the one to make. None while there is nothing to enroll or no name for it yet.
+pub fn enrolls(draft: &AddDraft) -> Option<AddAnswers> {
+    let says = draft.says().filter(|says| says.enrolled.is_none())?;
+    if let Some(lacks) = says.lacks {
+        let name = draft.answers.get(CREATE).map_or("", |name| name.trim());
+        let named = name.split('/').filter(|part| !part.is_empty()).count() == 2;
+        let pushed = lacks == Lacks::Push;
+        return (lacks.made() && (named || pushed)).then(|| AddAnswers {
+            source: draft.source.trim().to_string(),
+            create: named.then(|| name.to_string()),
+            public: draft
+                .answers
+                .get(PUBLIC)
+                .is_some_and(|kind| kind == "public"),
+            ..AddAnswers::default()
+        });
+    }
+    says.defaults.as_deref().cloned()
+}
+
+/// What Enroll will do, in labelled rows: who works the project, and that it begins paused.
+fn plan_rows(defaults: &AddAnswers) -> Vec<(&'static str, SharedString, bool)> {
+    let word = |value: &Option<String>| SharedString::from(value.clone().unwrap_or_default());
+    vec![
+        ("Group", word(&defaults.group), true),
+        ("Agent", word(&defaults.agent), true),
+        ("Authors", word(&defaults.authors), false),
+        (
+            "Automatic work",
+            "Paused until you press Start".into(),
+            false,
+        ),
+    ]
+}
+
+/// The answers the questions begin with: the daemon's defaults.
+pub fn filled(defaults: &AddAnswers) -> Answers {
+    let does: Vec<&str> = defaults.does.iter().map(|step| step.name()).collect();
+    let does = (!does.is_empty()).then(|| does.join(", "));
+    [
+        ("path", &defaults.path),
+        ("authors", &defaults.authors),
+        ("group", &defaults.group),
+        ("does", &does),
+        ("agent", &defaults.agent),
+        ("runtime", &defaults.runtime),
+        ("model", &defaults.model),
+        ("effort", &defaults.effort),
+    ]
+    .into_iter()
+    .filter_map(|(flag, value)| Some((flag, value.clone()?.into())))
+    .collect()
+}
+
+/// The answers for the repository to make: its name, and whether it is public.
+pub const CREATE: &str = "create";
+pub const PUBLIC: &str = "public";
 
 /// The fields of the questions `asked`, in their order.
 pub fn fields(asked: &[&'static Question]) -> Vec<AddField> {
@@ -359,6 +426,70 @@ fn press(
     }
 }
 
+/// What Add or Enroll did, in the daemon's lines.
+fn done(text: SharedString) -> gpui::Div {
+    let lines: Vec<_> = text
+        .lines()
+        .map(|line| div().child(line.to_string()))
+        .collect();
+    div()
+        .debug_selector(|| "add-done".into())
+        .mb(gpui::px(16.))
+        .child(Callout::new().intent(Intent::Success).children(lines))
+}
+
+/// For a folder that lacks something: what it lacks, and the repository to make for it.
+fn making(
+    says: &RepoSays,
+    draft: &AddDraft,
+    busy: bool,
+    on_event: &Option<OnEvent>,
+    cx: &App,
+) -> gpui::Div {
+    let lacks = says.lacks.unwrap_or(Lacks::Unknown);
+    let files = says.files.unwrap_or_default();
+    let name = draft.answers.get(CREATE).cloned().unwrap_or_default();
+    let handler = on_event.clone();
+    let field = InputGroup::new("add-create")
+        .fill(true)
+        .disabled(busy)
+        .placeholder("owner/name")
+        .value(name)
+        .on_change(move |text, window, cx| {
+            if let Some(handler) = handler.as_ref() {
+                handler(&AddEvent::Answer(CREATE, text.clone()), window, cx);
+            }
+        });
+    let kind = draft.answers.get(PUBLIC).cloned();
+    let kind = kind.unwrap_or_else(|| "private".into());
+    let kinds = ["private".to_string(), "public".to_string()];
+    let asks = lacks.made() && lacks != Lacks::Push;
+    div()
+        .debug_selector(|| "add-makes".into())
+        .flex()
+        .flex_col()
+        .gap(space::s4(cx))
+        .child(Callout::new().child(if lacks.made() {
+            format!(
+                "The folder {}. temet-work can make what is missing and push {files} file{}.",
+                lacks.words(),
+                if files == 1 { "" } else { "s" }
+            )
+        } else {
+            format!("The folder {}.", lacks.words())
+        }))
+        .children(asks.then(|| FormGroup::new().label("New GitHub repository").child(field)))
+        .children(asks.then(|| {
+            FormGroup::new().label("Who can see it").child(picks(
+                "add-public".into(),
+                PUBLIC,
+                &kinds,
+                &kind,
+                on_event,
+            ))
+        }))
+}
+
 impl RenderOnce for AddProjectDialog {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let d = &self.draft;
@@ -396,39 +527,98 @@ impl RenderOnce for AddProjectDialog {
                     .loading(d.sending == Some(AddSending::Read))
                     .disabled(busy || d.source.trim().is_empty())
                     .on_click(press(&on_event, AddEvent::Read));
+                let choose = Button::new("add-choose")
+                    .text("Choose folder")
+                    .tooltip("Or drop a folder on the window")
+                    .icon(IconName::FolderOpen)
+                    .disabled(busy)
+                    .on_click(press(&on_event, AddEvent::Choose));
                 let source = FormGroup::new().label("Folder or repository").child(
                     div()
                         .flex()
                         .gap(space::s3(cx))
                         .child(div().flex_1().min_w_0().child(field))
+                        .child(choose)
                         .child(read),
                 );
-                let facts = says.as_ref().map(|says| {
+                let lacks = says.as_ref().and_then(|says| says.lacks);
+                let make = says
+                    .as_ref()
+                    .filter(|_| lacks.is_some())
+                    .map(|says| making(says, d, busy, &on_event, cx).into_any_element());
+                let done = d.done.clone().map(done);
+                let facts = says.as_ref().filter(|_| lacks.is_none()).map(|says| {
+                    let plan = says.defaults.as_deref().filter(|_| says.enrolled.is_none());
+                    let plan = plan.map(plan_rows).unwrap_or_default();
+                    let has = says.enrolled.clone();
+                    let has = has.map(|id| ("Enrolled as", SharedString::from(id), true));
                     div()
                         .debug_selector(|| "add-says".into())
                         .child(PropertyList::new(
                             said(says, &d.source)
                                 .into_iter()
+                                .chain(has)
+                                .chain(plan)
                                 .map(|(label, value, mono)| {
                                     PropertyItem::new(label, value).mono(mono)
                                 })
                                 .collect(),
                         ))
                 });
-                let actions = vec![
-                    Button::new("add-cancel")
-                        .text("Cancel")
-                        .disabled(busy)
-                        .on_click(press(&on_event, AddEvent::Close))
-                        .into_any_element(),
-                    Button::new("add-next")
-                        .text("Next")
-                        .intent(Intent::Primary)
-                        .disabled(busy || says.is_none())
-                        .on_click(press(&on_event, AddEvent::Next))
-                        .into_any_element(),
-                ];
-                let body = div().child(source).children(facts).into_any_element();
+                let close = Button::new("add-cancel")
+                    .text(if d.done.is_some() { "Close" } else { "Cancel" })
+                    .disabled(busy)
+                    .on_click(press(&on_event, AddEvent::Close));
+                let mut actions = vec![close.into_any_element()];
+                let known = says.as_ref().and_then(|says| says.enrolled.clone());
+                let made = says.as_ref().filter(|_| d.done.is_some());
+                if let Some(id) = known.or_else(|| made.map(|says| says.id.clone())) {
+                    actions.push(
+                        Button::new("add-open")
+                            .text("Open project")
+                            .intent(Intent::Primary)
+                            .on_click(press(&on_event, AddEvent::Open(id.into())))
+                            .into_any_element(),
+                    );
+                } else if lacks.is_some() || says.as_ref().is_some_and(|s| s.defaults.is_some()) {
+                    if lacks.is_none() {
+                        actions.push(
+                            Button::new("add-change")
+                                .text("Change")
+                                .disabled(busy)
+                                .on_click(press(&on_event, AddEvent::Change))
+                                .into_any_element(),
+                        );
+                    }
+                    actions.push(
+                        Button::new("add-enroll")
+                            .text(if lacks.is_some() {
+                                "Make repository and enroll"
+                            } else {
+                                "Enroll"
+                            })
+                            .intent(Intent::Primary)
+                            .loading(d.sending == Some(AddSending::Add))
+                            .disabled(busy || enrolls(d).is_none())
+                            .on_click(press(&on_event, AddEvent::Enroll))
+                            .into_any_element(),
+                    );
+                } else {
+                    actions.push(
+                        Button::new("add-next")
+                            .text("Next")
+                            .intent(Intent::Primary)
+                            .disabled(busy || says.is_none())
+                            .on_click(press(&on_event, AddEvent::Next))
+                            .into_any_element(),
+                    );
+                }
+                let body = div()
+                    .children(done)
+                    .child(source)
+                    .children(facts)
+                    .children(make)
+                    .into_any_element();
                 (SharedString::from("Add project"), body, actions)
             }
             AddScreen::Questions => {
@@ -529,18 +719,7 @@ impl RenderOnce for AddProjectDialog {
             }
             AddScreen::Files => {
                 let repo = says.as_ref().map_or("", |s| s.repo.as_str());
-                let done = d.done.clone().map(|text| {
-                    div()
-                        .debug_selector(|| "add-done".into())
-                        .mb(space::s5(cx))
-                        .child(
-                            Callout::new().intent(Intent::Success).children(
-                                text.lines()
-                                    .map(|line| div().child(line.to_string()))
-                                    .collect::<Vec<_>>(),
-                            ),
-                        )
-                });
+                let done = d.done.clone().map(done);
                 let files = d.files.clone().map(|files| {
                     CutPanel::new().padded(true).child(
                         div()

@@ -1964,6 +1964,131 @@ fn add(vcx: &mut VisualTestContext, page: &Entity<Project>, event: AddEvent) {
 }
 
 #[test]
+fn a_chosen_folder_is_enrolled_in_one_press_and_one_with_no_repository_gets_one() {
+    use temet_work_view::files::Lacks;
+    let (page, vcx) = page();
+    let sent: Rc<RefCell<Vec<Command>>> = Rc::default();
+    let says: Rc<RefCell<RepoSays>> = Rc::default();
+    let (into, answer) = (sent.clone(), says.clone());
+    page.update(vcx, |p, _| {
+        p.set_sender(move |command, _| {
+            let text = match &command {
+                Command::ReadRepo { .. } => serde_json::to_string(&*answer.borrow()).unwrap(),
+                Command::AddProject { .. } => "added project rota".into(),
+                _ => return gpui::Task::ready(Err("not asked here".into())),
+            };
+            into.borrow_mut().push(command);
+            gpui::Task::ready(Ok(text))
+        });
+    });
+    let folder = std::path::Path::new("/home/vimes/src/rota");
+    let source = || folder.display().to_string();
+    let read = || Command::ReadRepo {
+        source: source(),
+        path: None,
+    };
+    let taken = || std::mem::take(&mut *sent.borrow_mut());
+    let choose = |vcx: &mut VisualTestContext, read: RepoSays| {
+        *says.borrow_mut() = read;
+        page.update(vcx, |p, cx| p.enroll_folder(folder, cx));
+        draw(vcx);
+    };
+    let defaults = AddAnswers {
+        source: source(),
+        authors: Some("1".into()),
+        group: Some("rota".into()),
+        does: vec![Step::Refine, Step::Author],
+        agent: Some("steady".into()),
+        ..AddAnswers::default()
+    };
+    let known = RepoSays {
+        path: Some(source()),
+        defaults: Some(Box::new(defaults.clone())),
+        ..rota_says()
+    };
+    choose(vcx, known.clone());
+    assert_eq!(taken(), [read()], "it is read as it is chosen");
+    assert!(drawn(vcx, "add-says"));
+    click(vcx, "add-enroll");
+    let adds = |answers: AddAnswers| Command::AddProject {
+        answers,
+        print: false,
+    };
+    assert_eq!(
+        taken(),
+        [adds(defaults.clone())],
+        "with no question answered"
+    );
+    assert!(drawn(vcx, "add-done") && drawn(vcx, "add-open"));
+    click(vcx, "add-open");
+    assert!(drawn(vcx, "add-not-done"), "the page does not list it yet");
+
+    choose(vcx, known.clone());
+    click(vcx, "add-change");
+    let filled = vcx.read_entity(&page, |p, _| {
+        let draft = p.adding().expect("open");
+        (draft.screen, draft.answers.get("does").cloned())
+    });
+    assert_eq!(
+        filled,
+        (AddScreen::Questions, Some("refine, author".into()))
+    );
+    taken();
+
+    let listed = vcx.read_entity(&page, |p, _| p.view().project.clone());
+    choose(
+        vcx,
+        RepoSays {
+            enrolled: Some(listed.to_string()),
+            ..known
+        },
+    );
+    assert!(!drawn(vcx, "add-enroll") && drawn(vcx, "add-open"));
+    taken();
+
+    for (lacks, files, makes) in [(Lacks::Git, Some(3), true), (Lacks::Host, None, false)] {
+        choose(
+            vcx,
+            RepoSays {
+                id: "rota".into(),
+                path: Some(source()),
+                lacks: Some(lacks),
+                files,
+                ..RepoSays::default()
+            },
+        );
+        assert_eq!(taken(), [read()]);
+        assert_eq!(drawn(vcx, "option-public"), makes, "{lacks:?}");
+        click(vcx, "add-enroll");
+        assert_eq!(taken(), [], "nothing is made before it has a name");
+    }
+    choose(
+        vcx,
+        RepoSays {
+            lacks: Some(Lacks::Git),
+            files: Some(3),
+            ..RepoSays::default()
+        },
+    );
+    taken();
+    add(
+        vcx,
+        &page,
+        AddEvent::Answer("create", "ankh-morpork/rota".into()),
+    );
+    click(vcx, "add-enroll");
+    assert_eq!(
+        taken(),
+        [adds(AddAnswers {
+            source: source(),
+            create: Some("ankh-morpork/rota".into()),
+            ..AddAnswers::default()
+        })],
+        "private unless the person says public"
+    );
+}
+
+#[test]
 fn add_project_asks_the_cores_questions_in_its_order_and_sends_what_add_runs() {
     let (page, vcx) = page();
     let sent: Rc<RefCell<Vec<Command>>> = Rc::default();
