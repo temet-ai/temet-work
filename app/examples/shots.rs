@@ -225,6 +225,8 @@ fn rota_in_folder() -> RepoSays {
         agents: vec!["steady".into()],
         no_effort: vec!["gemini".into()],
         offers: offers(),
+        lacks: None,
+        files: None,
         enrolled: None,
         defaults: None,
     }

@@ -84,7 +84,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work set TARGET [--role ROLE] KEY VALUE` | a person; a refiner for the task level of the issue it refines, except `runtime`, `runner`, `permission`, `ci`, `investigate`, `setup`, `brief`, `webhook_channel` and `notify`, which only a person sets; a refiner's `model` and `effort` are recorded for the author, and refused for another role. `runtime`, `model` and `effort` are taken for one issue only, since otherwise they come from the groups' agents. `--role` is for the settings that take a role (`docs/settings.md`, Roles) | any for a person; refining for a refiner |
 | `temet-work unset TARGET [--role ROLE] KEY` | the same, `--role` included | any for a person; refining for a refiner |
 | `temet-work settings TARGET [--role ROLE] [--json]` | anyone | any |
-| `temet-work add [FOLDER\|REPOSITORY] [--start] [--ask] [--path PATH] [--id ID] [--authors N\|main] [--group GROUP] [--does STAGES] [--agent AGENT] [--runtime RUNTIME] [--model MODEL] [--effort EFFORT] [--no-group] [--print] [--config FILE]` | a person: adds a project whose repository exists. It reads what the repository says, takes defaults for the rest, opens a pull request adding `.temet-work/config.toml` when the default branch has none, and writes the project's entry into the machine file (see "Adding a project"). It needs no daemon; one that answers is sent the project when `add` asks nothing | no issue |
+| `temet-work add [FOLDER\|REPOSITORY] [--start] [--ask] [--path PATH] [--id ID] [--authors N\|main] [--group GROUP] [--does STAGES] [--agent AGENT] [--runtime RUNTIME] [--model MODEL] [--effort EFFORT] [--no-group] [--create OWNER/NAME [--public]] [--print] [--config FILE]` | a person: adds a project whose repository exists. It reads what the repository says, takes defaults for the rest, opens a pull request adding `.temet-work/config.toml` when the default branch has none, and writes the project's entry into the machine file (see "Adding a project"). It needs no daemon; one that answers is sent the project when `add` asks nothing | no issue |
 | `temet-work project remove\|set ID`, `group add\|remove\|set ID`, `agent add\|remove\|set ID`, each with `key=value` words | a person: changes the machine's projects, groups or agents as an edit of the machine file, which the daemon checks as it checks a save, applies and writes back (see "Changing what the machine runs") | no issue |
 | `temet-work new REPOSITORY [the flags of add]` | a person: makes the repository on the code host, commits `.temet-work/config.toml` in a new checkout as the repository's first commit and pushes it, and writes the machine entry (see "Adding a project"). It needs no daemon | no issue |
 | `temet-work check [--config FILE]` | anyone: [checks the files, runner, GitHub token, runtime sign-ins and database](#temet-work-check) without a daemon. Exits 1 on failure and 2 on a wrong command line or an unreadable machine file | no issue |
@@ -1447,7 +1447,8 @@ running daemon applies the machine file when it is saved. Each of the three take
 ```
 temet-work add [FOLDER|REPOSITORY] [--start] [--ask] [--path PATH] [--id ID]
     [--authors N|main] [--group GROUP] [--does STAGES] [--agent AGENT] [--runtime RUNTIME]
-    [--model MODEL] [--effort EFFORT] [--no-group] [--print] [--config FILE]
+    [--model MODEL] [--effort EFFORT] [--no-group] [--create OWNER/NAME [--public]]
+    [--print] [--config FILE]
 ```
 
 `temet-work add` with nothing after it adds the project of the folder you are in. A folder inside
@@ -1455,6 +1456,15 @@ a checkout stands for the checkout, and a worktree for its main checkout. Your h
 refused. The project's automatic work begins paused: `temet-work start ID` starts it, and
 `--start` starts it as it is added ("Pausing one project"). A repository or a checkout the
 machine file has already is named with its project, and nothing is changed.
+
+A folder with no GitHub repository is refused with what it lacks: a git repository, a commit, an
+`origin`, or anything pushed there. `--create OWNER/NAME` makes what is missing, in that order,
+creates the repository with `gh`, pushes the branch, and then adds the project. The repository is
+private unless `--public` is given. Without `--create` nothing is made, committed or pushed, and
+`--create` with `--print` says what it would do. Files git ignores stay out. When a file it would
+push is named like a secret (`.env`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa` and the other
+SSH keys, `.netrc`, `credentials.json`), it stops before it makes anything and names the file.
+When a step fails, it says what was done, and the same command goes on from there.
 
 The project is given as its checkout on this machine (`temet-work add /home/vimes/src/rota`)
 or as its repository on the code host (`temet-work add github:ankh-morpork/rota`, or a clone

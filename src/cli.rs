@@ -269,11 +269,13 @@ temet-work mcp [--allow read|act]           the same views and commands as MCP t
 temet-work parts                            the parts in this build
 temet-work add [FOLDER|REPOSITORY] [--start] [--ask] [--path P] [--id ID] [--authors N|main]
            [--group G] [--does STAGES] [--agent A] [--runtime R] [--model M] [--effort E]
-           [--no-group] [--print] [--config FILE]
+           [--no-group] [--create OWNER/NAME [--public]] [--print] [--config FILE]
                                             a person's: adds the project of this folder, or of
                                             the one named, from what its repository says and
                                             defaults for the rest; it begins paused unless
-                                            --start; --ask asks at a terminal; opens a pull
+                                            --start; --ask asks at a terminal; --create makes
+                                            a private GitHub repository for a folder that has
+                                            none and pushes its files; opens a pull
                                             request adding its .temet-work/config.toml when it has
                                             none, and writes its entry in the machine file;
                                             --print writes nothing and prints both files

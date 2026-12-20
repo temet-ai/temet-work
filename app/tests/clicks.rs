@@ -2071,6 +2071,8 @@ fn add_project_asks_the_cores_questions_in_its_order_and_sends_what_add_runs() {
         effort: Some("high".into()),
         no_group: false,
         start: false,
+        create: None,
+        public: false,
     };
     assert_eq!(
         sent.borrow().last(),

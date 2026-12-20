@@ -1653,6 +1653,43 @@ pub const QUESTIONS: &[Question] = &[
     },
 ];
 
+/// What a folder lacks to be enrolled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lacks {
+    /// It is in no git repository.
+    Git,
+    /// Its git repository has no commit.
+    Commit,
+    /// Its git repository has no `origin`.
+    Remote,
+    /// Its `origin` is on no code host of this build.
+    Host,
+    /// Its repository on the code host has no branch yet.
+    Push,
+    #[serde(other)]
+    Unknown,
+}
+
+impl Lacks {
+    /// What is missing, after the folder's name.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Git => "is not a git checkout with an origin: it is in no git repository",
+            Self::Commit => "is not a git checkout with an origin: it has no commit yet",
+            Self::Remote => "is not a git checkout with an origin: it has no origin",
+            Self::Host => "has an origin on no code host temet-work works with",
+            Self::Push => "has an origin that nothing was pushed to yet",
+            Self::Unknown => "cannot be enrolled as it is",
+        }
+    }
+
+    /// Whether making its repository, or pushing to it, is what it lacks.
+    pub fn made(self) -> bool {
+        matches!(self, Self::Git | Self::Commit | Self::Remote | Self::Push)
+    }
+}
+
 /// What a repository says about itself, as `temet-work add` reads it: what it
 /// asks no question about.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1694,6 +1731,12 @@ pub struct RepoSays {
     /// filled in by the daemon's `read_repo`.
     #[serde(default)]
     pub offers: Vec<crate::role_choice::Offer>,
+    /// What the folder lacks to be enrolled; the fields read from a repository are then empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lacks: Option<Lacks>,
+    /// With something lacking, how many files making its repository would push.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<usize>,
     /// The project that has this repository or checkout already; filled in by the daemon's
     /// `read_repo`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1744,6 +1787,12 @@ pub struct AddAnswers {
     /// `--start`: its automatic work starts at once, in place of beginning paused.
     #[serde(default)]
     pub start: bool,
+    /// `--create OWNER/NAME`: the repository to make for a folder that has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create: Option<String>,
+    /// `--public`: the repository made is public, in place of private.
+    #[serde(default)]
+    pub public: bool,
 }
 
 /// Who a value from a project's own file is recorded as set by.

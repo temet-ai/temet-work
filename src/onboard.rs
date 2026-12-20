@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use temet_work_core::files::{
-    self, AddAnswers, Authors, File, MachineProject, NewAgent, NewGroup, ProjectAnswers, QUESTIONS,
-    Question, RepoSays,
+    self, AddAnswers, Authors, File, Lacks, MachineProject, NewAgent, NewGroup, ProjectAnswers,
+    QUESTIONS, Question, RepoSays,
 };
 use temet_work_core::model::Step;
 use temet_work_core::role_choice::Offer;
@@ -19,9 +19,9 @@ pub const BRANCH: &str = "temet-work/config";
 
 /// What `add` and `new` ask of the code host; tests give a fake.
 pub trait Host {
-    /// Creates the empty repository `repo` (`github:owner/name`) and returns
-    /// its clone address.
-    fn create(&self, repo: &str) -> Result<String, String>;
+    /// Creates the empty repository `repo` (`github:owner/name`), private unless `public`,
+    /// and returns its clone address.
+    fn create(&self, repo: &str, public: bool) -> Result<String, String>;
     /// The clone address of `repo`.
     fn address(&self, repo: &str) -> String;
     /// Opens a pull request on `repo` from `branch`, pushed already, and returns
@@ -80,11 +80,12 @@ impl Host for Cli {
         crate::signed_in(runtime).is_ok_and(|said| said.signed_in)
     }
 
-    fn create(&self, repo: &str) -> Result<String, String> {
+    fn create(&self, repo: &str, public: bool) -> Result<String, String> {
         let (host, name) = split(repo)?;
+        let kind = if public { "--public" } else { "--private" };
         match host {
-            "github" => run("gh", &["repo", "create", name, "--private"], None)?,
-            "gitlab" => run("glab", &["repo", "create", name, "--private"], None)?,
+            "github" => run("gh", &["repo", "create", name, kind], None)?,
+            "gitlab" => run("glab", &["repo", "create", name, kind], None)?,
             other => return Err(format!("temet-work cannot create a repository on {other}")),
         };
         Ok(self.address(repo))
@@ -211,6 +212,8 @@ pub fn says(repo: &str, paths: &[String]) -> RepoSays {
         agents: Vec::new(),
         no_effort: Vec::new(),
         offers: Vec::new(),
+        lacks: None,
+        files: None,
         enrolled: None,
         defaults: None,
     }
@@ -243,15 +246,175 @@ fn default_branch(path: &Path) -> Result<String, String> {
 /// What the checkout at `path` says of its repository, read at the head of its
 /// default branch.
 pub fn read_folder(path: &Path) -> Result<RepoSays, String> {
-    let url = git(path, &["config", "--get", "remote.origin.url"])
-        .map_err(|_| format!("{} is not a git checkout with an origin", path.display()))?;
-    let repo = repo_of(&url).ok_or_else(|| {
-        format!(
-            "{} is a checkout of {url}, which is on neither GitHub nor GitLab",
-            path.display()
-        )
-    })?;
+    if let Some(lacks) = lacks(path) {
+        return Err(format!("{} {}", path.display(), lacks.words()));
+    }
+    let url = git(path, &["config", "--get", "remote.origin.url"])?;
+    let repo = repo_of(&url).ok_or_else(|| Lacks::Host.words().to_string())?;
     read_checkout(path, &repo)
+}
+
+/// What the folder at `path` lacks to be enrolled, none when it has everything.
+fn lacks(path: &Path) -> Option<Lacks> {
+    if git(path, &["rev-parse", "--git-dir"]).is_err() {
+        return Some(Lacks::Git);
+    }
+    let Ok(url) = git(path, &["config", "--get", "remote.origin.url"]) else {
+        let begun = git(path, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok();
+        return Some(if begun { Lacks::Remote } else { Lacks::Commit });
+    };
+    if repo_of(&url).is_none() {
+        return Some(Lacks::Host);
+    }
+    let remote = git(path, &["for-each-ref", "--count=1", "refs/remotes/origin"]);
+    if remote.is_ok_and(|refs| !refs.is_empty()) {
+        return None;
+    }
+    let heads = git(path, &["ls-remote", "--heads", "origin"]);
+    heads
+        .is_ok_and(|heads| heads.is_empty())
+        .then_some(Lacks::Push)
+}
+
+/// The files making a repository of the folder at `path` would push: those git does not ignore
+/// before its first commit, and those of its history after it.
+fn pushed(path: &Path, lacks: Lacks) -> Result<Vec<String>, String> {
+    let text = match lacks {
+        Lacks::Git => {
+            let aside =
+                std::env::temp_dir().join(format!("temet-work-files-{}", std::process::id()));
+            let place = aside.to_string_lossy().into_owned();
+            let at = [
+                format!("--git-dir={place}"),
+                format!("--work-tree={}", path.display()),
+            ];
+            let read = |args: &[&str]| {
+                let mut all: Vec<&str> = at.iter().map(String::as_str).collect();
+                all.extend_from_slice(args);
+                run("git", &all, Some(path))
+            };
+            let listed = read(&["init", "--quiet"])
+                .and_then(|_| read(&["ls-files", "--others", "--exclude-standard"]));
+            let _ = std::fs::remove_dir_all(&aside);
+            listed?
+        }
+        Lacks::Commit => git(
+            path,
+            &["ls-files", "--cached", "--others", "--exclude-standard"],
+        )?,
+        _ => git(path, &["log", "--format=", "--name-only", "HEAD"])?,
+    };
+    let files: std::collections::BTreeSet<String> = text
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(String::from)
+        .collect();
+    Ok(files.into_iter().collect())
+}
+
+fn counted(files: usize) -> String {
+    match files {
+        1 => "1 file".into(),
+        n => format!("{n} files"),
+    }
+}
+
+/// Whether the file at `path` looks like it holds a secret, by its name alone.
+fn secret(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let sample = ["example", "sample", "template"]
+        .iter()
+        .any(|s| name.ends_with(s));
+    let ends = [".pem", ".key", ".p12", ".pfx"]
+        .iter()
+        .any(|e| name.ends_with(e));
+    let is = [
+        "id_rsa",
+        "id_ed25519",
+        "id_ecdsa",
+        ".netrc",
+        "credentials.json",
+    ];
+    !sample && (name == ".env" || name.starts_with(".env.") || ends || is.contains(&name.as_str()))
+}
+
+/// Makes the GitHub repository `create` for the folder at `path` from what it lacks, and pushes
+/// its files. What an earlier try did is not done again. With `print` it only says what it would.
+fn make(
+    path: &Path,
+    lacks: Lacks,
+    a: &AddAnswers,
+    host: &dyn Host,
+    print: bool,
+) -> Result<Vec<String>, String> {
+    let files = pushed(path, lacks)?;
+    if files.is_empty() {
+        return Err(format!("{} has no file to push", path.display()));
+    }
+    let secrets: Vec<&String> = files.iter().filter(|f| secret(f)).collect();
+    if let Some(first) = secrets.first() {
+        return Err(format!(
+            "{} holds {first}, which looks like a secret{}: add it to .gitignore, or take it out \
+             of the history, and run this again; nothing was made or pushed",
+            path.display(),
+            match secrets.len() {
+                1 => String::new(),
+                n => format!(", and {} more like it", n - 1),
+            }
+        ));
+    }
+    let name = match (&a.create, lacks) {
+        (_, Lacks::Push) => None,
+        (Some(name), _) if name.split('/').filter(|p| !p.is_empty()).count() == 2 => Some(name),
+        (Some(name), _) => return Err(format!("--create takes OWNER/NAME, not {name}")),
+        (None, _) => {
+            return Err(format!(
+                "{} {}; --create OWNER/NAME makes its GitHub repository, private unless --public, \
+                 and pushes {}",
+                path.display(),
+                lacks.words(),
+                counted(files.len())
+            ));
+        }
+    };
+    let kind = if a.public { "public" } else { "private" };
+    let mut said = Vec::new();
+    let mut step = |words: String, act: &dyn Fn() -> Result<(), String>| {
+        if !print {
+            act().map_err(|why| {
+                let done = if said.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    said.join(", ")
+                };
+                format!("{why}; done so far: {done}; run the same command to go on")
+            })?;
+        }
+        said.push(words);
+        Ok::<(), String>(())
+    };
+    if lacks == Lacks::Git {
+        step("made a git repository".into(), &|| {
+            git(path, &["init", "--quiet", "--initial-branch", "main"]).map(drop)
+        })?;
+    }
+    if matches!(lacks, Lacks::Git | Lacks::Commit) {
+        step(format!("committed {}", counted(files.len())), &|| {
+            git(path, &["add", "--all"])?;
+            commit(path, "Start").map(drop)
+        })?;
+    }
+    if let Some(name) = name {
+        step(format!("created github:{name}, {kind}"), &|| {
+            let address = host.create(&format!("github:{name}"), a.public)?;
+            git(path, &["remote", "add", "origin", &address]).map(drop)
+        })?;
+    }
+    step("pushed its branch".into(), &|| {
+        git(path, &["push", "--quiet", "-u", "origin", "HEAD"])?;
+        git(path, &["remote", "set-head", "origin", "--auto"]).map(drop)
+    })?;
+    Ok(said)
 }
 
 /// What the checkout at `path` of the repository `repo` says, read at the head
@@ -715,10 +878,13 @@ fn offered_effort(runtime: Option<&str>) -> String {
     }
 }
 
-/// Commits the project file staged in `dir`, as the person git knows there;
-/// on a machine where git knows no one, as temet-work, which wrote the file,
+/// The message of the commit that adds the project file.
+const FIRST: &str = "Add temet-work's project file";
+
+/// Commits what is staged in `dir` with `message`, as the person git knows there;
+/// on a machine where git knows no one, as temet-work, which staged it,
 /// rather than failing on an empty name.
-fn commit(dir: &Path) -> Result<String, String> {
+fn commit(dir: &Path, message: &str) -> Result<String, String> {
     let known = |key: &str| git(dir, &["config", key]).is_ok_and(|v| !v.is_empty());
     let mut args: Vec<&str> = Vec::new();
     if !known("user.name") {
@@ -727,7 +893,7 @@ fn commit(dir: &Path) -> Result<String, String> {
     if !known("user.email") {
         args.extend(["-c", "user.email=temet-work@localhost"]);
     }
-    args.extend(["commit", "--quiet", "-m", "Add temet-work's project file"]);
+    args.extend(["commit", "--quiet", "-m", message]);
     git(dir, &args)
 }
 
@@ -771,7 +937,7 @@ fn propose(host: &dyn Host, repo: &str, path: &Path, text: &str) -> Result<Strin
             .and_then(|()| std::fs::write(&file, text))
             .map_err(|e| format!("{}: {e}", file.display()))?;
         git(&temp, &["add", File::Project.path()])?;
-        commit(&temp)?;
+        commit(&temp, FIRST)?;
         git(
             &temp,
             &["push", "--quiet", "--force", "-u", "origin", BRANCH],
@@ -787,6 +953,21 @@ fn propose(host: &dyn Host, repo: &str, path: &Path, text: &str) -> Result<Strin
     })();
     let _ = git(path, &["worktree", "remove", "--force", &place]);
     result
+}
+
+/// The id of a folder with no repository: its name in lower case, with a `-` for what an id lacks.
+fn name_of(folder: &Path) -> String {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    name.to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "-_.".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
 }
 
 /// `temet-work add`: the project `a.source` names into the machine file at
@@ -805,7 +986,28 @@ pub fn add(
         path: Path::new(&a.source).is_dir().then(|| a.source.clone()),
         ..RepoSays::default()
     };
-    let says = read(&a.source, a.path.as_deref())?;
+    let mut made = Vec::new();
+    if Path::new(&a.source).is_dir() {
+        let folder = checkout_of(Path::new(&a.source))?;
+        if let Some(lacks) = lacks(&folder).filter(|lacks| lacks.made()) {
+            made = make(&folder, lacks, &a, host, print)?;
+            if print {
+                return Ok(Added {
+                    id: name_of(&folder),
+                    machine_file: machine.to_string(),
+                    said: made,
+                    ..Added::default()
+                });
+            }
+        }
+    }
+    let says = match &a.create {
+        Some(name) if !made.is_empty() => read_checkout(
+            &checkout_of(Path::new(&a.source))?,
+            &format!("github:{name}"),
+        )?,
+        _ => read(&a.source, a.path.as_deref())?,
+    };
     if let Some(p) = enrolled(&config, &says) {
         return Ok(Added {
             id: p.id.clone(),
@@ -833,7 +1035,7 @@ pub fn add(
         .clone()
         .or_else(|| says.path.clone())
         .unwrap_or_default();
-    let mut said = Vec::new();
+    let mut said = made;
     let mut says = says;
     if !Path::new(&path).is_dir() {
         let address = host.address(&says.repo);
@@ -937,7 +1139,7 @@ pub fn new(
     if print {
         return Ok(out);
     }
-    let address = host.create(&repo)?;
+    let address = host.create(&repo, a.public)?;
     out.said.push(format!("created {repo}"));
     let dir = PathBuf::from(&path);
     std::fs::create_dir_all(dir.join(".temet-work"))
@@ -946,7 +1148,7 @@ pub fn new(
         .map_err(|e| format!("{}: {e}", dir.display()))?;
     git(&dir, &["init", "--quiet", "--initial-branch", "main"])?;
     git(&dir, &["add", File::Project.path()])?;
-    commit(&dir)?;
+    commit(&dir, FIRST)?;
     git(&dir, &["remote", "add", "origin", &address])?;
     git(&dir, &["push", "--quiet", "-u", "origin", "main"])?;
     out.said.push(format!(
@@ -981,6 +1183,12 @@ pub fn printed(added: &Added, print: bool) -> String {
     if !print {
         return added.said.join("\n");
     }
+    if !added.said.is_empty() {
+        return format!(
+            "It would do this, in order:\n{}\nThen it enrolls the folder as any other.",
+            added.said.join("\n")
+        );
+    }
     let project = added.project_file.as_deref().map_or_else(
         || {
             format!(
@@ -1004,6 +1212,22 @@ pub fn printed(added: &Added, print: bool) -> String {
 pub fn answer(command: &temet_work_core::Command, host: &dyn Host) -> Result<String, String> {
     match command {
         temet_work_core::Command::ReadRepo { source, path } => {
+            if Path::new(source).is_dir() {
+                let folder = checkout_of(Path::new(source))?;
+                if let Some(lacks) = lacks(&folder) {
+                    let says = RepoSays {
+                        id: name_of(&folder),
+                        path: Some(folder.to_string_lossy().into_owned()),
+                        files: lacks
+                            .made()
+                            .then(|| pushed(&folder, lacks).map(|f| f.len()))
+                            .transpose()?,
+                        lacks: Some(lacks),
+                        ..RepoSays::default()
+                    };
+                    return serde_json::to_string(&says).map_err(|e| e.to_string());
+                }
+            }
             let machine = crate::config::machine_file();
             let listed = std::fs::read_to_string(&machine)
                 .ok()
@@ -1067,6 +1291,10 @@ pub fn answers(args: &[String]) -> Result<(AddAnswers, bool), String> {
             a.start = true;
             continue;
         }
+        if arg == "--public" {
+            a.public = true;
+            continue;
+        }
         if arg == "--no-group" {
             a.no_group = true;
             continue;
@@ -1088,6 +1316,7 @@ pub fn answers(args: &[String]) -> Result<(AddAnswers, bool), String> {
         match flag {
             "path" => a.path = Some(value),
             "id" => a.id = Some(value),
+            "create" => a.create = Some(value),
             "authors" => a.authors = Some(value),
             "group" => a.group = Some(value),
             "does" => {
@@ -1105,7 +1334,7 @@ pub fn answers(args: &[String]) -> Result<(AddAnswers, bool), String> {
                 let flags: Vec<String> =
                     QUESTIONS.iter().map(|q| format!("--{}", q.flag)).collect();
                 return Err(format!(
-                    "no flag --{other}; the flags are {}, --id, --start, --no-group and --print",
+                    "no flag --{other}; the flags are {}, --id, --create, --public, --start, --no-group and --print",
                     flags.join(", ")
                 ));
             }
