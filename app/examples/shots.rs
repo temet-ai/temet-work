@@ -1367,7 +1367,8 @@ fn milestones_page() -> Project {
     use temet_work_view::milestone_run::{Action, MilestoneRun, Pending, RunState};
     let repo = "ankh-morpork/watch";
     let issue = |n: u64, title: &str, milestone: &str, stage, status| IssueSummary {
-        squares: Vec::new(),
+        squares: temet_work_app::components::lists::issue_line::loop_squares(stage, status),
+        failed: None,
         key: format!("{repo}#{n}").into(),
         title: title.to_string().into(),
         stage,
@@ -2308,6 +2309,7 @@ fn in_the_shell(cx: &App) -> AnyElement {
     };
     let issue = |key: &str, title: &str, stage, agent: &str, updated: &str| IssueSummary {
         squares: Vec::new(),
+        failed: None,
         key: st(key),
         title: st(title),
         stage,
@@ -2377,6 +2379,7 @@ fn in_the_shell(cx: &App) -> AnyElement {
 fn radar_issues(id: &'static str) -> IssueTable {
     let issue = |key: &str, title: &str, stage, agent: &str, updated: &str| IssueSummary {
         squares: Vec::new(),
+        failed: None,
         key: st(key),
         title: st(title),
         stage,
@@ -2421,6 +2424,7 @@ fn radar_issues(id: &'static str) -> IssueTable {
 fn by_stage_with_milestone() -> IssueTable {
     let issue = |key: &str, title: &str, stage, milestone: &str, updated: &str| IssueSummary {
         squares: Vec::new(),
+        failed: None,
         key: st(key),
         title: st(title),
         stage,

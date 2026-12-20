@@ -33,12 +33,14 @@ use crate::composites::issues::issue_card::{
 };
 use crate::theme::{size, space};
 
-/// One column in the project's flow board.
+/// One column of the board: a stage of the project's flow, or one an issue's own workflow has.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoardColumn {
     pub name: SharedString,
     pub icon: IconName,
     pub color: Option<crate::theme::values::Rgba>,
+    /// Whether the project's flow has the stage.
+    pub in_flow: bool,
 }
 
 /// One issue on the board.
@@ -439,6 +441,7 @@ impl RenderOnce for StageBoard {
                     name: s.name().into(),
                     icon: s.icon(),
                     color: None,
+                    in_flow: true,
                 })
                 .collect()
         });

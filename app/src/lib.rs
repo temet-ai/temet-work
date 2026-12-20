@@ -2,6 +2,7 @@
 //! theme and the parts in `components/`, `composites/` and `pages/` draw; `daemon.rs`, `view_map.rs`,
 //! `daemons.rs`, `windows.rs`, `diagnosis.rs`, `setup.rs`, `runs.rs`, `stages.rs`, `sample.rs`, `assets.rs` and `launch.rs` are plumbing.
 
+pub mod activity;
 pub mod assets;
 pub mod components;
 pub mod composites;

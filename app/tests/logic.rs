@@ -1296,3 +1296,77 @@ fn pane_read_in_flight_coalesces_changes_and_rejects_invalid_data() {
             .is_some()
     );
 }
+
+#[test]
+fn activity_says_what_happened_in_words_and_leaves_out_what_tells_a_person_nothing() {
+    let told = |kind: &str, words: &str| {
+        temet_work_app::activity::told(&temet_work_view::pane::Entry {
+            at_ms: 0,
+            kind: kind.into(),
+            words: words.into(),
+            agent: None,
+            machine: None,
+            about: None,
+        })
+    };
+    for (kind, words, want) in [
+        ("NoticeChanged", "NoticeChanged", None),
+        ("SlotReleased", "SlotReleased", None),
+        ("RangTheBell", "a kind from a newer daemon", None),
+        ("AgentChanged", "carrot: working: winding the clock", None),
+        ("AgentChanged", "carrot: idle", None),
+        ("AgentChanged", "carrot: ended", Some("carrot ended")),
+        (
+            "AgentChanged",
+            "carrot: error: no oil",
+            Some("carrot stopped on an error: no oil"),
+        ),
+        (
+            "WorkflowSet",
+            "WorkflowSet",
+            Some("The workflow was changed"),
+        ),
+        (
+            "AgentStarted",
+            "carrot (author) on ankh; session 66ae",
+            Some("carrot started as author"),
+        ),
+        (
+            "NoteWritten",
+            "handoff 01a2 by person/client: the lamps: lit",
+            Some("A person or a program wrote a note (handoff): the lamps: lit"),
+        ),
+        (
+            "NoteWritten",
+            "result 01a2 by carrot; session 66ae: done",
+            Some("carrot wrote a note (result): done"),
+        ),
+        ("NoteWritten", "in another form", Some("in another form")),
+        (
+            "MessageSent",
+            "message 1 from angua to author: look again",
+            Some("angua wrote to the author: look again"),
+        ),
+        (
+            "ReviewFinished",
+            "round 2: blocked; Change: unread; files opened: 0; took: 1m0s",
+            Some("Review round 2 asked for changes"),
+        ),
+        (
+            "StepEnded",
+            "step 3 plan-review on ankh; session 66ae; Done(())",
+            Some("Stage plan-review ended"),
+        ),
+        (
+            "MergeRefused",
+            "MergeRefused",
+            Some("The pull request could not merge"),
+        ),
+    ] {
+        assert_eq!(told(kind, words).as_deref(), want, "{kind}: {words}");
+    }
+    for kind in temet_work_view::Event::KINDS {
+        let said = told(kind, kind).unwrap_or_default();
+        assert!(!said.contains(kind) || *kind == "Merged", "{kind}: {said}");
+    }
+}

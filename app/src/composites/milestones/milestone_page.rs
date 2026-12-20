@@ -351,15 +351,10 @@ impl RenderOnce for MilestonePage {
         let open = self.on_open.clone();
         let line = |issue: &IssueSummary, done: bool| {
             let number = number_of(&issue.key).map_or_else(String::new, |n| n.to_string());
-            let mut line = IssueLine::new(
-                issue.key.clone(),
-                number,
-                issue.title.clone(),
-                issue.stage,
-                issue.status,
-            )
-            .squares(issue.squares.clone())
-            .done(done);
+            let mut line = IssueLine::new(issue.key.clone(), number, issue.title.clone())
+                .squares(issue.squares.clone())
+                .failed(issue.failed.clone())
+                .done(done);
             if let Some(handler) = open.clone() {
                 let key = issue.key.clone();
                 line = line.on_open(move |_, window, cx| handler(&key, window, cx));

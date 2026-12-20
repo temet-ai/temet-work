@@ -750,7 +750,7 @@ impl Project {
     }
 
     fn closed_row(&self, d: &ClosedIssue, milestone: Option<SharedString>) -> IssueSummary {
-        let columns = self.view.columns.iter().flatten();
+        let columns = self.view.columns.iter().flatten().filter(|c| c.in_flow);
         IssueSummary {
             key: format!("{}#{}", self.view.project, d.number).into(),
             title: d.title.clone().into(),
@@ -762,6 +762,7 @@ impl Project {
                     color: column.color,
                 })
                 .collect(),
+            failed: None,
             group: None,
             milestone,
             agents: Vec::new(),

@@ -8,6 +8,8 @@ use temet_work_app::components::Intent;
 use temet_work_app::components::labels::stage_square::SquareLook;
 use temet_work_app::components::labels::stage_tag::Stage;
 use temet_work_app::components::labels::status_tag::Status;
+use temet_work_app::components::lists::run_row::RunLine;
+use temet_work_app::components::lists::stage_row::RowEnd;
 use temet_work_app::components::nav::agent_row::{ContextFill, Minute, Used};
 use temet_work_app::composites::daemon::problem_list::{Scope, Target};
 use temet_work_app::composites::decisions::decision_row::UndoCost;
@@ -447,6 +449,93 @@ fn the_board_has_a_lane_per_milestone_closed_when_no_group_takes_it() {
         assert_eq!(issue.squares[2].color, color);
         assert_eq!(issue.squares[2].look, SquareLook::AtWork { idle: false });
     }
+
+    let mut own = view.clone();
+    let issue = own.issues.iter_mut().find(|i| i.id == "watch#12").unwrap();
+    issue.column = Some("window".into());
+    issue.status = temet_work_view::view::StatusWord::Waiting;
+    own.agents.clear();
+    let drawn = |view: &View| {
+        let page = watch(view);
+        let columns: Vec<_> = (page.columns.iter().flatten())
+            .map(|c| (c.name.to_string(), c.in_flow))
+            .collect();
+        assert_eq!(columns.len(), 6, "a column for the stage only watch#12 has");
+        assert_eq!(columns[5], ("window".to_string(), false));
+        let cards = page.lanes.iter().flat_map(|l| &l.issues);
+        assert_eq!(cards.clone().count(), 6, "every open issue has a card");
+        assert!(
+            cards
+                .clone()
+                .any(|c| c.key == "watch#12" && c.column == "window")
+        );
+        let mut rows = page.milestones.iter().flat_map(|m| &m.issues);
+        let row = rows.find(|i| i.key == "watch#12").unwrap();
+        (row.squares.clone(), row.failed.clone())
+    };
+    assert_eq!(drawn(&own), (vec![], None), "its stages are not known yet");
+    let issue = own.issues.iter_mut().find(|i| i.id == "watch#12").unwrap();
+    issue.stages = with_snuff()
+        .issues
+        .iter()
+        .find(|i| i.id == "watch#12")
+        .unwrap()
+        .stages
+        .clone();
+    issue.stages.truncate(3);
+    issue.stages[2].stage = "window".into();
+    issue.stages[2].look = temet_work_view::view::StageLook::Next;
+    own.problems = [
+        (
+            "run command step 7 of watch#12",
+            "cannot run window of watch#12: failed the shutter is stuck",
+        ),
+        (
+            "run command step 8 of watch#1",
+            "cannot run plan of watch#1: no lamp",
+        ),
+    ]
+    .map(|(key, text)| (key.to_string(), text.to_string()))
+    .into();
+    let (squares, failed) = drawn(&own);
+    let marks: Vec<_> = squares.iter().map(|q| (q.name.as_ref(), q.look)).collect();
+    let needs = SquareLook::Needs { sent_back: false };
+    assert_eq!(marks[2], ("window", needs), "{marks:?}");
+    assert_eq!(
+        failed.as_deref(),
+        Some("window failed and will be tried again: the shutter is stuck")
+    );
+    let mut runs = temet_work_app::sample::stages_runs();
+    let last = runs.iter_mut().find(|r| !r.runs.is_empty()).unwrap();
+    last.name = Some("window".into());
+    last.runs.truncate(1);
+    last.runs[0].end = temet_work_view::runs::RunEnd::Running;
+    let read = temet_work_app::stages::Read::Loop(vec![last.clone()]);
+    let card = |view: &View| {
+        let detail = &watch(view).details["watch#12"];
+        temet_work_app::stages::card(&detail.card, Some(&read), None, NOW)
+    };
+    let window = card(&own).stages[2].clone();
+    assert_eq!(window.row.look, needs);
+    assert_eq!(
+        window.row.end,
+        RowEnd::Problem("failed, will be tried again".into())
+    );
+    assert_eq!(window.row.detail.as_deref(), Some("the shutter is stuck"));
+    let said = RunLine::Point("the shutter is stuck".into());
+    assert_eq!(
+        window.runs[0].lines.last(),
+        Some(&said),
+        "with the stage open"
+    );
+    own.problems = [(
+        "run stage window of watch#12".to_string(),
+        "window run at 462416e6\nExit: 2\nwinding\nno oil left\n".to_string(),
+    )]
+    .into();
+    let window = card(&own).stages[2].clone();
+    assert_eq!(window.row.end, RowEnd::Problem("failed".into()));
+    assert_eq!(window.row.detail.as_deref(), Some("exit 2, no oil left"));
     let lanes: Vec<_> = page
         .lanes
         .iter()
@@ -586,6 +675,52 @@ fn only_open_decisions_high_to_undo_wait_on_a_person() {
         .find(|p| p.id.as_ref() == "watch")
         .expect("watch is in the left column");
     assert_eq!(row.waiting, 1);
+
+    use temet_work_view::attention::AttentionKind;
+    let listed = |view: &View| {
+        let page = watch(view);
+        let rows = page.milestones.iter().flat_map(|m| &m.issues);
+        let mut rows: Vec<_> = rows
+            .filter(|i| i.status == IssueStatus::NeedsYou)
+            .map(|i| i.key.to_string())
+            .collect();
+        let decided = page.all.decisions.iter();
+        let mut home: Vec<_> = decided
+            .filter_map(|d| d.decision.issue.as_ref().map(|i| i.to_string()))
+            .chain(
+                page.all
+                    .attention
+                    .iter()
+                    .filter(|(_, a)| a.kind != AttentionKind::Next)
+                    .map(|(_, a)| a.issue.clone()),
+            )
+            .filter(|i| i.starts_with("watch#"))
+            .collect();
+        home.sort();
+        home.dedup();
+        rows.sort();
+        assert_eq!(
+            rows, home,
+            "the list's filter and All projects name the same"
+        );
+        rows
+    };
+    let mut view = view;
+    let before = listed(&view);
+    assert!(!before.contains(&"watch#1".to_string()), "{before:?}");
+    let watch = view
+        .projects
+        .iter_mut()
+        .find(|p| p.id.0 == "watch")
+        .unwrap();
+    let mut paused = watch.attention[0].clone();
+    paused.kind = AttentionKind::Waits;
+    paused.issue = "watch#1".into();
+    watch.attention.push(paused);
+    assert!(
+        listed(&view).contains(&"watch#1".to_string()),
+        "a new issue that is paused"
+    );
 }
 
 #[test]
@@ -1632,6 +1767,38 @@ fn the_agents_view_has_a_row_per_live_agent_of_the_project_with_what_it_read() {
         ],
         "author-5 has ended"
     );
+    let mut crowded = view.clone();
+    let gone = agent_mut(&mut crowded, "author-2").clone();
+    crowded
+        .agents
+        .extend((20..26).map(|n| temet_work_view::view::Agent {
+            id: temet_work_view::ids::AgentId::new(format!("author-{n}")),
+            state: temet_work_view::view::StateWord::Ended,
+            state_since_ms: Some(NOW + n),
+            ..gone.clone()
+        }));
+    let group = &view_map::agent_groups(&crowded, &ProjectId::new("watch"), NOW)[0];
+    let ended: Vec<_> = group
+        .agents
+        .iter()
+        .filter(|a| a.ended)
+        .map(|a| a.id.as_ref())
+        .collect();
+    let last = [
+        "author-25",
+        "author-24",
+        "author-23",
+        "author-22",
+        "author-21",
+    ];
+    assert_eq!(ended, last, "the last to end, the latest first");
+    assert_eq!(group.more.as_deref(), Some("1 more ended"));
+    crowded.agents.iter_mut().for_each(|a| a.issue = None);
+    let group = &view_map::agent_groups(&crowded, &ProjectId::new("watch"), NOW)[0];
+    assert!(
+        !group.agents.iter().any(|a| a.ended),
+        "one on no issue is of no project"
+    );
     let author = row(&rows, "author-2");
     assert_eq!(author.on.as_deref(), Some("watch#3"));
     assert_eq!(author.model.as_deref(), Some("anthill"));
@@ -1707,7 +1874,7 @@ fn an_older_view_maps_its_agents_with_empty_cells() {
     for text in [BEFORE_COSTS, BEFORE_STATES] {
         let view = parse(text);
         let rows = rows(&view, NOW);
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.iter().filter(|a| !a.ended).count(), 4);
         for a in &rows {
             assert_eq!(
                 (&a.since, &a.activity, a.context, a.usage, a.series.len()),

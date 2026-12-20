@@ -75,6 +75,18 @@ pub struct LineSquare {
     pub color: Option<Rgba>,
 }
 
+/// The squares of the loop's own stages, for an issue of a project with no flow.
+pub fn loop_squares(stage: Stage, status: IssueStatus) -> Vec<LineSquare> {
+    square_looks(stage, status)
+        .into_iter()
+        .map(|(stage, look)| LineSquare {
+            name: stage.name().into(),
+            look,
+            color: None,
+        })
+        .collect()
+}
+
 type OnOpen = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
@@ -82,13 +94,12 @@ pub struct IssueLine {
     key: SharedString,
     number: SharedString,
     title: SharedString,
-    stage: Stage,
-    status: IssueStatus,
     squares: Vec<LineSquare>,
     selected: bool,
     done: bool,
     dimmed: bool,
     moving: Option<Moving>,
+    failed: Option<SharedString>,
     on_open: Option<OnOpen>,
     drag: Option<Hook>,
     drops: Vec<DropHook>,
@@ -100,27 +111,24 @@ impl IssueLine {
         key: impl Into<SharedString>,
         number: impl Into<SharedString>,
         title: impl Into<SharedString>,
-        stage: Stage,
-        status: IssueStatus,
     ) -> Self {
         Self {
             key: key.into(),
             number: number.into(),
             title: title.into(),
-            stage,
-            status,
             squares: Vec::new(),
             selected: false,
             done: false,
             dimmed: false,
             moving: None,
+            failed: None,
             on_open: None,
             drag: None,
             drops: Vec::new(),
         }
     }
 
-    /// Draws the project's flow squares in order.
+    /// Draws a square per stage, in order; none while the issue's stages are not known.
     pub fn squares(mut self, squares: Vec<LineSquare>) -> Self {
         self.squares = squares;
         self
@@ -147,6 +155,12 @@ impl IssueLine {
     /// Says what became of its move to another milestone.
     pub fn moving(mut self, moving: Option<Moving>) -> Self {
         self.moving = moving;
+        self
+    }
+
+    /// Says that its stage failed, with the reason in the tooltip.
+    pub fn failed(mut self, why: Option<SharedString>) -> Self {
+        self.failed = why;
         self
     }
 
@@ -200,11 +214,12 @@ impl RenderOnce for IssueLine {
         if self.done {
             title = title.text_color(colour::muted(cx));
         }
-        let mark = self.moving.map(|moving| {
-            let (word, tip) = match &moving {
-                Moving::Pending => ("pending", None),
-                Moving::Failed(why) => ("failed", Some(why.clone())),
-            };
+        let mark = match self.moving {
+            Some(Moving::Pending) => Some(("pending", None)),
+            Some(Moving::Failed(why)) => Some(("failed", Some(why))),
+            None => self.failed.map(|why| ("failed", Some(why))),
+        };
+        let mark = mark.map(|(word, tip)| {
             let word = code(div(), cx)
                 .flex_none()
                 .text_color(if tip.is_some() {
@@ -214,39 +229,29 @@ impl RenderOnce for IssueLine {
                 })
                 .child(word);
             match tip {
-                Some(why) => Tooltip::new(format!("moving-{selector}"), why)
+                Some(why) => Tooltip::new(format!("mark-{selector}"), why)
                     .child(word)
                     .into_any_element(),
                 None => word.into_any_element(),
             }
         });
-        let squares = if self.squares.is_empty() {
-            square_looks(self.stage, self.status)
-                .into_iter()
-                .map(|(stage, look)| LineSquare {
-                    name: stage.name().into(),
-                    look,
-                    color: None,
-                })
-                .collect()
-        } else {
-            self.squares
-        };
-        let squares = div()
-            .opacity(if self.dimmed { 0.45 } else { 1. })
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(3.))
-            .children(squares.into_iter().map(|square| {
-                StageSquare::new(
-                    format!("{selector}-{}", square.name),
-                    square.name,
-                    SquareSize::Row,
-                    square.look,
-                )
-                .colour(square.color)
-            }));
+        let squares = (!self.squares.is_empty()).then(|| {
+            div()
+                .opacity(if self.dimmed { 0.45 } else { 1. })
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(3.))
+                .children(self.squares.into_iter().map(|square| {
+                    StageSquare::new(
+                        format!("{selector}-{}", square.name),
+                        square.name,
+                        SquareSize::Row,
+                        square.look,
+                    )
+                    .colour(square.color)
+                }))
+        });
         let bounds = Rc::new(std::cell::Cell::new(None));
         let hover = colour::hover(cx);
         let wash = colour::selected_fill(cx);
@@ -270,7 +275,7 @@ impl RenderOnce for IssueLine {
             .child(number)
             .child(title)
             .children(mark)
-            .child(squares);
+            .children(squares);
         if self.selected {
             row = row.bg(wash);
         }
