@@ -105,30 +105,32 @@ pub fn remove(path: &Path, name: &str) -> Result<(), String> {
     write(path, daemons)
 }
 
-/// Writes the list in one step, readable by its user alone.
+/// Writes the list to the file at `path`.
 fn write(path: &Path, daemons: Vec<Added>) -> Result<(), String> {
-    let saved = || -> io::Result<()> {
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let part = path.with_extension(format!("{}.part", std::process::id()));
+    write_private(path, &Kept { daemons }).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Writes `kept` as JSON to the file at `path` in one step, readable by its user alone.
+pub(crate) fn write_private(path: &Path, kept: &impl Serialize) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let part = path.with_extension(format!("{}.part", std::process::id()));
+    let _ = std::fs::remove_file(&part);
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&part)
+        .and_then(|mut file| {
+            serde_json::to_writer_pretty(&mut file, kept)?;
+            writeln!(file)?;
+            std::fs::rename(&part, path)
+        });
+    if written.is_err() {
         let _ = std::fs::remove_file(&part);
-        let written = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&part)
-            .and_then(|mut file| {
-                serde_json::to_writer_pretty(&mut file, &Kept { daemons })?;
-                writeln!(file)?;
-                std::fs::rename(&part, path)
-            });
-        if written.is_err() {
-            let _ = std::fs::remove_file(&part);
-        }
-        written
-    };
-    saved().map_err(|e| format!("{}: {e}", path.display()))
+    }
+    written
 }
 
 #[cfg(test)]

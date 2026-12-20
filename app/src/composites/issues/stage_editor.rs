@@ -72,8 +72,7 @@ impl RenderOnce for StageEditor {
             } else {
                 IconName::Console
             })
-            .program()
-            .tooltip(runtime.clone())
+            .text(runtime.clone())
             .size(Size::Small)
             .variant(Variant::Outlined)
             .intent(if runtime == value(program) {

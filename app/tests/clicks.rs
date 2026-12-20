@@ -250,6 +250,24 @@ fn the_pane_has_cards_and_no_tabs() {
         if width == 1440. {
             assert_eq!(key.top(), bounds("pane-meta-0").top());
         }
+        let title = bounds("pane-title");
+        let level = title.top() + px(8.);
+        let left = Some(gpui::MouseButton::Left);
+        vcx.simulate_mouse_down(
+            point(title.left() + px(1.), level),
+            gpui::MouseButton::Left,
+            Modifiers::none(),
+        );
+        vcx.simulate_mouse_move(point(title.right(), level), left, Modifiers::none());
+        vcx.simulate_mouse_up(
+            point(title.right(), level),
+            gpui::MouseButton::Left,
+            Modifiers::none(),
+        );
+        draw(vcx);
+        let selected = vcx.update(gpui_base::TextSelection::selected_text);
+        assert!(!selected.trim().is_empty(), "the title, width {width}");
+        let mut bounds = |selector| vcx.debug_bounds(selector).expect(selector);
         let passed = bounds("check-ankh-morpork/watch-57-0-slot");
         let failed = bounds("check-ankh-morpork/watch-57-1-slot");
         assert_eq!(passed.size, gpui::size(px(11.), px(11.)));

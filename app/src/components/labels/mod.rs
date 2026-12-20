@@ -1,6 +1,7 @@
 //! Labels: text, icons and tags that name or mark something.
 
 pub mod attention_text;
+pub mod copy_text;
 pub mod fact;
 pub mod heading;
 pub mod heading_title;

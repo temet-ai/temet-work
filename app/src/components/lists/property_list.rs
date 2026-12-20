@@ -1,6 +1,6 @@
-//! PropertyList: labels and values in two columns, such as an issue's milestone, agent and
-//! round. Labels are muted and share one column width, so lists line up from panel to panel. A
-//! value that is a set of tags wraps under itself.
+//! PropertyList: labels and values in two columns, the labels muted and of one shared width. A
+//! text value can be selected; a set of tags wraps under itself. Two lists that share a label
+//! each need an element with an id around them.
 
 use std::rc::Rc;
 
@@ -9,6 +9,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div,
 };
 
+use crate::components::labels::copy_text::copy_text;
 use crate::components::look::{below_baseline, code};
 use crate::theme::look::{self, State};
 use crate::theme::{Intent, colour, size, space};
@@ -161,7 +162,10 @@ impl RenderOnce for PropertyList {
                 value = code(value, cx);
             }
             let value = match item.value {
-                PropertyValue::Text(text) => value.child(text),
+                PropertyValue::Text(text) => {
+                    let id = SharedString::from(format!("property-{}", item.label));
+                    value.child(copy_text(id, text))
+                }
                 PropertyValue::Element(el) => value.flex().items_start().min_h(tag_line).child(el),
                 PropertyValue::Set(els) => {
                     value.flex().flex_wrap().gap(space::s2(cx)).children(els)

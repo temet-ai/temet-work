@@ -7,14 +7,15 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, Context, Entity, Global, SharedString, TitlebarOptions,
-    WeakEntity, WindowBounds, WindowOptions,
+    AnyWindowHandle, App, AppContext, Bounds, Context, DisplayId, Entity, Global, SharedString,
+    Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use gpui_component::Root;
 
 use crate::composites::daemon::daemons_dialog::{DaemonEntry, DaemonsDraft, DaemonsEvent};
 use crate::daemon::{Daemon, NewerApp, Place};
 use crate::daemons::{self, Added, DEFAULT};
+use crate::kept_room::{self, Fills, Kept};
 use crate::pages::project::Project;
 use crate::{install, live};
 
@@ -35,6 +36,32 @@ pub struct Ground {
     pub started: PathBuf,
     /// Whose daemon listens at a socket.
     pub place: Rc<dyn Fn(&Path) -> Place>,
+    pub room: KeptRoom,
+}
+
+/// Writes what is kept of a window.
+pub type WriteRoom = Rc<dyn Fn(&Kept)>;
+
+/// The place and the sizes the first window opens with, and what keeps those it is given since.
+#[derive(Clone, Default)]
+pub struct KeptRoom {
+    pub kept: Kept,
+    /// None where nothing is kept.
+    pub write: Option<WriteRoom>,
+}
+
+impl KeptRoom {
+    /// What the file at `path` keeps, written back there.
+    pub fn at(path: PathBuf) -> Self {
+        Self {
+            kept: kept_room::read(&path),
+            write: Some(Rc::new(move |kept| {
+                if let Err(why) = kept_room::write(&path, kept) {
+                    eprintln!("can't keep the window's sizes: {}: {why}", path.display());
+                }
+            })),
+        }
+    }
 }
 
 impl Ground {
@@ -46,6 +73,7 @@ impl Ground {
             file: daemons::file(&var),
             usual: at(None),
             started: at(var("TEMET_WORK_SOCKET")),
+            room: kept_room::file(&var).map(KeptRoom::at).unwrap_or_default(),
             place: Rc::new(move |path| Place::of(path, &var)),
         }
     }
@@ -70,6 +98,8 @@ struct Open {
 struct Windows {
     ground: Ground,
     open: Vec<Open>,
+    /// The write that is on its way, which takes the sizes as they are when it runs.
+    keeping: Option<Task<()>>,
 }
 
 impl Global for Windows {}
@@ -135,6 +165,7 @@ pub fn start(ground: Ground, bounds: Option<WindowBounds>, cx: &mut App) -> Resu
     let windows = Windows {
         ground,
         open: Vec::new(),
+        keeping: None,
     };
     let seat = windows
         .seats()
@@ -151,6 +182,13 @@ pub fn start(ground: Ground, bounds: Option<WindowBounds>, cx: &mut App) -> Resu
         ..seat
     };
     cx.set_global(windows);
+    cx.on_app_quit(|cx| {
+        if cx.global_mut::<Windows>().keeping.take().is_some() {
+            write_room(cx);
+        }
+        async {}
+    })
+    .detach();
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             cx.quit();
@@ -158,6 +196,74 @@ pub fn start(ground: Ground, bounds: Option<WindowBounds>, cx: &mut App) -> Resu
     })
     .detach();
     open(seat, true, bounds, cx)
+}
+
+/// Where the first window opens: where it was, on the screen it was on, or in the middle of the
+/// main one when that screen is gone.
+fn opens_at(place: &kept_room::Place, cx: &App) -> (WindowBounds, Option<DisplayId>) {
+    let size = size(px(place.width), px(place.height));
+    let display = cx.displays().into_iter().find(|display| {
+        let id = display.uuid().ok().map(|id| id.to_string());
+        id.is_some() && id == place.display
+    });
+    let bounds = match &display {
+        Some(_) => Bounds::new(point(px(place.x), px(place.y)), size),
+        None => Bounds::centered(None, size, cx),
+    };
+    let bounds = match place.fills {
+        Fills::Window => WindowBounds::Windowed(bounds),
+        Fills::Maximized => WindowBounds::Maximized(bounds),
+        Fills::Fullscreen => WindowBounds::Fullscreen(bounds),
+    };
+    (bounds, display.map(|display| display.id()))
+}
+
+fn place_of(window: &Window, cx: &App) -> kept_room::Place {
+    let (bounds, fills) = match window.window_bounds() {
+        WindowBounds::Windowed(bounds) => (bounds, Fills::Window),
+        WindowBounds::Maximized(bounds) => (bounds, Fills::Maximized),
+        WindowBounds::Fullscreen(bounds) => (bounds, Fills::Fullscreen),
+    };
+    kept_room::Place {
+        display: window
+            .display(cx)
+            .and_then(|display| display.uuid().ok())
+            .map(|id| id.to_string()),
+        x: bounds.origin.x.into(),
+        y: bounds.origin.y.into(),
+        width: bounds.size.width.into(),
+        height: bounds.size.height.into(),
+        fills,
+    }
+}
+
+/// Takes a change of the room a person gave the window, and writes it once they have stopped:
+/// the changes within [`SETTLE`] are one write.
+fn keep_room(change: impl FnOnce(&mut Kept), cx: &mut App) {
+    let windows = cx.global_mut::<Windows>();
+    let before = windows.ground.room.kept.clone();
+    change(&mut windows.ground.room.kept);
+    if windows.ground.room.kept == before
+        || windows.keeping.is_some()
+        || windows.ground.room.write.is_none()
+    {
+        return;
+    }
+    let task = cx.spawn(async move |cx| {
+        cx.background_executor().timer(SETTLE).await;
+        cx.update(|cx| {
+            write_room(cx);
+            cx.global_mut::<Windows>().keeping = None;
+        });
+    });
+    cx.global_mut::<Windows>().keeping = Some(task);
+}
+
+fn write_room(cx: &App) {
+    let room = &cx.global::<Windows>().ground.room;
+    if let Some(write) = &room.write {
+        write(&room.kept);
+    }
 }
 
 /// Goes to the window of the daemon at `socket`, or opens one on its Agents page.
@@ -195,7 +301,16 @@ fn open(
     } else {
         format!("{} \u{b7} {APP_ID}", seat.name).into()
     };
+    let kept = cx.global::<Windows>().ground.room.kept.clone();
+    let (bounds, display_id) = match (bounds, kept.place.filter(|_| first)) {
+        (None, Some(place)) => {
+            let (bounds, display) = opens_at(&place, cx);
+            (Some(bounds), display)
+        }
+        (bounds, _) => (bounds, None),
+    };
     let options = WindowOptions {
+        display_id,
         app_id: Some(APP_ID.into()),
         titlebar: Some(TitlebarOptions {
             title: Some(title),
@@ -209,6 +324,21 @@ fn open(
     let window = cx
         .open_window(options, |window, cx| {
             let (page, daemon) = follow(seat, first, window.window_handle(), cx);
+            page.update(cx, |page, cx| {
+                page.set_sizes(kept.sizes);
+                if first {
+                    cx.observe_window_bounds(window, |_, window, cx| {
+                        let place = place_of(window, cx);
+                        keep_room(|kept| kept.place = Some(place), cx);
+                    })
+                    .detach();
+                }
+            });
+            cx.observe(&page, |page, cx| {
+                let sizes = page.read(cx).sizes();
+                keep_room(|kept| kept.sizes = sizes, cx);
+            })
+            .detach();
             shown = Some((page.downgrade(), daemon));
             cx.new(|cx| Root::new(page, window, cx))
         })

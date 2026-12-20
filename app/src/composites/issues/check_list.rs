@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use crate::components::controls::button::{Button, Size, Variant};
+use crate::components::labels::copy_text::copy_text;
 use crate::components::labels::icon::IconName;
 use crate::components::labels::spans::{CHECK_LINES, CHECK_META_LINES, check_lines, spans};
 use crate::components::labels::status_tag::{Status, StatusTag};
@@ -76,6 +77,8 @@ impl RenderOnce for CheckList {
                 width.is_some_and(|w| check_lines(&c.done_when, w, window, cx) > CHECK_LINES);
             let text = if open {
                 div().child(c.done_when).into_any_element()
+            } else if !title_cut && !meta_cut {
+                copy_text(SharedString::from(format!("{key}-text")), c.done_when).into_any_element()
             } else {
                 Text::new(TextRole::Clamped)
                     .child(c.done_when)

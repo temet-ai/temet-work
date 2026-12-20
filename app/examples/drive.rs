@@ -166,7 +166,10 @@ fn main() -> gpui::Result<()> {
         origin: point(px(0.), px(0.)),
         size: size(px(1440.), px(900.)),
     };
-    let ground = Ground::of(|name| std::env::var_os(name));
+    let mut ground = Ground::of(|name| std::env::var_os(name));
+    if std::env::var_os("XDG_STATE_HOME").is_none() {
+        ground.room = windows::KeptRoom::default();
+    }
     let window = cx
         .update(|cx| windows::start(ground, Some(WindowBounds::Windowed(bounds)), cx))
         .map_err(std::io::Error::other)?

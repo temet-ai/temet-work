@@ -1,5 +1,6 @@
 //! A read-only terminal screen with its lines and columns preserved.
 
+use crate::components::labels::copy_text::copy_text;
 use crate::components::labels::text::{Text, TextRole};
 use gpui::{
     App, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
@@ -27,12 +28,11 @@ impl RenderOnce for TerminalView {
             .overflow_x_scroll()
             .overflow_y_scroll()
             .child(Text::new(TextRole::Code).whitespace_nowrap().children(
-                self.text.split('\n').map(|line| {
-                    div().child(if line.is_empty() {
-                        " ".to_string()
-                    } else {
-                        line.to_string()
-                    })
+                self.text.split('\n').enumerate().map(|(n, line)| {
+                    let line = if line.is_empty() { " " } else { line };
+                    div().child(
+                        copy_text(("terminal-line", n), line.to_string()).document_order(n as u64),
+                    )
                 }),
             ))
     }
