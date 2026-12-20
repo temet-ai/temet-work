@@ -22,7 +22,7 @@ pub const HIDDEN: &str = "status/hidden";
 /// What an issue is listed under in the status filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IssueStatus {
-    /// A decision of it waits for a person, or an agent on it is blocked.
+    /// All projects lists it as needing a person, or a decision of it waits for one.
     NeedsYou,
     /// An agent works on it.
     Busy,

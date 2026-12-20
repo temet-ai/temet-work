@@ -11,6 +11,7 @@ use gpui_component::text::TextView;
 use temet_work_view::pane::{FilesRead, IssueRead, Label, PullChecks, TimelineRead};
 use temet_work_view::view::NoteLine;
 
+use crate::activity;
 use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::controls::fold_toggle::{FoldBody, FoldToggle};
 use crate::components::labels::copy_text::copy_text;
@@ -546,16 +547,27 @@ pub fn read_card(
         }
         ReadKind::Activity => {
             let read = state.data::<TimelineRead>()?;
-            if read.entries.is_empty() {
-                body = body.child(Text::new(TextRole::Note).child("No recorded activity yet"));
+            let oldest = read.entries.last().map(|e| e.at_ms);
+            let told: Vec<_> = read
+                .entries
+                .into_iter()
+                .filter_map(|entry| Some((activity::told(&entry)?, entry)))
+                .collect();
+            if told.is_empty() {
+                let none = match oldest.filter(|_| read.earlier > 0) {
+                    Some(at) => format!("Nothing new since {}", date(at)),
+                    None => "No recorded activity yet".to_string(),
+                };
+                body = body.child(Text::new(TextRole::Note).child(none));
             }
-            for (n, entry) in read.entries.into_iter().enumerate() {
+            for (n, (words, entry)) in told.into_iter().enumerate() {
                 let who = [
                     entry.agent.map(|a| a.to_string()),
                     entry.machine.map(|m| m.to_string()),
                 ]
                 .into_iter()
                 .flatten()
+                .filter(|who| !words.contains(who.as_str()))
                 .collect::<Vec<_>>()
                 .join(" · ");
                 let row = div()
@@ -563,7 +575,7 @@ pub fn read_card(
                     .flex()
                     .flex_col()
                     .child(Text::new(TextRole::Note).child(date(entry.at_ms)))
-                    .child(copy_text(("activity-words", n), entry.words.clone()))
+                    .child(copy_text(("activity-words", n), words.clone()))
                     .children((!who.is_empty()).then(|| Text::new(TextRole::Note).child(who)));
                 body = body.child(row);
                 if let Some(about) = entry.about {
@@ -576,7 +588,7 @@ pub fn read_card(
                                 Some("step") => "Open stage",
                                 _ => "Open message",
                             },
-                            Action::About(about, entry.words),
+                            Action::About(about, words),
                             on,
                             false,
                         )
@@ -588,7 +600,7 @@ pub fn read_card(
                 body = body.child(
                     action_text(
                         "pane-earlier",
-                        format!("{} earlier changes", read.earlier),
+                        "Earlier changes",
                         Action::Earlier(kind),
                         on,
                         state.pending,

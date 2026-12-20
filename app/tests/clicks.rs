@@ -1780,6 +1780,7 @@ fn acting_board() -> (Entity<Project>, &'static mut VisualTestContext) {
                             name: name.into(),
                             icon: IconName::Code,
                             color: None,
+                            in_flow: true,
                         },
                     )
                     .to_vec(),
@@ -2333,7 +2334,11 @@ mod milestone_list {
 
     fn issue(number: u64, title: &str, milestone: &str, status: IssueStatus) -> IssueSummary {
         IssueSummary {
-            squares: Vec::new(),
+            squares: temet_work_app::components::lists::issue_line::loop_squares(
+                Stage::Working,
+                status,
+            ),
+            failed: None,
             key: format!("{REPO}#{number}").into(),
             title: title.to_string().into(),
             stage: Stage::Working,

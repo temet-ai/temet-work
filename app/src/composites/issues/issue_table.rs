@@ -27,7 +27,10 @@ pub struct IssueSummary {
     /// The title; it takes up to two lines, then ends in an ellipsis.
     pub title: SharedString,
     pub stage: Stage,
+    /// A square per stage; empty while its stages are not known.
     pub squares: Vec<LineSquare>,
+    /// Which stage failed and why, as a sentence, while one has.
+    pub failed: Option<SharedString>,
     /// The agent group working on it, for grouping by group.
     pub group: Option<SharedString>,
     /// Its milestone, shown in the Milestone column when `show_milestone` is set.
@@ -225,13 +228,22 @@ pub fn issue_row(
         let key = issue.key.clone();
         row = row.on_click(move |_, window, cx| on_select(&key, window, cx));
     }
+    let notes: Vec<SharedString> = issue
+        .failed
+        .clone()
+        .into_iter()
+        .chain((issue.decisions > 0).then(|| decisions(issue.decisions).into()))
+        .collect();
     row = row
         .child(Td::new(issue.key.clone()).kind(CellKind::Key))
-        .child(if issue.decisions > 0 {
+        .child(if !notes.is_empty() {
+            let notes = notes
+                .into_iter()
+                .map(|n| Text::new(TextRole::Note).child(n));
             Td::lines(
                 div()
                     .child(Text::new(TextRole::Title).child(issue.title.clone()))
-                    .child(Text::new(TextRole::Note).child(decisions(issue.decisions))),
+                    .children(notes),
             )
         } else {
             Td::new(issue.title.clone()).kind(CellKind::Title)

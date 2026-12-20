@@ -20,8 +20,9 @@ use crate::components::labels::state_mark::AgentState;
 use crate::components::lists::run_row::{RunLead, RunLine, RunRowFacts};
 use crate::components::lists::stage_row::{RowEnd, RowPull, StageRowFacts};
 use crate::composites::issues::stages_card::{CardStage, StagesCardFacts, SwitchFacts};
+use crate::problem_key::StageFailure;
 use crate::theme::values::Rgba;
-use crate::view_map::{ago, clock, flow_look, held_for};
+use crate::view_map::{ago, clock, failure_of, flow_look, held_for};
 
 fn s(text: impl Into<String>) -> SharedString {
     SharedString::from(text.into())
@@ -59,6 +60,8 @@ pub struct CardIssue {
     pub stopped: bool,
     /// Its agents that have not ended.
     pub agents: Vec<CardAgent>,
+    /// How the command of the stage it is in failed.
+    pub failure: Option<StageFailure>,
 }
 
 impl Default for CardIssue {
@@ -75,6 +78,7 @@ impl Default for CardIssue {
             checks_ok: None,
             stopped: false,
             agents: Vec::new(),
+            failure: None,
         }
     }
 }
@@ -115,6 +119,7 @@ impl CardIssue {
                     since_ms: a.state_since_ms,
                 })
                 .collect(),
+            failure: failure_of(view, issue),
         }
     }
 }
@@ -164,6 +169,9 @@ pub fn card(
         None if !issue.stages.is_empty() => flow_card(issue, &[], now_ms),
         None => StagesCardFacts::default(),
     };
+    if let Some(failure) = &issue.failure {
+        mark_failed(&mut facts, failure);
+    }
     facts.waits = issue.waits.clone().map(SharedString::from);
     facts.problem = problem.map(|why| s(format!("Can't read the stages: {why}")));
     facts.done = facts
@@ -184,6 +192,24 @@ pub fn card(
         })
         .map(|st| st.row.key.clone());
     facts
+}
+
+/// Says on the row of the stage that failed, and on its last run, that it did and why.
+fn mark_failed(facts: &mut StagesCardFacts, failure: &StageFailure) {
+    let stages = facts.stages.iter_mut();
+    let Some(stage) = stages.into_iter().find(|st| st.row.key == failure.stage) else {
+        return;
+    };
+    let needs = SquareLook::Needs { sent_back: false };
+    stage.row.look = needs;
+    stage.row.waiting = false;
+    stage.row.end = RowEnd::Problem(s(failure.word()));
+    stage.row.detail = Some(s(failure.why.clone()));
+    if let Some(run) = stage.runs.last_mut() {
+        run.lead = RunLead::Square(needs);
+        run.details = s(format!("{} \u{b7} Failed: {}", run.details, failure.why));
+        run.lines.push(RunLine::Point(s(failure.why.clone())));
+    }
 }
 
 /// "10:02–10:31", or the start alone when the end is not known.

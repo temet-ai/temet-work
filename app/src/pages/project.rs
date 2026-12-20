@@ -2296,6 +2296,7 @@ fn listed(issue: &IssueSummary) -> IssueSummary {
         title: SharedString::default(),
         stage: issue.stage,
         squares: Vec::new(),
+        failed: None,
         group: issue.group.clone(),
         milestone: issue.milestone.clone(),
         agents: Vec::new(),
@@ -3616,18 +3617,13 @@ fn row_build(page: WeakEntity<Project>) -> Build<RowFacts> {
 fn card_row(page: &WeakEntity<Project>, f: &RowFacts) -> AnyElement {
     let issue = &f.issue;
     let number = list_state::number_of(&issue.key).map_or_else(String::new, |n| n.to_string());
-    let mut line = IssueLine::new(
-        issue.key.clone(),
-        number,
-        issue.title.clone(),
-        issue.stage,
-        issue.status,
-    )
-    .squares(issue.squares.clone())
-    .selected(f.selected)
-    .done(f.done)
-    .dimmed(f.paused)
-    .moving(f.moving.clone());
+    let mut line = IssueLine::new(issue.key.clone(), number, issue.title.clone())
+        .squares(issue.squares.clone())
+        .failed(issue.failed.clone())
+        .selected(f.selected)
+        .done(f.done)
+        .dimmed(f.paused)
+        .moving(f.moving.clone());
     if issue.key.starts_with("write:") {
         if matches!(f.moving, Some(Moving::Failed(_))) {
             let (page, key) = (page.clone(), issue.key.clone());
