@@ -125,7 +125,11 @@ impl World {
                     String::new(),
                     &format!("stopped by a person ({agent})"),
                 );
-            } else if self.controlled(&i.id) && !self.paused(i) && self.unblocked(i) {
+            } else if self.controlled(&i.id)
+                && !self.waits_with_project(&i.id)
+                && !self.paused(i)
+                && self.unblocked(i)
+            {
                 let project = flows
                     .entry(&i.id.project)
                     .or_insert_with(|| self.project_flow(&i.id.project));

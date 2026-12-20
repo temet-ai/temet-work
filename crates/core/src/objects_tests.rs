@@ -62,7 +62,13 @@ fn logs() -> Vec<Vec<Event>> {
             agent: agent("reviewer-1"),
         },
         Event::Resumed,
+        Event::ProjectPaused {
+            project: twelve().project,
+        },
         Event::IssueStartedByPerson { issue: twelve() },
+        Event::ProjectStarted {
+            project: twelve().project,
+        },
     ]);
     let mut limited = in_review().log;
     limited.extend([

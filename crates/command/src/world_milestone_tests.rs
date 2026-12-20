@@ -80,3 +80,30 @@ fn a_milestone_command_is_a_persons_and_refused_where_it_changes_nothing() {
             .contains("already stopped")
     );
 }
+
+#[test]
+fn pausing_a_project_is_a_persons_and_refused_where_it_changes_nothing() {
+    let mut w = city(1);
+    let agent = AgentId::new("author-1");
+    let pause = |project| Command::PauseProject { project };
+    let start = |project| Command::StartProject { project };
+    let refused = |w: &World, by, command: Command, says: &str| {
+        let why = w.events(by, &command).expect_err(says);
+        assert!(why.contains(says), "{why}");
+    };
+    refused(&w, Some(&agent), pause(pid()), "is a person's");
+    refused(&w, None, pause(ProjectId::new("sto-lat")), "no project");
+    refused(&w, None, start(pid()), "is not paused");
+    for (command, after) in [(pause(pid()), true), (start(pid()), false)] {
+        let events = person(&w, &command).expect("taken");
+        for event in &events {
+            w.apply_at(1_700_000_000_000, event);
+        }
+        assert_eq!(w.project_paused(&pid()), after);
+        if after {
+            refused(&w, None, pause(pid()), "already paused, since 2023-11-14");
+            let loaded = World::from_loaded(w.objects(), Default::default());
+            assert_eq!(loaded.project_pauses, w.project_pauses, "kept by a restart");
+        }
+    }
+}

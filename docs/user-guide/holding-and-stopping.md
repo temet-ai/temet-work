@@ -19,6 +19,20 @@ temet-work resume
 
 `temet-workd --hold` starts the daemon held. The hold is recorded, so a restart keeps it. `status` begins with a line saying the daemon is held and since when. On `resume`, the daemon takes issues and places authors at once.
 
+## Pause one project
+
+```sh
+temet-work pause rota
+```
+
+Nothing starts on `rota` by itself until you run `temet-work start rota`, and your other projects go on. Agents at work finish their stage. You can still run one stage of one issue:
+
+```sh
+temet-work start rota#12 --stage plan
+```
+
+That stage runs, and the next one waits for you. The pause is kept through a restart and holds on every machine that shares the database.
+
 ## Stop the daemon
 
 Stop `temet-workd` with Ctrl-C when it runs in a terminal. The agents keep running in their terminals, and the next `temet-workd` carries on with them: it reads its state from the database. Stopping the service alone does not keep it down under systemd: the socket unit starts the daemon again on the next request from `temet-work`, the desktop app or an agent. To stop it and keep it down, stop both units:

@@ -89,6 +89,7 @@ impl World {
             held: _,
             held_since: _,
             milestone_runs: _,
+            project_pauses: _,
             warm: _,
             fork_failures: _,
             fork_runtimes: _,
@@ -249,6 +250,9 @@ impl World {
                 ObjectKey::Warm(p.clone(), stage.clone()),
                 Object::Warm(Box::new(v.clone())),
             )
+        });
+        each(&self.project_pauses, &mut o, |p, v| {
+            (ObjectKey::ProjectPause(p.clone()), Object::ProjectPause(*v))
         });
         each(&self.milestone_runs, &mut o, |(p, m), v| {
             (
@@ -533,6 +537,9 @@ impl World {
                 }
                 (ObjectKey::Warm(p, stage), Object::Warm(v)) => {
                     w.warm.insert((p, stage), *v);
+                }
+                (ObjectKey::ProjectPause(p), Object::ProjectPause(v)) => {
+                    w.project_pauses.insert(p, v);
                 }
                 (ObjectKey::MilestoneRun(p, m), Object::MilestoneRun(v)) => {
                     w.milestone_runs.insert((p, m), v);

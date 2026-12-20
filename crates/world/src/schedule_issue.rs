@@ -45,7 +45,9 @@ impl World {
         self.schedule_runs
             .values()
             .filter(|e| matches!(e.run.work.action, Action::Open(_)) && e.phase != Phase::Ended)
-            .filter(|e| self.decides(&e.slot.owner) && !self.held)
+            .filter(|e| {
+                self.decides(&e.slot.owner) && self.project_held(&e.window.project).is_none()
+            })
             .filter(|e| seen.insert((&e.window.project, &e.run.name)))
             .collect()
     }
@@ -233,7 +235,7 @@ impl World {
         if !self.schedule_current(e) {
             return after(found, ended(e, ResultOfRun::Unavailable, now));
         }
-        if self.held {
+        if self.project_held(&e.window.project).is_some() {
             return (found, None);
         }
         after(

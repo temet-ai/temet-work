@@ -164,7 +164,10 @@ impl World {
         }
         let mut out = Vec::new();
         for p in self.projects.values().filter(|p| !p.leaving) {
-            if !self.warms(&p.id) || !self.decides(&Stream::Project(p.id.clone())) {
+            if self.project_paused(&p.id)
+                || !self.warms(&p.id)
+                || !self.decides(&Stream::Project(p.id.clone()))
+            {
                 continue;
             }
             for (stage, role) in self.warm_stages(&p.id) {
@@ -218,6 +221,8 @@ impl World {
     pub fn warm_refused(&self, s: &Session) -> Option<&'static str> {
         if self.held {
             Some("the daemon was held before it started")
+        } else if self.project_paused(&s.spec.project) {
+            Some(crate::project_pause::PAUSED)
         } else if self.warm_unwanted(s) {
             Some("it was not wanted any more")
         } else if !self.warm_current(s) {

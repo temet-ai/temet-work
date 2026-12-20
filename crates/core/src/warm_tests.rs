@@ -334,6 +334,7 @@ fn no_warm_session_starts_while_off_held_paused_full_or_unable_to_fork() {
     for case in [
         "off",
         "held",
+        "paused",
         "runtime",
         "no checkout",
         "account",
@@ -356,6 +357,14 @@ fn no_warm_session_starts_while_off_held_paused_full_or_unable_to_fork() {
         match case {
             "off" => {}
             "held" => h.handle(START, Event::Held).unwrap(),
+            "paused" => h
+                .handle(
+                    START,
+                    Event::ProjectPaused {
+                        project: ProjectId::new("ankh"),
+                    },
+                )
+                .unwrap(),
             "runtime" => runtime(&mut h, "imp"),
             "no checkout" => h
                 .world_mut()
@@ -390,6 +399,14 @@ fn no_warm_session_starts_while_off_held_paused_full_or_unable_to_fork() {
         assert!(fresh.iter().all(Option::is_none), "{case}");
         match case {
             "held" => h.handle(START + 2, Event::Resumed).unwrap(),
+            "paused" => h
+                .handle(
+                    START + 2,
+                    Event::ProjectStarted {
+                        project: ProjectId::new("ankh"),
+                    },
+                )
+                .unwrap(),
             "runtime" => {
                 assert_eq!(fresh.len(), 1, "agents start fresh");
                 runtime(&mut h, "hex");

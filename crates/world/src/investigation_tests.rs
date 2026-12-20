@@ -239,6 +239,17 @@ fn the_next_investigation_is_due_when_investigate_every_has_passed_since_the_las
         None,
         "due now: the host starts it, it is not waited for"
     );
+    let project = ProjectId::new("ankh");
+    w.apply(&Event::ProjectPaused {
+        project: project.clone(),
+    });
+    assert_eq!(w.investigation_due_ms(11 * MINUTE), None, "paused");
+    assert!(
+        tick(&mut w, 130 * MINUTE).is_empty(),
+        "none on a paused project"
+    );
+    w.apply(&Event::ProjectStarted { project });
+    assert!(w.investigation_due_ms(11 * MINUTE).is_some());
     w.apply(&Event::Held);
     assert_eq!(w.investigation_due_ms(11 * MINUTE), None, "held");
     let mut full = short(Some(1));

@@ -61,6 +61,7 @@ pub mod pane;
 pub mod placement;
 pub mod plans;
 pub use temet_work_model::project_reads;
+pub mod project_pause;
 pub mod prompt;
 pub mod question;
 pub mod quota;

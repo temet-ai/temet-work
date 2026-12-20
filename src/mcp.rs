@@ -584,6 +584,18 @@ fn tools() -> Vec<Tool> {
             schema: json!({"type": "object", "properties": {}}),
         },
         Tool {
+            name: "pause_project",
+            description: "A person's: pause the automatic work of one project. Nothing starts on it by itself; agents at work finish their turn, an issue with a pull request merged finishes, and a person can still start one stage of an issue. Other projects go on. Refused from an agent.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {"project": {"type": "string"}}, "required": ["project"]}),
+        },
+        Tool {
+            name: "start_project",
+            description: "A person's: start the automatic work of a paused project again. Refused from an agent.",
+            acts: true,
+            schema: json!({"type": "object", "properties": {"project": {"type": "string"}}, "required": ["project"]}),
+        },
+        Tool {
             name: "resume",
             description: "A person's: lift the hold, so work starts again. Refused from an agent.",
             acts: true,
@@ -1379,6 +1391,12 @@ fn command(name: &str, args: &Value) -> Result<Command, String> {
             project: ProjectId::new(text(args, "project")?),
         },
         "hold" => Command::Hold,
+        "pause_project" => Command::PauseProject {
+            project: ProjectId::new(text(args, "project")?),
+        },
+        "start_project" => Command::StartProject {
+            project: ProjectId::new(text(args, "project")?),
+        },
         "resume" => Command::Resume,
         "project" | "group" | "agent" => machine(name, args)?,
         name if name.starts_with("milestone_") => milestone(&name["milestone_".len()..], args)?,
@@ -1840,7 +1858,7 @@ mod tests {
             ]
         );
         let act = names(Level::Act);
-        assert_eq!(act.len(), 75);
+        assert_eq!(act.len(), 77);
         assert_eq!(act.iter().filter(|n| n.contains("schedule")).count(), 6);
         assert!(names(Level::Act).contains(&"note".to_string()));
     }
@@ -2319,7 +2337,21 @@ mod tests {
                 project: ProjectId::new("watch")
             }
         );
-        for name in ["hold", "resume", "read_tracker"] {
+        let watch = || ProjectId::new("watch");
+        for (name, command) in [
+            ("pause_project", Command::PauseProject { project: watch() }),
+            ("start_project", Command::StartProject { project: watch() }),
+        ] {
+            call(Level::Act, name, json!({"project":"watch"}), &mut sent);
+            assert_eq!(sent.last().map(|r| &r.command), Some(&command));
+        }
+        for name in [
+            "hold",
+            "resume",
+            "read_tracker",
+            "pause_project",
+            "start_project",
+        ] {
             assert!(names(Level::Act).contains(&name.to_string()));
             assert!(!names(Level::Read).contains(&name.to_string()));
         }

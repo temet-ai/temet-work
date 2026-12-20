@@ -440,6 +440,8 @@ fn index(c: &Command) -> usize {
         Command::Notices { .. } => 116,
         Command::DismissNotice { .. } => 117,
         Command::Warm { .. } => 118,
+        Command::PauseProject { .. } => 119,
+        Command::StartProject { .. } => 120,
     }
 }
 
@@ -610,6 +612,8 @@ fn commands() -> Vec<Command> {
             },
         },
         Command::Hold,
+        Command::PauseProject { project: watch() },
+        Command::StartProject { project: watch() },
         Command::Resume,
         Command::Move {
             guard: temet_work_core::version::Guard::FORCE,

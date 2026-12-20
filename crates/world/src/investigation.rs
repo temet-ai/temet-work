@@ -150,6 +150,7 @@ impl World {
         let mut names: Vec<String> = Vec::new();
         for g in self.groups.values() {
             if g.leaving
+                || self.group_paused(g)
                 || (g.projects.is_empty() && g.areas.is_empty())
                 || !g.does(Step::Investigate)
                 || !self.own_list_has(&g.id)
@@ -215,7 +216,7 @@ impl World {
         self.groups
             .values()
             .filter(|g| !g.leaving && !(g.projects.is_empty() && g.areas.is_empty()))
-            .filter(|g| g.does(Step::Investigate))
+            .filter(|g| g.does(Step::Investigate) && !self.group_paused(g))
             .filter_map(|g| {
                 let last = self.investigations.get(&g.id)?;
                 if last.running() {
@@ -235,6 +236,12 @@ impl World {
             .values()
             .filter(|_| !self.held)
             .filter(|i| i.running() && !i.done && !self.agents.contains_key(&i.agent))
+            .filter(|i| {
+                !self
+                    .groups
+                    .get(&i.group)
+                    .is_some_and(|g| self.group_paused(g))
+            })
             .map(|i| Effect::Investigate {
                 group: i.group.clone(),
             })

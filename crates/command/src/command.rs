@@ -1985,6 +1985,40 @@ fn check_after_version(
                 project: project.clone(),
             }
         }
+        Command::PauseProject { project } | Command::StartProject { project } => {
+            let pause = matches!(command, Command::PauseProject { .. });
+            if let Some(by) = by {
+                return Err(format!(
+                    "{} is a person's: {by} is an agent, and a person decides which projects \
+                         work by themselves",
+                    command.name()
+                ));
+            }
+            if !world.projects.contains_key(project) && !world.areas.contains_key(project) {
+                return Err(format!("there is no project {project}"));
+            }
+            match (pause, world.project_pauses.get(project)) {
+                (true, Some(since)) => {
+                    return Err(format!(
+                        "{project}'s automatic work is already paused, since {}; \
+                             temet-work start {project} starts it",
+                        crate::investigation::utc(*since)
+                    ));
+                }
+                (false, None) => {
+                    return Err(format!(
+                        "{project}'s automatic work is not paused; temet-work pause {project} \
+                             pauses it"
+                    ));
+                }
+                (true, None) => Event::ProjectPaused {
+                    project: project.clone(),
+                },
+                (false, Some(_)) => Event::ProjectStarted {
+                    project: project.clone(),
+                },
+            }
+        }
         Command::Hold => {
             if let Some(by) = by {
                 return Err(format!(

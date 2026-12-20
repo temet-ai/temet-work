@@ -7,7 +7,10 @@ use std::collections::{BTreeSet, HashSet};
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct Control {
     pub requested: Option<String>,
+    /// Whether the issue's own workflow waits for a person at each stage.
     pub manual: bool,
+    /// Whether a person paused the automatic work of the issue's project.
+    pub paused: bool,
     pub milestone: Option<std::sync::Arc<HashSet<String>>>,
     pub stop: Option<(String, HashSet<String>)>,
 }
@@ -31,8 +34,13 @@ impl Control {
         !self.beyond_milestone(stage) && self.continues(stage)
     }
 
+    /// Whether each stage waits for a person to start it.
+    pub fn waits(&self) -> bool {
+        self.manual || self.paused
+    }
+
     pub fn continues(&self, stage: &str) -> bool {
-        self.requested.as_deref() == Some(stage) || (!self.manual && !self.outside(stage))
+        self.requested.as_deref() == Some(stage) || (!self.waits() && !self.outside(stage))
     }
 
     pub fn beyond_milestone(&self, stage: &str) -> bool {
@@ -51,6 +59,12 @@ impl Control {
             return Some(Wait {
                 kind: WaitKind::WorkflowStop,
                 words: format!("stopped at {until}"),
+            });
+        }
+        if self.paused {
+            return Some(Wait {
+                kind: WaitKind::ProjectPaused,
+                words: "the project's automatic work is paused".into(),
             });
         }
         self.manual.then(|| Wait {
@@ -126,11 +140,18 @@ impl Flow {
     }
 }
 
-pub type Inherited = (crate::ids::ProjectId, bool, Option<String>, Option<String>);
+pub type Inherited = (
+    crate::ids::ProjectId,
+    bool,
+    bool,
+    Option<String>,
+    Option<String>,
+);
 
 impl Flow {
     pub fn blocked_after_author<'a>(&'a self, i: &Issue) -> Option<&'a str> {
-        if !self.control.manual && self.control.stop.is_none() && self.control.milestone.is_none() {
+        if !self.control.waits() && self.control.stop.is_none() && self.control.milestone.is_none()
+        {
             return None;
         }
         if !i.review_waived

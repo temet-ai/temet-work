@@ -405,6 +405,11 @@ pub(crate) fn schedules_move_with_the_claim() {
     h.handle(0, Event::Held).unwrap();
     assert_eq!(h.flush(0).unwrap().next_ms, None);
     h.handle(0, Event::Resumed).unwrap();
+    h.handle(0, Event::ProjectPaused { project: watch() })
+        .unwrap();
+    assert_eq!(h.flush(0).unwrap().next_ms, None, "a paused project");
+    h.handle(0, Event::ProjectStarted { project: watch() })
+        .unwrap();
     let saved = h.flush(0).unwrap();
     assert_eq!(saved.next_ms, Some(first));
     let mut follower = runs.host(World::from_loaded(h.world().objects(), BTreeMap::new()));

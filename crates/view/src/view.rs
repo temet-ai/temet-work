@@ -356,6 +356,10 @@ pub struct Project {
     /// Each session stage's warm session; empty for a project that keeps none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warm: Vec<crate::warm::Line>,
+    /// When a person paused its automatic work, in milliseconds since 1970; none while it works by
+    /// itself, and from a daemon that cannot pause one project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_since: Option<u64>,
     /// What holds its work up and what it can start next.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attention: Vec<crate::attention::Attention>,
@@ -1309,6 +1313,7 @@ fn project(
         channel: world.channels.get(&p.id).copied(),
         schedules: Vec::new(),
         warm: world.warm_lines(&p.id),
+        paused_since: world.project_pauses.get(&p.id).copied(),
         attention: Vec::new(),
         stages: flow
             .stages

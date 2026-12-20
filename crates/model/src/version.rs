@@ -383,6 +383,8 @@ impl Command {
             | Self::Tidy { .. }
             | Self::ReadTracker { .. }
             | Self::Hold
+            | Self::PauseProject { .. }
+            | Self::StartProject { .. }
             | Self::Resume
             | Self::ResumeAgent { .. }
             | Self::Stop { .. }

@@ -260,6 +260,7 @@ impl World {
             | ObjectKey::ScheduleRun(p, _)
             | ObjectKey::ScheduleReport(p, _, _)
             | ObjectKey::ScheduleQueue(p)
+            | ObjectKey::ProjectPause(p)
             | ObjectKey::MilestoneRun(p, _)
             | ObjectKey::Warm(p, _)
             | ObjectKey::Lease(p, _, _)

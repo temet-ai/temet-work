@@ -707,6 +707,8 @@ impl Host {
             event,
             Event::Held
                 | Event::Resumed
+                | Event::ProjectPaused { .. }
+                | Event::ProjectStarted { .. }
                 | Event::ProjectAdded { .. }
                 | Event::ProjectRemoved { .. }
         ) || matches!(event, Event::ScheduleChanged { change, .. }
@@ -2844,7 +2846,8 @@ impl Host {
             return Ok(());
         }
         let mut problem = None;
-        let mut pending = self.world.summaries.pending.iter();
+        let mut pending = (self.world.summaries.pending.iter())
+            .filter(|(_, id)| !self.world.project_paused(&id.project));
         let next = pending.find_map(|(_, id)| match self.world.summary_model(id) {
             Ok(choice) => Some((id, choice)),
             Err(why) => {
@@ -2895,7 +2898,7 @@ impl Host {
                 }
                 continue;
             }
-            if self.world.held
+            if self.world.project_held(&e.window.project).is_some()
                 || self.parts.iter_mut().any(|part| {
                     part.schedule_candidate(&self.world, &e.target, now)
                         .is_err()
