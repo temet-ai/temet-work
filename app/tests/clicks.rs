@@ -4695,6 +4695,54 @@ mod all_pages {
     }
 
     #[test]
+    fn a_projects_automatic_work_is_paused_and_started_from_its_card_its_head_and_its_menu() {
+        let mut w = Every::open();
+        let id = || ProjectId::new(WATCH);
+        let pause = || Command::PauseProject { project: id() };
+        let start = || Command::StartProject { project: id() };
+        let sent = |w: &Every| std::mem::take(&mut *w.sent.borrow_mut());
+        let card = "project-work-card-ankh-morpork/watch";
+        let head = "project-work-head-ankh-morpork/watch";
+        click(w.vcx, card);
+        assert_eq!(sent(&w), [pause()]);
+        assert_eq!(
+            w.shown().0,
+            Screen::Projects { area: None },
+            "no page opens"
+        );
+        let refused = |w: &mut Every| w.vcx.read_entity(&w.page, |p, _| p.toast_intent());
+        assert_eq!(refused(&mut w), Some(Intent::Danger));
+
+        let mut world = sample::world();
+        let paused = world.projects.iter_mut().find(|p| p.id == id());
+        paused.expect("the watch").paused_since = Some(sample::NOW_MS);
+        w.hears(&world, sample::NOW_MS);
+        click(w.vcx, card);
+        assert_eq!(sent(&w), [start()], "another client paused it");
+        click(w.vcx, "project-ankh-morpork/watch-actions");
+        last_click(w.vcx, "project-work-ankh-morpork/watch");
+        assert_eq!(sent(&w), [start()]);
+
+        click(w.vcx, WATCH_CARD);
+        w.settle();
+        sent(&w);
+        click(w.vcx, head);
+        assert_eq!(sent(&w), [start()]);
+        w.hears(&sample::world(), sample::NOW_MS);
+        click(w.vcx, head);
+        assert_eq!(sent(&w), [pause()]);
+
+        w.page.update(w.vcx, |p, _| {
+            p.set_sender(|_, cx| cx.spawn(async |_| std::future::pending().await));
+        });
+        click(w.vcx, head);
+        let pending = w.vcx.read_entity(&w.page, |p, _| {
+            p.work_facts(&WATCH.into()).map(|f| f.pending)
+        });
+        assert_eq!(pending, Some(true), "its button is busy until the answer");
+    }
+
+    #[test]
     fn an_agent_row_opens_its_pane_and_reads_its_screen() {
         let mut w = Every::open();
         w.page.update(w.vcx, |p, cx| {

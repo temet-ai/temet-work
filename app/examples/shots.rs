@@ -2496,6 +2496,7 @@ fn nav_agent(name: &str, on: &str, status: Status, since: &str) -> SideNavAgent 
 fn nav_project(id: &str, waiting: usize, groups: Vec<SideNavGroup>) -> SideNavProject {
     SideNavProject {
         waiting,
+        paused: false,
         groups,
         ..SideNavProject::new(id.to_string())
     }

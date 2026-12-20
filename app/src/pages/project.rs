@@ -74,6 +74,7 @@ use crate::composites::projects::add_project_dialog::{
     self, AddDraft, AddEvent, AddProjectDialog, AddScreen, AddSending,
 };
 use crate::composites::projects::project_card::ProjectCardFacts;
+use crate::composites::projects::project_work::{ProjectWork, ProjectWorkFacts};
 use crate::daemon::{Action as ConnectionAction, Watch};
 use crate::list_state::{self, rows_in_reach};
 use crate::pages::part::{Build, Counts, Part, Slot};
@@ -578,6 +579,8 @@ pub struct Project {
     nav_width: Option<Pixels>,
     /// Whether the left column is folded to the rail.
     nav_collapsed: bool,
+    /// The projects whose pause or start is on its way.
+    work_asked: HashSet<SharedString>,
     /// The person's stops of agents, by agent id, while on their way or after they failed.
     stops: HashMap<SharedString, StopState>,
     /// The agents whose stop this run of the daemon took, also while its board does not say so.
@@ -690,6 +693,7 @@ impl Project {
             source: None,
             nav_width: None,
             nav_collapsed: false,
+            work_asked: HashSet::new(),
             stops: HashMap::new(),
             stopped: HashSet::new(),
             asked: Default::default(),
@@ -889,6 +893,50 @@ impl Project {
     /// The person's last hold or resume.
     pub fn hold_state(&self) -> &HoldState {
         &self.hold
+    }
+
+    /// Whether the project `id` works by itself, and whether a change of it is on its way.
+    pub fn work_facts(&self, id: &SharedString) -> Option<ProjectWorkFacts> {
+        let card = self.view.all.cards.iter().find(|card| card.id == *id)?;
+        Some(ProjectWorkFacts {
+            pending: self.work_asked.contains(id),
+            ..card.work.clone()
+        })
+    }
+
+    /// Pauses the automatic work of the project `id`, or starts it when it is paused. Nothing is
+    /// sent while an answer is awaited. A refusal shows in a danger toast.
+    pub fn change_work(&mut self, id: &SharedString, cx: &mut Context<Self>) {
+        let Some(work) = self.work_facts(id).filter(|work| !work.pending) else {
+            return;
+        };
+        let project = temet_work_view::ids::ProjectId::new(id.to_string());
+        let command = if work.paused.is_some() {
+            Command::StartProject { project }
+        } else {
+            Command::PauseProject { project }
+        };
+        let Some(sender) = self.sender.clone() else {
+            self.sent(Err(SAMPLE_DATA.into()));
+            self.changed(cx);
+            return;
+        };
+        self.work_asked.insert(id.clone());
+        let (to, id) = (self.sent_to(&command), id.clone());
+        let task = sender(command, cx);
+        cx.spawn(async move |page, cx| {
+            let answer = task.await;
+            page.update(cx, |page, cx| {
+                page.work_asked.remove(&id);
+                if let Err(why) = page.late(&to, &answer).map_or(answer, Err) {
+                    page.sent(Err(why));
+                }
+                page.changed(cx);
+            })
+            .ok();
+        })
+        .detach();
+        self.changed(cx);
     }
 
     /// Sends Hold or Resume to the daemon; its button is busy until the answer. Done, the status
@@ -2053,6 +2101,7 @@ struct HeaderFacts {
     grouping: Grouping,
     problems: ProblemFacts,
     room: RoomFacts,
+    work: Option<ProjectWorkFacts>,
 }
 
 /// The status row: the daemon's line, whether it answers, and the person's hold or resume.
@@ -2460,6 +2509,7 @@ impl Project {
             grouping: self.grouping,
             problems,
             room,
+            work: self.work_facts(&view.project),
         };
         let lights = self.parts.lights.get_or_insert_with(|| {
             let page = page.clone();
@@ -3029,6 +3079,7 @@ fn nav_build(page: WeakEntity<Project>, agents: Keyed<AgentFacts>) -> Build<NavF
         let manage = page.clone();
         let groups = page.clone();
         let remove = page.clone();
+        let works = page.clone();
         let every = page.clone();
         let area = page.clone();
         let agents = agents.clone();
@@ -3075,6 +3126,9 @@ fn nav_build(page: WeakEntity<Project>, agents: Keyed<AgentFacts>) -> Build<NavF
                         p.changed(cx);
                     })
                     .ok();
+            })
+            .on_work(move |id: &SharedString, _: &mut Window, cx: &mut App| {
+                works.update(cx, |p, cx| p.change_work(id, cx)).ok();
             })
             .on_remove_project(move |id: &SharedString, _: &mut Window, cx: &mut App| {
                 remove
@@ -3228,8 +3282,21 @@ fn header_build(page: WeakEntity<Project>) -> Build<HeaderFacts> {
             actions.push(labelled(Some("Group by".into()), Some(group), cx).into_any_element());
         }
         actions.extend(room_actions(&f.room, &page));
+        let work = f.work.clone().map(|work| {
+            let page = page.clone();
+            ProjectWork::new(work, move |work, _, cx| {
+                page.update(cx, |p, cx| p.change_work(&work.project, cx))
+                    .ok();
+            })
+        });
+        let beside = gpui::div()
+            .flex()
+            .items_center()
+            .gap(crate::theme::space::s6(cx))
+            .child(count_view(&f.problems, &page))
+            .children(work);
         PageHeader::new(f.title.clone())
-            .beside(count_view(&f.problems, &page))
+            .beside(beside)
             .facts(f.facts.clone())
             .actions_label("View")
             .actions(actions)

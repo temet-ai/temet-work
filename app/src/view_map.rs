@@ -46,6 +46,7 @@ use crate::composites::navigation::side_nav::{
 use crate::composites::projects::project_card::{
     ProjectCardFacts, ProjectCardIssue, ProjectCardMilestone,
 };
+use crate::composites::projects::project_work::ProjectWorkFacts;
 use crate::daemon::{Daemon, Problem as DaemonProblem, Recovery};
 use crate::diagnosis;
 use crate::list_state::{IssueStatus, StatusFacts, status_of};
@@ -673,6 +674,7 @@ fn projects(
                     .filter(|d| project_of(&d.issue) == project.id.0)
                     .count()
             },
+            paused: project.paused_since.is_some(),
             groups: nav_groups(view, &project.id, now_ms),
         };
         let Some(area) = &project.area else {
@@ -820,6 +822,11 @@ pub fn all_projects(
                     .count(),
                 done: p.done,
                 milestones,
+                work: ProjectWorkFacts {
+                    project: s(p.id.0.clone()),
+                    paused: p.paused_since.map(day_clock),
+                    pending: false,
+                },
             }
         })
         .collect();
@@ -1801,6 +1808,17 @@ pub fn held_for(now_ms: u64, since_ms: u64) -> SharedString {
 
 /// A time as the clock on the wall shows it, such as 14:52, in the zone the app runs in (UTC under
 /// cargo, as `.cargo/config.toml` sets it).
+/// The day and the time of day of `at_ms`, such as "20 Dec 18:58".
+pub fn day_clock(at_ms: u64) -> SharedString {
+    let time = i64::try_from(at_ms)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis);
+    time.map_or_else(SharedString::default, |time| {
+        let time = time.with_timezone(&chrono::Local);
+        time.format("%-d %b %H:%M").to_string().into()
+    })
+}
+
 pub fn clock(at_ms: u64) -> SharedString {
     use chrono::{Local, TimeZone};
     let at = i64::try_from(at_ms).unwrap_or(i64::MAX);
