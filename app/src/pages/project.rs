@@ -9,8 +9,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Pixels,
-    Point, Render, SharedString, Styled, Task, WeakEntity, Window,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement, Pixels, Point, Render, SharedString, Styled, Task, WeakEntity,
+    Window,
 };
 use temet_work_view::Command;
 use temet_work_view::follow::Followed;
@@ -1816,8 +1817,40 @@ impl Project {
             }
             AddEvent::Read => {
                 let source = d.source.trim().to_string();
+                d.done = None;
                 (!source.is_empty())
                     .then_some((AddSending::Read, Command::ReadRepo { source, path: None }))
+            }
+            AddEvent::Choose => {
+                self.choose_folder(cx);
+                return;
+            }
+            AddEvent::Enroll => add_project_dialog::enrolls(d).map(|answers| {
+                (
+                    AddSending::Add,
+                    Command::AddProject {
+                        answers,
+                        print: false,
+                    },
+                )
+            }),
+            AddEvent::Change => {
+                if let Some(defaults) = d.says().and_then(|says| says.defaults.clone()) {
+                    d.answers = add_project_dialog::filled(&defaults);
+                    d.screen = AddScreen::Questions;
+                    d.not_done = None;
+                }
+                None
+            }
+            AddEvent::Open(id) => {
+                if self.view.all.cards.iter().any(|card| card.id == *id) {
+                    self.adding = None;
+                    self.choose_project(id);
+                } else {
+                    d.not_done =
+                        Some("temet-work is still reading it. Try again in a moment.".into());
+                }
+                None
             }
             AddEvent::Next if d.screen == AddScreen::Source => {
                 if d.says().is_some() {
@@ -1857,6 +1890,40 @@ impl Project {
         if let Some((sending, command)) = send {
             self.add_send(sending, command, cx);
         }
+    }
+
+    /// Asks for a folder with the system's picker, and reads the one chosen.
+    fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn(async move |page, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            if let Some(folder) = paths.into_iter().next() {
+                page.update(cx, |page, cx| page.enroll_folder(&folder, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Opens AddProjectDialog on `folder`, chosen or dropped, and reads it. Nothing happens while
+    /// the dialog waits for an answer.
+    pub fn enroll_folder(&mut self, folder: &std::path::Path, cx: &mut Context<Self>) {
+        if self.adding.as_ref().is_some_and(|d| d.sending.is_some()) {
+            return;
+        }
+        self.adding = Some(AddDraft {
+            source: folder.display().to_string().into(),
+            ..AddDraft::default()
+        });
+        self.add_event(&AddEvent::Read, cx);
+        self.changed(cx);
     }
 
     /// Sends what AddProjectDialog asked for with the page's sender; its button is busy until the
@@ -4088,7 +4155,22 @@ pub fn renders() -> usize {
 }
 
 impl Render for Project {
+    /// The page, which takes a folder dropped anywhere on it as one to enroll.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dropped = cx.listener(|page, paths: &gpui::ExternalPaths, _, cx| {
+            if let Some(folder) = paths.paths().iter().find(|path| path.is_dir()) {
+                page.enroll_folder(folder, cx);
+            }
+        });
+        gpui::div()
+            .size_full()
+            .on_drop::<gpui::ExternalPaths>(dropped)
+            .child(self.draw(window, cx))
+    }
+}
+
+impl Project {
+    fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.activation.is_none() {
             self.window_active = window.is_window_active();
             self.activation = Some(cx.observe_window_activation(window, |page, window, _| {
