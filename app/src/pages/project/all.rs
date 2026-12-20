@@ -16,6 +16,7 @@ use crate::composites::navigation::group_list::{GroupList, GroupListGroup};
 use crate::composites::navigation::page_header::PageHeader;
 use crate::composites::projects::project_card::{ProjectCard, ProjectCardFacts};
 use crate::composites::projects::project_cards::ProjectCards;
+use crate::composites::projects::project_work::ProjectWork;
 use crate::pages::part::{Build, Part, Slot};
 use crate::view_map;
 use temet_work_view::attention::Attention;
@@ -118,6 +119,9 @@ impl Project {
     pub(super) fn placed_cards(&self) -> Vec<ProjectCardFacts> {
         let (areas, loose) = self.nav();
         let mut cards = view_map::place_cards(&self.view.all.cards, &areas, &loose);
+        for card in &mut cards {
+            card.work.pending = self.work_asked.contains(&card.id);
+        }
         if let Screen::Projects { area: Some(area) } = &self.screen {
             cards.retain(|c| c.area.as_ref() == Some(area));
         }
@@ -306,7 +310,14 @@ fn card_build(page: WeakEntity<Project>) -> Build<ProjectCardFacts> {
     std::rc::Rc::new(move |f: &ProjectCardFacts, _: &mut Window, _: &mut App| {
         let (opens, issues) = (page.clone(), page.clone());
         let (id, project) = (f.id.clone(), f.id.clone());
+        let works = page.clone();
+        let work = ProjectWork::new(f.work.clone(), move |work, _, cx| {
+            works
+                .update(cx, |p, cx| p.change_work(&work.project, cx))
+                .ok();
+        });
         ProjectCard::new(f.clone())
+            .work(work)
             .on_open(move |_, cx| {
                 opens
                     .update(cx, |p, cx| {

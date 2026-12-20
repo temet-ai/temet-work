@@ -106,6 +106,8 @@ pub struct SideNavProject {
     /// How many things in the project wait on the person; shown with the Notifications icon when
     /// above 0.
     pub waiting: usize,
+    /// Whether a person paused its automatic work.
+    pub paused: bool,
     /// The groups working on the project, each with its agents, under the project's row.
     pub groups: Vec<SideNavGroup>,
 }
@@ -120,6 +122,7 @@ impl SideNavProject {
             icon: None,
             colour: None,
             waiting: 0,
+            paused: false,
             groups: Vec::new(),
         }
     }
@@ -307,6 +310,7 @@ pub struct SideNav {
     on_open_area: Option<OnId>,
     on_groups: Option<OnId>,
     on_remove_project: Option<OnId>,
+    on_work: Option<OnId>,
     menu_open: Option<SharedString>,
     agent_view: Option<AgentView>,
 }
@@ -340,6 +344,7 @@ impl SideNav {
             on_open_area: None,
             on_groups: None,
             on_remove_project: None,
+            on_work: None,
             menu_open: None,
             agent_view: None,
         }
@@ -511,6 +516,16 @@ impl SideNav {
         self
     }
 
+    /// Called with a project's id by Pause or Start automatic work in its heading's menu. Without
+    /// it the menu has neither.
+    pub fn on_work(
+        mut self,
+        handler: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_work = Some(Rc::new(handler));
+        self
+    }
+
     /// Called with a project's id by Remove project in its heading's menu. Without it the menu
     /// has no Remove project.
     pub fn on_remove_project(
@@ -599,6 +614,7 @@ struct Drawing {
     on_move_project: Option<OnMoveProject>,
     on_groups: Option<OnId>,
     on_remove_project: Option<OnId>,
+    on_work: Option<OnId>,
     menu_open: Option<SharedString>,
     /// Each project's area (none for the projects in no area), and the ids in each list.
     area_of: HashMap<SharedString, Option<SharedString>>,
@@ -650,10 +666,12 @@ impl Drawing {
             ProjectHeading::new(p.id.clone(), p.name.clone(), colour, self.letters(p))
                 .icon(p.icon)
                 .shown(self.is_selected(p))
-                .note(
+                .note(if p.paused {
+                    Some("paused".into())
+                } else {
                     (!open && agents > 0)
-                        .then(|| SharedString::from(count(agents, "agent", "agents"))),
-                )
+                        .then(|| SharedString::from(count(agents, "agent", "agents")))
+                })
                 .waiting(p.waiting);
         if !p.groups.is_empty() {
             let (closed, id) = (self.closed.clone(), p.id.clone());
@@ -680,7 +698,8 @@ impl Drawing {
                     handler(&drag.id, &place, window, cx);
                 });
         }
-        if self.on_groups.is_some() || self.on_remove_project.is_some() {
+        if self.on_groups.is_some() || self.on_remove_project.is_some() || self.on_work.is_some() {
+            let (on_work, paused) = (self.on_work.clone(), p.paused);
             let (on_groups, on_remove, id) = (
                 self.on_groups.clone(),
                 self.on_remove_project.clone(),
@@ -698,6 +717,14 @@ impl Drawing {
                         })
                 };
                 let mut menu = Menu::new();
+                if let Some(on) = &on_work {
+                    let (text, icon) = if paused {
+                        ("Start automatic work", IconName::Play)
+                    } else {
+                        ("Pause automatic work", IconName::Pause)
+                    };
+                    menu = menu.child(item("work", text, icon, on));
+                }
                 if let Some(on) = &on_groups {
                     menu = menu.child(item("groups", "Groups", IconName::FolderShared, on));
                 }
@@ -801,6 +828,7 @@ impl RenderOnce for SideNav {
             on_move_project: self.on_move_project.clone(),
             on_groups: self.on_groups.clone(),
             on_remove_project: self.on_remove_project.clone(),
+            on_work: self.on_work.clone(),
             menu_open: self.menu_open.clone(),
             area_of,
             lists,

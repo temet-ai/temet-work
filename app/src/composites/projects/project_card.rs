@@ -13,12 +13,14 @@ use crate::components::labels::heading_title::HeadingTitle;
 use crate::components::labels::icon::IconName;
 use crate::components::labels::stage_square::{SquareLook, SquareSize, StageSquare};
 use crate::components::labels::text::{Text, TextRole};
+use crate::components::lists::reveal::ROW_GROUP;
 use crate::components::nav::project_colour::ProjectColour;
 use crate::components::nav::project_tile::ProjectTile;
 use crate::components::nav::waiting_count::WaitingCount;
 use crate::components::overlays::tooltip::Tooltip;
 use crate::components::surfaces::cut_panel::CutPanel;
 use crate::composites::milestones::milestone_panel::progress;
+use crate::composites::projects::project_work::{ProjectWork, ProjectWorkFacts};
 use crate::theme::values::Rgba;
 use crate::theme::{Intent, size, space};
 
@@ -70,6 +72,8 @@ pub struct ProjectCardFacts {
     /// The issues done.
     pub done: usize,
     pub milestones: Vec<ProjectCardMilestone>,
+    /// Whether it works by itself.
+    pub work: ProjectWorkFacts,
 }
 
 type OnOpen = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -80,14 +84,22 @@ pub struct ProjectCard {
     facts: ProjectCardFacts,
     on_open: Option<OnOpen>,
     on_issue: Option<OnIssue>,
+    work: Option<ProjectWork>,
 }
 
 impl ProjectCard {
+    /// What pauses and starts the project's automatic work.
+    pub fn work(mut self, work: ProjectWork) -> Self {
+        self.work = Some(work.in_card());
+        self
+    }
+
     pub fn new(facts: ProjectCardFacts) -> Self {
         Self {
             facts,
             on_open: None,
             on_issue: None,
+            work: None,
         }
     }
 
@@ -198,6 +210,7 @@ impl RenderOnce for ProjectCard {
                         .child(div().min_w_0().truncate().child(f.name)),
                 ),
             )
+            .children(self.work)
             .children(waiting)
             .child(
                 Text::new(TextRole::Note)
@@ -213,6 +226,7 @@ impl RenderOnce for ProjectCard {
         let mut card = div()
             .id(ElementId::Name(id.into()))
             .debug_selector(|| selector)
+            .group(ROW_GROUP)
             .child(
                 CutPanel::new().padded(true).child(
                     div()
