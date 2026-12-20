@@ -225,6 +225,8 @@ fn rota_in_folder() -> RepoSays {
         agents: vec!["steady".into()],
         no_effort: vec!["gemini".into()],
         offers: offers(),
+        enrolled: None,
+        defaults: None,
     }
 }
 
@@ -363,6 +365,7 @@ fn printed() -> String {
         repo: "github:grand-trunk/clacks".into(),
         path: "/home/vimes/src/clacks".into(),
         authors: files::Authors::Worktrees(2),
+        start_paused: true,
     });
     let steady = files::write_agent(&files::NewAgent {
         id: "steady".into(),
@@ -381,6 +384,7 @@ fn printed() -> String {
         repo: ROTA.into(),
         path: FOLDER.into(),
         authors: files::Authors::Worktrees(3),
+        start_paused: true,
     });
     let deep = files::write_agent(&files::NewAgent {
         id: "deep".into(),

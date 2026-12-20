@@ -10,8 +10,9 @@ use temet_work_core::files::{
     Question, RepoSays,
 };
 use temet_work_core::model::Step;
+use temet_work_core::role_choice::Offer;
 
-use crate::config::Config;
+use crate::config::{Config, ProjectConf};
 
 /// The branch `add` proposes the project file on.
 pub const BRANCH: &str = "temet-work/config";
@@ -32,6 +33,11 @@ pub trait Host {
         title: &str,
         body: &str,
     ) -> Result<String, String>;
+
+    /// Whether the runtime `runtime` is signed in here.
+    fn signed_in(&self, _runtime: &str) -> bool {
+        false
+    }
 }
 
 /// The code hosts through their own command lines, `gh` and `glab`, signed in
@@ -70,6 +76,10 @@ fn git(path: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 impl Host for Cli {
+    fn signed_in(&self, runtime: &str) -> bool {
+        crate::signed_in(runtime).is_ok_and(|said| said.signed_in)
+    }
+
     fn create(&self, repo: &str) -> Result<String, String> {
         let (host, name) = split(repo)?;
         match host {
@@ -201,6 +211,8 @@ pub fn says(repo: &str, paths: &[String]) -> RepoSays {
         agents: Vec::new(),
         no_effort: Vec::new(),
         offers: Vec::new(),
+        enrolled: None,
+        defaults: None,
     }
 }
 
@@ -283,7 +295,7 @@ fn read_shallow(address: &str, repo: &str, machine_path: &Path) -> Result<RepoSa
 pub fn read(source: &str, path: Option<&str>) -> Result<RepoSays, String> {
     let folder = Path::new(source);
     if folder.is_dir() {
-        return read_folder(folder);
+        return read_folder(&checkout_of(folder)?);
     }
     let repo = repo_of(source).unwrap_or_else(|| source.to_string());
     split(&repo)?;
@@ -381,6 +393,109 @@ fn missing(a: &AddAnswers, says: &RepoSays, machine: &Config) -> Vec<&'static st
         Some(_) => {}
     }
     out
+}
+
+/// The project of `machine` that has the repository or the checkout `says` names.
+fn enrolled<'a>(machine: &'a Config, says: &RepoSays) -> Option<&'a ProjectConf> {
+    let real = |path: &str| {
+        Path::new(path)
+            .canonicalize()
+            .unwrap_or_else(|_| path.into())
+    };
+    let path = says.path.as_deref().map(real);
+    machine.projects.iter().find(|p| {
+        format!("{}:{}", p.host, p.name).eq_ignore_ascii_case(&says.repo)
+            || path.as_ref().is_some_and(|path| *path == real(&p.path))
+    })
+}
+
+/// `a` with each answer it lacks but the checkout's place given its default: one author, and a
+/// group of the project's own that takes every milestone, run by the machine's first agent, else
+/// by a new one on the first runtime signed in here.
+fn defaults(
+    mut a: AddAnswers,
+    says: &RepoSays,
+    machine: &Config,
+    host: &dyn Host,
+) -> Result<AddAnswers, String> {
+    let id = a.id.clone().unwrap_or_else(|| says.id.clone());
+    a.authors.get_or_insert_with(|| "1".into());
+    if a.no_group {
+        return Ok(a);
+    }
+    let group = a.group.get_or_insert_with(|| {
+        let taken = |name: &String| machine.groups.iter().any(|g| g.id == *name);
+        std::iter::once(id.clone())
+            .chain((2..).map(|n| format!("{id}-{n}")))
+            .find(|name| !taken(name))
+            .unwrap_or(id)
+    });
+    if machine.groups.iter().any(|g| g.id == *group) {
+        return Ok(a);
+    }
+    if a.does.is_empty() {
+        a.does = vec![Step::Refine, Step::Author, Step::Review, Step::Arbitrate];
+    }
+    if a.agent.is_none() && a.runtime.is_none() && a.model.is_none() {
+        a.agent = machine.agents.first().map(|x| x.id.clone());
+    }
+    let listed = |id: &String| machine.agents.iter().any(|x| x.id == *id);
+    if a.agent.as_ref().is_some_and(listed) {
+        return Ok(a);
+    }
+    let offers = offers();
+    let named = |o: &&Offer| o.models.iter().find(|m| !m.contains('*')).cloned();
+    let runtime = a.runtime.get_or_insert_with(|| {
+        let mut able = offers.iter().filter(|o| named(o).is_some());
+        let first = able.find(|o| host.signed_in(&o.runtime));
+        first.map_or_else(|| "claude".into(), |o| o.runtime.clone())
+    });
+    let model = offers.iter().find(|o| o.runtime == *runtime);
+    let model = model.as_ref().and_then(named);
+    if a.model.is_none() {
+        a.model = Some(model.ok_or_else(|| {
+            format!("{runtime} lists no model to take by itself: give one with --model")
+        })?);
+    }
+    if a.effort.is_none() && takes_effort(runtime) {
+        a.effort = Some(offered_effort(Some(runtime)));
+    }
+    let runtime = runtime.clone();
+    a.agent.get_or_insert(runtime);
+    Ok(a)
+}
+
+/// The runtimes of this build with the models and efforts each takes.
+fn offers() -> Vec<Offer> {
+    temet_work_core::World {
+        catalog: build().catalog,
+        ..temet_work_core::World::default()
+    }
+    .runtime_offers()
+}
+
+/// The folder `add` takes for `folder`: the top of its checkout, the main one for a worktree.
+pub fn checkout_of(folder: &Path) -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let top = match git(
+        folder,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    ) {
+        Ok(common) if Path::new(&common).file_name().is_some_and(|n| n == ".git") => {
+            Path::new(&common).parent().unwrap_or(folder).to_path_buf()
+        }
+        _ => match git(folder, &["rev-parse", "--show-toplevel"]) {
+            Ok(top) => top.into(),
+            Err(_) => folder.to_path_buf(),
+        },
+    };
+    if home.is_some_and(|home| home == top) {
+        return Err(format!(
+            "{} is your home folder: name a project's folder in it",
+            top.display()
+        ));
+    }
+    Ok(top)
 }
 
 /// Fills the answers `a` lacks: at a terminal, by asking; without one,
@@ -690,8 +805,22 @@ pub fn add(
         path: Path::new(&a.source).is_dir().then(|| a.source.clone()),
         ..RepoSays::default()
     };
-    let a = complete(a, &given, &config, ask)?;
     let says = read(&a.source, a.path.as_deref())?;
+    if let Some(p) = enrolled(&config, &says) {
+        return Ok(Added {
+            id: p.id.clone(),
+            machine_file: machine.to_string(),
+            said: vec![format!(
+                "{} is enrolled already, as project {} in {}; nothing changed",
+                says.repo, p.id, p.path
+            )],
+            ..Added::default()
+        });
+    }
+    let a = match ask {
+        Some(ask) => complete(a, &given, &config, Some(ask))?,
+        None => complete(defaults(a, &says, &config, host)?, &given, &config, None)?,
+    };
     let id = a.id.clone().unwrap_or_else(|| says.id.clone());
     if config.projects.iter().any(|p| p.id == id) {
         return Err(format!(
@@ -721,6 +850,7 @@ pub fn add(
         repo: says.repo.clone(),
         path: path.clone(),
         authors: Authors::parse(a.authors.as_deref().unwrap_or("1"))?,
+        start_paused: !a.start && !a.no_group,
     };
     let machine_file = machine_with(machine, &config, &a, &p)?;
     let project_file = (!says.has_file).then(|| {
@@ -754,6 +884,7 @@ pub fn add(
         out.id,
         machine_path.display()
     ));
+    out.said.extend(worked_by(&out.id, &a));
     Ok(out)
 }
 
@@ -772,7 +903,10 @@ pub fn new(
     let repo = repo_of(&a.source).unwrap_or_else(|| a.source.clone());
     split(&repo)?;
     let fresh = says(&repo, &[]);
-    let a = complete(a, &fresh, &config, ask)?;
+    let a = match ask {
+        Some(ask) => complete(a, &fresh, &config, Some(ask))?,
+        None => complete(defaults(a, &fresh, &config, host)?, &fresh, &config, None)?,
+    };
     let path = a.path.clone().unwrap_or_default();
     if Path::new(&path).exists() {
         return Err(format!(
@@ -785,6 +919,7 @@ pub fn new(
         repo: repo.clone(),
         path: path.clone(),
         authors: Authors::parse(a.authors.as_deref().unwrap_or("1"))?,
+        start_paused: !a.start && !a.no_group,
     };
     let machine_file = machine_with(machine, &config, &a, &p)?;
     let project_file = files::write_project(&ProjectAnswers {
@@ -824,7 +959,21 @@ pub fn new(
         out.id,
         machine_path.display()
     ));
+    out.said.extend(worked_by(&out.id, &a));
     Ok(out)
+}
+
+/// Who works the project `id` as `a` answers, and whether it begins by itself.
+fn worked_by(id: &str, a: &AddAnswers) -> Vec<String> {
+    let Some(group) = a.group.as_ref().filter(|_| !a.no_group) else {
+        return vec!["no group takes its issues".into()];
+    };
+    let state = if a.start {
+        format!("its automatic work starts now; temet-work pause {id} pauses it")
+    } else {
+        format!("its automatic work is paused; temet-work start {id} starts it")
+    };
+    vec![format!("group {group} takes its issues"), state]
 }
 
 /// The text `add` or `new` prints: what it did, or with `--print` both files.
@@ -874,12 +1023,18 @@ pub fn answer(command: &temet_work_core::Command, host: &dyn Host) -> Result<Str
                             .collect()
                     })
                     .unwrap_or_default(),
-                offers: temet_work_core::World {
-                    catalog: build().catalog.clone(),
-                    ..temet_work_core::World::default()
-                }
-                .runtime_offers(),
+                offers: offers(),
                 ..read(source, path.as_deref())?
+            };
+            let given = AddAnswers {
+                source: source.clone(),
+                path: path.clone(),
+                ..AddAnswers::default()
+            };
+            let says = RepoSays {
+                enrolled: enrolled(&listed, &says).map(|p| p.id.clone()),
+                defaults: Some(Box::new(defaults(given, &says, &listed, host)?)),
+                ..says
             };
             serde_json::to_string(&says).map_err(|e| e.to_string())
         }
@@ -906,6 +1061,10 @@ pub fn answers(args: &[String]) -> Result<(AddAnswers, bool), String> {
     while let Some(arg) = it.next() {
         if arg == "--print" {
             print = true;
+            continue;
+        }
+        if arg == "--start" {
+            a.start = true;
             continue;
         }
         if arg == "--no-group" {
@@ -946,14 +1105,18 @@ pub fn answers(args: &[String]) -> Result<(AddAnswers, bool), String> {
                 let flags: Vec<String> =
                     QUESTIONS.iter().map(|q| format!("--{}", q.flag)).collect();
                 return Err(format!(
-                    "no flag --{other}; the flags are {}, --id, --no-group and --print",
+                    "no flag --{other}; the flags are {}, --id, --start, --no-group and --print",
                     flags.join(", ")
                 ));
             }
         }
     }
     if a.source.is_empty() {
-        return Err("name the folder or repository".into());
+        a.source = ".".into();
+    }
+    if Path::new(&a.source).is_dir() {
+        let whole = std::path::absolute(&a.source).map_err(|e| format!("{}: {e}", a.source))?;
+        a.source = whole.to_string_lossy().into_owned();
     }
     Ok((a, print))
 }

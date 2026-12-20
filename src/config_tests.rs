@@ -119,6 +119,7 @@ fn projects_become_their_folders_and_a_bad_path_or_id_is_refused() {
         lowering_authors_lets_the_extra_worktrees_go_and_main_is_the_checkout_itself,
         a_checkout_on_another_machine_gets_its_worktrees_there,
         folders_in_gives_the_checkout_at_folders_in_slash_id_cloned_when_missing,
+        a_project_that_starts_paused_is_paused_as_it_is_added_and_never_again,
         path_and_folders_in_together_or_neither_are_refused,
         a_folders_in_that_is_not_a_whole_path_is_refused,
         no_two_authors_share_a_path,
@@ -362,6 +363,41 @@ fn a_checkout_on_another_machine_gets_its_worktrees_there() {
                     checkout: "/Users/vimes/rota".into()
                 })
     );
+}
+
+fn a_project_that_starts_paused_is_paused_as_it_is_added_and_never_again() {
+    let text = "[[project]]\nid = \"rota\"\nrepo = \"github:ankh-morpork/rota\"\n\
+                path = \"/home/vimes/src/rota\"\nauthors = 1\nstart_paused = true\n";
+    let config = Config::parse(text).expect("reads");
+    let rota = temet_work_core::ids::ProjectId::new("rota");
+    let mut world = World::default();
+    let events = config.events(&world);
+    let added = events
+        .iter()
+        .position(|e| matches!(e, Event::ProjectAdded { project, .. } if *project == rota));
+    let next = &events[added.expect("it is added") + 1];
+    assert_eq!(
+        next,
+        &Event::ProjectPaused {
+            project: rota.clone()
+        }
+    );
+    for event in &events {
+        world.apply(event);
+    }
+    assert!(world.project_paused(&rota));
+    world.apply(&Event::ProjectStarted {
+        project: rota.clone(),
+    });
+    let again = config.events(&world);
+    assert!(
+        !again
+            .iter()
+            .any(|e| matches!(e, Event::ProjectPaused { .. })),
+        "a person's start is kept: {again:?}"
+    );
+    let why = Config::parse(&text.replace("true", "\"yes\"")).expect_err("no word");
+    assert!(why.contains("start_paused is true or false"), "{why}");
 }
 
 fn folders_in_gives_the_checkout_at_folders_in_slash_id_cloned_when_missing() {
@@ -769,6 +805,7 @@ fn every_key_a_file_writes_carries_the_tables_comment() {
             repo: "github:ankh-morpork/rota".into(),
             path: "/home/vimes/src/rota".into(),
             authors: Authors::Worktrees(3),
+            start_paused: true,
         }),
         files::write_agent(&files::NewAgent {
             id: "deep".into(),

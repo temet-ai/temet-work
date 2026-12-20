@@ -37,6 +37,8 @@ fn rota(path: Option<&str>) -> RepoSays {
                 efforts: Vec::new(),
             },
         ],
+        enrolled: None,
+        defaults: None,
     }
 }
 
@@ -207,6 +209,7 @@ fn next_waits_for_each_needed_answer_and_sends_only_what_was_asked() {
             model: Some("opus".into()),
             effort: Some("high".into()),
             no_group: false,
+            start: false,
         })
     );
     typed.insert("group", "watch".into());

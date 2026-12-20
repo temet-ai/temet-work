@@ -580,6 +580,12 @@ pub const KEYS: &[Key] = &[
         "authors",
         "how many authors work at once, each in a git worktree temet-work makes of path; \"main\" for one author in path itself",
     ),
+    key(
+        Machine,
+        "project",
+        "start_paused",
+        "true: its automatic work is paused when temet-work first sees it, until temet-work start ID",
+    ),
     setting(
         Machine,
         "project",
@@ -1395,6 +1401,8 @@ pub struct MachineProject {
     pub path: String,
     /// How it is worked.
     pub authors: Authors,
+    /// Whether its automatic work begins paused.
+    pub start_paused: bool,
 }
 
 /// The `[[project]]` entry `p` gives, each key with its comment.
@@ -1406,11 +1414,16 @@ pub fn write_machine_project(p: &MachineProject) -> String {
         )
     };
     format!(
-        "[[project]]\n{}{}{}{}",
+        "[[project]]\n{}{}{}{}{}",
         line("id", &quote(&p.id)),
         line("repo", &quote(&p.repo)),
         line("path", &quote(&p.path)),
         line("authors", &p.authors.to_string()),
+        if p.start_paused {
+            line("start_paused", "true")
+        } else {
+            String::new()
+        },
     )
 }
 
@@ -1681,6 +1694,13 @@ pub struct RepoSays {
     /// filled in by the daemon's `read_repo`.
     #[serde(default)]
     pub offers: Vec<crate::role_choice::Offer>,
+    /// The project that has this repository or checkout already; filled in by the daemon's
+    /// `read_repo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrolled: Option<String>,
+    /// What `add` answers when the person gives none; filled in by the daemon's `read_repo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<Box<AddAnswers>>,
 }
 
 /// The answers to [`QUESTIONS`], each also a flag of `temet-work add`.
@@ -1721,6 +1741,9 @@ pub struct AddAnswers {
     /// `--does`, `--agent`, `--runtime`, `--model` and `--effort`.
     #[serde(default)]
     pub no_group: bool,
+    /// `--start`: its automatic work starts at once, in place of beginning paused.
+    #[serde(default)]
+    pub start: bool,
 }
 
 /// Who a value from a project's own file is recorded as set by.
@@ -1840,6 +1863,7 @@ mod tests {
             repo: "clacks:ankh-morpork/rota".into(),
             path: "/home/vimes/src/rota".into(),
             authors: Authors::Main,
+            start_paused: false,
         });
         for (table, name, said) in commented_keys(&entry) {
             assert_eq!(said, comment(Machine, &table, &name), "{table}.{name}");

@@ -133,13 +133,18 @@ It worked when this prints `applied` and the names of the migrations, or `the da
 
 Do this before you start the daemon. A running daemon takes a new project only from a person, so if `temet-work health` says that one already answers, ask the person to run the `add` command below in their own terminal.
 
-`temet-work add` takes the project's checkout on this machine. Without a terminal it asks nothing, so give every answer as a flag:
+In the project's checkout on this machine, run:
 
 ```sh
-temet-work add ~/src/watch --authors 1 --group watch --does refine,author,review,arbitrate --agent main --runtime claude --model sonnet --effort high --print
+cd ~/src/watch
+temet-work add --print
 ```
 
-`--print` shows the two files it would write and changes nothing. Put in the person's folder, runtime and model, leave out `--effort` for `gemini` only, and run it again without `--print`. The project's id is the last part of the repository's name, here `watch`, unless you give another with `--id`. For a repository with no checkout here, give `github:OWNER/NAME` and `--path FOLDER` in place of the folder. To make a new private repository to try temet-work on, use `temet-work new github:OWNER/NAME --path FOLDER` with the same flags. [Adding a project](https://github.com/temet-ai/temet-work/blob/main/docs/commands.md#adding-a-project) explains each flag.
+`--print` shows the two files it would write and changes nothing. The project gets one author and a group of its own, which takes every open issue. Its agent is the first one the machine file lists, or a new one on the first runtime signed in here. Change any of them with a flag, such as `--runtime claude --model sonnet --effort high` or `--group night`, and run it again without `--print`. The project's id is the last part of the repository's name, here `watch`, unless you give another with `--id`.
+
+The project begins paused, so nothing starts on its issues until `temet-work start watch`. `add --start` starts it as it is added.
+
+For a repository with no checkout here, give `github:OWNER/NAME` and `--path FOLDER` in place of the folder. To make a new private repository to try temet-work on, use `temet-work new github:OWNER/NAME --path FOLDER` with the flags you want. [Adding a project](https://github.com/temet-ai/temet-work/blob/main/docs/commands.md#adding-a-project) explains each flag.
 
 It worked when the command prints `added project watch to` and the path of the machine file, `~/.config/temet-work/config.toml`. When the repository has no `.temet-work/config.toml`, the command also prints the address of a pull request that adds one. Give that address to the person to review and merge. You can go on before it merges, because until then the project runs on the defaults.
 

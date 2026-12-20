@@ -57,6 +57,9 @@ pub struct ListedProject {
     pub host: String,
     /// The code host's name for the repository.
     pub name: String,
+    /// Whether its automatic work is paused when it is first seen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 /// One work folder a machine's file gives.
