@@ -1187,6 +1187,17 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         until_stage: Option<String>,
     },
+    /// A person paused a project's automatic work: each stage of its issues waits for a person's
+    /// start, and nothing else starts on it.
+    ProjectPaused {
+        /// The project or area.
+        project: ProjectId,
+    },
+    /// A person started a project's automatic work again.
+    ProjectStarted {
+        /// The project or area.
+        project: ProjectId,
+    },
     /// A person set an action on a milestone for a time, in place of one set before for it.
     MilestoneActionSet {
         /// The project or area.
@@ -1980,6 +1991,8 @@ kinds!(
     Held,
     Resumed,
     MilestoneRunSet,
+    ProjectPaused,
+    ProjectStarted,
     MilestoneActionSet,
     MilestoneActionCancelled,
     MilestoneActionDue,

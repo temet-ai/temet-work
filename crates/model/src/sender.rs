@@ -130,6 +130,8 @@ impl Command {
             Self::Tidy { .. } => "tidy",
             Self::Hold => "hold",
             Self::Resume => "resume",
+            Self::PauseProject { .. } => "pause",
+            Self::StartProject { .. } => "start",
             Self::RunMilestone { .. } => "milestone run",
             Self::PauseMilestone { .. } => "milestone pause",
             Self::ResumeMilestone { .. } => "milestone resume",

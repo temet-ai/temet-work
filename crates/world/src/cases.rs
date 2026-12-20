@@ -89,7 +89,7 @@ impl World {
                             at_ms: c.merged_ms,
                         });
                     }
-                    if c.wants_run() && !self.held {
+                    if c.wants_run() && self.project_held(project).is_none() {
                         out.push(Effect::RunCase {
                             project: project.clone(),
                             key: c.key.clone(),

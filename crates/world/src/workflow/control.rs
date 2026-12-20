@@ -10,6 +10,7 @@ use temet_work_model::workflow::control::{Control, Inherited};
 impl World {
     pub fn controlled(&self, id: &IssueId) -> bool {
         self.cutoff(id).is_some()
+            || self.waits_with_project(id)
             || self
                 .workflows
                 .get(id)
@@ -23,11 +24,16 @@ impl World {
         flow: &Flow,
         pinned: bool,
     ) -> Control {
-        let mut control = self
-            .workflows
-            .get(id)
-            .map(|w| self.control_for(id, flow, w))
-            .unwrap_or_default();
+        let paused = self.waits_with_project(id);
+        let mut control = match self.workflows.get(id) {
+            Some(w) => self.control_for(id, flow, w),
+            None if paused => Control {
+                requested: self.requested_stage(id, flow),
+                ..Control::default()
+            },
+            None => Control::default(),
+        };
+        control.paused = paused;
         control.milestone = self.milestone_limit(id, repo, flow, pinned);
         control
     }
@@ -60,25 +66,30 @@ impl World {
             Some((name.clone(), allowed))
         });
         Control {
-            requested: self
-                .issues
-                .get(id)
-                .and_then(|i| i.selection.start.as_ref())
-                .filter(|s| s.discussion.is_none())
-                .filter(|s| {
-                    s.command.as_ref().is_none_or(|c| {
-                        !matches!(c.input, crate::selection::CommandInput::Merged(_))
-                            && flow
-                                .stage_by_name(&s.stage)
-                                .and_then(|stage| stage.run.as_ref())
-                                == Some(&c.run)
-                    })
-                })
-                .map(|s| s.stage.clone()),
+            requested: self.requested_stage(id, flow),
             milestone: None,
             manual: !w.runs,
+            paused: false,
             stop,
         }
+    }
+
+    /// The stage of `flow` a person asked to start on the issue `id`.
+    fn requested_stage(&self, id: &IssueId, flow: &Flow) -> Option<String> {
+        self.issues
+            .get(id)
+            .and_then(|i| i.selection.start.as_ref())
+            .filter(|s| s.discussion.is_none())
+            .filter(|s| {
+                s.command.as_ref().is_none_or(|c| {
+                    !matches!(c.input, crate::selection::CommandInput::Merged(_))
+                        && flow
+                            .stage_by_name(&s.stage)
+                            .and_then(|stage| stage.run.as_ref())
+                            == Some(&c.run)
+                })
+            })
+            .map(|s| s.stage.clone())
     }
 
     pub fn stop_state(&self, i: &Issue, flow: &Flow) -> StopState {
@@ -192,6 +203,7 @@ impl Pass {
             let key = (
                 id.project.clone(),
                 row.is_none_or(|r| r.runs),
+                w.waits_with_project(id),
                 row.and_then(|r| r.until.clone()),
                 w.cutoff(id).map(str::to_owned),
             );

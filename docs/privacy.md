@@ -26,6 +26,10 @@ links to the project's tracker. When all pieces are done, the daemon posts a com
 parent naming the pieces and closes it in the tracker. When a person closes and reopens
 the parent, the daemon clears its list of pieces along with its plan.
 
+The daemon keeps which projects' automatic work a person paused, each with the time, in the
+database's `facts` table under the kind `project_pause`, until the project is started again. The
+pause and the start are events that name the project and nothing else.
+
 The daemon keeps how a person ran each milestone, in the database's `facts` table under the kind
 `milestone_run`: the project or area and milestone name, its state, when the state began, the
 stage a run goes up to and the times set for run, resume, pause and stop.

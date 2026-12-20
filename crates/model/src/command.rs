@@ -1028,6 +1028,17 @@ pub enum Command {
     Hold,
     /// A person lifts the hold, so work starts again.
     Resume,
+    /// A person pauses the automatic work of one project: agents at work finish their turn, and
+    /// a stage runs only when a person starts it (`World::project_pauses`).
+    PauseProject {
+        /// The project or area.
+        project: ProjectId,
+    },
+    /// A person starts the automatic work of one project again.
+    StartProject {
+        /// The project or area.
+        project: ProjectId,
+    },
     /// A person runs a milestone: its open issues are taken in the order kept, up to the stage
     /// `until` when it names one ([`crate::milestone_run`]). With `at_ms`, at that time.
     RunMilestone {
@@ -1388,6 +1399,8 @@ impl Command {
             | Self::Warm { .. }
             | Self::Tidy { .. }
             | Self::Hold
+            | Self::PauseProject { .. }
+            | Self::StartProject { .. }
             | Self::Schedule { .. }
             | Self::Changes { .. }
             | Self::Emit { .. }

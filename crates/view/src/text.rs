@@ -392,7 +392,17 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
             format!("{} in {}", p.name, p.tracker)
         };
         let leaving = if p.leaving { "; leaving" } else { "" };
-        let _ = writeln!(out, "{indent}{}: {from}{leaving}", p.id);
+        let paused = world
+            .project_pauses
+            .get(&p.id)
+            .map_or_else(String::new, |at| {
+                format!(
+                    "; automatic work paused since {}, temet-work start {} starts it",
+                    crate::investigation::utc(*at),
+                    p.id
+                )
+            });
+        let _ = writeln!(out, "{indent}{}: {from}{leaving}{paused}", p.id);
     };
     for a in world.areas.values() {
         let from = if a.tracker.is_empty() {

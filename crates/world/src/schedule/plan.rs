@@ -147,7 +147,7 @@ impl World {
     }
 
     fn schedules_here(&self, project: &ProjectId) -> bool {
-        !self.held
+        self.project_held(project).is_none()
             && self.projects.get(project).is_some_and(|p| !p.leaving)
             && self.decides(&Stream::Project(project.clone()))
     }
@@ -251,7 +251,9 @@ impl World {
                     .schedule_plans
                     .get(project)
                     .and_then(|p| p.entries.get(name));
-                if current.is_none_or(|d| self.held && d.key != active.key) {
+                if current
+                    .is_none_or(|d| self.project_held(project).is_some() && d.key != active.key)
+                {
                     events.push(event(project, name, Change::Removed));
                 }
             }

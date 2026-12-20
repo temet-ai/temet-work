@@ -35,8 +35,8 @@ impl World {
 
     /// Why no run of an enabled schedule can be decided now.
     pub fn schedule_blocked(&self, project: &ProjectId, d: &Definition) -> Option<String> {
-        if self.held {
-            return Some("the daemon is held".into());
+        if let Some(why) = self.project_held(project) {
+            return Some(why.into());
         }
         match self.schedule_decider(project) {
             (None, _) => return Some("no daemon holds its project".into()),

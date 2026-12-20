@@ -338,7 +338,7 @@ impl World {
                 })
     }
     pub fn may_start_schedule(&self, e: &Execution) -> bool {
-        !self.held
+        self.project_held(&e.window.project).is_none()
             && self.schedule_current(e)
             && self.accepts(&e.target.machine, &e.window.project)
             && self.room_for(&e.slot)

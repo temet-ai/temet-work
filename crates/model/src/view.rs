@@ -39,6 +39,7 @@ pub enum WaitKind {
     PersonMerge,
     PersonIntake,
     WorkflowManual,
+    ProjectPaused,
     WorkflowStop,
     NoGroup,
     #[serde(other)]

@@ -165,6 +165,11 @@ temet-work hold                             a person's: hold the daemon, so no i
                                             gets no new agent, fix, review or merge; agents at
                                             work finish their turn
 temet-work resume                           a person's: lift the hold, so work starts again
+temet-work pause PROJECT                    a person's: pause one project's automatic work. Nothing
+                                            starts on it by itself, agents at work finish their
+                                            turn, and start ISSUE --stage STAGE still starts one
+                                            stage; the other projects go on
+temet-work start PROJECT                    a person's: start its automatic work again
 temet-work project add SOURCE [--flag value]...
 temet-work project remove ID
 temet-work project set ID authors=N|main path=PATH
@@ -1686,6 +1691,9 @@ pub fn request(
             project: ProjectId::new(arg(1, "PROJECT")?),
         },
         "hold" => Command::Hold,
+        "pause" => Command::PauseProject {
+            project: ProjectId::new(arg(1, "PROJECT")?),
+        },
         "resume" => Command::Resume,
         "project" | "group" | "agent" | "machine" => machine_command(name, args)?,
         "milestone" => milestone_command(args, crate::now_ms(), local_offset_secs)?,
@@ -1750,6 +1758,9 @@ pub fn request(
         }
         "stop" => Command::Stop {
             agent: AgentId::new(arg(1, "AGENT")?),
+        },
+        "start" if args.get(1).is_some_and(|id| !id.contains('#')) => Command::StartProject {
+            project: ProjectId::new(arg(1, "PROJECT")?),
         },
         "start" => Command::Start { issue: issue()? },
         "assign" => Command::Assign {
@@ -3116,6 +3127,23 @@ pub(crate) mod tests {
             })
         );
         assert_eq!(read("resume"), Ok(Command::Resume));
+        let project = ProjectId::new("watch");
+        assert_eq!(
+            [
+                read("pause watch"),
+                read("start watch"),
+                read("start watch#12")
+            ],
+            [
+                Ok(Command::PauseProject {
+                    project: project.clone()
+                }),
+                Ok(Command::StartProject { project }),
+                Ok(Command::Start {
+                    issue: IssueId::new("watch", "12")
+                }),
+            ]
+        );
         assert_eq!(
             read("warm watch plan"),
             Ok(Command::Warm {
@@ -3226,7 +3254,7 @@ pub(crate) mod tests {
             })
         );
         assert!(USAGE.contains("start ISSUE --stage STAGE"));
-        assert!(read("start ankh").is_err(), "an issue is project#key");
+        assert!(read("start ankh --stage survey").is_err(), "no issue");
         assert!(read("stop author-3 --json").is_err());
         assert!(
             USAGE.contains("temet-work stop AGENT ") && USAGE.contains("temet-work start ISSUE ")

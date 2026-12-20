@@ -261,6 +261,13 @@ impl Snapshot {
         );
         walk(
             &mut c,
+            &mut old.project_pauses,
+            &now.project_pauses,
+            |p| ObjectKey::ProjectPause(p.clone()),
+            |v| Object::ProjectPause(*v),
+        );
+        walk(
+            &mut c,
             &mut old.milestone_runs,
             &now.milestone_runs,
             |(p, m)| ObjectKey::MilestoneRun(p.clone(), m.clone()),

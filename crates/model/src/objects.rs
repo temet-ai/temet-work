@@ -58,6 +58,8 @@ pub enum ObjectKey {
     Milestones(ProjectId),
     /// A project's channel.
     Channel(ProjectId),
+    /// When a person paused a project's automatic work (`World::project_pauses`).
+    ProjectPause(ProjectId),
     /// How a person ran a milestone (`World::milestone_runs`).
     MilestoneRun(ProjectId, MilestoneId),
     /// A session stage's warm session, by project and stage (`World::warm`).
@@ -197,6 +199,8 @@ pub enum Object {
     Milestones(crate::schedule::Catalog),
     /// [`ObjectKey::Channel`].
     Channel(Channel),
+    /// [`ObjectKey::ProjectPause`], in milliseconds since 1970.
+    ProjectPause(u64),
     /// [`ObjectKey::MilestoneRun`].
     MilestoneRun(crate::milestone_run::MilestoneRun),
     /// [`ObjectKey::Warm`].

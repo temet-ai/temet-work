@@ -87,6 +87,7 @@ pub(crate) fn place(key: &ObjectKey) -> Place {
         ObjectKey::RepositoryFeed(p) => fact("repository_feed", p),
         ObjectKey::Milestones(p) => fact("milestones", p),
         ObjectKey::Channel(p) => fact("channel", p),
+        ObjectKey::ProjectPause(p) => fact("project_pause", p),
         ObjectKey::MilestoneRun(p, m) => fact("milestone_run", format!("{p} {m}")),
         ObjectKey::ForkFailures(i) => fact("fork_failures", i),
         ObjectKey::Warm(p, stage) => fact("warm", format!("{p} {stage}")),
@@ -244,6 +245,7 @@ pub(crate) fn put(key: &ObjectKey, object: &Object) -> Result<(Place, String), S
         Object::RepositoryFeed(v) => to(v)?,
         Object::Milestones(v) => to(v)?,
         Object::Channel(v) => to(v)?,
+        Object::ProjectPause(v) => to(v)?,
         Object::MilestoneRun(v) => to(v)?,
         Object::Warm(v) => to(v)?,
         Object::ForkFailures(v) => to(v)?,
@@ -379,6 +381,10 @@ pub(crate) fn get(
         ("facts", "channel") => (
             ObjectKey::Channel(ProjectId::new(key)),
             Object::Channel(from::<Channel>(v)?),
+        ),
+        ("facts", "project_pause") => (
+            ObjectKey::ProjectPause(ProjectId::new(key)),
+            Object::ProjectPause(from(v)?),
         ),
         ("facts", "milestone_run") => {
             let (project, milestone) = key.split_once(' ').ok_or_else(bad)?;
@@ -870,6 +876,10 @@ mod tests {
             (
                 ObjectKey::SummaryBudget,
                 Object::SummaryBudget(Default::default()),
+            ),
+            (
+                ObjectKey::ProjectPause(ankh.clone()),
+                Object::ProjectPause(1_700_000_000_000),
             ),
             (
                 ObjectKey::MilestoneRun(ankh.clone(), MilestoneId::new("Hogswatch")),

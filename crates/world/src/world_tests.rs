@@ -2089,6 +2089,9 @@ mod scope;
 #[path = "world_hold_tests.rs"]
 mod hold;
 
+#[path = "project_pause_tests.rs"]
+mod project_pause;
+
 #[path = "world_disk_tests.rs"]
 mod disk;
 

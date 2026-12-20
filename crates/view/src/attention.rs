@@ -148,9 +148,12 @@ fn persons(kind: WaitKind) -> bool {
     )
 }
 
-/// A wait for the daemon to run again or for room on a machine.
+/// A wait for the daemon or the project to run again or for room on a machine.
 fn room(kind: WaitKind) -> bool {
-    matches!(kind, WaitKind::Held | WaitKind::Slot | WaitKind::Disk)
+    matches!(
+        kind,
+        WaitKind::Held | WaitKind::ProjectPaused | WaitKind::Slot | WaitKind::Disk
+    )
 }
 
 /// How many open issues wait for `id`, directly or through another.

@@ -365,6 +365,8 @@ impl Shared {
         | Command::BuildCases { project }
         | Command::Warm { project, .. }
         | Command::Emit { project, .. }
+        | Command::PauseProject { project }
+        | Command::StartProject { project }
         | Command::RunMilestone { project, .. }
         | Command::PauseMilestone { project, .. }
         | Command::ResumeMilestone { project, .. }

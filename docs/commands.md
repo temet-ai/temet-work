@@ -65,6 +65,8 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work refine ISSUE [--title TEXT] [--check TEXT [--proven-by TEXT]]... [--no-checks] [--send]` | a person only: a new title is written to the issue in its tracker first, and the checks the person holds the issue to are kept on it, apart from the plan. Each `--check` is one check's done-when, and a `--proven-by` right after it says what proves it. `--check` replaces the person's checks, `--no-checks` removes them all, and with neither they stay. `--send` hands the issue to a refiner now (see "Refining an issue"). One with none of the four exits 2 with the usage, and so does a `--proven-by` with no `--check` before it. The reply says what changed, and for a send which agents were stopped and which pull requests stay open on the code host | any, to save the title and checks; for `--send`, any stage before merging, with no pull request merged, while the daemon is not held |
 | `temet-work hold` | a person only: until a person resumes the daemon, no issue is taken, no investigation starts, and an issue with nothing merged gets no new agent, fix, review round or merge; agents at work finish their turn (see "Holding the daemon") | no issue: while the daemon is not held |
 | `temet-work resume` | a person only: work starts again | no issue: while the daemon is held |
+| `temet-work pause PROJECT` | a person only: the project's automatic work stops until `start PROJECT`, and the other projects go on (see "Pausing one project") | no issue: while the project is not paused |
+| `temet-work start PROJECT` | a person only: the project's automatic work starts again | no issue: while the project is paused |
 | `temet-work order PROJECT [--issue N] --milestone M [--before K \| --after K]` | A person moves a milestone or an issue in its saved list (see “Moving an issue or milestone in its saved list”) | On the project owner |
 | `temet-work milestone run\|pause\|resume\|stop PROJECT MILESTONE [--until STAGE] [--at TIME]` | a person only: runs, pauses, resumes or stops one milestone of a project or area (see "Running a milestone"). `--until` goes with `run` and names the last flow stage to run. `--at` sets the action for a time instead of doing it now | no issue: while the milestone's run allows it; a refusal says why |
 | `temet-work milestone PROJECT MILESTONE --cancel run\|pause\|resume\|stop` | a person only: takes back the time set for that action | no issue: while a time is set for it |
@@ -126,7 +128,7 @@ issue's stage, so a wrong sender is told whose step it is, not what stage the is
 - `depend` is a person's, the refiner's or author's working on the issue it links, and the
   running investigator's on an issue its investigation filed. Any other agent is refused with
   the role and issue it has.
-- `hold`, `resume`, `move`, `refine`, `stop`, `start`, `assign`, `unassign`,
+- `hold`, `resume`, `pause`, `move`, `refine`, `stop`, `start`, `assign`, `unassign`,
   `experiment start` and `offering overturn` are a person's alone, as `overturn` and
   `proposal` are. An agent is
   refused, even with its own secret: it finishes its step, a refiner sends its plan with
@@ -278,7 +280,7 @@ itself is in no log, reply, status or issue text.
   no digest in the log and is taken by its id until it ends.
 - A command that names no agent is a person's. It may read from anywhere. A command that
   changes something (`rule`, `overturn`, `proposal` with `keep`, `drop` or `trial`,
-  `experiment start`, `hold`, `resume`, `move`, `refine`, `depend`, `stop`, `start`,
+  `experiment start`, `hold`, `resume`, `pause`, `move`, `refine`, `depend`, `stop`, `start`,
   `assign`, `unassign`, `set` and `unset`) is refused when it carries an agent's secret, and
   done only when it carries the person token. This holds on the local socket, through
   `temet-work relay` and over TCP, on Linux and on macOS; the daemon reads no process.
@@ -717,7 +719,7 @@ standard input and output, for an agent's MCP client. At `read`, the default, it
 `scores`, `experiments`, `offerings`, `steps`, `text`, `runs`, `change`, `docs`, `sessions`, `show`, `search`,
 `code` and `ci`, each answering with its
 command's text; `act` adds `note`, `tell`, `ask`, `answer`, `plan`, `ready`, `review`, `rule`, `choose`,
-`overturn`, `proposal`, `hold`, `resume`, `move`, `refine`, `depend`, `stop`, `start`,
+`overturn`, `proposal`, `hold`, `resume`, `pause`, `move`, `refine`, `depend`, `stop`, `start`,
 `assign`, `unassign`, `file`, `investigated`, `set` and `unset`. A tool above the server's
 level is not listed, and calling it is refused.
 
@@ -1796,6 +1798,28 @@ lifts it; `status --json` gives `held`, true or false, and `held_since`, the tim
 or `null`. A `hold` while the daemon is held, and a `resume` while it is not, are refused
 with the reason. On `resume` the loop takes issues and places authors at once, and the
 next round starts what each issue's stage needs.
+
+## Pausing one project
+
+`temet-work pause PROJECT` pauses the automatic work of one project or area, and
+`temet-work start PROJECT` starts it again. The other projects go on. While it is paused:
+
+- No stage of its issues starts by itself: each waits for a person, as under
+  `temet-work workflow ISSUE wait`, whatever the issue's own workflow says. A person starts one
+  with `temet-work start ISSUE --stage STAGE`. That stage runs, and the one after it waits.
+- None of its schedules runs, no warm session starts, no summary of its issues is asked for and
+  no eval case of it runs. A group starts no investigation when every project it takes issues
+  from is paused.
+- Agents at work finish their stage. An issue with a pull request merged finishes, as under a
+  hold.
+- Its tracker still syncs.
+
+A pause is an event of the project, in the database every daemon shares, so it holds on each
+machine and through a restart. An issue that waits says "the project's automatic work is
+paused". `status` gives the time it began beside the project, and `status --json` as the
+project's `paused_since`, left out while it works by itself. Pausing a paused project, and
+starting one that is not paused, are refused with the reason. `hold` and `resume` change no
+project's pause: after a `resume` a paused project stays paused.
 
 ## Moving an issue or milestone in its saved list
 

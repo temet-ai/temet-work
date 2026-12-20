@@ -212,6 +212,9 @@ pub struct World {
     /// applied at ([`World::apply_at`]). None while the daemon is not held, and
     /// in a world replayed without times.
     pub held_since: Option<u64>,
+    /// The projects and areas whose automatic work a person paused, each with when, in
+    /// milliseconds since 1970 ([`World::apply_at`]; 0 in a world replayed without times).
+    pub project_pauses: BTreeMap<ProjectId, u64>,
     /// How a person ran each milestone ([`crate::milestone_run`]), by project or area and name. A
     /// milestone not listed is worked with its group. A hold wins over any of them.
     pub milestone_runs: BTreeMap<(ProjectId, MilestoneId), crate::milestone_run::MilestoneRun>,
@@ -493,6 +496,12 @@ impl World {
         }
         if *event == Event::Held && self.held_since.is_none() {
             self.held_since = Some(at_ms);
+        }
+        if let Event::ProjectPaused { project } = event
+            && let Some(since) = self.project_pauses.get_mut(project)
+            && *since == 0
+        {
+            *since = at_ms;
         }
         if let Event::MilestoneRunSet {
             project, milestone, ..
@@ -3424,6 +3433,15 @@ impl World {
                 self.held = false;
                 self.held_since = None;
             }
+            Event::ProjectPaused { project } => {
+                self.project_pauses.entry(project.clone()).or_insert(0);
+            }
+            Event::ProjectStarted { project } => {
+                self.project_pauses.remove(project);
+                for id in self.started_with(project) {
+                    self.recheck_member(&id, &mut out, &mut workflows);
+                }
+            }
             Event::MilestoneRunSet {
                 project,
                 milestone,
@@ -4014,6 +4032,7 @@ impl World {
             .collect();
         for p in gone {
             if let Some(left) = self.projects.remove(&p) {
+                self.project_pauses.remove(&p);
                 self.milestone_runs.retain(|(project, _), _| *project != p);
                 self.warm.retain(|(project, _), _| *project != p);
                 self.fork_failures.retain(|id, _| id.project != p);
