@@ -459,6 +459,7 @@ fn a_session_out_of_reach_fails_once_holds_no_place_and_goes_only_with_its_proje
                 id: watch(),
                 host: "fake".into(),
                 name: "ankh-morpork/watch".into(),
+                paused: false,
             }],
             folders: vec![ListedFolder {
                 project: watch(),

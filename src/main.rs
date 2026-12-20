@@ -543,10 +543,13 @@ fn onboard(which: &str, args: &[String]) -> ExitCode {
     use std::io::IsTerminal;
     let mut path = temet_work::config::default_config();
     let mut own_file = false;
+    let mut asks = false;
     let mut rest = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
-        if arg == "--config" {
+        if arg == "--ask" {
+            asks = true;
+        } else if arg == "--config" {
             match it.next() {
                 Some(file) => {
                     path = std::path::PathBuf::from(file);
@@ -566,12 +569,16 @@ fn onboard(which: &str, args: &[String]) -> ExitCode {
         Err(e) => {
             eprintln!(
                 "{e}
-usage: temet-work {which} <folder or repository> [--flag value]... [--print]"
+usage: temet-work {which} [folder or repository] [--flag value]... [--ask] [--print]"
             );
             return ExitCode::from(2);
         }
     };
-    if which == "add" && !print && !own_file && !std::io::stdin().is_terminal() {
+    if asks && !std::io::stdin().is_terminal() {
+        eprintln!("--ask asks at a terminal, and there is none: give the answers as flags");
+        return ExitCode::from(2);
+    }
+    if which == "add" && !print && !own_file && !asks {
         let command = temet_work_core::Command::AddProject {
             answers: answers.clone(),
             print,
@@ -589,8 +596,7 @@ usage: temet-work {which} <folder or repository> [--flag value]... [--print]"
         }
     };
     let mut terminal = temet_work::onboard::Terminal;
-    let ask: Option<&mut dyn temet_work::onboard::Ask> =
-        std::io::stdin().is_terminal().then_some(&mut terminal);
+    let ask: Option<&mut dyn temet_work::onboard::Ask> = asks.then_some(&mut terminal);
     let host = temet_work::onboard::Cli;
     let done = if which == "add" {
         temet_work::onboard::add(answers, &path, &machine, &host, ask, print)

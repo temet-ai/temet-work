@@ -478,6 +478,8 @@ pub struct ProjectConf {
     pub clones: bool,
     /// How it is worked on this machine.
     pub authors: Authors,
+    /// Whether its automatic work is paused when temet-work first sees it.
+    pub start_paused: bool,
     /// The address its webhook deliveries stream from.
     pub webhook_channel: Option<String>,
     /// Where its notices go: `env:NAME` or `file:PATH`.
@@ -1407,6 +1409,7 @@ impl Config {
                 "path",
                 "folders_in",
                 "authors",
+                "start_paused",
                 "webhook_channel",
                 "notify",
                 "case_test",
@@ -1463,6 +1466,11 @@ impl Config {
                 .map(|v| authors(v, &at))
                 .transpose()?
                 .unwrap_or(Authors::Worktrees(1)),
+            start_paused: match p.get("start_paused") {
+                None => false,
+                Some(toml::Value::Boolean(on)) => *on,
+                Some(v) => return Err(format!("{at} start_paused is true or false, not {v}")),
+            },
             webhook_channel: p
                 .get("webhook_channel")
                 .map(|v| word(v, &format!("{at} webhook_channel")))
@@ -2152,6 +2160,7 @@ impl Config {
                     id: ProjectId::new(&p.id),
                     host: p.host.clone(),
                     name: p.name.clone(),
+                    paused: p.start_paused,
                 })
                 .collect(),
             folders: self

@@ -84,7 +84,7 @@ without the app gets the list of commands that `temet-work help` prints.
 | `temet-work set TARGET [--role ROLE] KEY VALUE` | a person; a refiner for the task level of the issue it refines, except `runtime`, `runner`, `permission`, `ci`, `investigate`, `setup`, `brief`, `webhook_channel` and `notify`, which only a person sets; a refiner's `model` and `effort` are recorded for the author, and refused for another role. `runtime`, `model` and `effort` are taken for one issue only, since otherwise they come from the groups' agents. `--role` is for the settings that take a role (`docs/settings.md`, Roles) | any for a person; refining for a refiner |
 | `temet-work unset TARGET [--role ROLE] KEY` | the same, `--role` included | any for a person; refining for a refiner |
 | `temet-work settings TARGET [--role ROLE] [--json]` | anyone | any |
-| `temet-work add FOLDER\|REPOSITORY [--path PATH] [--id ID] [--authors N\|main] [--group GROUP] [--does STAGES] [--agent AGENT] [--runtime RUNTIME] [--model MODEL] [--effort EFFORT] [--no-group] [--print] [--config FILE]` | a person: adds a project whose repository exists. It reads what the repository says, asks for the rest, opens a pull request adding `.temet-work/config.toml` when the default branch has none, and writes the project's entry into the machine file (see "Adding a project"). It needs no daemon; one that answers is sent the project when `add` asks nothing | no issue |
+| `temet-work add [FOLDER\|REPOSITORY] [--start] [--ask] [--path PATH] [--id ID] [--authors N\|main] [--group GROUP] [--does STAGES] [--agent AGENT] [--runtime RUNTIME] [--model MODEL] [--effort EFFORT] [--no-group] [--print] [--config FILE]` | a person: adds a project whose repository exists. It reads what the repository says, takes defaults for the rest, opens a pull request adding `.temet-work/config.toml` when the default branch has none, and writes the project's entry into the machine file (see "Adding a project"). It needs no daemon; one that answers is sent the project when `add` asks nothing | no issue |
 | `temet-work project remove\|set ID`, `group add\|remove\|set ID`, `agent add\|remove\|set ID`, each with `key=value` words | a person: changes the machine's projects, groups or agents as an edit of the machine file, which the daemon checks as it checks a save, applies and writes back (see "Changing what the machine runs") | no issue |
 | `temet-work new REPOSITORY [the flags of add]` | a person: makes the repository on the code host, commits `.temet-work/config.toml` in a new checkout as the repository's first commit and pushes it, and writes the machine entry (see "Adding a project"). It needs no daemon | no issue |
 | `temet-work check [--config FILE]` | anyone: [checks the files, runner, GitHub token, runtime sign-ins and database](#temet-work-check) without a daemon. Exits 1 on failure and 2 on a wrong command line or an unreadable machine file | no issue |
@@ -1445,10 +1445,16 @@ running daemon applies the machine file when it is saved. Each of the three take
 ### temet-work add
 
 ```
-temet-work add FOLDER|REPOSITORY [--path PATH] [--id ID] [--authors N|main] [--group GROUP]
-    [--does STAGES] [--agent AGENT] [--runtime RUNTIME] [--model MODEL] [--effort EFFORT]
-    [--no-group] [--print] [--config FILE]
+temet-work add [FOLDER|REPOSITORY] [--start] [--ask] [--path PATH] [--id ID]
+    [--authors N|main] [--group GROUP] [--does STAGES] [--agent AGENT] [--runtime RUNTIME]
+    [--model MODEL] [--effort EFFORT] [--no-group] [--print] [--config FILE]
 ```
+
+`temet-work add` with nothing after it adds the project of the folder you are in. A folder inside
+a checkout stands for the checkout, and a worktree for its main checkout. Your home folder is
+refused. The project's automatic work begins paused: `temet-work start ID` starts it, and
+`--start` starts it as it is added ("Pausing one project"). A repository or a checkout the
+machine file has already is named with its project, and nothing is changed.
 
 The project is given as its checkout on this machine (`temet-work add /home/vimes/src/rota`)
 or as its repository on the code host (`temet-work add github:ankh-morpork/rota`, or a clone
@@ -1474,20 +1480,20 @@ address). `add` reads from the checkout, at the head of the default branch after
 Given a repository whose checkout is not on this machine, `add` clones it to the path the
 answers name, then reads it there.
 
-It asks only what the repository and the flags do not answer, in this order. Each question
-shows, as its help, the comment of the key its answer goes in, and offers the default in the
-last column:
+What the repository and the flags do not answer takes a default. `--ask` asks for it instead, at
+a terminal, in this order. Each question shows, as its help, the comment of the key its answer
+goes in, and offers what the column before the last says:
 
-| Flag | Question | The answer goes in | Offered |
-|---|---|---|---|
-| `--path` | Where is its checkout on this machine? | `[[project]] path`; asked only when the project is given as a repository | none |
-| `--authors` | How many authors work at once, or "main" for one in the checkout itself? | `[[project]] authors` | `1` |
-| `--group` | Which group takes its issues: an existing group's id, or a new one's? | the `projects` of that `[[group]]`, or a new `[[group]]` | the machine file's first group |
-| `--does` | What stages does the new group run? | `[[group]] does`; for a new group only. The flag takes the stages in one value, separated by commas or spaces | `refine, author, review, arbitrate` |
-| `--agent` | Which agent do its roles run as: an existing agent's id, or a new one's? | `[[group]] agent`; for a new group only | the machine file's first agent |
-| `--runtime` | Which runtime runs the new agent? | `[[agent]] runtime`; for a new agent only | `claude` |
-| `--model` | Which model does it run? | `[[agent]] model`; for a new agent only | none |
-| `--effort` | How hard does it think? | `[[agent]] effort`; for a new agent whose runtime takes one, asked after the model. A runtime that takes none (gemini) is asked nothing, and its agent has no effort; `none` is refused for one that takes an effort | `high`, or the runtime's first effort when it takes no `high` |
+| Flag | Question | The answer goes in | Offered by `--ask` | Default |
+|---|---|---|---|---|
+| `--path` | Where is its checkout on this machine? | `[[project]] path`; asked only when the project is given as a repository | none | none: `add` refuses a repository without it |
+| `--authors` | How many authors work at once, or "main" for one in the checkout itself? | `[[project]] authors` | `1` | `1` |
+| `--group` | Which group takes its issues: an existing group's id, or a new one's? | the `projects` of that `[[group]]`, or a new `[[group]]` | the machine file's first group | a new group with the project's id, which takes every milestone |
+| `--does` | What stages does the new group run? | `[[group]] does`; for a new group only. The flag takes the stages in one value, separated by commas or spaces | `refine, author, review, arbitrate` | the same |
+| `--agent` | Which agent do its roles run as: an existing agent's id, or a new one's? | `[[group]] agent`; for a new group only | the machine file's first agent | the same; with none listed, a new one named after its runtime |
+| `--runtime` | Which runtime runs the new agent? | `[[agent]] runtime`; for a new agent only | `claude` | the first runtime signed in here that names a model, else `claude` |
+| `--model` | Which model does it run? | `[[agent]] model`; for a new agent only | none | the first model the runtime names |
+| `--effort` | How hard does it think? | `[[agent]] effort`; for a new agent whose runtime takes one, asked after the model. A runtime that takes none (gemini) is asked nothing, and its agent has no effort; `none` is refused for one that takes an effort | `high`, or the runtime's first effort when it takes no `high` | the same |
 
 `--no-group` (`no_group` in the daemon's `add_project`) adds a project no group takes, for a
 repository TemeT drives: the daemon reads it and keeps its notes, starts no agent on it, and
@@ -1498,9 +1504,7 @@ together with the flag.
 lower case, and `add` does not ask for it. A machine file that lists that id already is
 refused, asking for another with `--id`.
 
-Without a terminal, as when an agent or a script runs it, `add` asks nothing. A question no
-flag answers refuses it, naming each flag it lacks, as `refused: there is no terminal to ask
-at, so give the flags: --path, --authors`, and it exits 1.
+`--ask` is refused without a terminal, as when an agent or a script runs `add`.
 
 When the default branch has no `.temet-work/config.toml`, `add` writes one with each key's
 comment, commits it on the branch `temet-work/config` in a worktree it makes inside the

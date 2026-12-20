@@ -680,6 +680,7 @@ pub fn from_world(world: &World) -> String {
             repo: format!("{}:{}", p.code_host, p.repo),
             path,
             authors,
+            start_paused: false,
         }));
         let mut machines: Vec<&str> = world
             .folders

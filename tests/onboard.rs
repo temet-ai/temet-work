@@ -526,10 +526,11 @@ fn a_new_agent_the_build_would_refuse_is_refused_before_anything_is_written_and_
         "--model",
         "sonnet",
     ];
-    let why = add(&dir, answers(&rota, &flags), &host, false).expect_err("no effort");
+    let high = add(&dir, answers(&rota, &flags), &host, true).expect("the effort has a default");
     assert!(
-        why.ends_with("there is no terminal to ask at, so give the flag: --effort"),
-        "{why}"
+        high.machine_file.contains("effort = \"high\""),
+        "{}",
+        high.machine_file
     );
     let flags = [&flags[..], &["--effort", "minimal"]].concat();
     let why = add(&dir, answers(&rota, &flags), &host, false).expect_err("not claude's");
@@ -632,6 +633,97 @@ fn a_new_agent_the_build_would_refuse_is_refused_before_anything_is_written_and_
     let off: AddAnswers =
         serde_json::from_str(r#"{"source":"github:ankh-morpork/watch"}"#).unwrap();
     assert!(!off.no_group, "no_group is false when left out");
+}
+
+/// One `rota` checkout serves add with no answer given: from a folder inside it and from a
+/// worktree of it, then again once it is enrolled.
+fn add_enrolls_a_folder_with_no_question_in_a_group_of_its_own_that_begins_paused_and_once_only() {
+    let dir = folder("enroll");
+    let rota = fixture(&dir, "rota", &[("docs/shifts.md", "Night\n")]);
+    let host = Fake {
+        dir: dir.clone(),
+        ..Fake::default()
+    };
+    let tree = dir.join("rota-tree");
+    git(
+        &rota,
+        &["worktree", "add", "--quiet", tree.to_str().unwrap()],
+    );
+    let real = rota.canonicalize().expect("a checkout");
+    let mut written = Vec::new();
+    for from in [rota.join("docs"), tree] {
+        let added = add(&dir, answers(&from, &[]), &host, true).expect("no question");
+        let config = temet_work::config::Config::parse(&added.machine_file).expect("reads");
+        let p = config.projects.iter().find(|p| p.id == "rota");
+        let p = p.expect("listed");
+        assert_eq!(Path::new(&p.path).canonicalize().unwrap(), real, "{from:?}");
+        assert!(p.start_paused, "nothing starts before a person says so");
+        let group = config.groups.iter().find(|g| g.id == "rota");
+        let group = group.expect("a group of its own");
+        assert_eq!(
+            (&group.projects[..], group.agent.as_deref()),
+            (&["rota".to_string()][..], Some("deep"))
+        );
+        assert!(group.milestones.is_empty(), "it takes every milestone");
+        written.push(added.machine_file);
+    }
+
+    let bare = onboard::add(
+        answers(&rota, &["--start"]),
+        &dir.join("none.toml"),
+        "",
+        &SignedIn("gemini"),
+        None,
+        true,
+    )
+    .expect("no agent is listed");
+    let config = temet_work::config::Config::parse(&bare.machine_file).expect("reads");
+    assert!(!config.projects[0].start_paused);
+    assert_eq!(config.agents[0].runtime, "gemini", "the one signed in");
+
+    for (text, source) in [
+        (written[0].replace("\"rota\"", "\"shifts\""), rota.clone()),
+        (
+            written[0].replace("github:ankh-morpork/rota", "github:ankh-morpork/old-rota"),
+            rota.join("docs"),
+        ),
+    ] {
+        let again = onboard::add(
+            answers(&source, &[]),
+            &dir.join("none.toml"),
+            &text,
+            &host,
+            None,
+            false,
+        )
+        .expect("said");
+        assert!(
+            again.said[0].contains("is enrolled already"),
+            "{:?}",
+            again.said
+        );
+        assert_eq!(again.machine_file, text);
+        assert!(!dir.join("none.toml").exists(), "nothing is written");
+    }
+    assert!(host.opened.borrow().is_empty());
+}
+
+/// A machine where one runtime is signed in.
+struct SignedIn(&'static str);
+
+impl Host for SignedIn {
+    fn create(&self, _: &str) -> Result<String, String> {
+        Err("no repository is made".into())
+    }
+    fn address(&self, repo: &str) -> String {
+        repo.into()
+    }
+    fn open_pull(&self, _: &str, _: &str, _: &str, _: &str) -> Result<String, String> {
+        Err("no pull request is opened".into())
+    }
+    fn signed_in(&self, runtime: &str) -> bool {
+        runtime == self.0
+    }
 }
 
 /// One `rota` repository with uv.lock serves the questions add asks at a terminal, add
@@ -784,7 +876,7 @@ fn without_a_terminal_add_and_new_refuse_naming_the_flags_they_lack_and_new_asks
         ..AddAnswers::default()
     };
     let why = onboard::new(source(), &machine, MACHINE, &host, None, true).expect_err("asks");
-    assert!(why.contains("--path, --authors, --group"), "{why}");
+    assert!(why.ends_with("so give the flag: --path"), "{why}");
     let path = dir.join("bells").to_string_lossy().into_owned();
     let path: &'static str = Box::leak(path.into_boxed_str());
     let mut ask = Scripted {
@@ -819,36 +911,12 @@ fn without_a_terminal_add_and_new_refuse_naming_the_flags_they_lack_and_new_asks
 
     let rota = dir.join("rota");
     std::fs::create_dir_all(&rota).unwrap();
-    let why = add(&dir, answers(&rota, &[]), &host, true).expect_err("asks");
-    assert!(why.contains("--authors, --group"), "{why}");
-    let why = add(
-        &dir,
-        answers(&rota, &["--authors", "1", "--group", "guards"]),
-        &host,
-        true,
-    )
-    .expect_err("a new group");
-    assert!(why.contains("--does, --agent"), "{why}");
-    let why = add(
-        &dir,
-        answers(
-            &rota,
-            &[
-                "--authors",
-                "1",
-                "--group",
-                "guards",
-                "--does",
-                "refine",
-                "--agent",
-                "wide",
-            ],
-        ),
-        &host,
-        true,
-    )
-    .expect_err("a new agent");
-    assert!(why.contains("--runtime, --model"), "{why}");
+    git(&rota, &["init", "--quiet"]);
+    let why = add(&dir, answers(&rota, &[]), &host, true).expect_err("no remote");
+    assert!(
+        why.contains("is not a git checkout with an origin"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -867,6 +935,7 @@ fn new_and_add_validate_the_answers_and_only_prompt_at_a_terminal() {
         new_creates_the_repository_with_its_file_as_the_first_commit,
         a_new_agent_the_build_would_refuse_is_refused_before_anything_is_written_and_no_group_writes_no_group_or_is_refused_beside_a_group_flag,
         at_a_terminal_add_asks_in_order_with_each_keys_comment_given_a_repository_and_no_path_asks_for_the_checkout_and_the_daemons_read_repo_answer_carries_the_group_and_agent_ids,
+        add_enrolls_a_folder_with_no_question_in_a_group_of_its_own_that_begins_paused_and_once_only,
         without_a_terminal_add_and_new_refuse_naming_the_flags_they_lack_and_new_asks_what_add_asks_in_order_at_a_terminal,
     );
 }

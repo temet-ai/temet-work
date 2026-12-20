@@ -229,6 +229,11 @@ impl Joined {
                     code_host: Some(p.host.clone()),
                     repo: Some(p.name.clone()),
                 });
+                if p.paused && !world.projects.contains_key(&p.id) && !world.project_paused(&p.id) {
+                    out.push(Event::ProjectPaused {
+                        project: p.id.clone(),
+                    });
+                }
             }
         }
         for a in &self.list.areas {
@@ -410,7 +415,11 @@ impl World {
         let all = Joined::of(&self.listings).list;
         let mut differs: Vec<String> = Vec::new();
         for p in &own.projects {
-            if all.projects.iter().any(|x| x.id == p.id && x != p) {
+            if all
+                .projects
+                .iter()
+                .any(|x| x.id == p.id && (&x.host, &x.name) != (&p.host, &p.name))
+            {
                 differs.push(format!("the repository of project {}", p.id));
             }
         }
