@@ -1677,6 +1677,10 @@ pub struct RepoSays {
     /// daemon's `read_repo`.
     #[serde(default)]
     pub no_effort: Vec<String>,
+    /// The runtimes of this build with the models and efforts each takes, for a new agent;
+    /// filled in by the daemon's `read_repo`.
+    #[serde(default)]
+    pub offers: Vec<crate::role_choice::Offer>,
 }
 
 /// The answers to [`QUESTIONS`], each also a flag of `temet-work add`.

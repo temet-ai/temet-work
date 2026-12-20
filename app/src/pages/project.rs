@@ -1744,7 +1744,11 @@ impl Project {
                 None
             }
             AddEvent::Answer(flag, text) => {
-                d.answers.insert(*flag, text.clone());
+                let before = d.answers.insert(*flag, text.clone());
+                if *flag == "runtime" && before.is_some_and(|b| b.trim() != text.trim()) {
+                    d.answers.remove("model");
+                    d.answers.remove("effort");
+                }
                 None
             }
             _ if busy => None,

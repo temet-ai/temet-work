@@ -4,10 +4,11 @@
 
 use gpui::SharedString;
 use temet_work_app::composites::projects::add_project_dialog::{
-    AddDraft, Answers, answers, asked, fields, named, problem, said,
+    AddDraft, Answers, answers, asked, fields, named, offered, problem, said,
 };
 use temet_work_view::files::{self, AddAnswers, File, KEYS, QUESTIONS, Question, RepoSays};
 use temet_work_view::model::Step;
+use temet_work_view::role_choice::Offer;
 
 /// What `github:ankh-morpork/rota` says, with its checkout at `path` when it was given as a
 /// folder, and the groups and agents the machine file lists.
@@ -24,6 +25,18 @@ fn rota(path: Option<&str>) -> RepoSays {
         groups: vec!["watch".into(), "planning".into()],
         agents: vec!["steady".into()],
         no_effort: vec!["gemini".into()],
+        offers: vec![
+            Offer {
+                runtime: "claude".into(),
+                models: vec!["opus".into(), "sonnet".into(), "claude-*".into()],
+                efforts: ["low", "medium", "high"].map(Into::into).into(),
+            },
+            Offer {
+                runtime: "gemini".into(),
+                models: vec!["pro".into()],
+                efforts: Vec::new(),
+            },
+        ],
     }
 }
 
@@ -111,6 +124,19 @@ fn a_new_group_naming_an_agent_the_machine_file_lists_is_asked_no_runtime_model_
         lacking.remove(needed);
         assert_eq!(answers(source, &shown, &lacking), None, "{needed}");
     }
+    let choices = |typed: &Answers| {
+        ["runtime", "model", "effort"].map(|flag| offered(flag, &says, typed).join(" "))
+    };
+    assert_eq!(
+        choices(&typed),
+        ["claude gemini", "opus sonnet", "low medium high"]
+    );
+    assert_eq!(choices(&Answers::new()), ["claude gemini", "", ""]);
+    let older = RepoSays {
+        offers: Vec::new(),
+        ..says.clone()
+    };
+    assert!(offered("runtime", &older, &typed).is_empty());
     typed.insert("runtime", "gemini".into());
     typed.insert("model", "gemini-2.5-pro".into());
     typed.remove("effort");
