@@ -251,7 +251,7 @@ impl RenderOnce for RefineDialog {
         let none = checks.is_empty().then(|| {
             Text::new(TextRole::Muted)
                 .py(space::s3(cx))
-                .child("No checks yet")
+                .child("No checks in the plan")
         });
         let add = {
             let draft = draft.clone();

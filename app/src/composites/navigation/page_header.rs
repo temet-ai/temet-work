@@ -2,7 +2,8 @@
 //! wrapping line of facts about what is shown.
 
 use gpui::{
-    AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    Styled, Window, div,
 };
 
 use crate::components::labels::fact::Fact;
@@ -75,47 +76,63 @@ impl RenderOnce for PageHeader {
                 .flex_wrap()
                 .gap_y(space::s1(cx))
                 .gap_x(space::s6(cx))
-                .mt(space::s2(cx))
                 .children(
                     self.facts
                         .into_iter()
                         .map(|fact| Fact::new(fact.label, fact.value).icon(fact.icon)),
                 )
         });
+        let actions = (!self.actions.is_empty()).then(|| {
+            let mut actions = self.actions.into_iter();
+            let first = actions.next();
+            div()
+                .debug_selector(|| "page-controls".into())
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(space::s4(cx))
+                .whitespace_nowrap()
+                .child(labelled(self.actions_label, first, cx))
+                .children(actions)
+        });
         div()
             .flex()
-            .flex_wrap()
-            .justify_between()
-            .items_start()
-            .gap_y(space::s4(cx))
-            .gap_x(space::s6(cx))
+            .flex_col()
+            .gap(space::s4(cx))
             .child(
-                div()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_x(space::s4(cx))
-                            .child(Heading::new(self.title).size(HeadingSize::Page))
-                            .children(self.beside),
-                    )
-                    .children(facts),
-            )
-            .children((!self.actions.is_empty()).then(|| {
                 div()
                     .flex()
                     .flex_wrap()
-                    .min_w_0()
                     .items_center()
-                    .gap(space::s4(cx))
-                    .whitespace_nowrap()
-                    .children(
-                        self.actions_label
-                            .map(|label| Text::new(TextRole::Label).child(label)),
-                    )
-                    .children(self.actions)
-            }))
+                    .gap_x(space::s4(cx))
+                    .child(Heading::new(self.title).size(HeadingSize::Page))
+                    .children(self.beside),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_between()
+                    .items_center()
+                    .gap_x(space::s6(cx))
+                    .gap_y(space::s2(cx))
+                    .children(actions)
+                    .children(facts),
+            )
     }
+}
+
+/// A control with its label, which stay on one line.
+pub fn labelled(
+    label: Option<SharedString>,
+    control: Option<AnyElement>,
+    cx: &App,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(space::s4(cx))
+        .children(label.map(|label| Text::new(TextRole::Label).child(label)))
+        .children(control)
 }

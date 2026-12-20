@@ -303,15 +303,17 @@ impl Project {
             1 => words.push("1 issue waits for it".into()),
             n => words.push(format!("{n} issues wait for it").into()),
         }
+        let refused = (a.refusal.clone())
+            .filter(|_| a.kind == AttentionKind::Next)
+            .map(|why| barred(why.into()));
+        words.extend(refused.clone());
         let key: SharedString = a.issue.clone().into();
         WorkRowFacts {
             project: project.clone(),
             title: a.title.clone().into(),
             words,
             action: action.into(),
-            barred: (a.refusal.clone())
-                .filter(|_| a.kind == AttentionKind::Next)
-                .map(|why| barred(why.into())),
+            barred: refused,
             pending: self.starting(&key),
             key,
         }

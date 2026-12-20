@@ -304,7 +304,7 @@ fn row(
     } else {
         ListRow::new(name)
     }
-    .meta(problem.text)
+    .meta(plainly(&problem.text))
     .inset(true);
     if !end.is_empty() {
         let end = div().flex().gap(space::s2(cx)).children(end);
@@ -316,6 +316,28 @@ fn row(
         });
     }
     div().debug_selector(|| selector).child(row)
+}
+
+/// A problem's text with its count of failures in words and the time of its next try on the clock.
+pub fn plainly(text: &str) -> String {
+    let mut out = text
+        .replace("failed 1 time(s)", "failed once")
+        .replace("time(s)", "times");
+    const NEXT: &str = "next attempt at ";
+    while let Some(at) = out.find(NEXT) {
+        let rest = &out[at + NEXT.len()..];
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let time = rest[..digits]
+            .parse()
+            .ok()
+            .filter(|_| rest[digits..].starts_with(" ms"))
+            .and_then(chrono::DateTime::from_timestamp_millis);
+        let Some(time) = time else { break };
+        let time = time.with_timezone(&chrono::Local).format("%H:%M on %-d %b");
+        let end = at + NEXT.len() + digits + " ms".len();
+        out.replace_range(at..end, &format!("next try at {time}"));
+    }
+    out
 }
 
 impl RenderOnce for ProblemList {
@@ -369,7 +391,7 @@ impl RenderOnce for ProblemList {
             let newest = reports.iter().copied().max().unwrap_or_default();
             div().debug_selector(|| "problems-clear-all".into()).child(
                 small(("problems-clear-all", newest).into())
-                    .text(format!("Clear all {listed}"))
+                    .text("Clear all")
                     .tooltip(format!("Clear the {listed} problems of {whose}"))
                     .track_focus(&stop("problems-clear-all", window, cx))
                     .on_click(move |_, window, cx| clear(&reports, window, cx)),

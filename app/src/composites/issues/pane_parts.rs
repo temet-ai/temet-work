@@ -15,6 +15,7 @@ use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::controls::fold_toggle::{FoldBody, FoldToggle};
 use crate::components::labels::copy_text::copy_text;
 use crate::components::labels::heading::Heading;
+use crate::components::labels::icon::IconName;
 use crate::components::labels::stage_square::SquareSize;
 use crate::components::labels::state_mark::{AgentState, StateMark};
 use crate::components::labels::text::{Text, TextRole};
@@ -305,7 +306,8 @@ pub fn labels(reads: &PaneReads, detail: &IssueDetail, on: &Handler, cx: &App) -
                     Button::new("pane-add-label")
                         .variant(Variant::Minimal)
                         .size(Size::Small)
-                        .text("+"),
+                        .icon(IconName::Add)
+                        .text("Label"),
                 ),
         );
     }

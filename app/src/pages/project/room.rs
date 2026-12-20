@@ -287,10 +287,10 @@ impl Project {
         let reopen = self.reopens().map(|closed| match closed {
             Closed::Issue(key) => {
                 let number = key.rsplit('#').next().unwrap_or(key);
-                (format!("Reopen #{number}").into(), key.clone())
+                (format!("Show #{number} again").into(), key.clone())
             }
-            Closed::Milestone(name) => ("Reopen milestone".into(), name.clone()),
-            Closed::Agent(id) => ("Reopen agent".into(), id.clone().into()),
+            Closed::Milestone(name) => ("Show milestone again".into(), name.clone()),
+            Closed::Agent(id) => ("Show agent again".into(), id.clone().into()),
         });
         let sizes = [
             self.nav_width,

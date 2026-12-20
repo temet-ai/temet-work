@@ -2557,9 +2557,11 @@ mod milestone_list {
             panic!("{refused:?}")
         };
         let row: &'static str = format!("issue-write:{id}").leak();
-        click(vcx, row);
-        let title = vcx.read_entity(&page, |p, _| p.issue_draft().map(|d| d.title.clone()));
-        assert_eq!(title.as_deref(), Some("Mend the boots"), "its text is kept");
+        draw(vcx);
+        let draft = vcx.read_entity(&page, |p, _| p.issue_draft().cloned());
+        let draft = draft.expect("the form opens again");
+        assert_eq!(draft.title.as_ref(), "Mend the boots", "its text is kept");
+        assert!(draft.refused.is_some() && drawn(vcx, "new-issue-refused"));
         assert!(!drawn(vcx, row), "the form has taken its place");
         vcx.simulate_keystrokes("escape");
         draw(vcx);
@@ -2600,8 +2602,8 @@ mod milestone_list {
     }
 
     #[test]
-    fn typing_a_number_leaves_only_that_issue() {
-        let (_, vcx, sent, _) = list(view(false), Daemon::default());
+    fn typing_a_number_leaves_only_that_issue_and_enter_opens_it() {
+        let (page, vcx, sent, _) = list(view(false), Daemon::default());
         commands(&sent);
         for key in [11, 12, 13, 21] {
             assert!(drawn(vcx, &format!("issue-{REPO}#{key}")), "#{key}");
@@ -2621,6 +2623,10 @@ mod milestone_list {
             "a milestone left with no issue is not drawn"
         );
         assert_eq!(commands(&sent), [], "a search sends nothing");
+        vcx.simulate_keystrokes("enter");
+        draw(vcx);
+        let opened = vcx.read_entity(&page, |p, _| p.selected().map(ToString::to_string));
+        assert_eq!(opened, Some(format!("{REPO}#12")));
     }
 
     #[test]

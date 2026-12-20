@@ -513,8 +513,12 @@ fn each_window_shows_and_reaches_only_the_run_it_drew() {
         second.heard("bells").contains(&late)
     });
     second.restart("clocks", readers.clone());
+    let mut tries = 0;
     app.until("the third run's board", |app| {
-        app.pass(Duration::from_secs(1));
+        if tries < 3 {
+            app.pass(Duration::from_secs(1));
+            tries += 1;
+        }
         app.screen("Readers").is_none()
     });
     second.let_go("bells", "stop");

@@ -30,7 +30,6 @@ use crate::components::labels::run_dots::RunDots;
 use crate::components::labels::run_squares::RunSquares;
 use crate::components::labels::stage_tag::Stage;
 use crate::components::labels::status_tag::Status;
-use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::issue_line::{IssueLine, Moving, ROW_HEIGHT};
 use crate::components::lists::work_line::{WorkFacts, WorkLine};
 use crate::components::motion::{self, Change, Places, clock};
@@ -67,7 +66,7 @@ use crate::composites::milestones::milestone_page::MilestoneFacts;
 use crate::composites::milestones::milestone_panel::MilestonePanel;
 use crate::composites::milestones::milestone_panel::progress;
 use crate::composites::navigation::group_list::{GroupList, GroupListGroup};
-use crate::composites::navigation::page_header::{PageFact, PageHeader};
+use crate::composites::navigation::page_header::{PageFact, PageHeader, labelled};
 use crate::composites::navigation::side_nav::{
     self, SideNav, SideNavAgent, SideNavArea, SideNavPlace, SideNavProject, move_area, move_project,
 };
@@ -3166,7 +3165,7 @@ fn agent_build(page: WeakEntity<Project>) -> Build<AgentFacts> {
 
 /// The page head, with the View control and, on the list, Group by.
 fn header_build(page: WeakEntity<Project>) -> Build<HeaderFacts> {
-    Rc::new(move |f: &HeaderFacts, _: &mut Window, _: &mut App| {
+    Rc::new(move |f: &HeaderFacts, _: &mut Window, cx: &mut App| {
         let on_mode = {
             let page = page.clone();
             move |value: &SharedString, _: &mut Window, cx: &mut App| {
@@ -3212,26 +3211,20 @@ fn header_build(page: WeakEntity<Project>) -> Build<HeaderFacts> {
             .into_any_element(),
         ];
         if f.mode == ViewMode::List {
-            actions.push(
-                Text::new(TextRole::Muted)
-                    .child("Group by")
-                    .into_any_element(),
-            );
-            actions.push(
-                control(
-                    "group-by",
-                    Grouping::ALL
-                        .into_iter()
-                        .map(|g| SegmentedControlOption {
-                            label: g.label().into(),
-                            value: g.value().into(),
-                        })
-                        .collect(),
-                    f.grouping.value(),
-                )
-                .on_value_change(on_group)
-                .into_any_element(),
-            );
+            let group = control(
+                "group-by",
+                Grouping::ALL
+                    .into_iter()
+                    .map(|g| SegmentedControlOption {
+                        label: g.label().into(),
+                        value: g.value().into(),
+                    })
+                    .collect(),
+                f.grouping.value(),
+            )
+            .on_value_change(on_group)
+            .into_any_element();
+            actions.push(labelled(Some("Group by".into()), Some(group), cx).into_any_element());
         }
         actions.extend(room_actions(&f.room, &page));
         PageHeader::new(f.title.clone())
@@ -3684,7 +3677,8 @@ fn line_build(page: WeakEntity<Project>) -> Build<WorkFacts> {
 fn filter_build(page: WeakEntity<Project>) -> Build<FilterFacts> {
     Rc::new(move |f: &FilterFacts, _: &mut Window, _: &mut App| {
         let on = |page: &WeakEntity<Project>| page.clone();
-        let (query, toggle, only, all, fold, panel) = (
+        let (first, query, toggle, only, all, fold, panel) = (
+            on(&page),
             on(&page),
             on(&page),
             on(&page),
@@ -3697,6 +3691,9 @@ fn filter_build(page: WeakEntity<Project>) -> Build<FilterFacts> {
                 query
                     .update(cx, |p, cx| p.set_query(text.as_ref(), cx))
                     .ok();
+            })
+            .on_enter(move |_, cx| {
+                first.update(cx, |p, cx| p.open_first_match(cx)).ok();
             })
             .on_toggle(move |status, _, cx| {
                 toggle.update(cx, |p, cx| p.toggle_status(status, cx)).ok();

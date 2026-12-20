@@ -247,7 +247,8 @@ impl RenderOnce for MilestoneCard {
         } else {
             head = head.child(
                 code(div(), cx)
-                    .flex_none()
+                    .min_w_0()
+                    .truncate()
                     .text_size(small)
                     .text_color(colour::intent_text(cx, Intent::Primary))
                     .child(self.words.clone()),

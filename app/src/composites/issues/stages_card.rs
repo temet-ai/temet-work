@@ -12,6 +12,7 @@ use gpui::{
 use crate::components::controls::button::{Button, Size, Variant};
 use crate::components::controls::fold_toggle::{FoldBody, FoldToggle};
 use crate::components::controls::workflow_switch::{SwitchLook, WorkflowSwitch};
+use crate::components::labels::copy_text::copy_text;
 use crate::components::labels::heading::Heading;
 use crate::components::labels::text::{Text, TextRole};
 use crate::components::lists::run_row::{RunRow, RunRowFacts};
@@ -342,6 +343,7 @@ impl RenderOnce for StagesCard {
             }
             link
         });
+        let refused = self.start.as_ref().and_then(|start| start.barred.clone());
         let start = self.start.map(|start| {
             let mut button = Button::new("stages-start")
                 .size(Size::Small)
@@ -392,12 +394,11 @@ impl RenderOnce for StagesCard {
                 .debug_selector(move || selector.to_string())
                 .px(px(10.))
                 .pb(px(6.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(Text::new(TextRole::Note).child(text))
+                .child(Text::new(TextRole::Note).child(copy_text(selector, text)))
         };
-        let waits = facts.waits.clone().map(|w| line(w, "stages-waits"));
+        let waits = (facts.waits.clone())
+            .or(refused.filter(|_| facts.problem.is_none()))
+            .map(|w| line(w, "stages-waits"));
         let problem = facts.problem.clone().map(|p| line(p, "stages-problem"));
 
         let built = |index: usize, window: &Window, cx: &App| {
