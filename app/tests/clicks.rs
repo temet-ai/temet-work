@@ -3803,6 +3803,23 @@ fn stage_editor_saves_a_guarded_workflow_from_the_picker() {
             vcx.run_until_parked();
             assert!(held.borrow().is_empty(), "{case}");
             assert_eq!(reads.names().len(), before, "{case}");
+            if case == "project" {
+                let undo = field("brief-undo");
+                assert!(!drawn(vcx, undo), "nothing is typed yet");
+                type_in(vcx, field("brief"), "Check the l");
+                assert!(drawn(vcx, undo));
+                vcx.simulate_keystrokes("escape");
+                draw(vcx);
+                assert!(!drawn(vcx, undo));
+                let Command::SetWorkflow {
+                    stages: Some(stages),
+                    ..
+                } = answer(vcx, &held, Ok("kept"))
+                else {
+                    panic!("the brief is put back")
+                };
+                assert_eq!(stages[index]["brief"], json!("Check the lamps"));
+            }
             continue;
         }
 

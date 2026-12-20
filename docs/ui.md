@@ -376,7 +376,9 @@ right column; below 680 px they stack. Program buttons select a runtime. The mod
 field accepts text and offers the runtime's known models, and effort uses a
 SegmentedControl. A kept workflow also exposes its agent or reviewers, and its
 waits-for, on-revise and rounds fields when present. The brief's `since run N` action
-reads that run's stored brief and shows it beside the current text.
+reads that run's stored brief and shows it beside the current text. Once the brief is
+typed in, Undo beside its label, or Escape in the field, puts back the text it had when the
+stage was opened; one changed elsewhere meanwhile is what it goes back to.
 
 Loop stages edit runtime, model, effort and added brief for their role. They show the
 source of inherited settings and only the build's runtime offers. Working and fixing
