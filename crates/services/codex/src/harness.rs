@@ -525,9 +525,9 @@ fn with_corpus_config(config: &str, no_project_docs: bool) -> Result<String, Str
     Ok(doc.to_string())
 }
 
-/// Marks `folder` trusted in Codex's `config.toml` at `file`, as Codex's own
-/// trust question does: `[projects."ROOT"] trust_level = "trusted"` for its
-/// [`trust_root`], unless that or the folder is trusted already.
+/// Marks `folder` trusted in Codex's `config.toml` at `file` as Codex does, with
+/// `[projects."ROOT"] trust_level = "trusted"` for its [`trust_root`]. An entry
+/// for ROOT or the folder already trusted is kept, and one marked untrusted is refused.
 pub fn trust_folder(folder: &Path, file: &Path) -> Result<(), String> {
     use toml_edit::{DocumentMut, Item, Table, value};
     let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
@@ -542,15 +542,25 @@ pub fn trust_folder(folder: &Path, file: &Path) -> Result<(), String> {
     let mut doc: DocumentMut = text
         .parse()
         .map_err(|e| format!("{} is not TOML: {e}", file.display()))?;
-    let trusted = |k: &str| {
+    let level = |k: &str| {
         let entry = doc.get("projects").and_then(|p| p.get(k));
         entry
             .and_then(|e| e.get("trust_level"))
             .and_then(Item::as_str)
-            == Some("trusted")
     };
-    if trusted(&key) || trusted(&folder.to_string_lossy()) {
-        return Ok(());
+    let folder_key = folder.to_string_lossy();
+    for k in [key.as_str(), folder_key.as_ref()] {
+        match level(k) {
+            Some("trusted") => return Ok(()),
+            Some("untrusted") => {
+                return Err(format!(
+                    "{} marks {k} untrusted; set its trust_level to \"trusted\" there for agents to start in {}",
+                    file.display(),
+                    folder.display()
+                ));
+            }
+            _ => {}
+        }
     }
     let projects = doc
         .entry("projects")
@@ -1078,6 +1088,29 @@ mod trust_tests {
         std::fs::write(&file, &before).expect("written");
         trust_folder(&readers, &file).expect("already trusted");
         assert_eq!(std::fs::read_to_string(&file).expect("read"), before);
+        let refused = before.replace("\"trusted\"", "\"untrusted\"");
+        std::fs::write(&file, &refused).expect("written");
+        let why = trust_folder(&readers, &file).expect_err("untrusted by the person");
+        assert!(
+            why.contains("untrusted") && why.contains("by-folder.toml"),
+            "{why}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), refused);
+        let link = dir.join("linked.toml");
+        std::os::unix::fs::symlink(&file, &link).expect("link");
+        std::fs::write(&file, "").expect("emptied");
+        trust_folder(&readers, &link).expect("through the link");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .expect("link")
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            std::fs::read_to_string(&file)
+                .expect("read")
+                .contains(&key(&dir))
+        );
         let _ = std::fs::remove_dir_all(outside);
     }
 
