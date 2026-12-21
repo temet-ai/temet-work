@@ -1,10 +1,14 @@
 //! Plumbing: what an entry of an issue's activity says to a person, in plain words. An entry that
 //! tells a person nothing, or of a kind this build does not know, has none.
 
-use temet_work_view::pane::Entry;
+use temet_work_view::pane::{Entry, SHOWN};
 
-/// What `entry` says happened; none when it is left out of the list.
+/// What `entry` says happened; none when it is of a kind [`SHOWN`] leaves out, or an agent
+/// change that is not an end, a lost program, an error or a block.
 pub fn told(entry: &Entry) -> Option<String> {
+    if !SHOWN.contains(&entry.kind.as_str()) {
+        return None;
+    }
     let said = (entry.words != entry.kind).then_some(entry.words.as_str());
     let plain = match entry.kind.as_str() {
         "AgentChanged" => return changed(said?),

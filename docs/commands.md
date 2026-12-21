@@ -4281,10 +4281,16 @@ A file has `path`, `added` and `removed`; binary line counts are null. Renames a
 as removal and addition. Hidden paths are excluded. `--json` and `--by-commit` cannot
 be combined.
 
-`timeline ISSUE --json [--before POSITION]` returns at most 48 `entries`, newest first,
-`earlier` (the count remaining) and `before` (the next cursor, or null). Each entry has
-`at_ms`, `kind`, `words`, optional `agent`, `machine` and `about`. The text form continues
-to read oldest first with `--after`. `thread` is an alias of `timeline`. The data form
+`timeline ISSUE --json [--before POSITION]` returns the issue's Activity: at most 48
+`entries`, newest first, `earlier` (how many more there are) and `before` (the next cursor,
+or null). It holds only the events a person sees in the app's Activity card: the kinds
+listed in `SHOWN` in `crates/model/src/pane.rs`, and of an agent's state changes only those
+where the agent ended, lost its program, stopped on an error or is blocked. `earlier` counts
+those events only, so a page holds 48 shown entries whenever that many are left. Each entry
+has `at_ms`, `kind`, `words`, optional `agent`, `machine` and `about`. The app still filters
+each page itself, and when a page from an older daemon shows nothing while `earlier` is
+above zero, it reads the page before it at once. The text form reads every event, oldest
+first, with `--after`. `thread` is an alias of `timeline`. The data form
 uses `before`, a stream position, rather than the text form's `after` cursor.
 
 The corresponding command objects carry `json: true`; data is JSON text in `Reply::Done`.

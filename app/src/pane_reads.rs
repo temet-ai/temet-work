@@ -7,6 +7,8 @@ use temet_work_view::Command;
 use temet_work_view::ids::IssueId;
 use temet_work_view::pane::{FilesRead, IssueRead, Label, PullChecks, TimelineRead};
 
+use crate::activity::told;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReadKind {
     Issue,
@@ -120,7 +122,14 @@ impl PaneReads {
             .begin(now, version, retry)
             .then(|| kind.command(id, before))
     }
-    pub fn answered(&mut self, kind: ReadKind, answer: Result<String, String>, append: bool) {
+    /// Keeps `answer` to the read of `kind`, after what is held when `append`. Gives the read of
+    /// the page before it when the answer is an Activity page that shows nothing and has one.
+    pub fn answered(
+        &mut self,
+        kind: ReadKind,
+        answer: Result<String, String>,
+        append: bool,
+    ) -> Option<Command> {
         let state = self.reads.entry(kind).or_default();
         state.pending = false;
         let data = answer.and_then(|text| {
@@ -139,6 +148,17 @@ impl PaneReads {
             valid.map_err(|e| e.to_string())?;
             Ok(value)
         });
+        let before = match &data {
+            Ok(value) if kind == ReadKind::Activity => {
+                serde_json::from_value::<TimelineRead>(value.clone())
+                    .ok()
+                    .filter(|page| {
+                        page.earlier > 0 && !page.entries.iter().any(|e| told(e).is_some())
+                    })
+                    .and_then(|page| page.before)
+            }
+            _ => None,
+        };
         match data {
             Err(why) => state.error = Some(why),
             Ok(mut value) => {
@@ -155,6 +175,8 @@ impl PaneReads {
                 state.error = None;
             }
         }
+        let (now, version) = (state.asked_ms.unwrap_or_default(), state.version);
+        before.and_then(|before| self.ask(kind, now, version, true, Some(before)))
     }
     pub fn data<T: DeserializeOwned>(&self, kind: ReadKind) -> Option<T> {
         self.reads.get(&kind)?.data()

@@ -5,6 +5,70 @@ use serde::{Deserialize, Serialize};
 
 use crate::Event;
 use crate::ids::{AgentId, MachineId, ProjectId};
+use crate::model::AgentState;
+
+/// The event kinds an issue's Activity shows a person; [`shown`] narrows `AgentChanged`.
+pub const SHOWN: &[&str] = &[
+    "AgentChanged",
+    "AgentStarted",
+    "AgentNotStarted",
+    "AgentStoppedByPerson",
+    "StoppedAfterReminders",
+    "AgentResumeAsked",
+    "SessionResumed",
+    "SessionNotResumed",
+    "NoteWritten",
+    "MessageSent",
+    "MessageNotHeard",
+    "QuestionAsked",
+    "PlanWritten",
+    "Refined",
+    "PullRequestReady",
+    "StageRunFinished",
+    "BugTestRan",
+    "ReviewFinished",
+    "SeatReviewRecorded",
+    "AuthorRenewed",
+    "ReviewWorkFinished",
+    "ChecksFinished",
+    "MergeCheckRan",
+    "MergeRefused",
+    "Merged",
+    "PullConflicts",
+    "PullClosed",
+    "DecisionMade",
+    "DecisionOverturned",
+    "IssueStartedByPerson",
+    "StageStartRequested",
+    "StageMoved",
+    "Moved",
+    "Assigned",
+    "Unassigned",
+    "IssueFiled",
+    "DependencyLinked",
+    "FindingClosed",
+    "WorkflowSet",
+    "WorkflowRenamed",
+    "InitialWorkflowRefused",
+    "StepStarted",
+    "StepEnded",
+    "StepLost",
+];
+
+/// Whether a person sees `event` in an issue's Activity: of a kind in [`SHOWN`], and an
+/// agent change only where it ended, lost its program, stopped on an error or is blocked.
+pub fn shown(event: &Event) -> bool {
+    match event {
+        Event::AgentChanged { state, lost, .. } => {
+            *lost
+                || matches!(
+                    state,
+                    AgentState::Ended | AgentState::Errored { .. } | AgentState::Blocked { .. }
+                )
+        }
+        other => SHOWN.contains(&other.kind()),
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Label {
