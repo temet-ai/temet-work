@@ -187,5 +187,9 @@ pub(super) fn with_no_account_set_agents_start_on_the_daemons_own_sign_in() {
     let codex = refiner_on(&config("codex", "gpt-5-codex", ""), with_readers());
     assert_eq!(codex.account, None);
     assert!(!codex.env.contains_key("CODEX_HOME"));
-    assert!(codex.execs.is_empty(), "{:?}", codex.execs);
+    assert!(!codex.execs.is_empty());
+    for trust in &codex.execs {
+        assert!(trust.argv.iter().any(|a| a == "codex"), "{:?}", trust.argv);
+        assert_eq!(var(trust, "CODEX_HOME"), None);
+    }
 }

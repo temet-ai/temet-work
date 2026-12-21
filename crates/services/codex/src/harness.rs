@@ -263,13 +263,8 @@ impl Harness for Codex {
         usage::home()
     }
 
-    /// Only an account's folder: `~/.codex/config.toml` is the person's own.
-    fn trusts_only_accounts(&self) -> bool {
-        true
-    }
-
-    /// `[projects."FOLDER"] trust_level = "trusted"` in `config.toml` under
-    /// `home` ([`trust_folder`]).
+    /// `[projects."ROOT"] trust_level = "trusted"` in `config.toml` under
+    /// `home`, where ROOT is the folder's repository root ([`trust_folder`]).
     fn trust(&self, folder: &Path, home: &Path) -> Result<(), String> {
         trust_folder(folder, &home.join("config.toml"))
     }
@@ -530,15 +525,15 @@ fn with_corpus_config(config: &str, no_project_docs: bool) -> Result<String, Str
     Ok(doc.to_string())
 }
 
-/// Marks `folder` trusted in Codex's `config.toml` at `file` with
-/// `[projects."PATH"] trust_level = "trusted"`, touching only that entry and
-/// replacing the file whole. A file that is not TOML is an error.
+/// Marks `folder` trusted in Codex's `config.toml` at `file` as Codex does, with
+/// `[projects."ROOT"] trust_level = "trusted"` for its [`trust_root`]. An entry
+/// for ROOT or the folder already trusted is kept, and one marked untrusted is refused.
 pub fn trust_folder(folder: &Path, file: &Path) -> Result<(), String> {
     use toml_edit::{DocumentMut, Item, Table, value};
-    let key = std::fs::canonicalize(folder)
-        .unwrap_or_else(|_| folder.to_path_buf())
-        .to_string_lossy()
-        .into_owned();
+    let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let root = trust_root(&folder);
+    let key = root.to_string_lossy().into_owned();
+    let file = &std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -547,6 +542,26 @@ pub fn trust_folder(folder: &Path, file: &Path) -> Result<(), String> {
     let mut doc: DocumentMut = text
         .parse()
         .map_err(|e| format!("{} is not TOML: {e}", file.display()))?;
+    let level = |k: &str| {
+        let entry = doc.get("projects").and_then(|p| p.get(k));
+        entry
+            .and_then(|e| e.get("trust_level"))
+            .and_then(Item::as_str)
+    };
+    let folder_key = folder.to_string_lossy();
+    for k in [key.as_str(), folder_key.as_ref()] {
+        match level(k) {
+            Some("trusted") => return Ok(()),
+            Some("untrusted") => {
+                return Err(format!(
+                    "{} marks {k} untrusted; set its trust_level to \"trusted\" there for agents to start in {}",
+                    file.display(),
+                    folder.display()
+                ));
+            }
+            _ => {}
+        }
+    }
     let projects = doc
         .entry("projects")
         .or_insert_with(|| {
@@ -561,9 +576,6 @@ pub fn trust_folder(folder: &Path, file: &Path) -> Result<(), String> {
         .or_insert_with(|| Item::Table(Table::new()))
         .as_table_mut()
         .ok_or_else(|| format!("the folder's entry in {} is not a table", file.display()))?;
-    if entry.get("trust_level").and_then(Item::as_str) == Some("trusted") {
-        return Ok(());
-    }
     entry.insert("trust_level", value("trusted"));
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
@@ -579,6 +591,31 @@ pub fn trust_folder(folder: &Path, file: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(&temp);
         format!("cannot write {}: {e}", file.display())
     })
+}
+
+/// The folder Codex keys its trust by for `folder`: the main checkout of the
+/// git repository it is in, through a linked worktree's `.git` file and
+/// `commondir`, else `folder` itself.
+pub fn trust_root(folder: &Path) -> std::path::PathBuf {
+    for dir in folder.ancestors() {
+        let dot = dir.join(".git");
+        if dot.is_dir() {
+            return dir.to_path_buf();
+        }
+        if dot.is_file() {
+            return linked_checkout(dir, &dot).unwrap_or_else(|| dir.to_path_buf());
+        }
+    }
+    folder.to_path_buf()
+}
+
+/// The main checkout behind the `.git` file `dot` of the worktree `dir`.
+fn linked_checkout(dir: &Path, dot: &Path) -> Option<std::path::PathBuf> {
+    let text = std::fs::read_to_string(dot).ok()?;
+    let gitdir = dir.join(text.trim().strip_prefix("gitdir:")?.trim());
+    let common = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
+    let common = std::fs::canonicalize(gitdir.join(common.trim())).ok()?;
+    (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf))?
 }
 
 /// Whether session `id` can be resumed in `folder` with Codex's files under
@@ -962,14 +999,119 @@ mod trust_tests {
             .join(format!("codex-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("watch")).expect("test dir");
+        std::fs::create_dir_all(dir.join(".git/worktrees/1")).expect("test checkout");
         dir
     }
 
     fn key(dir: &Path) -> String {
-        std::fs::canonicalize(dir.join("watch"))
+        std::fs::canonicalize(dir)
             .expect("the folder")
             .to_string_lossy()
             .into_owned()
+    }
+
+    fn private_outside_git() -> PathBuf {
+        use std::os::unix::fs::DirBuilderExt;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("tw-codex-{}-{nanos}", std::process::id()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .expect("a folder made here, private to this user");
+        dir
+    }
+
+    fn worktree(checkout: &Path, at: &Path) {
+        std::fs::create_dir_all(at).expect("worktree");
+        let git = checkout.join(".git/worktrees/1");
+        std::fs::write(git.join("commondir"), "../..\n").expect("commondir");
+        let line = format!("gitdir: {}\n", git.display());
+        std::fs::write(at.join(".git"), line).expect("worktree's .git");
+    }
+
+    #[test]
+    fn the_entry_is_the_repository_root_codex_reads_trust_by() {
+        let dir = temp("roots");
+        let outside = private_outside_git();
+        let readers = dir.join(".claude/worktrees/readers");
+        std::fs::create_dir_all(&readers).expect("readers");
+        worktree(&dir, &dir.join(".claude/worktrees/wt"));
+        let state = dir.join("state");
+        worktree(&dir, &state.join("rota/1"));
+        std::fs::create_dir_all(state.join(".git")).expect("state's own marker");
+        let cases = [
+            (
+                "readers folder inside the checkout",
+                readers.clone(),
+                key(&dir),
+            ),
+            (
+                "worktree inside the checkout",
+                dir.join(".claude/worktrees/wt"),
+                key(&dir),
+            ),
+            (
+                "worktree outside the checkout",
+                state.join("rota/1"),
+                key(&dir),
+            ),
+            ("folder outside git", outside.clone(), key(&outside)),
+        ];
+        for (case, folder, root) in cases {
+            let file = dir.join(format!("{case}.toml"));
+            trust_folder(&folder, &file).expect(case);
+            let doc: toml_edit::DocumentMut = std::fs::read_to_string(&file)
+                .expect(case)
+                .parse()
+                .expect(case);
+            let keys: Vec<_> = doc["projects"]
+                .as_table()
+                .expect(case)
+                .iter()
+                .map(|(k, _)| k.to_owned())
+                .collect();
+            assert_eq!(keys, std::slice::from_ref(&root), "{case}");
+            assert_eq!(
+                super::trust_root(&std::fs::canonicalize(&folder).expect(case)).to_string_lossy(),
+                root,
+                "{case}"
+            );
+        }
+        let file = dir.join("by-folder.toml");
+        let before = format!(
+            "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+            key(&readers)
+        );
+        std::fs::write(&file, &before).expect("written");
+        trust_folder(&readers, &file).expect("already trusted");
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), before);
+        let refused = before.replace("\"trusted\"", "\"untrusted\"");
+        std::fs::write(&file, &refused).expect("written");
+        let why = trust_folder(&readers, &file).expect_err("untrusted by the person");
+        assert!(
+            why.contains("untrusted") && why.contains("by-folder.toml"),
+            "{why}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), refused);
+        let link = dir.join("linked.toml");
+        std::os::unix::fs::symlink(&file, &link).expect("link");
+        std::fs::write(&file, "").expect("emptied");
+        trust_folder(&readers, &link).expect("through the link");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .expect("link")
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            std::fs::read_to_string(&file)
+                .expect("read")
+                .contains(&key(&dir))
+        );
+        let _ = std::fs::remove_dir_all(outside);
     }
 
     #[test]
