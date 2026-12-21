@@ -553,7 +553,7 @@ pub fn read_card(
                 .into_iter()
                 .filter_map(|entry| Some((activity::told(&entry)?, entry)))
                 .collect();
-            if told.is_empty() {
+            if told.is_empty() && !state.pending {
                 let none = match oldest.filter(|_| read.earlier > 0) {
                     Some(at) => format!("Nothing new since {}", date(at)),
                     None => "No recorded activity yet".to_string(),

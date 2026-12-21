@@ -439,7 +439,32 @@ pub fn notes(harness: &mut dyn Harness) -> Result<(), String> {
         .map(|(_, e)| e)
         .collect();
     let closed = events.pop().expect("the close");
+    let ends = events.split_off(events.len() - 4);
+    let changed = |state| Event::AgentChanged {
+        agent: AgentId::new("author-1"),
+        state,
+        lost: false,
+    };
+    let quiet = |n: u32| {
+        changed(if n.is_multiple_of(2) {
+            AgentState::Idle
+        } else {
+            AgentState::Working {
+                doing: format!("Trimming lamp {n}"),
+            }
+        })
+    };
+    events.extend((0..10).map(quiet));
     events.extend((0..60).map(lamp_note));
+    events.extend((0..50).map(quiet));
+    events.push(changed(AgentState::Blocked {
+        reason: "the ladder is too short".into(),
+    }));
+    events.push(changed(AgentState::Errored {
+        line: "no oil".into(),
+        limit: false,
+    }));
+    events.extend(ends);
     let (batches, _) = made(vec![events, vec![closed]]);
     block_on(store.commit(batches)).map_err(|e| format!("a commit failed: {e}"))?;
     ensure(
@@ -501,6 +526,21 @@ pub fn notes(harness: &mut dyn Harness) -> Result<(), String> {
         newest.entries.len() == 48 && newest.earlier >= 12,
         "newest activity has 48 entries and counts earlier events",
     )?;
+    let quiet = |e: &temet_work_core::pane::Entry| {
+        e.words.contains(": working") || e.words.contains(": idle")
+    };
+    ensure(
+        !newest.entries.iter().any(quiet)
+            && newest
+                .entries
+                .iter()
+                .any(|e| e.words.ends_with("blocked: the ladder is too short"))
+            && newest
+                .entries
+                .iter()
+                .any(|e| e.words.ends_with("error: no oil")),
+        "activity leaves out an agent working or idle and keeps it blocked or on an error",
+    )?;
     ensure(
         newest
             .entries
@@ -512,8 +552,10 @@ pub fn notes(harness: &mut dyn Harness) -> Result<(), String> {
     let cursor = newest.before.as_deref().and_then(|v| v.parse().ok());
     let older = block_on(store.timeline_before(twelve(), cursor, 48)).map_err(|e| e.to_string())?;
     ensure(
-        older.entries.len() == newest.earlier && older.before.is_none(),
-        "the cursor returns the remaining activity",
+        older.entries.len() == newest.earlier
+            && older.before.is_none()
+            && !older.entries.iter().any(quiet),
+        "the cursor returns the remaining activity, and earlier counts only what is shown",
     )?;
     block_on(store.decisions(twelve(), None)).map_err(|e| format!("decisions: {e}"))?;
     Ok(())

@@ -1318,6 +1318,16 @@ fn activity_says_what_happened_in_words_and_leaves_out_what_tells_a_person_nothi
         ("AgentChanged", "carrot: ended", Some("carrot ended")),
         (
             "AgentChanged",
+            "carrot: blocked: the ladder is too short",
+            Some("carrot waits for an answer: the ladder is too short"),
+        ),
+        (
+            "AgentChanged",
+            "carrot: ended; program lost",
+            Some("carrot's program was lost"),
+        ),
+        (
+            "AgentChanged",
             "carrot: error: no oil",
             Some("carrot stopped on an error: no oil"),
         ),
@@ -1365,8 +1375,75 @@ fn activity_says_what_happened_in_words_and_leaves_out_what_tells_a_person_nothi
     ] {
         assert_eq!(told(kind, words).as_deref(), want, "{kind}: {words}");
     }
+    let shown = temet_work_view::pane::SHOWN;
     for kind in temet_work_view::Event::KINDS {
-        let said = told(kind, kind).unwrap_or_default();
+        let said = told(kind, kind);
+        let want = shown.contains(kind) && *kind != "AgentChanged";
+        assert_eq!(said.is_some(), want, "{kind} is told only when it is shown");
+        let said = said.unwrap_or_default();
         assert!(!said.contains(kind) || *kind == "Merged", "{kind}: {said}");
     }
+    for kind in shown {
+        assert!(
+            temet_work_view::Event::KINDS.contains(kind),
+            "{kind} is no event"
+        );
+    }
+}
+
+#[test]
+fn an_activity_page_that_shows_nothing_reads_the_page_before_it_until_one_shows_something() {
+    use temet_work_app::pane_reads::{PaneReads, ReadKind};
+    let mut reads = PaneReads::default();
+    reads.open(
+        temet_work_view::ids::IssueId::new("ankh-morpork/watch", "12"),
+        0,
+    );
+    let page = |words: &str, earlier: usize, before: Option<&str>| {
+        Ok(serde_json::json!({
+            "entries": [{"at_ms": 1, "kind": "AgentChanged", "words": words}],
+            "earlier": earlier,
+            "before": before,
+        })
+        .to_string())
+    };
+    let mut sent = vec![
+        reads
+            .ask(ReadKind::Activity, 0, Some(1), false, None)
+            .expect("the first read"),
+    ];
+    for (n, (answer, append)) in [
+        (page("carrot: idle", 90, Some("60")), false),
+        (page("carrot: working: trimming", 40, Some("20")), true),
+        (page("carrot: ended", 19, Some("19")), true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(reads.reads[&ReadKind::Activity].pending, "read {n} is sent");
+        sent.extend(reads.answered(ReadKind::Activity, answer, append));
+    }
+    let befores: Vec<_> = sent
+        .iter()
+        .map(|command| match command {
+            temet_work_view::Command::Timeline { before, .. } => before.clone(),
+            other => panic!("not a timeline read: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        befores,
+        [None, Some("60".into()), Some("20".into())],
+        "pages that show nothing are read past, and a page that shows something stops it"
+    );
+    assert!(!reads.reads[&ReadKind::Activity].pending);
+    let held = reads
+        .data::<temet_work_view::pane::TimelineRead>(ReadKind::Activity)
+        .expect("the pages");
+    assert_eq!((held.entries.len(), held.earlier), (3, 19));
+    assert!(
+        reads
+            .answered(ReadKind::Activity, page("carrot: idle", 0, None), false)
+            .is_none(),
+        "the oldest page reads no further"
+    );
 }

@@ -4409,9 +4409,12 @@ impl Project {
                 if page.pane_reads.id != id || page.pane_generation != generation {
                     return;
                 }
-                page.pane_reads.answered(kind, answer, append);
+                let next = page.pane_reads.answered(kind, answer, append);
                 page.dirty = true;
                 page.apply(cx);
+                if let Some(command) = next {
+                    page.send_pane_read(kind, command, true, cx);
+                }
             })
             .ok();
         })

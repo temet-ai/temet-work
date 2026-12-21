@@ -463,7 +463,8 @@ pub trait Store: Send + Sync {
         })
     }
 
-    /// The newest events before a stream position, and how many precede the page.
+    /// The newest events a person sees in Activity before a stream position, and how
+    /// many such events precede the page.
     fn timeline_before(
         &self,
         issue: IssueId,
@@ -475,7 +476,11 @@ pub trait Store: Send + Sync {
             let mut rows: Vec<_> = every_event(self)
                 .await?
                 .into_iter()
-                .filter(|f| f.stream == on && before.is_none_or(|b| f.seq < b))
+                .filter(|f| {
+                    f.stream == on
+                        && before.is_none_or(|b| f.seq < b)
+                        && temet_work_core::pane::shown(&f.event)
+                })
                 .collect();
             rows.sort_by_key(|f| std::cmp::Reverse(f.seq));
             let earlier = rows.len().saturating_sub(limit);

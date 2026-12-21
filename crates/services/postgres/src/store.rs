@@ -1312,6 +1312,7 @@ impl Store for PgStore {
                         .unwrap_or(i64::MAX),
                 )
                 .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+                .bind(::store::core::pane::SHOWN)
                 .fetch_all(&me.0.pools.read)
                 .await
                 .map_err(db(what))?;
