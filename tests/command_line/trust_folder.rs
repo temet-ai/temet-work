@@ -123,14 +123,15 @@ fn a_runtime_the_build_lacks_or_a_missing_argument_exits_nonzero_saying_why() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `trust-folder codex PATH` with `CODEX_HOME` in `dir/config`: the entry goes
-/// into that folder's `config.toml`, and the file's comment and other keys stay.
+/// `trust-folder codex PATH` for a checkout, with `CODEX_HOME` in `dir/config`: the
+/// entry goes into that folder's `config.toml`, and the file's comment and other keys stay.
 #[cfg(feature = "harness-codex")]
 fn codex_trusts_a_folder_in_the_config_toml_codex_home_names() {
     let dir = scratch("codex");
     let file = dir.join("config/config.toml");
     std::fs::write(&file, "# Sam's settings\nmodel = \"gpt-5\"\n").expect("write");
     let watch = folder(&dir);
+    std::fs::create_dir_all(dir.join("watch/.git")).expect("checkout");
     let out = Command::new(env!("CARGO_BIN_EXE_temet-work"))
         .args(["trust-folder", "codex", &watch])
         .env("HOME", dir.join("home"))

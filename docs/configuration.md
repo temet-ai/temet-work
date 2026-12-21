@@ -1427,7 +1427,11 @@ Before each agent starts in a folder, the `claude` runtime marks the folder trus
 (`hasTrustDialogAccepted`) in Claude Code's own user file, `.claude.json` in the folder
 `CLAUDE_CONFIG_DIR` names, else in your home folder. It changes only that folder's entry
 and leaves a folder already trusted alone. For a folder on another machine this happens on
-that machine, in its user file ("A checkout on another machine", below). An agent stopped at
+that machine, in its user file ("A checkout on another machine", below). The `codex` runtime
+does the same in Codex's `config.toml`, in the folder `CODEX_HOME` names, else `~/.codex`,
+with `[projects."ROOT"] trust_level = "trusted"`, where ROOT is the main checkout of the git
+repository the folder is in (the entry Codex itself writes when you answer its trust
+question), or the folder itself outside git. An agent stopped at
 a prompt the daemon cannot answer is listed under Problems with its name, its folder and the
 prompt, and the line goes when the agent goes on or ends. An agent whose turn ended in an
 error, such as a usage limit, is listed the same way with the line its turn ended on

@@ -4181,9 +4181,12 @@ starts in a folder on its own machine. For a folder on another machine the daemo
 on that machine through herdr-core. It exits 0 when the folder is trusted or already was,
 and 1 with the reason on one line of standard error otherwise; a runtime that needs no
 folder trusted, such as `gemini` or `agy`, exits 0 and writes nothing. For `codex` it writes
-`[projects."PATH"] trust_level = "trusted"` into `config.toml` under `CODEX_HOME`, keeping
-the file's comments and other keys; the daemon runs it only for an agent under an
-`[[account]]`, with `CODEX_HOME` set to the account's folder.
+`[projects."ROOT"] trust_level = "trusted"` into `config.toml` under `CODEX_HOME`, else
+`~/.codex`, keeping the file's comments and other keys. ROOT is the entry Codex's own trust
+question writes: the main checkout of the git repository PATH is in, for a subfolder of the
+checkout or a worktree anywhere, and PATH itself outside git. It writes nothing when ROOT or
+PATH is trusted already. The daemon runs it for every Codex agent, with `CODEX_HOME` set to
+the account's folder for an agent under an `[[account]]`.
 The hidden command `temet-work signed-in RUNTIME` asks the runtime whether the account whose
 folder its variable names on the machine it runs on (`CLAUDE_CONFIG_DIR` for `claude`,
 `CODEX_HOME` for `codex`) is signed in: Claude Code's `claude auth status --json`, or Codex's
