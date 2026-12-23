@@ -560,8 +560,9 @@ The open issues in the view omit it. An issue's `stages` gives one row per flow 
 with its `stage` name, `state`, `look` and `round`. The look is `done`, `next`,
 `working`, `waiting` or `needs_person`. The state distinguishes `idle`, `blocked`,
 `errored` and `stopped` as well. Round zero means the stage has yet to run or has no
-round counter. A row can also include `agent`, `runtime`, `model`, `sent_back_from`
-and the flow's `color`. Run groups carry the flow stage name from their recorded
+round counter. A row can also include `agent`, `runtime`, `model`, `sent_back_from`,
+`continued_from` (the earlier stage whose session its latest agent continues) and the
+flow's `color`. Run groups carry the flow stage name from their recorded
 steps. A row's optional `history` gives the loop phase used to match older replies.
 
 Each entry in `moves` can be passed directly to `temet-work move`. The list is
@@ -3373,7 +3374,9 @@ closed before it started, waits for it to be read from its tracker, as an import
 Each stage needs a unique, nonblank `name`. The daemon infers the stage kind from
 its fields. If you supply `kind`, it must match and the daemon keeps it on reads.
 
-- A `session` needs only a name. Only sessions can specify a stage-level `agent`.
+- A `session` needs only a name. Only sessions can specify a stage-level `agent` or
+  `continues`, the name of an earlier session stage whose session it carries on
+  (`docs/configuration.md`, "Continuing the session of an earlier stage").
 - A `review` needs a nonempty `reviewers` list of distinct names or objects with an
   `agent` and optional `program`, `model` and `effort`. A review can set `arbiter`,
   `reviewer_models` (reviewer name to model), `rounds` (1 through 255), `after_fix`
@@ -3422,7 +3425,7 @@ For example, if `plan` has `key = "rota"` in `.temet/flow.toml`, send
 prior name and disappears on save.
 Conflicting matches and two entries claiming the same stage are refused. Before
 checking the graph the daemon updates references to renamed stages in scalar and
-list `after` and in `on_revise`. Reordering alone leaves explicit targets unchanged.
+list `after`, in `on_revise` and in `continues`. Reordering alone leaves explicit targets unchanged.
 
 A stage error identifies the stage and field. A refused set writes no event and
 leaves the workflow and version unchanged. Both submitted and normalized lists
@@ -3515,8 +3518,10 @@ gets the number of its open step.
 
 The `start` field records how the work began. For example, `{"fresh":"model_changed"}`
 means the model changed since the previous agent. A `resumed` start names the earlier
-agent and session. A `not_resumed` start names the earlier agent and gives the runner's
-reason. A new round in a running session has `"continued"` and a merge has `"merge"`.
+agent and session, also when a stage `continues` an earlier stage's. Of such a stage
+`effort_changed`, `account_changed`, `other_repository` and `not_finished` say why its session
+starts fresh, besides the reasons other stages have. A `not_resumed` start names the earlier
+agent and gives the runner's reason. A new round in a running session has `"continued"` and a merge has `"merge"`.
 A code reviewer asked again after a failed check is `resumed` unless another reason makes it
 start fresh. After a block the next one starts with `{"fresh":"first_of_role"}`.
 On startup the daemon recovers older steps from the issue's logged events and appends
@@ -4233,7 +4238,7 @@ which it reads from `TEMET_WORK_AGENT_TOKEN`, in `sessions/agy-CONVERSATION.json
 state folder; it never changes that file, and writes none when that variable is missing or empty. It
 then runs `statusLine.command` from `~/.gemini/antigravity-cli/settings.json` as above. A record
 that cannot be written is reported on standard error, and the person's command still runs.
-The hidden command `temet-work has-session RUNTIME FOLDER ID` says whether the runtime can
+The hidden command `temet-work has-session RUNTIME FOLDER ID [--too-large TOKENS]` says whether the runtime can
 resume its session ID in FOLDER on the machine it runs on: the id is a UUID and the session's
 own file is the one a resume in FOLDER would open, a Claude Code transcript in the folder's own
 project under `CLAUDE_CONFIG_DIR` (else `~/.claude`), a Codex rollout that ran in FOLDER
@@ -4241,7 +4246,9 @@ under `CODEX_HOME` (else `~/.codex`), or an Antigravity CLI conversation whose r
 FOLDER and whose file is `conversations/ID.db` under `~/.gemini/antigravity-cli`. It exits 0 when it can, and 1 with the reason on one line
 of standard error when it cannot or the runtime resumes no session. It reads whether the file is
 there, for Codex the rollout's first line and for `agy` the record, and writes nothing. The daemon runs it on an
-agent's machine before it resumes a lost agent's session there.
+agent's machine before it resumes a lost agent's session there. With `--too-large` it also reads
+the size of the session's context as `agent-usage` does, and exits 1 when that is TOKENS or more,
+or not known. The daemon gives it `fresh_at` before a stage continues an earlier stage's session.
 `docs/configuration.md`, "A checkout on another machine", says how to set up a checkout on
 another machine.
 

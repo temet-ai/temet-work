@@ -197,6 +197,7 @@ impl RenderOnce for StageEditor {
         let extra = [
             ("waits_for", "Waits for"),
             ("on_revise", "On revise"),
+            ("continues", "Continues"),
             ("rounds", "Rounds"),
         ];
         if extra.iter().any(|(key, _)| f.fields.contains_key(*key)) {

@@ -375,6 +375,13 @@ fn the_board_has_a_lane_per_milestone_closed_when_no_group_takes_it() {
     );
     assert_eq!(implement.runtime.as_deref(), Some("hex"));
     assert_eq!(implement.detail.as_deref(), Some("author-6 · anthill"));
+    let mut continued = detail.card.clone();
+    continued.stages[2].continued_from = Some("plan".into());
+    let stages = temet_work_app::stages::card(&continued, None, None, NOW);
+    assert_eq!(
+        stages.stages[2].row.detail.as_deref(),
+        Some("continued from plan · author-6 · anthill")
+    );
 
     let mut history = temet_work_app::sample::stages_runs();
     let review = history

@@ -964,6 +964,11 @@ fn refused_workflow_edits_leave_the_record_and_version_unchanged() {
             json!([{"name":"plan","reviewers":["vimes"]},{"name":"plan-review","reviewers":["angua"],"on_revise":"plan"}]),
         ),
         (
+            "build",
+            "continues",
+            json!([{"name":"design"},{"name":"build","continues":"plan"}]),
+        ),
+        (
             "plan",
             "name",
             json!([{"key":"plan","prompt":"Sam Vimes plans"}]),
@@ -1064,7 +1069,7 @@ fn workflow_renames_follow_identity_across_edits_and_preserve_the_submitted_form
                 "reviewers":["carrot",{"agent":"angua","program":"hex","effort":"low"},{"agent":"nobby","model":"hex"}],
                 "reviewer_models":{"angua":"octavo","nobby":"octavo"}
             }),
-            json!({"name":"build","after":["plan","other"]}),
+            json!({"name":"build","after":["plan","other"],"continues":"plan"}),
             json!({"name":"review","reviewers":["angua"],"after":"build","check":"make check","timeout_minutes":7}),
             json!({"name":"land","kind":"merge","merge":"squash","check":"make test","after":"review"}),
             json!({"name":"ring","kind":"run","run":"ring","on":"morpork","timeout_minutes":5}),
@@ -1105,6 +1110,7 @@ fn workflow_renames_follow_identity_across_edits_and_preserve_the_submitted_form
         expected[2]["after"] = json!("design");
         expected[2]["on_revise"] = json!("design");
         expected[3]["after"] = json!(["design", "other"]);
+        expected[3]["continues"] = json!("design");
         save(0, Some(raw.clone()), Some(&expected));
         let mut second = expected.clone();
         second[0]["name"] = json!("draft");
@@ -1116,6 +1122,7 @@ fn workflow_renames_follow_identity_across_edits_and_preserve_the_submitted_form
         draft[2]["after"] = json!("draft");
         draft[2]["on_revise"] = json!("draft");
         draft[3]["after"] = json!(["draft", "other"]);
+        draft[3]["continues"] = json!("draft");
         save(1, Some(second), Some(&draft));
         draft.swap(1, 3);
         save(2, Some(draft.clone()), Some(&draft));

@@ -284,6 +284,25 @@ pub enum Fresh {
     OtherVariant,
     LostSoonAfterResume,
     UnknownDuration,
+    /// The session of the stage this one continues ran with another effort.
+    EffortChanged,
+    /// That session ran under another account.
+    AccountChanged,
+    /// That session ran in a folder that is no checkout of this one's repository.
+    OtherRepository,
+    /// That session still runs, or ended before its stage was done.
+    NotFinished,
+}
+
+/// The session of another stage that [`Launch::resume`] names, in place of one of its own stage.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Continues {
+    /// The stage whose session it is.
+    pub stage: String,
+    /// The folder that session ran in, on the launch's machine.
+    pub folder: std::path::PathBuf,
+    /// The tokens of context from which it is too large to continue.
+    pub too_large: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -330,6 +349,9 @@ pub struct Launch {
     /// resume requires that session and never starts fresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<Resume>,
+    /// Where `resume` comes from when it is the session of an earlier stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues: Option<Continues>,
     /// Why the agent starts fresh when the loop chose no session to resume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh: Option<Fresh>,

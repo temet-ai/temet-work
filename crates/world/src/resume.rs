@@ -202,6 +202,7 @@ impl World {
         launch.brief.effort = old.effort.clone();
         launch.account = old.account.clone();
         launch.fresh = None;
+        launch.continues = None;
         launch.resume = Some(Resume {
             from: id.clone(),
             session_id: session,

@@ -310,6 +310,7 @@ impl World {
             variant: None,
             cut: None,
             fork: None,
+            continues: None,
             config_home: None,
             variant_folder: None,
             stage: None,

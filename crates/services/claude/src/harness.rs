@@ -330,6 +330,12 @@ impl ::harness::Warm for Claude {
         program.insert_options(fork);
         program
     }
+
+    fn continue_program(&self, brief: &Brief, resume: &::harness::Resume) -> Program {
+        let mut program = self.fork_program(brief, &resume.session_id);
+        program.argv.push(resume.message.clone());
+        program
+    }
 }
 
 /// The only tools a warm session has.
@@ -1502,6 +1508,81 @@ mod tests {
             }
             assert_eq!(signed(&check), signed(&program));
         }
+    }
+
+    #[test]
+    fn a_stage_continues_a_copy_of_the_named_session_checked_where_it_ran() {
+        use ::harness::{AgentId, Effect, ResumeRun, too_large};
+        const OWN: &str = "0f0e0d0c-0b0a-4908-8706-050403020100";
+        let brief = Brief {
+            session_id: Some(OWN.into()),
+            folder: Some("/srv/watch/w1".into()),
+            ..brief()
+        };
+        let launch: ::harness::Launch = serde_json::from_value(serde_json::json!({
+            "agent": "author-1", "group": "watch", "machine": "local", "brief": brief,
+            "account": {"name": "vimes", "folder": "/srv/vimes"},
+            "resume": {
+                "from": "refiner-1", "session_id": SESSION, "message": "now ring it",
+                "messages": [], "by_person": false,
+            },
+            "continues": {"stage": "plan", "folder": "/srv/watch/main", "too_large": 200_000},
+        }))
+        .expect("a launch");
+        let fresh = Claude.interactive(&brief).expect("a terminal");
+        let effect = ::harness::run_with(&Claude, None, Some(&Claude), fresh.clone(), launch);
+        let Effect::Run { resume, .. } = effect else {
+            panic!("{effect:?}");
+        };
+        let Some(ResumeRun::Try {
+            from,
+            session_id,
+            check,
+            program,
+        }) = resume.map(|r| *r)
+        else {
+            panic!("a resume");
+        };
+        assert_eq!(
+            (from, session_id.as_str()),
+            (AgentId::new("refiner-1"), OWN)
+        );
+        assert_eq!(
+            check.argv[1..],
+            [
+                "has-session",
+                "claude",
+                "/srv/watch/main",
+                SESSION,
+                "--too-large",
+                "200000"
+            ]
+        );
+        let copied = ["--resume", SESSION, "--fork-session"];
+        assert_eq!(program.argv[1..4], copied);
+        assert_eq!(program.argv[4..6], SNAPSHOT_OFF);
+        let (message, flags) = program.argv[6..].split_last().expect("a message");
+        assert_eq!(flags, &fresh.argv[1..], "its own id, mode and settings");
+        assert_eq!(message, "now ring it");
+        for p in [&check, &program] {
+            let account = (ACCOUNT_VAR.to_string(), "/srv/vimes".to_string());
+            assert_eq!(
+                p.env.iter().rfind(|(k, _)| k == ACCOUNT_VAR),
+                Some(&account)
+            );
+        }
+
+        let holds = |context_tokens| ::harness::Reading {
+            context_tokens,
+            context_window: None,
+            total_tokens: 0,
+            cost_cents: None,
+            requests: None,
+        };
+        assert_eq!(too_large(Some(&holds(199_999)), 200_000), Ok(()));
+        let large = too_large(Some(&holds(200_000)), 200_000).expect_err("too large");
+        assert!(large.contains("holds 200000 tokens"), "{large}");
+        assert!(too_large(None, 200_000).is_err(), "an unread size");
     }
 
     #[test]

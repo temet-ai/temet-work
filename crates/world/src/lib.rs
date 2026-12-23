@@ -18,6 +18,7 @@ pub mod cases;
 pub mod claims;
 pub mod closed;
 pub mod command;
+mod continues;
 pub mod corpus;
 pub mod disk;
 pub mod effect;

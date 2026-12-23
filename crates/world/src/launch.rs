@@ -4,9 +4,9 @@
 
 use temet_work_model::launch::clone_host;
 pub use temet_work_model::launch::{
-    AGENT_VAR, AgentFile, BIN_VAR, Brief, Builders, Fresh, InitialInput, InputBox, InputCheck,
-    Launch, PERSON_VAR, Program, Readiness, Resume, ResumeRun, SECRET_VAR, Sandbox, ScheduleBrief,
-    ScheduleProgram, SignIn, WarmBrief, WarmBuilders, person_token_path,
+    AGENT_VAR, AgentFile, BIN_VAR, Brief, Builders, Continues, Fresh, InitialInput, InputBox,
+    InputCheck, Launch, PERSON_VAR, Program, Readiness, Resume, ResumeRun, SECRET_VAR, Sandbox,
+    ScheduleBrief, ScheduleProgram, SignIn, WarmBrief, WarmBuilders, person_token_path,
 };
 
 use std::path::Path;
