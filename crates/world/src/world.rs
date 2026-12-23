@@ -5369,6 +5369,7 @@ impl World {
                 Err(why) => (None, Some(why)),
             }
         };
+        let continues = resume.as_ref().and_then(|r| self.continues(issue, role, r));
         let account = match &resume {
             Some(r) => self.agents.get(&r.from).and_then(|a| a.account.clone()),
             None => self.start_account(&Scope::Task(issue.clone()), role, &chosen, &machine),
@@ -5406,43 +5407,56 @@ impl World {
                 limit,
             )
         } else {
-            let heard: Vec<_> = self
-                .brief_notes_for(issue, role)
-                .into_iter()
-                .cloned()
-                .collect();
-            let evidence = self.evidence(i, role, stage_name.as_deref(), &heard);
-            let (written, prompt) = brief::stage(
-                role,
-                &i.for_review(stage_name.as_deref()),
-                self.source_name(issue),
-                &self.area_repos(issue),
-                brief::Workplace {
-                    folder: path,
-                    shared: false,
-                    reads,
-                    held,
-                    notes: self.brief_notes_for_stage(
-                        issue,
-                        &repos,
-                        role,
-                        stage_name.as_deref(),
-                        seat_name.as_deref(),
-                    ),
-                    issue_notes: heard,
-                    passages,
-                    handover: if role == Role::Author {
-                        self.handover_text(issue)
-                    } else {
-                        None
+            let write = |lead: Vec<crate::fit::Part>| {
+                let heard: Vec<_> = self
+                    .brief_notes_for(issue, role)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                let evidence = self.evidence(i, role, stage_name.as_deref(), &heard);
+                let (written, prompt) = brief::stage(
+                    role,
+                    &i.for_review(stage_name.as_deref()),
+                    self.source_name(issue),
+                    &self.area_repos(issue),
+                    brief::Workplace {
+                        folder: path.clone(),
+                        shared: false,
+                        reads: reads.clone(),
+                        held: held.clone(),
+                        notes: self.brief_notes_for_stage(
+                            issue,
+                            &repos,
+                            role,
+                            stage_name.as_deref(),
+                            seat_name.as_deref(),
+                        ),
+                        issue_notes: heard,
+                        passages: passages.clone(),
+                        handover: if role == Role::Author {
+                            self.handover_text(issue)
+                        } else {
+                            None
+                        },
                     },
-                },
-                &self.pulled(i),
-                &self.rules_for(issue, group),
-                (evidence, limit),
-            );
-            (written, self.with_heads(prompt, i))
+                    &self.pulled(i),
+                    &self.rules_for(issue, group),
+                    lead,
+                    (evidence, limit),
+                );
+                (written, self.with_heads(prompt, i))
+            };
+            if let (Some(from), Some(stage)) = (&continues, stage_name.as_deref()) {
+                let lead = self.continued_lead(i, role, stage, path.as_deref(), from);
+                resumed = Some(write(lead).1);
+            }
+            write(Vec::new())
         };
+        if continues.is_some()
+            && let (Some(resume), Some(prompt)) = (&mut resume, &resumed)
+        {
+            resume.message = prompt.text();
+        }
         let spans = prompt.spans.clone();
         let prompts = crate::prompt::Modes::new(prompt, resumed, resume.as_ref(), limit);
         if let (Some(resume), Some(rendered)) = (&mut resume, &prompts.resume) {
@@ -5459,6 +5473,7 @@ impl World {
             machine,
             folder: folder.cloned(),
             resume,
+            continues,
             fresh,
             account,
             variant,
@@ -5588,7 +5603,7 @@ impl World {
             })
             .collect();
         of_role.sort_by_key(|a| a.started);
-        let last = of_role
+        let Some(last) = of_role
             .into_iter()
             .rev()
             .find(|a| !a.not_started || a.resumed_from.is_some())
@@ -5600,7 +5615,9 @@ impl World {
                         .get(issue)
                         .is_some_and(|i| self.carries_over(a, i))
             })
-            .ok_or(Fresh::FirstOfRole)?;
+        else {
+            return self.continue_stage(issue, role, machine, folder, chosen, stage);
+        };
         if last.not_started {
             return Err(Fresh::NotStarted);
         }

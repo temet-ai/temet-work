@@ -7,8 +7,10 @@ pub(crate) use crate::fixture::world_resume::{
 };
 
 use super::*;
-use crate::ids::{FolderId, GroupId, MachineId};
-use crate::model::Stage;
+use crate::fixture::flow::role_file;
+use crate::ids::{FolderId, GroupId, MachineId, ProjectId};
+use crate::launch::{Continues, Fresh, Launch};
+use crate::model::{FolderKind, Stage};
 use crate::settings::{Scope, Value};
 
 /// One minute, in milliseconds.
@@ -90,7 +92,6 @@ fn an_author_starts_fresh_when_its_lost_session_cannot_be_carried_on() {
             w
         }),
     ];
-    use crate::launch::Fresh;
     let reasons = [
         Fresh::NoSession,
         Fresh::NotWaitedOn,
@@ -333,4 +334,373 @@ fn with_two_accounts() -> World {
         },
     );
     w
+}
+
+/// A flow where the plan's review stands between the plan and the work that continues it.
+const CONTINUES: &str = "
+[project]
+worktrees = '.work'
+[[stage]]
+name = 'plan'
+[[stage]]
+name = 'plan-review'
+reviewers = ['vimes']
+rounds = 2
+[[stage]]
+name = 'implement'
+checkout = 'worktree'
+continues = 'plan'
+[[stage]]
+name = 'land'
+merge = true
+";
+
+const MAIN: &str = "/srv/rota/main";
+const WORKTREE: &str = "/srv/rota/main/.work/issue-12";
+
+/// What each case changes in how the plan of ankh-morpork/watch#12 was made.
+struct Planned {
+    flow: String,
+    cwd: &'static str,
+    machine: &'static str,
+    model: Option<&'static str>,
+    effort: Option<&'static str>,
+    session: Option<&'static str>,
+}
+
+impl Default for Planned {
+    fn default() -> Self {
+        Self {
+            flow: CONTINUES.into(),
+            cwd: MAIN,
+            machine: "pseudopolis",
+            model: None,
+            effort: None,
+            session: Some(SESSION),
+        }
+    }
+}
+
+fn judged(w: &World, verdict: Verdict) -> Event {
+    let review = w.issues[&rota12()].active_review().expect("a plan review");
+    Event::SeatReviewRecorded {
+        issue: rota12(),
+        stage: review.stage.clone(),
+        generation: review.generation,
+        round: review.round,
+        seat: review.seats[0].clone(),
+        agent: None,
+        verdict,
+        failed: vec![],
+        open: vec![],
+        dispute: false,
+        report: None,
+    }
+}
+
+/// The start of `id`, an agent of `role` on ankh-morpork/watch#12 in the folder `cwd`.
+fn at_stage(w: &World, id: &str, role: Role, cwd: &str, p: &Planned) -> [Event; 2] {
+    let stage = w.launch_stage(&rota12(), role).expect("a stage");
+    let state = w.issues[&rota12()].flow.as_ref();
+    let execution = state.and_then(|f| f.execution(&stage)).unwrap_or(1);
+    let mut start = author(id, p.model, p.session);
+    if let Event::AgentStarted {
+        role: r,
+        folder,
+        machine,
+        effort,
+        ..
+    } = &mut start
+    {
+        *r = role;
+        *folder = (role == Role::Author).then(|| FolderId::new("w1"));
+        *machine = MachineId::new(p.machine);
+        *effort = p.effort.map(String::from);
+    }
+    let stage = Event::AgentStage {
+        location: Some(crate::transcript::Location {
+            cwd: cwd.into(),
+            home: None,
+        }),
+        agent: agent(id),
+        stage,
+        execution,
+        seat: None,
+    };
+    [start, stage]
+}
+
+/// A world where refiner-1 planned ankh-morpork/watch#12 as `p` says, the review sent the plan
+/// back once and passed it, and the author is due in a worktree. The session still runs.
+fn reviewed_plan(p: &Planned) -> World {
+    let mut w = World::default();
+    let runtimes = crate::settings::Choice {
+        allowed: vec!["alpha".into(), "beta".into()],
+        default: Some("alpha".into()),
+        takes: Default::default(),
+        ..crate::fixture::flow::runtime()
+    };
+    w.catalog.insert("runtime".into(), runtimes);
+    let [group, _, issue, plan] = crate::fixture::world_resume::rota_events();
+    let (path, vimes) = role_file("vimes");
+    w.apply_at(0, &Event::IssueFlowsEnabled);
+    w.apply_at(
+        0,
+        &Event::ProjectAdded {
+            project: ProjectId::new("ankh-morpork/watch"),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        },
+    );
+    w.apply_at(
+        0,
+        &Event::ProjectFileRead {
+            project: ProjectId::new("ankh-morpork/watch"),
+            commit: "c0ffee1".into(),
+            text: None,
+            briefs: [(crate::flow::FILE.into(), p.flow.clone()), (path, vimes)].into(),
+        },
+    );
+    w.apply_at(0, &group);
+    let checkout = MAIN.to_string();
+    let folder = Event::FolderAdded {
+        folder: FolderId::new("w1"),
+        project: ProjectId::new("ankh-morpork/watch"),
+        machine: MachineId::new("pseudopolis"),
+        path: "/srv/rota/main/.worktrees/w1".into(),
+        kind: FolderKind::Worktree { checkout },
+    };
+    w.apply_at(0, &folder);
+    w.apply_at(0, &issue);
+    for e in at_stage(&w, "refiner-1", Role::Refiner, p.cwd, p) {
+        w.apply_at(0, &e);
+    }
+    w.apply_at(HOUR, &plan);
+    let points = vec!["Name the bell that rings.".into()];
+    let block = judged(&w, Verdict::Block { points });
+    w.apply_at(HOUR, &block);
+    w.apply_at(HOUR, &plan);
+    let pass = judged(&w, Verdict::Approve);
+    w.apply_at(HOUR, &pass);
+    w.apply_at(
+        HOUR,
+        &Event::FolderPrepared {
+            folder: FolderId::new("w1"),
+            issue: rota12(),
+            commit: None,
+        },
+    );
+    w
+}
+
+/// The author's launch once refiner-1, whose session planned the issue, has ended.
+fn after_the_plan(p: &Planned) -> Launch {
+    let mut w = reviewed_plan(p);
+    w.apply_at(HOUR, &ended("refiner-1"));
+    next_author(&w)
+}
+
+#[test]
+fn a_stage_with_continues_resumes_the_named_stages_session_in_the_issues_worktree() {
+    let mut w = reviewed_plan(&Planned::default());
+    let agent_id = agent("refiner-1");
+    let stop = Effect::StopAgent { agent: agent_id };
+    assert_eq!(w.missing().start, [stop], "the author waits for its end");
+    w.apply_at(HOUR, &ended("refiner-1"));
+    let launch = next_author(&w);
+    assert_eq!(launch.brief.folder, Some(WORKTREE.into()));
+    assert_eq!(launch.fresh, None);
+    let resume = launch.resume.clone().expect("a resume");
+    assert_eq!(
+        (&resume.from, resume.session_id.as_str(), resume.by_person),
+        (&agent("refiner-1"), SESSION, false)
+    );
+    assert_eq!(
+        launch.continues,
+        Some(Continues {
+            stage: "plan".into(),
+            folder: MAIN.into(),
+            too_large: 200_000,
+        })
+    );
+    let said = &resume.message;
+    let mut at = 0;
+    for words in [
+        "temet-work: This session continues. You did plan for ankh-morpork/watch#12, and now \
+         you do implement, as its author.",
+        "You work in /srv/rota/main/.work/issue-12 now",
+        "plan-review asked for these changes:\n- Name the bell that rings.\n",
+        "The brief of implement follows.",
+        "Work on ankh-morpork/watch#12",
+    ] {
+        let found = said[at..].find(words);
+        at += found.unwrap_or_else(|| panic!("{words:?} in its place in {said}"));
+    }
+    assert!(!launch.brief.task.contains("This session continues"));
+    assert!(said.ends_with(&launch.brief.task["temet-work: ".len()..]));
+
+    let own = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    let p = Planned {
+        session: Some(own),
+        ..Planned::default()
+    };
+    for e in at_stage(&w, "author-1", Role::Author, WORKTREE, &p) {
+        w.apply_at(HOUR, &e);
+    }
+    w.apply_at(
+        HOUR,
+        &Event::SessionResumed {
+            agent: agent("author-1"),
+            from: agent("refiner-1"),
+            session_id: own.into(),
+        },
+    );
+    let flow = w.issue_flow(&rota12()).clone();
+    let line = crate::text::stage_line(&w, &w.issues[&rota12()], &flow).1;
+    assert_eq!(line, "implement, round 1, continued from plan");
+    assert_eq!(w.forked_ms(&agent("author-1")), Some(HOUR));
+    let used = |agent: &str, tokens| Event::AgentUsed {
+        agent: crate::ids::AgentId::new(agent),
+        tokens,
+        cost_cents: None,
+        requests: None,
+    };
+    w.apply_at(2 * HOUR, &used("refiner-1", 70));
+    w.apply_at(2 * HOUR, &used("author-1", 90));
+    let author_1 = &w.agents[&agent("author-1")];
+    assert_eq!(author_1.used.map(|u| u.added_tokens), Some(90));
+
+    w.apply_at(3 * HOUR, &lost("author-1"));
+    let again = next_author(&w);
+    assert_eq!(again.continues, None);
+    let resume = again.resume.expect("its own session");
+    assert_eq!(
+        (resume.from, resume.session_id.as_str()),
+        (agent("author-1"), own)
+    );
+}
+
+#[test]
+fn a_stage_with_continues_starts_a_new_session_when_the_named_one_cannot_go_on() {
+    let under = Event::SettingSet {
+        scope: Scope::Global,
+        role: Some(Role::Author),
+        key: "account".into(),
+        value: Value::Text("work".into()),
+        by: "person".into(),
+    };
+    let with = |key: &str| Planned {
+        flow: CONTINUES.replace("continues = 'plan'", &format!("continues = 'plan'\n{key}")),
+        ..Planned::default()
+    };
+    let account = Event::AccountSet {
+        account: "work".into(),
+        runtime: "alpha".into(),
+        machine: MachineId::new("pseudopolis"),
+        folder: "/home/vimes/.alpha-work".into(),
+    };
+    let without = CONTINUES.replace("continues = 'plan'\n", "");
+    let p = Planned::default;
+    let cases = [
+        (
+            "no key",
+            Fresh::FirstOfRole,
+            Planned {
+                flow: without,
+                ..p()
+            },
+            vec![],
+        ),
+        (
+            "another program",
+            Fresh::RuntimeChanged,
+            with("program = 'beta'"),
+            vec![],
+        ),
+        (
+            "another model",
+            Fresh::ModelChanged,
+            with("model = 'haiku'"),
+            vec![],
+        ),
+        (
+            "another effort",
+            Fresh::EffortChanged,
+            with("effort = 'low'"),
+            vec![],
+        ),
+        (
+            "another machine",
+            Fresh::MachineChanged,
+            Planned {
+                machine: "quirm",
+                ..p()
+            },
+            vec![],
+        ),
+        (
+            "another account",
+            Fresh::AccountChanged,
+            p(),
+            vec![account, under],
+        ),
+        (
+            "a folder that is no checkout of the repository",
+            Fresh::OtherRepository,
+            Planned {
+                cwd: "/srv/temet-work/readers/watch",
+                ..p()
+            },
+            vec![],
+        ),
+        (
+            "no session id",
+            Fresh::NoSession,
+            Planned {
+                session: None,
+                ..p()
+            },
+            vec![],
+        ),
+        (
+            "a session stopped after its reminders",
+            Fresh::StoppedIdle,
+            p(),
+            vec![Event::StoppedAfterReminders {
+                agent: agent("refiner-1"),
+            }],
+        ),
+    ];
+    for (case, why, planned, then) in cases {
+        let mut w = reviewed_plan(&planned);
+        for e in then {
+            w.apply_at(HOUR, &e);
+        }
+        w.apply_at(HOUR, &ended("refiner-1"));
+        let launch = next_author(&w);
+        assert_eq!(launch.fresh, Some(why), "{case}");
+        assert_eq!((launch.resume, launch.continues), (None, None), "{case}");
+        assert!(
+            !launch.brief.task.contains("This session continues"),
+            "{case}"
+        );
+    }
+
+    let mut w = reviewed_plan(&p());
+    w.apply_at(HOUR, &ended("refiner-1"));
+    let planner = w.agents.get_mut(&agent("refiner-1")).expect("refiner-1");
+    planner.ended_waited_on = true;
+    assert_eq!(next_author(&w).fresh, Some(Fresh::NotFinished));
+
+    let readers = "/srv/rota/main/.work/readers";
+    let launch = after_the_plan(&Planned {
+        cwd: readers,
+        ..p()
+    });
+    assert!(
+        launch.resume.is_some(),
+        "the readers' worktree is a checkout too"
+    );
 }

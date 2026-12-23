@@ -830,15 +830,19 @@ fn signed_in(args: &[String]) -> ExitCode {
     }
 }
 
-/// `temet-work has-session RUNTIME FOLDER ID` (hidden): exits 0 when the runtime can
-/// resume its session `ID` in `FOLDER` on this machine, and 1 with the reason on
+/// `temet-work has-session RUNTIME FOLDER ID [--too-large TOKENS]` (hidden): exits 0 when the
+/// runtime can resume its session `ID` in `FOLDER` on this machine, and 1 with the reason on
 /// standard error when not.
 fn has_session(args: &[String]) -> ExitCode {
-    let [runtime, folder, id] = args else {
-        eprintln!("temet-work has-session RUNTIME FOLDER ID");
+    let (named, too_large) = match args {
+        [named @ .., flag, tokens] if flag == "--too-large" => (named, tokens.parse().ok()),
+        named => (named, None),
+    };
+    let ([runtime, folder, id], true) = (named, args.len() == 3 || too_large.is_some()) else {
+        eprintln!("temet-work has-session RUNTIME FOLDER ID [--too-large TOKENS]");
         return ExitCode::from(2);
     };
-    match temet_work::has_session(runtime, std::path::Path::new(folder), id) {
+    match temet_work::has_session(runtime, std::path::Path::new(folder), id, too_large) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");

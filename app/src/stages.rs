@@ -495,6 +495,14 @@ fn flow_card(issue: &CardIssue, read: &[StageRuns], now_ms: u64) -> StagesCardFa
                         .collect();
                     (!who.is_empty()).then(|| s(who.join(" · ")))
                 });
+            let continued = row
+                .continued_from
+                .as_ref()
+                .map(|from| s(format!("continued from {from}")));
+            let detail = match (continued, detail) {
+                (Some(from), Some(detail)) => Some(s(format!("{from} · {detail}"))),
+                (from, detail) => from.or(detail),
+            };
             CardStage {
                 row: StageRowFacts {
                     key: s(row.stage.clone()),

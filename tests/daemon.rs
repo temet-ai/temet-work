@@ -3009,6 +3009,50 @@ fn json_on_a_command_other_than_status_is_refused_with_the_usage() {
     );
 }
 
+/// A session of 16,450 tokens may be carried on below that limit only, from its own folder.
+#[cfg(feature = "harness-claude")]
+fn has_session_refuses_a_session_that_is_too_large_or_gone() {
+    const ID: &str = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+    let home = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("has-session-home");
+    let project = home.join("projects/-srv-rota-main");
+    std::fs::create_dir_all(&project).expect("project folder");
+    let turn = r#"{"type":"assistant","message":{"id":"msg_01vimes","model":"claude-luggage-1","role":"assistant","content":[],"usage":{"input_tokens":5,"cache_creation_input_tokens":300,"cache_read_input_tokens":16103,"output_tokens":42}}}"#;
+    std::fs::write(project.join(format!("{ID}.jsonl")), format!("{turn}\n")).expect("transcript");
+    for (folder, more, code, says) in [
+        ("/srv/rota/main", &[][..], 0, ""),
+        ("/srv/rota/main", &["--too-large", "16451"], 0, ""),
+        (
+            "/srv/rota/main",
+            &["--too-large", "16450"],
+            1,
+            "holds 16450 tokens",
+        ),
+        (
+            "/srv/rota/w1",
+            &["--too-large", "16451"],
+            1,
+            "no transcript at",
+        ),
+        (
+            "/srv/rota/main",
+            &["--too-large", "big"],
+            2,
+            "[--too-large TOKENS]",
+        ),
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_temet-work"))
+            .args(["has-session", "claude", folder, ID])
+            .args(more)
+            .env("CLAUDE_CONFIG_DIR", &home)
+            .output()
+            .expect("runs");
+        let why = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{folder} {more:?}: {why}");
+        assert!(why.contains(says), "{folder} {more:?}: {why}");
+        assert_eq!(why.is_empty(), code == 0, "{folder} {more:?}: {why}");
+    }
+}
+
 fn an_agent_commands_arrive_over_ssh_as_its_own() {
     use temet_work::socket;
 
@@ -7225,6 +7269,8 @@ fn requests_reach_the_daemon_through_the_socket_ssh_and_the_relay() {
             #[cfg(target_os = "linux")]
             status_to_a_full_device_is_reported_and_exits_2,
             json_on_a_command_other_than_status_is_refused_with_the_usage,
+            #[cfg(feature = "harness-claude")]
+            has_session_refuses_a_session_that_is_too_large_or_gone,
         ],
     ];
 }

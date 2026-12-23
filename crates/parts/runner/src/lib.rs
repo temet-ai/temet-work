@@ -2960,6 +2960,7 @@ impl Runners {
                 task: brief.task.clone(),
                 role: brief.role.name(),
                 input,
+                continues: launch.continues.is_some(),
             }
         });
         let cutting = launch.cut.is_some();
@@ -4636,8 +4637,10 @@ fn start_selected(
 ) -> (StartedTerminal, Option<prompt::Prompt>) {
     let mut prompt = None;
     let result = chosen.and_then(|mut start| {
-        if !resumed && let Some(request) = request {
-            prompt = Some(request.prepare(held, &mut start)?);
+        match request {
+            Some(request) if !resumed => prompt = Some(request.prepare(held, &mut start)?),
+            Some(request) if request.continues => request.define(held, &mut start)?,
+            _ => {}
         }
         let place = start.machine.as_deref().unwrap_or("this machine");
         start_now(

@@ -1714,6 +1714,54 @@ An unknown predecessor, a cycle (including one through an omitted `after`),
 a duplicate stage name or a malformed value such as `after = ""` appears in
 Problems. The project runs on the default stages until the file is corrected.
 
+### Continuing the session of an earlier stage
+
+A stage starts a new session. With `continues` its first agent carries on the newest
+finished session of an earlier stage instead, and does not have to read the same code
+again. In this example the author goes on from the session that wrote the plan:
+
+```toml
+[[stage]]
+name = "plan"
+
+[[stage]]
+name = "plan-review"
+reviewers = ["plan-architect"]
+on_revise = "plan"
+
+[[stage]]
+name = "implement"
+checkout = "worktree"
+continues = "plan"
+```
+
+The key takes the name of one session stage that comes before this one, directly or
+through other stages. The daemon checks it when it reads the file. If the stage it names
+is missing, is later or runs no session, Problems names the stage with the key and says
+what to change, and the project runs on the default stages until then. This also happens
+when you rename or delete the stage it names.
+
+The session's first prompt says that it continues and which folder it works in now, and
+lists what the reviews between the two stages asked to change. The stage's own brief
+follows. The agent gets the stage's own permission mode, agent file and settings. It works
+on a copy of the earlier session under a new session id, so the earlier session stays as
+it was. Later rounds of the stage carry on its own session, as they do without the key.
+
+A new session starts, as without the key, when:
+
+- the stage would run another program, model or effort, on another machine or under
+  another account
+- the earlier session has no known id, did not finish its stage, or was stopped by a
+  person or after its last reminder
+- the earlier session did not run in a checkout of the same repository. A main folder, its
+  worktrees and the readers' worktree beside them count as one repository
+- its transcript is gone from its machine
+- its context holds `fresh_at` tokens or more (200,000 by default), or its size cannot be read
+- the program cannot copy a session. Claude Code can. Codex, Gemini CLI, opencode,
+  Antigravity CLI and an `[[extension]]` start new
+
+`temet-work status`, the app and `temet-work thread ISSUE` show that a step continued.
+
 ### What a stage loads
 
 Leave out `[stage.session]` to keep the runtime's usual loading defaults. Add

@@ -143,6 +143,7 @@ pub fn facts(
         "model",
         "effort",
         "on_revise",
+        "continues",
         "rounds",
         "brief",
     ] {

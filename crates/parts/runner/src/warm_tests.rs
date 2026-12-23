@@ -633,3 +633,127 @@ fn an_agent_starts_as_a_fork_with_its_whole_first_prompt_or_fresh_when_the_check
         }
     }
 }
+
+#[test]
+fn a_session_that_continues_another_stage_starts_as_its_own_stages_agent() {
+    use temet_work_core::launch::{AgentFile, Continues};
+    for checked in [false, true] {
+        for works in [true, false] {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../target/tw-test")
+                .join(format!("runner-continues-{}", std::process::id()));
+            let fake = FakeRunner::default()
+                .prints("role-file", "angua\n")
+                .prints("-c", "done\n");
+            let mut part = Runners::default().prompt_dir(dir.clone());
+            part.add(Box::new(fake.clone()));
+            let mut w = Yard::on(FakeRunner::default(), false).host.world().clone();
+            let issue = IssueId::new("watch", "12");
+            let group = temet_work_core::ids::GroupId::new("night");
+            w.apply(&Event::IssueSynced {
+                labels: None,
+                issue: issue.clone(),
+                title: "Mend the lamp".into(),
+                milestone: None,
+                depends_on: vec![],
+                order: 1,
+                from_outside: false,
+                closed: false,
+            });
+            let from = AgentId::new("refiner-1");
+            w.apply(&Event::AgentStarted {
+                effort: None,
+                brief: None,
+                base: None,
+                issue_text: None,
+                agent: from.clone(),
+                group: group.clone(),
+                role: Role::Refiner,
+                issue: Some(issue.clone()),
+                machine: MachineId::new(LOCAL),
+                folder: None,
+                fresh: None,
+                secret_digest: None,
+                runtime: Some("quill".into()),
+                model: None,
+                session_id: Some("old".into()),
+            });
+            w.apply(&Event::AgentChanged {
+                agent: from.clone(),
+                state: AgentState::Ended,
+                lost: true,
+            });
+            let mut launch = w.launch(&group, Role::Refiner, &issue, None).unwrap();
+            assert!(launch.resume.is_some(), "{:?}", launch.fresh);
+            launch.continues = Some(Continues {
+                stage: "plan".into(),
+                folder: "/srv/watch".into(),
+                too_large: 200_000,
+            });
+            launch.initial = Some(InitialInput {
+                check: CHECK,
+                definition: Some(AgentFile {
+                    path: "agents/angua.md".into(),
+                    checkout: None,
+                    options: vec!["--agent".into(), String::new()],
+                    add_dir: "--add-dir".into(),
+                }),
+            });
+            launch.check = checked.then(|| {
+                Box::new(temet_work_core::launch::Readiness {
+                    program: program(&["temet-work", "readiness", "quill"]),
+                    resuming: None,
+                    cleanup: None,
+                    session: None,
+                })
+            });
+            let check = if works { "temet-work" } else { FAIL_PROGRAM };
+            let run = Effect::Run {
+                launch: Box::new(launch),
+                runtime: "quill".into(),
+                program: program(&["fresh"]),
+                before: None,
+                resume: Some(Box::new(ResumeRun::Try {
+                    from: from.clone(),
+                    session_id: "copy".into(),
+                    check: program(&[check, "has-session"]),
+                    program: program(&["copied", "now light it"]),
+                })),
+            };
+            let mut outcome = part.carry_out(&run, &w, START + 3);
+            let mut events = Vec::new();
+            while let Outcome::Later { events: e, work } = outcome {
+                for e in e {
+                    w.apply(&e);
+                    events.push(e);
+                }
+                outcome = part.settled(work.wait(), &w, START + 3);
+            }
+            let Outcome::Done { events: last, .. } = outcome else {
+                panic!("{outcome:?}");
+            };
+            events.extend(last);
+            let start = fake.starts().lock().unwrap()[0].clone();
+            let argv: &[&str] = if works {
+                &["copied", "--agent", "angua", "now light it"]
+            } else {
+                &["fresh", "--agent", "angua"]
+            };
+            assert_eq!(start.program.argv, argv, "checked {checked}");
+            let typed = start.labels.contains_key("first");
+            assert_eq!(typed, !works, "a copy has its brief in its program");
+            let told = events.iter().filter(|e| match e {
+                Event::SessionResumed {
+                    from: f,
+                    session_id,
+                    ..
+                } => works && *f == from && session_id == "copy",
+                Event::SessionNotResumed { from: f, .. } => !works && *f == from,
+                _ => false,
+            });
+            assert_eq!(told.count(), 1, "{events:?}");
+            drop(part);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}

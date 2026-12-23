@@ -310,6 +310,10 @@ pub trait Warm: Send + Sync {
     /// [`Harness::interactive`] as a fork of the session `warm`, with the same model, effort,
     /// permission, settings and session id of its own, and nothing of the warm session's setup.
     fn fork_program(&self, brief: &Brief, warm: &str) -> Program;
+
+    /// [`Warm::fork_program`] of the session of another stage that `resume` names, with
+    /// `resume`'s message as its prompt.
+    fn continue_program(&self, brief: &Brief, resume: &Resume) -> Program;
 }
 
 /// A runtime's status line command, beside its [`Harness`]. It runs only
@@ -447,6 +451,21 @@ pub fn has_session_program(runtime: &str, folder: &Path, id: &str) -> Program {
             .into_iter()
             .filter(|(k, _)| k == "CLAUDE_CONFIG_DIR")
             .collect(),
+    }
+}
+
+/// The option of [`has_session_program`] that refuses a session with that many tokens of
+/// context or more, or with none known.
+pub const TOO_LARGE: &str = "--too-large";
+
+/// Why a session with the reading `usage` is too large to carry on, when `limit` is its limit.
+pub fn too_large(usage: Option<&Reading>, limit: u64) -> Result<(), String> {
+    match usage.map(|u| u.context_tokens) {
+        None => Err("the size of its context is not known".into()),
+        Some(n) if n >= limit => Err(format!(
+            "its context holds {n} tokens, and a session of {limit} or more starts new"
+        )),
+        Some(_) => Ok(()),
     }
 }
 
@@ -1764,9 +1783,10 @@ impl Part for Harnesses {
         } else {
             runtime.program(&launch.brief)
         };
-        let mut effect = run(runtime.as_ref(), self.corpus(id), program, launch);
-        if let Some(warm) = self.warms.iter().find(|w| w.id() == id) {
-            fork(runtime.as_ref(), warm.as_ref(), &mut effect);
+        let warm = self.warms.iter().find(|w| w.id() == id).map(AsRef::as_ref);
+        let mut effect = run_with(runtime.as_ref(), self.corpus(id), warm, program, launch);
+        if let Some(warm) = warm {
+            fork(runtime.as_ref(), warm, &mut effect);
         }
         if let Some(adapter) = adapter
             && let Err(why) = adapter.attach(&mut effect, table.cloned().zip(selected), || {
@@ -1873,6 +1893,17 @@ fn corpus_refused(runtime: &dyn Harness, has_corpus: bool, launch: &Launch) -> O
 pub fn run(
     runtime: &dyn Harness,
     corpus: Option<&dyn Corpus>,
+    program: Program,
+    launch: Launch,
+) -> Effect {
+    run_with(runtime, corpus, None, program, launch)
+}
+
+/// [`run`] for a runtime that copies sessions with `warm`, when it has one.
+pub fn run_with(
+    runtime: &dyn Harness,
+    corpus: Option<&dyn Corpus>,
+    warm: Option<&dyn Warm>,
     mut program: Program,
     mut launch: Launch,
 ) -> Effect {
@@ -1950,7 +1981,7 @@ pub fn run(
         }),
     };
     let resume = launch.resume.as_ref().map(|r| {
-        let mut run = resume_run(runtime, &launch, r);
+        let mut run = resume_run(runtime, warm, &launch, r);
         if let ResumeRun::Try { check, program, .. } = &mut run {
             if launch.cut.is_none() {
                 put_account(runtime, account, check);
@@ -2003,8 +2034,13 @@ fn put_account(runtime: &dyn Harness, account: Option<&AgentAccount>, program: &
 
 /// How `runtime` resumes the session `resume` names for an agent with `brief`:
 /// the check that its file is there and the program that resumes it, or why it
-/// cannot, as for an agent with no folder.
-fn resume_run(runtime: &dyn Harness, launch: &Launch, resume: &Resume) -> ResumeRun {
+/// cannot, as for an agent with no folder. A session of another stage is copied, by `warm`.
+fn resume_run(
+    runtime: &dyn Harness,
+    warm: Option<&dyn Warm>,
+    launch: &Launch,
+    resume: &Resume,
+) -> ResumeRun {
     let brief = &launch.brief;
     let skipped = |why: String| ResumeRun::Skipped {
         from: resume.from.clone(),
@@ -2013,6 +2049,26 @@ fn resume_run(runtime: &dyn Harness, launch: &Launch, resume: &Resume) -> Resume
     let Some(folder) = &brief.folder else {
         return skipped(format!("{} ran in no folder", resume.from));
     };
+    if let Some(from) = &launch.continues {
+        let check = runtime.has_session_program(&from.folder, &resume.session_id);
+        return match (brief.session_id.clone(), warm, check) {
+            (Some(session_id), Some(warm), Some(mut check)) => {
+                let program = warm.continue_program(brief, resume);
+                let limit = from.too_large.to_string();
+                check.argv.extend([TOO_LARGE.into(), limit]);
+                ResumeRun::Try {
+                    from: resume.from.clone(),
+                    session_id,
+                    check,
+                    program,
+                }
+            }
+            _ => skipped(format!(
+                "{} continues no session of another stage",
+                runtime.id()
+            )),
+        };
+    }
     let mut resume = resume.clone();
     let check = if let Some(cut) = &launch.cut {
         let Some(id) = brief.session_id.clone() else {
@@ -2589,6 +2645,27 @@ mod tests {
         part.add(Box::new(Reads));
         let (fresh, resume) = author_run(&mut part, &world);
         assert_eq!(fresh.argv[0], "reads-agent");
+        let mut launch = launched(&mut part, &world, "1");
+        launch.brief.folder = Some("/srv/ankh/w1".into());
+        launch.continues = Some(temet_work_core::launch::Continues {
+            stage: "plan".into(),
+            folder: "/srv/ankh".into(),
+            too_large: 200_000,
+        });
+        let session = Resume {
+            from: AgentId::new("author-1"),
+            session_id: SESSION.into(),
+            message: String::new(),
+            messages: vec![],
+            by_person: false,
+        };
+        assert_eq!(
+            resume_run(&Resumes { drops_id: false }, None, &launch, &session),
+            ResumeRun::Skipped {
+                from: AgentId::new("author-1"),
+                why: "resumes continues no session of another stage".into(),
+            }
+        );
         assert_eq!(
             resume,
             Some(ResumeRun::Skipped {

@@ -19,6 +19,9 @@ pub(super) struct Request {
     pub task: String,
     pub role: &'static str,
     pub input: InitialInput,
+    /// Whether a resumed start continues another stage's session, and so takes this stage's
+    /// definition with its message in its program.
+    pub continues: bool,
 }
 
 pub(super) struct Prompt {
@@ -122,18 +125,24 @@ pub(super) fn reclaim(dir: &Path) -> io::Result<()> {
 }
 
 impl Request {
+    /// Starts `start` as the agent file the request names, if any.
+    pub fn define(&self, runner: &Held, start: &mut Start) -> Result<(), NotUp> {
+        let Some(def) = &self.input.definition else {
+            return Ok(());
+        };
+        resolve(runner, start, def).map_err(|why| NotUp {
+            why: format!(
+                "cannot load {} definition {} on {}: {why}",
+                self.role,
+                def.path.display(),
+                start.machine.as_deref().unwrap_or("this machine")
+            ),
+            sent: false,
+        })
+    }
+
     pub fn prepare(self, runner: &Held, start: &mut Start) -> Result<Prompt, NotUp> {
-        if let Some(def) = self.input.definition {
-            resolve(runner, start, &def).map_err(|why| NotUp {
-                why: format!(
-                    "cannot load {} definition {} on {}: {why}",
-                    self.role,
-                    def.path.display(),
-                    start.machine.as_deref().unwrap_or("this machine")
-                ),
-                sent: false,
-            })?;
-        }
+        self.define(runner, start)?;
         let file = Prompt::create(&self.dir, &self.identity, &self.task).map_err(|e| NotUp {
             why: format!("cannot write first prompt in {}: {e}", self.dir.display()),
             sent: false,

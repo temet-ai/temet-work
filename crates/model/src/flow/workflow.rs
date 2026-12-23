@@ -68,7 +68,7 @@ impl Stage {
             "checkout": self.checkout, "color": self.color, "program": self.program,
             "model": self.model, "effort": self.effort, "arbiter": self.arbiter,
             "rounds": self.rounds, "on_revise": self.on_revise, "after_fix": f.after_fix,
-            "merge": f.merge, "reviewer_models": f.reviewer_models,
+            "continues": self.continues, "merge": f.merge, "reviewer_models": f.reviewer_models,
         });
         let fields = value.as_object_mut().unwrap();
         fields.retain(|_, v| !v.is_null());
@@ -133,6 +133,11 @@ impl Stage {
             && let Some(new) = renames.get(target)
         {
             *target = copy_target(new, "on_revise")?;
+        }
+        if let Some(target) = &mut self.continues
+            && let Some(new) = renames.get(target)
+        {
+            *target = copy_target(new, "continues")?;
         }
         Ok(())
     }

@@ -313,17 +313,12 @@ impl World {
     }
 
     /// When the first session of `agent`'s own work started, for one whose session began as a
-    /// fork: what its transcript holds from before that is the warm session's.
+    /// copy of a warm session or of another stage's: its transcript holds that one's too.
     pub fn forked_ms(&self, agent: &AgentId) -> Option<u64> {
-        let mut a = self.agents.get(agent)?;
-        let mut left = self.agents.len();
-        while a.forked_from.is_none() && left > 0 {
-            a = self.agents.get(a.resumed_from.as_ref()?)?;
-            left -= 1;
-        }
+        let first = self.session_start(self.agents.get(agent)?);
         self.activity
-            .started_ms(&a.id)
-            .filter(|_| a.forked_from.is_some())
+            .started_ms(&first.id)
+            .filter(|_| first.forked_from.is_some() || self.continued_from(first).is_some())
     }
 
     /// Each session stage's warm session, for a project that keeps them.

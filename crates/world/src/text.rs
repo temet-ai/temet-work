@@ -15,6 +15,10 @@ pub fn stage_line(world: &World, issue: &Issue, flow: &Flow) -> (String, String)
     let (name, mut at) = match flow.place(issue) {
         Some(place) => {
             let mut at = format!("{}, round {}", place.stage, place.round);
+            let stage = flow.stage_by_name(&place.stage);
+            if let Some(from) = stage.and_then(|s| world.stage_continues(&issue.id, s)) {
+                let _ = write!(at, ", continued from {from}");
+            }
             if place.waiting {
                 at.push_str(", waiting to start");
             }

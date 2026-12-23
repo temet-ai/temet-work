@@ -695,6 +695,7 @@ pub fn written(
         place,
         pulls,
         rules,
+        Vec::new(),
         (Vec::new(), fit::LIMIT),
     );
     (brief, prompt.spans)
@@ -753,6 +754,7 @@ pub fn stage(
     place: Workplace,
     pulls: &[Pulled],
     rules: &[String],
+    lead: Vec<Part>,
     context: (Vec<Part>, usize),
 ) -> (Brief, crate::prompt::Prompt) {
     let Workplace {
@@ -773,8 +775,9 @@ pub fn stage(
         &passages,
         handover.as_deref(),
     );
-    let mut parts = rule_parts(parts, &notes, rules, &passages, Some(&issue.id), context.0);
-    parts.insert(0, Part::Whole(format!("{MARKER} ")));
+    let parts = rule_parts(parts, &notes, rules, &passages, Some(&issue.id), context.0);
+    let marker = Part::Whole(format!("{MARKER} "));
+    let parts = std::iter::once(marker).chain(lead).chain(parts).collect();
     let prompt = fit::layout(parts, context.1);
     session_brief(role, issue, folder, prompt)
 }
@@ -912,6 +915,75 @@ pub fn resume_after_end(role: Role, issue: &IssueId, from: &crate::ids::AgentId)
          since your last turn.",
         role = role.name(),
     ))
+}
+
+/// What a review stage did to the work of the stage a session goes on from ([`continued_parts`]).
+pub struct Reviewed {
+    /// The review stage.
+    pub stage: String,
+    /// What it asked to change; empty when it passed the work as it stood.
+    pub points: Vec<String>,
+    /// The arbiter's ruling that settled its last round, when one did.
+    pub ruling: Option<String>,
+}
+
+/// What a session that goes on from the stage `from` into the stage `stage` hears before that
+/// stage's own brief: where it stands now, and what each review in between changed.
+pub fn continued_parts(
+    role: Role,
+    issue: &IssueId,
+    from: &crate::launch::Continues,
+    stage: &str,
+    folder: Option<&std::path::Path>,
+    reviews: &[Reviewed],
+) -> Vec<Part> {
+    let earlier = &from.stage;
+    let mut text = format!(
+        "This session continues. You did {earlier} for {issue}, and now you do {stage}, as its \
+         {role}. What {earlier} told you not to do, such as changing files, no longer holds. What \
+         you read there still counts: do not read it all again.\n",
+        role = role.name(),
+    );
+    if let Some(folder) = folder.filter(|f| *f != from.folder) {
+        text.push_str(&format!(
+            "You work in {} now, another checkout of the same repository. Open and change files \
+             there, not in {}.\n",
+            folder.display(),
+            from.folder.display(),
+        ));
+    }
+    if reviews.is_empty() {
+        text.push_str(&format!("No review stood between {earlier} and {stage}.\n"));
+    }
+    let mut parts = vec![Part::Whole(text)];
+    for review in reviews {
+        let name = &review.stage;
+        if review.points.is_empty() {
+            parts.push(Part::Whole(format!(
+                "{name} passed your work and changed nothing.\n"
+            )));
+            continue;
+        }
+        parts.push(Part::Whole(format!("{name} asked for these changes:\n")));
+        parts.push(list(
+            issue,
+            &review.points,
+            false,
+            POINTS,
+            &cut_pointer(issue),
+        ));
+        if let Some(ruling) = &review.ruling {
+            let ruling = [ruling.clone()];
+            parts.push(Part::Whole(
+                "The arbiter settled them with this ruling:\n".into(),
+            ));
+            parts.push(list(issue, &ruling, false, RULINGS, &cut_pointer(issue)));
+        }
+    }
+    parts.push(Part::Whole(format!(
+        "The brief of {stage} follows. Where it differs from what you remember, it holds.\n\n"
+    )));
+    parts
 }
 
 /// What an ended agent is told when a person starts its session again.
@@ -1517,6 +1589,9 @@ const TO_FIX: (&str, &str) = ("point to fix", "points to fix");
 
 /// What a list of a review round's points calls one, and several.
 const POINTS: (&str, &str) = ("point", "points");
+
+/// What a list of an arbiter's rulings calls one, and several.
+const RULINGS: (&str, &str) = ("ruling", "rulings");
 
 /// What every brief says, before its kept rules, about a person stopping the agent in its own
 /// terminal.

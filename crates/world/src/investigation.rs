@@ -353,6 +353,7 @@ impl World {
             variant,
             cut: None,
             fork: None,
+            continues: None,
             config_home: None,
             variant_folder,
             stage: None,

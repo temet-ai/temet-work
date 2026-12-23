@@ -116,6 +116,9 @@ pub struct Stage {
     pub rounds: Option<u8>,
     /// The earlier stage name a revision returns to; defaults to the preceding session.
     pub on_revise: Option<String>,
+    /// The earlier session stage whose newest finished session its first session continues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues: Option<String>,
     /// Where its sessions work: `worktree` for the issue's own worktree.
     pub checkout: Option<String>,
     /// The model its agents use unless an issue overrides it.
@@ -309,6 +312,7 @@ const STAGE_KEYS: &[&str] = &[
     "model",
     "effort",
     "on_revise",
+    "continues",
     "rounds",
     "reviewer_models",
     "program",
@@ -590,6 +594,7 @@ fn decode_stage(name: &str, s: &toml::Table, previous: Option<&str>) -> Result<S
         arbiter: text("arbiter")?,
         rounds,
         on_revise,
+        continues: text("continues")?,
         checkout: text("checkout")?,
         model: text("model")?,
         effort: text("effort")?,
@@ -646,7 +651,24 @@ fn validate_stage_graph(stages: &mut [Stage], source: Source) -> Result<Vec<usiz
     if let Some(n) = remaining.iter().position(|&count| count > 0) {
         return Err(format!("{}: cycle in after dependencies", stages[n].name));
     }
+    let precedes = |stage: &Stage, target: usize| {
+        let mut pending: Vec<_> = stage.after.iter().map(|p| indices[p]).collect();
+        let mut seen = BTreeSet::new();
+        while let Some(parent) = pending.pop() {
+            if parent == target {
+                return true;
+            }
+            if seen.insert(parent) {
+                pending.extend(stages[parent].after.iter().map(|p| indices[p]));
+            }
+        }
+        false
+    };
     for stage in stages.iter() {
+        check_continues(stage, |name| {
+            let target = *indices.get(name)?;
+            Some((&stages[target], precedes(stage, target)))
+        })?;
         let Some(target) = &stage.on_revise else {
             continue;
         };
@@ -658,19 +680,36 @@ fn validate_stage_graph(stages: &mut [Stage], source: Source) -> Result<Vec<usiz
                 stage.name
             ));
         }
-        let mut pending: Vec<_> = stage.after.iter().map(|p| indices[p]).collect();
-        let mut seen = BTreeSet::new();
-        loop {
-            let parent = pending.pop().ok_or_else(invalid)?;
-            if parent == target_index {
-                break;
-            }
-            if seen.insert(parent) {
-                pending.extend(stages[parent].after.iter().map(|p| indices[p]));
-            }
+        if !precedes(stage, target_index) {
+            return Err(invalid());
         }
     }
     Ok(ordered)
+}
+
+/// Checks the stage `stage` continues: `find` gives the stage of a name and whether it comes
+/// before `stage`.
+fn check_continues<'a>(
+    stage: &Stage,
+    find: impl Fn(&str) -> Option<(&'a Stage, bool)>,
+) -> Result<(), String> {
+    const FIX: &str = "name an earlier session stage, or remove continues";
+    let Some(target) = &stage.continues else {
+        return Ok(());
+    };
+    let name = &stage.name;
+    if stage.kind != Kind::Session {
+        return Err(format!(
+            "{name}: only a session stage continues another; remove continues"
+        ));
+    }
+    let why = match find(target) {
+        None => "which is not a stage of this flow",
+        Some((_, false)) => "which does not come before it",
+        Some((found, true)) if found.kind != Kind::Session => "which runs no session of its own",
+        Some(_) => return Ok(()),
+    };
+    Err(format!("{name}: continues {target:?}, {why}; {FIX}"))
 }
 
 /// A role file's text after its `---` header, trimmed.

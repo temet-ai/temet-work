@@ -229,7 +229,8 @@ impl Selection {
         let mut pending = std::mem::take(&mut flow.stages);
         pending.retain(|s| !aliases.contains_key(&s.name) && self.get(&s.name).is_none());
         for stage in &mut pending {
-            for name in stage.after.iter_mut().chain(&mut stage.on_revise) {
+            let targets = [&mut stage.on_revise, &mut stage.continues];
+            for name in stage.after.iter_mut().chain(targets.into_iter().flatten()) {
                 if let Some(old) = aliases.get(name) {
                     name.clone_from(old);
                 }

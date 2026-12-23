@@ -488,7 +488,8 @@ subagents were $125. Three settings keep that down, and only a person sets them.
   of being told the fix, and a fresh author starts with the issue, the plan, the pull requests
   and the review's points in its brief. Below it, or with no reading, as for a runtime the
   daemon cannot read, the round is typed into the running author as before. A block of the
-  last round goes to an arbiter, and no author is replaced.
+  last round goes to an arbiter, and no author is replaced. A stage with `continues` starts a
+  new session when the session it would carry on holds that much, or its size cannot be read.
 
 The replaced author's end does not count toward `starts`, and nothing it sends for its step
 is taken, as after an escalation step. The reading is not in the event log, so the decision

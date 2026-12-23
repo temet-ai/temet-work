@@ -2,6 +2,55 @@ use super::*;
 use crate::ids::MachineId;
 
 #[test]
+fn a_stage_continues_only_an_earlier_session_stage_of_its_flow() {
+    let flow = |implement: &str| {
+        format!(
+            "[[stage]]\nname = 'plan'\n[[stage]]\nname = 'inspect'\nreviewers = ['vimes']\n\
+             [[stage]]\nname = 'implement'\ncheckout = 'worktree'\n{implement}\n\
+             [[stage]]\nname = 'polish'\n"
+        )
+    };
+    let read = parse(&flow("continues = 'plan'")).expect("a flow with the key");
+    assert!(read.unread.is_empty(), "{:?}", read.unread);
+    let continues = |f: &Flow| f.stage_by_name("implement").unwrap().continues.clone();
+    assert_eq!(continues(&read).as_deref(), Some("plan"));
+    assert_eq!(continues(&parse(&flow("")).unwrap()), None);
+    let fix = "name an earlier session stage, or remove continues";
+    for (keys, why) in [
+        (
+            "continues = 'design'",
+            format!("implement: continues \"design\", which is not a stage of this flow; {fix}"),
+        ),
+        (
+            "continues = ''",
+            format!("implement: continues \"\", which is not a stage of this flow; {fix}"),
+        ),
+        (
+            "continues = 'implement'",
+            format!("implement: continues \"implement\", which does not come before it; {fix}"),
+        ),
+        (
+            "continues = 'polish'",
+            format!("implement: continues \"polish\", which does not come before it; {fix}"),
+        ),
+        (
+            "continues = 'plan'\nafter = []",
+            format!("implement: continues \"plan\", which does not come before it; {fix}"),
+        ),
+        (
+            "continues = 'inspect'",
+            format!("implement: continues \"inspect\", which runs no session of its own; {fix}"),
+        ),
+        (
+            "continues = 'plan'\nreviewers = ['angua']",
+            "implement: only a session stage continues another; remove continues".into(),
+        ),
+    ] {
+        assert_eq!(parse(&flow(keys)), Err(why), "{keys}");
+    }
+}
+
+#[test]
 fn run_stage_keys_default_machine_to_local_and_parse_check_and_on_revise() {
     let file = "[[stage]]\nname = 'merge'\nmerge = true\n[[stage]]\nname = 'deploy'\nrun = 'make deploy'\non = 'morpork'\n";
     let flow = parse(file).expect("flow");

@@ -7,9 +7,9 @@ use crate::model::Used;
 use crate::world::World;
 pub use temet_work_model::used::RoleUse;
 
-/// Keeps `tokens` and `cost_cents` as what `agent` used, replacing any figure it had. An agent
-/// that carried on a lost agent's session keeps its reading less its predecessor's, never below
-/// zero and the cost only when both are known; with no predecessor reading, the whole counts.
+/// Keeps what `agent` used, replacing any figure it had. One that carried on a lost agent's
+/// session keeps its reading less that agent's, never below zero and the cost only when both are
+/// known. With no such reading, or a session continued from another stage, the whole counts.
 pub(crate) fn record(
     world: &mut World,
     agent: &AgentId,
@@ -20,7 +20,14 @@ pub(crate) fn record(
     let Some(from) = world.agents.get(agent).map(|a| a.resumed_from.clone()) else {
         return;
     };
-    let before = from.and_then(|p| world.agents.get(&p)).and_then(|p| p.used);
+    let continued = world
+        .agents
+        .get(agent)
+        .is_some_and(|a| world.continued_from(a).is_some());
+    let before = from
+        .filter(|_| !continued)
+        .and_then(|p| world.agents.get(&p))
+        .and_then(|p| p.used);
     let (added_tokens, added_cents) = match before {
         Some(p) => (
             tokens.saturating_sub(p.tokens),

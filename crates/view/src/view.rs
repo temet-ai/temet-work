@@ -699,6 +699,9 @@ pub struct StageRow {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_back_from: Option<String>,
+    /// The earlier stage whose session its latest agent continues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
 }
@@ -1700,6 +1703,7 @@ pub(crate) fn stage_rows(
                 runtime: agent.and_then(|a| a.runtime.clone()),
                 model: agent.and_then(|a| a.model.clone()),
                 sent_back_from: sent_back.filter(|_| at == Some(n)).map(str::to_owned),
+                continued_from: world.stage_continues(&i.id, stage).map(str::to_owned),
                 color: stage.color.clone(),
             }
         })

@@ -479,13 +479,28 @@ pub fn agent_program_with(
 }
 
 /// Whether the runtime `runtime` can resume its session `id` in `folder` on this
-/// machine: the id has the runtime's form and the session's file is where a resume
-/// looks. `temet-work has-session` runs this.
+/// machine: its file is where a resume looks, and its context holds fewer tokens than
+/// `too_large`, when given. `temet-work has-session` runs this.
 #[cfg_attr(not(feature = "harness"), allow(unused_variables))]
-pub fn has_session(runtime: &str, folder: &Path, id: &str) -> Result<(), String> {
+pub fn has_session(
+    runtime: &str,
+    folder: &Path,
+    id: &str,
+    too_large: Option<u64>,
+) -> Result<(), String> {
     #[cfg(feature = "harness")]
     {
-        harnesses().has_session(runtime, folder, id)
+        let part = harnesses();
+        part.has_session(runtime, folder, id)?;
+        let Some(limit) = too_large else {
+            return Ok(());
+        };
+        let session = harness::Session {
+            folder: Some(folder.to_path_buf()),
+            session_id: Some(id.to_owned()),
+            ..Default::default()
+        };
+        harness::too_large(part.usage(runtime, &session)?.as_ref(), limit)
     }
     #[cfg(not(feature = "harness"))]
     {

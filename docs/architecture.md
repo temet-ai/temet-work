@@ -372,6 +372,22 @@ start (`AgentStarted`), so the id is found from the one record with the launch's
 a daemon restart. With no such record, or two, the next start is fresh (`Fresh::NoSession`). The check
 passes only when the record names the agent's folder and the conversation's file is there.
 
+The first agent of a stage with `continues` carries on another stage's session
+(`crates/world/src/continues.rs`). `World::resume_of` asks for it when the stage has no
+session of its own in this execution. The named stage's newest session must have run the
+same program, model, effort, account and variant on the same machine, in a checkout of the
+same repository, and have ended. While it still runs, the start waits for it
+(`World::waits_for_continued`), as a reviewer's does. `Launch::continues` then names the
+stage, the folder that session ran in and `fresh_at`. The runtime makes the program
+(`Warm::continue_program`): Claude Code copies the session as it copies a warm one, with
+the message as its last argument. The check is `temet-work has-session` in the earlier
+session's folder, with `--too-large`, so the size is read on the machine that holds the
+transcript. When the check fails, the runner starts the fresh program. A runtime without
+`Warm`, and an extension, starts fresh too. The runner reports `SessionResumed` with the
+copy's id. Nothing else is recorded: an agent continued a
+stage when the agent it resumed from has another role (`World::continued_from`). The usage
+of the copy counts from its own start, as a fork's does (`World::forked_ms`).
+
 A fresh agent can start as a fork of its stage's warm session (`crates/world/src/warm.rs`). The
 warm session is an object on the project's stream, run in a labelled terminal with no agent. The
 loop asks for one (`Effect::Warm`) when a stage has had none, when a person asked, and when a

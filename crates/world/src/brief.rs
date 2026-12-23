@@ -9,8 +9,8 @@ pub use temet_work_model::brief::closed_issue;
 #[cfg(test)]
 pub use temet_work_model::brief::issue_notes_part;
 pub use temet_work_model::brief::{
-    Analysing, Covered, Held, Investigating, MARKER, Pulled, RULING, Rules, STOP, Workplace,
-    analyse, asks_answer, before_author_stop, called, fixes, fixes_hearing, investigate,
+    Analysing, Covered, Held, Investigating, MARKER, Pulled, RULING, Reviewed, Rules, STOP,
+    Workplace, analyse, asks_answer, before_author_stop, called, fixes, fixes_hearing, investigate,
     investigation_nudge, moved, next_round, next_round_hearing, nudge, nudge_before_stop,
     request_verdict, resume_after_end, resume_message, resumed_by_person, review_hearing,
     revision_hearing, told, told_on, write, written,
@@ -23,7 +23,7 @@ use temet_work_model::brief::{
 #[cfg(test)]
 pub use temet_work_model::brief::{MOST_POINTS, numbered, reply_flags};
 use temet_work_model::brief::{checks, cut_pointer, fix_parts, revision_parts, round_parts};
-pub(crate) use temet_work_model::brief::{discussion, moved_prompt, stage};
+pub(crate) use temet_work_model::brief::{continued_parts, discussion, moved_prompt, stage};
 
 #[cfg(test)]
 use std::path::PathBuf;

@@ -86,6 +86,82 @@ fn a_resume_and_a_found_session_id_survive_a_replay() {
 }
 
 #[test]
+fn a_step_that_continued_another_stage_says_so_in_the_view_and_the_thread() {
+    let project = ProjectId::new("ankh-morpork/watch");
+    let flow = "[[stage]]\nname='plan'\n[[stage]]\nname='implement'\ncheckout='worktree'\n\
+                continues='plan'\n[[stage]]\nname='land'\nmerge=true\n";
+    let mut w = World::default();
+    let set = [
+        Event::ProjectAdded {
+            project: project.clone(),
+            tracker: "fake".into(),
+            name: "ankh-morpork/watch".into(),
+            code_host: None,
+            repo: None,
+        },
+        Event::ProjectFileRead {
+            project,
+            commit: "c0ffee1".into(),
+            text: None,
+            briefs: [(crate::flow::FILE.into(), flow.into())].into(),
+        },
+    ];
+    let rota = temet_work_world::fixture::world_resume::rota_events();
+    for e in set.iter().chain(&rota) {
+        w.apply(e);
+    }
+    let mut planner = author("refiner-1", None, Some(SESSION));
+    if let Event::AgentStarted { role, folder, .. } = &mut planner {
+        *role = crate::model::Role::Refiner;
+        *folder = None;
+    }
+    let stage = |id: &str, stage: &str| Event::AgentStage {
+        location: None,
+        agent: agent(id),
+        stage: stage.into(),
+        execution: 1,
+        seat: None,
+    };
+    let carried_on = resumed("author-1", "refiner-1");
+    for e in [
+        planner,
+        stage("refiner-1", "plan"),
+        ended("refiner-1"),
+        author("author-1", None, Some("f-2")),
+        stage("author-1", "implement"),
+        carried_on.clone(),
+    ] {
+        w.apply(&e);
+    }
+    let from = |w: &World| {
+        let view = crate::View::new(w, &Default::default());
+        let issue = view
+            .issues
+            .into_iter()
+            .find(|i| i.id == "ankh-morpork/watch#12");
+        let issue = issue.expect("the issue");
+        let rows = issue.stages.into_iter();
+        let from = rows.filter_map(|r| Some((r.stage, r.continued_from?)));
+        (issue.stage_text, from.collect::<Vec<_>>())
+    };
+    let (text, rows) = from(&w);
+    assert!(
+        text.ends_with("implement, round 1, continued from plan"),
+        "{text}"
+    );
+    assert_eq!(rows, [("implement".to_string(), "plan".to_string())]);
+    let thread = crate::text::timeline_page(&rota12(), &[(1, &carried_on)], None);
+    assert!(thread.contains("author-1 from refiner-1"), "{thread}");
+
+    w.apply(&lost("author-1"));
+    w.apply(&author("author-2", None, Some("f-3")));
+    w.apply(&stage("author-2", "implement"));
+    let (text, rows) = from(&w);
+    assert!(!text.contains("continued"), "a new session: {text}");
+    assert_eq!(rows, []);
+}
+
+#[test]
 fn agent_resume_view_and_point_resume_share_the_guard() {
     let mut w = planned();
     let id = agent("carrot");
