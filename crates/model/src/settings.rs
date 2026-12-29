@@ -1116,6 +1116,54 @@ pub fn role_at(stage: crate::model::Stage) -> Option<Role> {
     }
 }
 
+/// What a person names to set or read a setting at.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Target {
+    /// Everything.
+    Global,
+    /// A project or an area, by id.
+    Id(String),
+    /// A milestone: `project:Milestone name`, or `area:Milestone name`.
+    Milestone {
+        /// The project or area.
+        of: String,
+        /// The milestone's name.
+        name: String,
+    },
+    /// An issue: `project#key`.
+    Issue(IssueId),
+}
+
+impl Target {
+    /// Reads `global`, an id, `id:Milestone name` or `project#key`.
+    pub fn parse(s: &str) -> Self {
+        if s == "global" {
+            return Self::Global;
+        }
+        if let Some((of, name)) = s.split_once(':') {
+            return Self::Milestone {
+                of: of.to_string(),
+                name: name.to_string(),
+            };
+        }
+        match IssueId::parse(s) {
+            Some(issue) => Self::Issue(issue),
+            None => Self::Id(s.to_string()),
+        }
+    }
+}
+
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Global => f.write_str("global"),
+            Self::Id(id) => f.write_str(id),
+            Self::Milestone { of, name } => write!(f, "{of}:{name}"),
+            Self::Issue(issue) => write!(f, "{issue}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod level {
     use super::*;
@@ -1251,54 +1299,6 @@ mod level {
                 builtin("image_branch"),
                 Some(Value::Text("temet-images".into()))
             );
-        }
-    }
-}
-
-/// What a person names to set or read a setting at.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Target {
-    /// Everything.
-    Global,
-    /// A project or an area, by id.
-    Id(String),
-    /// A milestone: `project:Milestone name`, or `area:Milestone name`.
-    Milestone {
-        /// The project or area.
-        of: String,
-        /// The milestone's name.
-        name: String,
-    },
-    /// An issue: `project#key`.
-    Issue(IssueId),
-}
-
-impl Target {
-    /// Reads `global`, an id, `id:Milestone name` or `project#key`.
-    pub fn parse(s: &str) -> Self {
-        if s == "global" {
-            return Self::Global;
-        }
-        if let Some((of, name)) = s.split_once(':') {
-            return Self::Milestone {
-                of: of.to_string(),
-                name: name.to_string(),
-            };
-        }
-        match IssueId::parse(s) {
-            Some(issue) => Self::Issue(issue),
-            None => Self::Id(s.to_string()),
-        }
-    }
-}
-
-impl std::fmt::Display for Target {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Global => f.write_str("global"),
-            Self::Id(id) => f.write_str(id),
-            Self::Milestone { of, name } => write!(f, "{of}:{name}"),
-            Self::Issue(issue) => write!(f, "{issue}"),
         }
     }
 }
