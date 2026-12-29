@@ -42,6 +42,8 @@ pub enum WaitKind {
     ProjectPaused,
     WorkflowStop,
     NoGroup,
+    /// A stage failed after the merge, and a person can start it again.
+    StageFailed,
     #[serde(other)]
     Unknown,
 }

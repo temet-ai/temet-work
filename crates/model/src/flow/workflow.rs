@@ -72,6 +72,9 @@ impl Stage {
         });
         let fields = value.as_object_mut().unwrap();
         fields.retain(|_, v| !v.is_null());
+        if self.started_by_person {
+            fields.insert(STARTED_BY.into(), json!("person"));
+        }
         for (key, names) in &f.tools {
             fields.insert(key.clone(), json!(names));
         }
@@ -138,6 +141,9 @@ impl Stage {
     }
 }
 
+/// The key of an issue's own `run` stage that says who starts it.
+const STARTED_BY: &str = "started_by";
+
 fn check_kind(stage: &Stage, s: &toml::Table) -> Result<(), String> {
     let name = &stage.name;
     let has = |k: &str| s.contains_key(k);
@@ -165,6 +171,14 @@ fn check_kind(stage: &Stage, s: &toml::Table) -> Result<(), String> {
     }
     if stage.kind == Kind::Run && !has("on") {
         return Err(format!("{name}: run requires on"));
+    }
+    if let Some(by) = s.get(STARTED_BY) {
+        if by.as_str() != Some("person") {
+            return Err(format!("{name}: {STARTED_BY} must be person"));
+        }
+        if stage.kind != Kind::Run {
+            return Err(format!("{name}: {STARTED_BY} requires run"));
+        }
     }
     if has("agent") && stage.kind != Kind::Session {
         return Err(format!("{name}: agent is only valid on a session"));
@@ -263,7 +277,8 @@ pub fn decode_workflow_input(raw: &[Value], editing: bool) -> Result<Vec<Input>,
                 }
                 continue;
             }
-            if key != "kind" && !STAGE_KEYS.contains(&key.as_str()) {
+            if !["kind", STARTED_BY].contains(&key.as_str()) && !STAGE_KEYS.contains(&key.as_str())
+            {
                 return Err(format!("{name}: unknown stage field {key}"));
             }
             let field =
@@ -281,6 +296,7 @@ pub fn decode_workflow_input(raw: &[Value], editing: bool) -> Result<Vec<Input>,
         let mut stage = decode_stage(name, &table, previous)?;
         check_kind(&stage, &table)?;
         stage.form = StageForm::read(name, &table)?;
+        stage.started_by_person = table.contains_key(STARTED_BY);
         inputs.push(Input {
             stage,
             renamed_from: identity("renamed_from").map(str::to_owned),
@@ -372,5 +388,22 @@ impl StageForm {
 }
 
 pub fn check_workflow(stages: &mut [Stage]) -> Result<(), String> {
-    validate_stage_graph(stages, Source::Issue).map(|_| ())
+    let order = validate_stage_graph(stages, Source::Issue)?;
+    if !stages.iter().any(|s| s.started_by_person) {
+        return Ok(());
+    }
+    let flow = super::Flow {
+        stages: order.into_iter().map(|n| stages[n].clone()).collect(),
+        ..Default::default()
+    };
+    match stages
+        .iter()
+        .find(|s| s.started_by_person && flow.before_merge(&s.name))
+    {
+        Some(s) => Err(format!(
+            "{}: {STARTED_BY} requires a stage after the merge",
+            s.name
+        )),
+        None => Ok(()),
+    }
 }

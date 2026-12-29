@@ -1,6 +1,6 @@
 //! Commands following merges, one stage at a time in each project.
 
-use temet_work_model::after_merge::{Due, Failure};
+use temet_work_model::after_merge::{Asked, Due, Failure, NotDue};
 pub use temet_work_model::after_merge::{Queue, Run};
 
 use crate::ids::{IssueId, ProjectId};
@@ -56,8 +56,9 @@ impl World {
         i: &crate::model::Issue,
         name: &str,
     ) -> Result<CommandStart, String> {
+        let mut why = NotDue::Unlisted;
         if i.stage != Stage::Merging || !self.after_merge_stages_enabled() {
-            return Err("this command is not due after merge".into());
+            return Err(why.to_string());
         }
         for project in self.repos_of(i) {
             if !i.after_merge.contains(&project) {
@@ -73,8 +74,12 @@ impl World {
                 continue;
             };
             let flow = self.latest_flow(&i.id, &project);
-            let Some(run) = due.available(&flow, name) else {
-                continue;
+            let run = match due.start(&flow, name) {
+                Ok(run) => run,
+                Err(not) => {
+                    why = why.max(not);
+                    continue;
+                }
             };
             if self
                 .workflow_control(&i.id, &project, &flow, false)
@@ -92,7 +97,96 @@ impl World {
                 input: CommandInput::Merged(due.commit.clone()),
             });
         }
-        Err("this command is not due after merge".into())
+        Err(why.to_string())
+    }
+
+    /// The command of `due` a person asked to start and nothing has started yet.
+    fn asked_to_run<'a>(
+        &'a self,
+        project: &ProjectId,
+        due: &Due,
+    ) -> Option<(&'a str, crate::flow::Flow)> {
+        let i = self.issues.get(&due.issue)?;
+        let request = i.selection.start.as_ref()?;
+        let target = request.command.as_ref().filter(|c| {
+            c.project == *project && c.input == CommandInput::Merged(due.commit.clone())
+        })?;
+        let flow = self.latest_flow(&due.issue, project);
+        (due.start(&flow, &request.stage).as_ref() == Ok(&target.run)
+            && self.command_dependencies_met(i))
+        .then_some((request.stage.as_str(), flow))
+    }
+
+    /// The failed issues of `q` whose stage a person asked to run again.
+    fn asked_again(&self, project: &ProjectId, q: &Queue) -> Asked {
+        q.due
+            .iter()
+            .filter(|due| due.problem.is_some())
+            .filter_map(|due| {
+                let (stage, flow) = self.asked_to_run(project, due)?;
+                let mut owed = if due.fixed {
+                    due.remaining.clone()
+                } else {
+                    due.owed(&flow)
+                };
+                let at = owed.iter().position(|(name, _)| name == stage)?;
+                owed[..=at].rotate_right(1);
+                Some((due.issue.clone(), owed))
+            })
+            .collect()
+    }
+
+    /// Whether the queue of `project` has a command to admit and nothing runs in it.
+    fn admits_after_merge(&self, project: &ProjectId) -> bool {
+        self.projects.get(project).is_some_and(|p| {
+            let q = &p.after_merge;
+            q.waiting_for_admission()
+                || (q.running.is_none() && !self.asked_again(project, q).is_empty())
+        })
+    }
+
+    /// The stages that failed after the merge of `i` and wait for a person to start them again.
+    pub fn failed_after_merge<'a>(&'a self, i: &'a crate::model::Issue) -> Vec<&'a str> {
+        let mut stages: Vec<&str> = Vec::new();
+        for (project, q) in self.after_merge_queues(i) {
+            if let Some(stage) = q.failed_stage(&i.id)
+                && !i.asked_after_merge(project)
+                && !stages.contains(&stage)
+            {
+                stages.push(stage);
+            }
+        }
+        stages
+    }
+
+    fn after_merge_queues<'a>(
+        &'a self,
+        i: &'a crate::model::Issue,
+    ) -> impl Iterator<Item = (&'a ProjectId, &'a Queue)> {
+        i.after_merge
+            .iter()
+            .filter_map(|id| Some((id, &self.projects.get(id)?.after_merge)))
+    }
+
+    /// Whether the merged issue moves on only when a person starts a stage.
+    pub fn waits_after_merge(&self, i: &crate::model::Issue) -> bool {
+        let queues = || self.after_merge_queues(i);
+        i.stage == Stage::Merging
+            && i.pulls.keys().all(|p| i.merged.contains(p))
+            && !queues().any(|(project, q)| {
+                i.asked_after_merge(project)
+                    || q.running.as_ref().is_some_and(|r| r.issues.contains(&i.id))
+            })
+            && queues().any(|(project, q)| {
+                q.failed_stage(&i.id).is_some()
+                    || (self.controlled(&i.id)
+                        && q.waiting_stage(&i.id).is_some_and(|stage| {
+                            let flow = self.latest_flow(&i.id, project);
+                            !self
+                                .workflow_control(&i.id, project, &flow, false)
+                                .continues(stage)
+                        }))
+            })
     }
 
     pub fn after_merge_stages_enabled(&self) -> bool {
@@ -115,8 +209,7 @@ impl World {
     }
 
     pub(crate) fn recover_after_merge(&mut self, project: &ProjectId) {
-        let q = &self.projects[project].after_merge;
-        if q.waiting_for_admission() {
+        if self.admits_after_merge(project) {
             self.admit_after_merge(project, &mut Vec::new());
         }
     }
@@ -129,12 +222,7 @@ impl World {
     ) {
         let Some(i) = self.issues.get(id) else { return };
         for project in i.after_merge.clone() {
-            if pass.queues.insert(project.clone())
-                && self
-                    .projects
-                    .get(&project)
-                    .is_some_and(|p| p.after_merge.waiting_for_admission())
-            {
+            if pass.queues.insert(project.clone()) && self.admits_after_merge(&project) {
                 self.admit_after_merge(&project, out);
             }
         }
@@ -146,25 +234,25 @@ impl World {
         let mut q = std::mem::take(&mut self.projects.get_mut(project).unwrap().after_merge);
         let mut finished = BTreeSet::new();
         let mut policies = std::collections::BTreeMap::new();
+        let asked = self.asked_again(project, &q);
+        for (id, owed) in &asked {
+            if self.controlled(id) {
+                let flow = self.latest_flow(id, project);
+                let mut control = self.workflow_control(id, project, &flow, false);
+                control.request(&owed[0].0);
+                policies.insert(id.clone(), control);
+            }
+        }
         q.due.retain_mut(|due| {
             if !due.fixed && due.problem.is_none() {
                 let flow = self.latest_flow(&due.issue, project);
-                due.remaining = flow.named_after_merge();
-                due.remaining
-                    .retain(|(name, _)| !due.completed.contains(name));
+                due.remaining = due.owed(&flow);
                 if self.controlled(&due.issue) {
                     let mut control = self.workflow_control(&due.issue, project, &flow, false);
-                    if let Some(i) = self.issues.get(&due.issue)
-                        && let Some(request) = &i.selection.start
-                        && let Some(target) = &request.command
-                        && target.project == *project
-                        && matches!(&target.input, CommandInput::Merged(commit) if commit == &due.commit)
-                        && due.available(&flow, &request.stage).as_ref() == Some(&target.run)
-                        && self.command_dependencies_met(i)
-                    {
-                        control.request(&request.stage);
+                    if let Some((stage, _)) = self.asked_to_run(project, due) {
+                        control.request(stage);
                     }
-                    due.select(&control);
+                    due.select(&flow, &control);
                     policies.insert(due.issue.clone(), control);
                 }
             }
@@ -180,7 +268,7 @@ impl World {
         }
         q.failures.retain(|failure| !failure.issues.is_empty());
         q.refresh_problems();
-        q.admit(project, out, |id, name| {
+        q.admit_asked(project, &asked, out, |id, name| {
             self.issues.get(id).is_none_or(|i| {
                 !self.held
                     && self.stopped_by(id).is_none()
@@ -225,12 +313,7 @@ impl World {
         let commit = &run.commit;
         let execution = q.serial;
         for due in q.due.iter_mut().filter(|d| run.issues.contains(&d.issue)) {
-            if passed {
-                due.completed.insert(due.remaining.remove(0).0);
-                due.problem = None;
-            } else {
-                due.problem = Some(format!("{name} at {commit}: {tail}"));
-            }
+            due.ran((!passed).then(|| format!("{name} at {commit}: {tail}")));
         }
         let mut out = Vec::new();
         self.admit_after_merge(project, &mut out);
@@ -280,6 +363,7 @@ impl World {
                 remaining,
                 problem: None,
                 fixed: false,
+                held: None,
             });
             if q.running.is_none() {
                 self.admit_after_merge(project, out);
@@ -477,7 +561,7 @@ impl World {
                 continue;
             };
             let prefix = format!("after merge of {}", p.id);
-            problems.insert(prefix.clone(), latest.clone());
+            problems.insert(prefix.clone(), p.after_merge.again(latest));
             let other = p
                 .after_merge
                 .due
@@ -487,7 +571,10 @@ impl World {
                 .filter(|problem| *problem != latest)
                 .collect::<BTreeSet<_>>();
             for (n, problem) in other.into_iter().enumerate() {
-                problems.insert(format!("{prefix} ({})", n + 2), problem.clone());
+                problems.insert(
+                    format!("{prefix} ({})", n + 2),
+                    p.after_merge.again(problem),
+                );
             }
         }
         problems

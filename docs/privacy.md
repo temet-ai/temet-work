@@ -647,8 +647,9 @@ direct reply and mirror status remain available through their usual request path
 
 Readers of `status --json`, `watch` and `watch_summary` see the effective stop name
 (`workflow_stop`), its state (`workflow_stop_state`) and workflow waits on each
-issue line. A `workflow_manual` wait says the issue is paused, and a `workflow_stop` wait
-names the stage it stops at. These fields come from the existing workflow and
+issue line. A `workflow_manual` wait says the issue is paused or names the stage a person
+has to start, a `workflow_stop` wait names the stage it stops at, and a `stage_failed` wait
+names the stage that failed after the merge. These fields come from the existing workflow and
 execution records. Waiting alone triggers no new request or write.
 
 For `start ISSUE --stage STAGE` the CLI normally reads the issue revision and sends
@@ -1656,12 +1657,17 @@ in a result note on the issue. The note has the same readers as other issue note
 
 The project record keeps the execution number even when its queue empties. For
 each waiting issue it keeps the covered commit and its order, completed stage
-names, remaining commands, checks, machines, timeouts and any failure. The
+names, remaining commands, checks, machines, timeouts and any failure. When a person
+starts a stage newly put before the failed one, it also keeps the failed stage's name
+and output until that stage runs again. The
 active stage records the issues it covers. An issue keeps the repositories that
 still owe it a result. A result event holds the project, commit, execution key,
 outcome and last 30 lines of output, capped at 4 KiB. Each covered issue gets a
 result note with the stage name, commit, execution number and output tail.
-Failures also appear in Problems and reach configured notify channels.
+Failures also appear in Problems and reach configured notify channels, with the
+issue ids and the command that starts the stage again. That start is recorded like
+any other `start ISSUE --stage STAGE`. An issue's saved stage list can hold
+`started_by: person` on a stage only a person starts.
 
 The runner sends the command and optional check, project, commit, timeout,
 worktree path and execution key to the selected machine. The key includes a

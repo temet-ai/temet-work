@@ -13,6 +13,8 @@ pub struct Control {
     pub paused: bool,
     pub milestone: Option<std::sync::Arc<HashSet<String>>>,
     pub stop: Option<(String, HashSet<String>)>,
+    /// The stages after the merge that only a person starts.
+    pub by_person: BTreeSet<String>,
 }
 
 impl Control {
@@ -40,7 +42,8 @@ impl Control {
     }
 
     pub fn continues(&self, stage: &str) -> bool {
-        self.requested.as_deref() == Some(stage) || (!self.waits() && !self.outside(stage))
+        self.requested.as_deref() == Some(stage)
+            || (!self.waits() && !self.outside(stage) && !self.by_person.contains(stage))
     }
 
     pub fn beyond_milestone(&self, stage: &str) -> bool {
@@ -59,6 +62,12 @@ impl Control {
             return Some(Wait {
                 kind: WaitKind::WorkflowStop,
                 words: format!("stopped at {until}"),
+            });
+        }
+        if self.by_person.contains(stage) {
+            return Some(Wait {
+                kind: WaitKind::WorkflowManual,
+                words: format!("{stage} waits for a person to start it"),
             });
         }
         if self.paused {

@@ -1556,7 +1556,10 @@ fn status_of(
     let status = if live
         .iter()
         .any(|a| matches!(a.state, AgentState::Working { .. }))
-        || (i.stage == Stage::Merging && !blocked && !world.awaits_close(i))
+        || (i.stage == Stage::Merging
+            && !blocked
+            && !world.awaits_close(i)
+            && !world.waits_after_merge(i))
     {
         Busy
     } else if blocked
@@ -1588,6 +1591,7 @@ pub(crate) fn stage_rows(
     live: &[&model::Agent],
 ) -> Vec<StageRow> {
     let extra = world.repository_stages(i, flow);
+    let failed = world.failed_after_merge(i);
     let stages = flow.stages.iter().chain(&extra);
     let at = place.and_then(|p| stages.clone().position(|s| s.name == p.stage));
     let refine = flow.stage_of(Step::Refine);
@@ -1649,7 +1653,9 @@ pub(crate) fn stage_rows(
                         a.assigned_at.unwrap_or(a.started),
                     )
                 });
-            let (state, look) = if active && i.move_wait().is_some() {
+            let (state, look) = if failed.contains(&stage.name.as_str()) {
+                (StageRowState::Errored, StageLook::NeedsPerson)
+            } else if active && i.move_wait().is_some() {
                 (StageRowState::Waiting, StageLook::Waiting)
             } else if active {
                 stage_state(world, i, agent)

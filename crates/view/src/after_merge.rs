@@ -164,5 +164,59 @@ pub(crate) mod tests {
         assert_eq!(w.apply(&last), [Effect::Close { issue: id.clone() }]);
         assert_eq!(w.issues[&id].stage, Stage::Done);
         assert!(w.projects[&p].after_merge.is_empty());
+        a_person_starts_the_marked_stage(w, &p);
+    }
+
+    fn a_person_starts_the_marked_stage(mut w: World, p: &crate::ids::ProjectId) {
+        use crate::view::{StatusWord, WaitKind};
+        use temet_work_command::Commands as _;
+        crate::fixture::after_merge::checkout(&mut w, p);
+        let id = IssueId::new("watch", "15");
+        let dispatch = Effect::RunAfterMerge { project: p.clone() };
+        let stages = serde_json::json!([
+            {"name":"land","merge":true},
+            {"name":"deploy","run":"make deploy","on":"morpork"},
+            {"name":"verify","run":"make verify","on":"morpork","started_by":"person"},
+            {"name":"report","run":"make report","on":"morpork"},
+            {"name":"publish","run":"make publish","on":"morpork","after":"land"}
+        ]);
+        assert_eq!(
+            merge_with(&mut w, p, "15", stages, "fourth"),
+            std::slice::from_ref(&dispatch)
+        );
+        for (stage, next) in [("deploy", vec![dispatch.clone()]), ("publish", vec![])] {
+            assert_eq!(w.projects[p].after_merge.active_stage(), Some(stage));
+            let passed = outcome(&w, p, true);
+            assert_eq!(w.apply(&passed), next, "{stage}");
+        }
+        let mut w = World::from_loaded(w.objects(), Default::default());
+        let kept = w.workflows[&id].stages.as_ref().unwrap().to_values();
+        assert_eq!(kept[2]["started_by"], "person");
+        let q = &w.projects[p].after_merge;
+        assert!(q.running.is_none());
+        assert_eq!(q.waiting_stage(&id), Some("verify"));
+        let view = crate::view::View::new(&w, &Default::default());
+        let row = view.issues.iter().find(|i| i.id == id.to_string()).unwrap();
+        assert_eq!(row.status, StatusWord::Waiting);
+        assert!(row.waits.iter().any(|w| w.kind == WaitKind::WorkflowManual
+            && w.words == "verify waits for a person to start it"));
+        let listed = crate::attention::of(&view, p);
+        assert!(
+            listed
+                .iter()
+                .any(|a| a.issue == row.id && a.stage.as_deref() == Some("verify"))
+        );
+        crate::fixture::follow::compare_start(&w, &id, "report", "verify has to pass first");
+        let command = temet_work_command::fixture::world::named(&w, &id, "verify");
+        let request = w.events(None, &command).unwrap();
+        assert_eq!(w.apply(&request[0]), std::slice::from_ref(&dispatch));
+        for (stage, next) in [
+            ("verify", dispatch),
+            ("report", Effect::Close { issue: id }),
+        ] {
+            assert_eq!(w.projects[p].after_merge.active_stage(), Some(stage));
+            let passed = outcome(&w, p, true);
+            assert_eq!(w.apply(&passed), [next]);
+        }
     }
 }
