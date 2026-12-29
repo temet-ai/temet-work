@@ -42,7 +42,7 @@ fn a_machine_below_its_limit_starts_no_refiner_and_lists_the_problem_until_it_is
         BTreeMap::from([(
             "disk on local".to_string(),
             "5.0 GB free on the disk of its work folders, below its disk_free_min of 20 GB; \
-             nothing starts there but a low_disk schedule; waiting: ankh#1"
+             nothing starts there but a low_disk command; waiting: ankh#1"
                 .to_string()
         )])
     );
@@ -516,7 +516,7 @@ fn problems_and_waits_name_the_limit_and_the_issues_it_holds_in_one_pass() {
     assert_eq!(
         text(&w),
         "15.0 GB free on the disk of its work folders, below its disk_free_stop of 20 GB; \
-         nothing starts there but a low_disk schedule; waiting: ankh#1, ankh#2"
+         nothing starts there but a low_disk command; waiting: ankh#1, ankh#2"
     );
     assert_eq!(
         words(&w, "1"),

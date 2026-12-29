@@ -1,6 +1,6 @@
 //! The free space on the disk that holds each machine's work folders, and its two limits in
 //! the machine file: below `disk_free_min` only issues with a worktree there go on, and
-//! below `disk_free_stop` nothing starts there but a `low_disk` schedule.
+//! below `disk_free_stop` nothing starts there but a `low_disk` command.
 
 use serde::{Deserialize, Serialize};
 
@@ -67,7 +67,7 @@ impl Limits {
 pub enum Hold {
     /// All but the work of issues with a worktree there.
     NewWork,
-    /// All but a `low_disk` schedule.
+    /// All but a `low_disk` command.
     Everything,
     /// A word a newer daemon wrote.
     #[serde(other)]
@@ -79,7 +79,7 @@ impl Hold {
     pub fn says(self) -> &'static str {
         match self {
             Self::NewWork => "only issues with a worktree there go on",
-            Self::Everything => "nothing starts there but a low_disk schedule",
+            Self::Everything => "nothing starts there but a low_disk command",
             Self::Unknown => "some work waits there",
         }
     }
@@ -88,7 +88,7 @@ impl Hold {
     pub fn starts(self) -> &'static str {
         match self {
             Self::NewWork => "issues with a worktree there",
-            Self::Everything => "low_disk schedules",
+            Self::Everything => "low_disk commands",
             Self::Unknown => "some work",
         }
     }

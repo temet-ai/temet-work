@@ -1,6 +1,6 @@
 //! The free space on the disk that holds each machine's work folders, and its two limits in
 //! the machine file: below `disk_free_min` only issues with a worktree there go on, and
-//! below `disk_free_stop` nothing starts there but a `low_disk` schedule.
+//! below `disk_free_stop` nothing starts there but a `low_disk` command.
 
 use temet_work_model::disk::KEY;
 pub use temet_work_model::disk::{

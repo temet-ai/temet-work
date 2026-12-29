@@ -1281,7 +1281,7 @@ fn a_machine_says_which_disk_limit_holds_it_and_which_issues_wait() {
     morpork.disk_waiting.clear();
     assert_eq!(
         rows(morpork),
-        ["Below: disk_free_stop, 20 GB", "Starts: low_disk schedules"]
+        ["Below: disk_free_stop, 20 GB", "Starts: low_disk commands"]
     );
 }
 

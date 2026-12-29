@@ -110,7 +110,7 @@ Every run keeps a report: a session's result note, a command's outcome and outpu
 | `docs-check` | Mondays, 06:00 to 09:00 | Opens one issue for documents that name what the code no longer has |
 | `triage` | an issue opens | Gives the new issue its labels and milestone |
 | `release-notes` | a `release/` branch merges | Drafts the release named after the branch |
-| `disk-sweep` | a disk falls below its floor | Removes build output nobody changed for a week |
+| `disk-sweep` | a disk falls below its `disk_free_min` | Removes build output nobody changed for a week |
 
 `temet-work schedule PROJECT copy NAME` prints one as a `[[schedule]]` table to paste into the project's flow file. `temet-work schedule PROJECT add NAME` adds it to your machine file instead. A run waits until a machine has the plugin installed for the session's runtime, and Problems says so until then. The times are in UTC until you add a `zone`.
 

@@ -465,7 +465,7 @@ machine = "mac"  # the machine an agent runs on: any with a checkout for an auth
 [[machine]]
 id = "mac"  # a machine: local for this one, or the machine of a [[project.checkout]]
 disk_free_min = 50  # gigabytes that must stay free on the disk of its work folders; below it only issues with a worktree there go on; no limit when left out
-disk_free_stop = 20  # gigabytes below which nothing starts there but a low_disk schedule; at most disk_free_min, and 20 or disk_free_min, the smaller, when left out
+disk_free_stop = 20  # gigabytes below which nothing starts there but a low_disk command; at most disk_free_min, and 20 or disk_free_min, the smaller, when left out
 sessions = 2  # agent sessions at once across all projects
 commands = 1  # project commands at once
 accept = ["rota", "rota-api"]  # projects accepted here, all when omitted
@@ -1076,7 +1076,7 @@ crossing.
 
 The daemon tries the listed `machines` in order, then the other known
 machines in name order. Each must accept the project and have room in
-the command or session pool. A machine below its disk floor can still
+the command or session pool. A machine below a disk limit can still
 run a cleanup command triggered by `low_disk`. Sessions need a signed-in
 runtime. Use `account` to select a configured account and `plugins` to
 list required plugins. The runner must reach the machine. Remote sessions
@@ -1381,13 +1381,13 @@ in your own machine file instead.
 | `docs-check` | Mondays, 06:00 to 09:00 | Opens one issue for documents that name what the code no longer has. |
 | `triage` | an issue opens | Gives the new issue its labels and milestone. |
 | `release-notes` | a `release/` branch merges | Drafts the release named after the branch. |
-| `disk-sweep` | a disk falls below its floor | Removes build output nobody changed for a week. |
+| `disk-sweep` | a disk falls below its `disk_free_min` | Removes build output nobody changed for a week. |
 
 Each one starts a session with a skill of the `temet-work@temet-ai` plugin, such as
 `/temet-work:triage`. Adding or copying an entry needs no plugin. A run waits until a machine
-has it, and Problems says so. No session starts on a machine below its disk floor, so
-`disk-sweep` waits until there is room again. The entries name no model, so the project's
-settings choose it. Times are in UTC until you set a `zone`.
+has it, and Problems says so. No schedule's session starts on a machine below its
+`disk_free_min`, so `disk-sweep` waits until there is room again. The entries name no
+model, so the project's settings choose it. Times are in UTC until you set a `zone`.
 
 This is the `triage` entry as `copy` prints it.
 
@@ -2965,7 +2965,7 @@ authors = 2  # how many authors work at once, each in a git worktree temet-work 
 [[machine]]
 id = "local"  # a machine: local for this one, or the machine of a [[project.checkout]]
 disk_free_min = 50  # gigabytes that must stay free on the disk of its work folders; below it only issues with a worktree there go on; no limit when left out
-disk_free_stop = 20  # gigabytes below which nothing starts there but a low_disk schedule; at most disk_free_min, and 20 or disk_free_min, the smaller, when left out
+disk_free_stop = 20  # gigabytes below which nothing starts there but a low_disk command; at most disk_free_min, and 20 or disk_free_min, the smaller, when left out
 ```
 
 Once a minute the daemon reads the free space on each machine that has a work folder and on
@@ -2987,13 +2987,18 @@ machine has the one limit. A `disk_free_stop` above `disk_free_min`, or without 
 | An agent or a command of an issue whose worktree is on another machine, or that has none yet | waits | waits |
 | An investigator, an analyst, a warm session, a discussion of a closed issue or an eval case | waits | waits |
 | A command after the merge, whose issue has given its worktree back | waits | waits |
-| A schedule | waits, unless `low_disk` starts it | waits, unless `low_disk` starts it |
+| A schedule's session | waits | waits |
+| A schedule's command | waits, unless `low_disk` starts it | waits, unless `low_disk` starts it |
 
 An issue has a worktree on a machine once its work folder there is ready and an author of it
 has started there. The merge itself runs on the code host and never waits for a disk. The
 agents already running on a machine go on below either limit: an author there still hears its
 fixes and a reviewer its next round. An issue is still taken for refining and given a folder as
 ever, and its agent starts once the machine has room.
+
+One issue at a time has a repository's merge turn. When the merge check runs on another machine
+than the issue's worktree, it waits while that machine is short, keeps the turn, and holds the
+repository's other merges back until there is room.
 
 Problems lists the machine with the limit it is below and the issues that wait for it, the
 first ten by name: `disk on local: 40.0 GB free on the disk of its work folders, below its

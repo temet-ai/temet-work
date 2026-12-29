@@ -37,11 +37,11 @@ fn a_machine_with_no_limit_or_no_reading_is_not_held_and_an_old_reading_says_its
     assert_eq!(
         w.disk_problems(now)["disk on local"],
         "12.3 GB free on the disk of its work folders, below its disk_free_min of 20 GB; \
-         nothing starts there but a low_disk schedule, read 14 minutes ago"
+         nothing starts there but a low_disk command, read 14 minutes ago"
     );
     assert!(crate::text::text(&w, &BTreeMap::new()).contains(
         "Machines\n  local  12.3 GB free, disk_free_min 20 GB; below disk_free_min, \
-             nothing starts there but a low_disk schedule\n"
+             nothing starts there but a low_disk command\n"
     ));
     assert!(!w.disk_problems(5 * 60_000)["disk on local"].contains("ago"));
 }
@@ -68,7 +68,7 @@ fn status_and_the_view_say_which_limit_holds_a_machine_and_who_waits() {
             15,
             Some(Hold::Everything),
             vec!["ankh#1"],
-            "; below disk_free_stop, nothing starts there but a low_disk schedule; \
+            "; below disk_free_stop, nothing starts there but a low_disk command; \
              waiting: ankh#1",
         ),
         (60, None, vec![], ""),

@@ -2305,7 +2305,7 @@ fn a_machine_below_its_disk_limit_is_listed_under_problems_until_it_has_room_aga
         h.problems().get("disk on local").map(String::as_str),
         Some(
             "5.0 GB free on the disk of its work folders, below its disk_free_min of 20 GB; \
-             nothing starts there but a low_disk schedule"
+             nothing starts there but a low_disk command"
         )
     );
     disk.sample("local", 2, 25 * crate::disk::GB);

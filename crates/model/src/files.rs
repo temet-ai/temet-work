@@ -831,7 +831,7 @@ pub const KEYS: &[Key] = &[
         Machine,
         "machine",
         "disk_free_stop",
-        "gigabytes below which nothing starts there but a low_disk schedule; at most disk_free_min, and 20 or disk_free_min, the smaller, when left out",
+        "gigabytes below which nothing starts there but a low_disk command; at most disk_free_min, and 20 or disk_free_min, the smaller, when left out",
     ),
     key(Machine, "machine", "slots", "old spelling of sessions"),
     key(
