@@ -422,7 +422,7 @@ pub fn text(world: &World, problems: &BTreeMap<String, String>) -> String {
     }
     let _ = writeln!(out, "Machines");
     for m in crate::view::machines(world) {
-        let mut line = world.disk_line(&m.name);
+        let mut line = world.disk_line(&m.name, &m.disk_waiting);
         for (pool, n, holders) in [
             ("session", m.slots, m.holders),
             ("command", m.commands, m.command_holders),

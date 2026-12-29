@@ -55,6 +55,7 @@ fn an_edit_keeps_the_comments_and_order_and_names_what_it_did() {
         ("commands", "1"),
         ("accept", "rota"),
         ("disk_free_min", "10"),
+        ("disk_free_stop", "5"),
         ("runtimes", "claude,codex"),
         ("checkout.rota.path", "/yard/rota"),
         ("checkout.rota.authors", "main"),
@@ -73,6 +74,7 @@ fn an_edit_keeps_the_comments_and_order_and_names_what_it_did() {
         (limits.sessions, limits.commands, limits.disk_free_min),
         (Some(4), Some(1), Some(10))
     );
+    assert_eq!(limits.disk_free_stop, Some(5));
     assert_eq!(
         limits.runtimes,
         Some(vec!["claude".to_string(), "codex".to_string()])
@@ -85,6 +87,7 @@ fn an_edit_keeps_the_comments_and_order_and_names_what_it_did() {
     for key in [
         "sessions",
         "commands",
+        "disk_free_stop",
         "disk_free_min",
         "accept",
         "runtimes",

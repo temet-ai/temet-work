@@ -63,26 +63,13 @@ impl World {
             for reason in self.capacity_waits(issue) {
                 add(WaitKind::Slot, reason);
             }
-        }
-        if self
-            .disk_limits
-            .keys()
-            .any(|m| self.disk_short(m).is_some())
-        {
-            let start = self.next_start_machine(issue);
-            let bug_test = self
-                .bug_test_due(issue)
-                .and(issue.folder.as_ref())
-                .and_then(|id| self.folders.get(id))
-                .map(|f| &f.machine)
-                .filter(|m| Some(*m) != start.as_ref());
-            for machine in start.iter().chain(bug_test) {
-                if let Some((free, limit)) = self.disk_short(machine) {
+            for machine in self.disk_held(issue) {
+                if let Some((key, limit, free)) = self.disk_limit_hit(&machine) {
                     let free = crate::disk::gigabytes(free);
                     add(
                         WaitKind::Disk,
                         format!(
-                            "disk on {machine} is below its floor ({free} free, limit {limit} GB)"
+                            "disk on {machine} is below its {key} ({free} free, limit {limit} GB)"
                         ),
                     );
                 }
@@ -125,40 +112,7 @@ impl World {
         if self.slots.is_empty() {
             return waits;
         }
-        let command = issue
-            .command_effect()
-            .or_else(|| issue.prepare_effect())
-            .or_else(|| {
-                self.bug_test_due(issue)
-                    .map(|round| crate::Effect::RunBugTest {
-                        issue: issue.id.clone(),
-                        round,
-                    })
-            })
-            .or_else(|| {
-                self.projects.values().find_map(|p| {
-                    if p.merge_check
-                        .as_ref()
-                        .is_some_and(|c| c.issue == issue.id && c.main.is_none())
-                    {
-                        Some(crate::Effect::RunMergeCheck {
-                            issue: issue.id.clone(),
-                            repo: p.id.clone(),
-                        })
-                    } else if p
-                        .after_merge
-                        .running
-                        .as_ref()
-                        .is_some_and(|r| r.issues.contains(&issue.id))
-                    {
-                        Some(crate::Effect::RunAfterMerge {
-                            project: p.id.clone(),
-                        })
-                    } else {
-                        None
-                    }
-                })
-            });
+        let command = self.next_command(issue);
         let slot = command.as_ref().and_then(|e| self.slot_for(e));
         let machine = slot
             .as_ref()
@@ -199,7 +153,76 @@ impl World {
         waits
     }
 
+    /// The machines whose disk holds back the next start or command of `issue`.
+    pub(crate) fn disk_held(&self, issue: &Issue) -> Vec<MachineId> {
+        if !self.disk_limits.keys().any(|m| self.disk_hold(m).is_some()) {
+            return Vec::new();
+        }
+        let mut held: Vec<MachineId> = self
+            .next_start(issue)
+            .filter(|(m, role)| self.disk_holds(m, Some(&issue.id), Some(*role)))
+            .map(|(m, _)| m)
+            .into_iter()
+            .collect();
+        if !self.paused(issue)
+            && !self.stopped_issues.contains_key(&issue.id)
+            && let Some(command) = self.next_command(issue)
+            && self.waits_for_disk(&command)
+            && self
+                .slot_for(&command)
+                .is_none_or(|s| !self.active_slots.contains(&s))
+            && let Some(m) = self.start_machine(&command)
+            && !held.contains(&m)
+        {
+            held.push(m);
+        }
+        held
+    }
+
+    /// The command `issue` runs next or runs now, if any.
+    fn next_command(&self, issue: &Issue) -> Option<crate::Effect> {
+        issue
+            .command_effect()
+            .or_else(|| issue.prepare_effect())
+            .or_else(|| {
+                self.bug_test_due(issue)
+                    .map(|round| crate::Effect::RunBugTest {
+                        issue: issue.id.clone(),
+                        round,
+                    })
+            })
+            .or_else(|| {
+                self.projects.values().find_map(|p| {
+                    if p.merge_check
+                        .as_ref()
+                        .is_some_and(|c| c.issue == issue.id && c.main.is_none())
+                    {
+                        Some(crate::Effect::RunMergeCheck {
+                            issue: issue.id.clone(),
+                            repo: p.id.clone(),
+                        })
+                    } else if p
+                        .after_merge
+                        .running
+                        .as_ref()
+                        .is_some_and(|r| r.issues.contains(&issue.id))
+                    {
+                        Some(crate::Effect::RunAfterMerge {
+                            project: p.id.clone(),
+                        })
+                    } else {
+                        None
+                    }
+                })
+            })
+    }
+
     pub fn next_start_machine(&self, issue: &Issue) -> Option<MachineId> {
+        self.next_start(issue).map(|(machine, _)| machine)
+    }
+
+    /// The machine and the role of the agent `issue` needs next and lacks.
+    pub(crate) fn next_start(&self, issue: &Issue) -> Option<(MachineId, Role)> {
         if self.paused(issue)
             || self.stopped_issues.contains_key(&issue.id)
             || issue.preparing().is_some()
@@ -258,15 +281,16 @@ impl World {
                     .or_else(|| self.free_folders(&repos, healthy))
                     .or_else(|| self.free_folders(&repos, accepted))
                     .or_else(|| self.free_folders(&repos, allowed))?;
-                return Some(self.folders.get(chosen.first()?)?.machine.clone());
+                let first = self.folders.get(chosen.first()?)?;
+                return Some((first.machine.clone(), Role::Author));
             }
             _ if matches!(issue.stage, Stage::Working | Stage::Fixing { .. })
                 || issue.fixing_in_review() =>
             {
-                return self
-                    .running(&issue.id, Role::Author)
-                    .is_none()
-                    .then(|| folder().unwrap_or_else(|| self.issue_machine(issue)));
+                return self.running(&issue.id, Role::Author).is_none().then(|| {
+                    let machine = folder().unwrap_or_else(|| self.issue_machine(issue));
+                    (machine, Role::Author)
+                });
             }
             Stage::InReview { .. } if issue.review_waived || self.bug_test_due(issue).is_some() => {
                 return None;
@@ -275,7 +299,7 @@ impl World {
         };
         self.running(&issue.id, role)
             .is_none()
-            .then(|| self.reader_place(issue, role).0)
+            .then(|| (self.reader_place(issue, role).0, role))
     }
 
     pub fn dependencies(&self, issue: &Issue) -> (Vec<String>, Vec<Dependency>) {

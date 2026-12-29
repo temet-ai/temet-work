@@ -1,5 +1,10 @@
-//! The free space on the disk that holds each machine's work folders, and the
-//! limit a person sets for it (`disk_free_min` in the machine file). Below its
-//! limit a machine starts no new agent; the agents running there go on.
+//! The free space on the disk that holds each machine's work folders, and its two limits in
+//! the machine file: below `disk_free_min` only issues with a worktree there go on, and
+//! below `disk_free_stop` nothing starts there but a `low_disk` schedule.
 
-pub use temet_work_model::disk::{GB, STALE_MS, gigabytes, of_disk};
+#[cfg(test)]
+pub(crate) use temet_work_world::disk::PASSES;
+
+pub use temet_work_model::disk::{
+    GB, Hold, Limits, STALE_MS, WAITING, gigabytes, named, of_disk, waiting,
+};

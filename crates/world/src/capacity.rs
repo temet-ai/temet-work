@@ -30,7 +30,7 @@ impl World {
             ),
             None => self.accepts_group(m, &launch.group),
         };
-        if self.disk_short(m).is_some() || !eligible {
+        if self.disk_holds(m, launch.disk_issue(), Some(launch.brief.role)) || !eligible {
             return false;
         }
         self.slots.get(m).and_then(|l| l.sessions).is_none_or(|n| {
@@ -302,9 +302,9 @@ impl World {
                     && !self.granted(s)
                     && !matches!(s.owner, Stream::Issue(_))
             }) || self.issues.values().any(|i| {
-                self.disk_short(m).is_none()
-                    && self.next_start_machine(i).as_ref() == Some(m)
-                    && self.accepts(m, &self.folders_of(i))
+                self.next_start(i).is_some_and(|(on, role)| {
+                    on == *m && !self.disk_holds(m, Some(&i.id), Some(role))
+                }) && self.accepts(m, &self.folders_of(i))
                     && (i.stage != crate::model::Stage::Ready || self.waits_for_author(i))
             }) {
                 full.insert(m.clone());

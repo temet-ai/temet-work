@@ -232,13 +232,13 @@ impl World {
         if !self.command_dependencies_met(i) {
             return Err("waiting on a dependency".into());
         }
-        let command = if flow.stage_by_name(&stage.name).is_some() && flow.before_merge(&stage.name)
-        {
+        let before = flow.stage_by_name(&stage.name).is_some() && flow.before_merge(&stage.name);
+        let command = if before {
             self.before_merge_start(i, flow, stage)?
         } else {
             self.after_merge_start(i, &stage.name)?
         };
-        self.command_place(&command.project, &command.run.on)?;
+        self.command_place(&command.project, &command.run.on, before.then_some(&i.id))?;
         Ok(StageStart {
             stage: stage.name.clone(),
             discussion: None,
@@ -253,10 +253,13 @@ impl World {
         })
     }
 
+    /// Why no command for `project` starts on `machine` now; `issue` is the one it runs
+    /// for before the merge.
     pub(super) fn command_place(
         &self,
         project: &ProjectId,
         machine: &MachineId,
+        issue: Option<&IssueId>,
     ) -> Result<(), String> {
         let machine = self.on(machine);
         if !self.machine_listed(machine)
@@ -271,7 +274,7 @@ impl World {
         {
             return Err(format!("no checkout for {project} on {machine}"));
         }
-        if self.disk_short(machine).is_some() {
+        if self.disk_holds(machine, issue, None) {
             return Err(format!("{machine} is low on disk space"));
         }
         if self

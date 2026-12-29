@@ -8,6 +8,7 @@ use std::path::Path;
 use gpui::SharedString;
 use temet_work_view::View;
 use temet_work_view::attention::AttentionKind;
+use temet_work_view::disk;
 use temet_work_view::follow::{Item, Mirror};
 use temet_work_view::ids::ProjectId;
 use temet_work_view::milestone_run::MilestoneRun;
@@ -445,6 +446,23 @@ pub fn machine_reach(m: &MachineLine) -> String {
         (false, Some(at)) => format!("not reached since {}", clock(at)),
         _ => "no answer yet".into(),
     }
+}
+
+/// What a machine short of disk space holds back, as labels and values: the limit it is below, what
+/// still starts there and the issues waiting. Empty while it has room.
+pub fn machine_disk(m: &MachineLine) -> Vec<(&'static str, String)> {
+    let (Some(hold), Some(free_min)) = (m.disk_hold, m.disk_limit_gb) else {
+        return Vec::new();
+    };
+    let (key, gb) = disk::Limits::new(free_min, m.disk_stop_gb).behind(hold);
+    let mut rows = vec![
+        ("Below", format!("{key}, {gb} GB")),
+        ("Starts", hold.starts().to_string()),
+    ];
+    if !m.disk_waiting.is_empty() {
+        rows.push(("Waiting", disk::named(&m.disk_waiting)));
+    }
+    rows
 }
 
 /// How many ended agents of a machine, or of a group on a project, are listed; the rest are counted.

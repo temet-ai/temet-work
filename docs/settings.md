@@ -11,7 +11,7 @@ issues, can set them otherwise.
 
 A person's `temet-work machine set pseudopolis sessions 4` changes `sessions` in
 `[[machine]]` and takes effect on save. The same table holds `commands`, `accept`,
-`disk_free_min`, `runtimes` and the machine's checkouts. The old `slots` key means `sessions`.
+`disk_free_min`, `disk_free_stop`, `runtimes` and the machine's checkouts. The old `slots` key means `sessions`.
 See the [two checkout forms and live commands](configuration.md#session-and-command-slots).
 
 To limit a project across machines set `worktree_cap = 1` in its `[project.settings]`.

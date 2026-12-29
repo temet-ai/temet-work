@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use temet_work_core::accounts;
+use temet_work_core::disk::Limits as Disk;
 use temet_work_core::files::{self, Authors, File};
 use temet_work_core::ids::{GroupId, MachineId, MilestoneId, ProjectId};
 use temet_work_core::listing::{self, ListedFolder, ListedGroup, ListedProject, Listing};
@@ -173,8 +174,8 @@ pub struct MachineConf {
 }
 
 impl Config {
-    /// The limit of each machine that has one, in gigabytes, `local` as `here`.
-    pub fn disk_limits(&self, here: &MachineId) -> BTreeMap<MachineId, u64> {
+    /// The limits of each machine that has any, `local` as `here`.
+    pub fn disk_limits(&self, here: &MachineId) -> BTreeMap<MachineId, Disk> {
         self.machines
             .iter()
             .filter_map(|m| {
@@ -183,14 +184,14 @@ impl Config {
                 } else {
                     MachineId::new(&m.id)
                 };
-                Some((id, m.limits.disk_free_min?))
+                Some((id, m.limits.disk()?))
             })
             .collect()
     }
 
-    /// Reads the `[[machine]]` tables, refusing an unknown key, a duplicate
-    /// id, an id that is neither `local` nor a checkout's machine (a misspelt
-    /// one would hold nothing), and a limit below 1.
+    /// Reads the `[[machine]]` tables, refusing an unknown key, a duplicate id, an id that is
+    /// neither `local` nor a checkout's machine, a limit below 1, and a `disk_free_stop` above
+    /// `disk_free_min` or without one.
     fn machines(table: &toml::Table, projects: &[ProjectConf]) -> Result<Vec<MachineConf>, String> {
         let mut known: Vec<&str> = vec![LOCAL];
         for c in projects.iter().flat_map(|p| &p.checkouts) {
@@ -208,6 +209,7 @@ impl Config {
                 &[
                     "id",
                     "disk_free_min",
+                    "disk_free_stop",
                     "slots",
                     "sessions",
                     "commands",
@@ -234,6 +236,28 @@ impl Config {
                 return Err(format!(
                     "{at} disk_free_min is at least 1 gigabyte; leave it out for no limit"
                 ));
+            }
+            let disk_free_stop = m
+                .get("disk_free_stop")
+                .map(|v| count(v, &format!("{at} disk_free_stop")))
+                .transpose()?;
+            match (disk_free_stop, disk_free_min) {
+                (Some(0), _) => {
+                    return Err(format!(
+                        "{at} disk_free_stop is at least 1 gigabyte; leave it out for the default"
+                    ));
+                }
+                (Some(_), None) => {
+                    return Err(format!(
+                        "{at} disk_free_stop needs a disk_free_min beside it"
+                    ));
+                }
+                (Some(stop), Some(min)) if stop > min => {
+                    return Err(format!(
+                        "{at} disk_free_stop of {stop} is above its disk_free_min of {min}"
+                    ));
+                }
+                _ => {}
             }
             if m.contains_key("sessions") && m.contains_key("slots") {
                 return Err(format!("{at} has both slots and sessions, use sessions"));
@@ -288,6 +312,7 @@ impl Config {
                     commands: limit("commands")?,
                     accept,
                     disk_free_min,
+                    disk_free_stop,
                     runtimes,
                 },
             });
@@ -2409,8 +2434,8 @@ impl Prepared {
         let mut limits = self.config.disk_limits(world.here());
         for (_, other) in world.listings.iter().filter(|(m, _)| *m != world.here()) {
             for (machine, l) in &other.limits {
-                if let Some(n) = l.disk_free_min {
-                    limits.entry(machine.clone()).or_insert(n);
+                if let Some(disk) = l.disk() {
+                    limits.entry(machine.clone()).or_insert(disk);
                 }
             }
         }

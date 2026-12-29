@@ -825,7 +825,13 @@ pub const KEYS: &[Key] = &[
         Machine,
         "machine",
         "disk_free_min",
-        "gigabytes that must stay free on the disk of its work folders; below it no new agent starts there; no limit when left out",
+        "gigabytes that must stay free on the disk of its work folders; below it only issues with a worktree there go on; no limit when left out",
+    ),
+    key(
+        Machine,
+        "machine",
+        "disk_free_stop",
+        "gigabytes below which nothing starts there but a low_disk schedule; at most disk_free_min, and 20 or disk_free_min, the smaller, when left out",
     ),
     key(Machine, "machine", "slots", "old spelling of sessions"),
     key(

@@ -904,7 +904,8 @@ fn followed_merge_decisions() {
                 "disk",
                 Box::new(|w| {
                     let on = MachineId::new("morpork");
-                    w.disk_limits.insert(on.clone(), 1);
+                    w.disk_limits
+                        .insert(on.clone(), crate::disk::Limits::new(1, None));
                     let empty = model::DiskReading {
                         free_bytes: 0,
                         read_ms: 1,
@@ -1120,7 +1121,8 @@ fn followed_start_decisions() {
     w.slots.entry(m.clone()).or_default().sessions = Some(0);
     compare(&w, "implement", "slot");
     w.slots.clear();
-    w.disk_limits.insert(m.clone(), 1);
+    w.disk_limits
+        .insert(m.clone(), crate::disk::Limits::new(1, None));
     w.disk_free.insert(
         m,
         model::DiskReading {
@@ -1178,7 +1180,8 @@ fn followed_start_decisions() {
     w.slots.entry(machine.clone()).or_default().sessions = Some(0);
     compare(&w, "implement", "slot");
     w.slots.clear();
-    w.disk_limits.insert(machine.clone(), 1);
+    w.disk_limits
+        .insert(machine.clone(), crate::disk::Limits::new(1, None));
     w.disk_free.insert(
         machine,
         model::DiskReading {

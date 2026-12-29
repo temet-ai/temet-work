@@ -262,12 +262,12 @@ pub struct World {
     /// from what the parts give. It is not built from events.
     pub usage_programs: BTreeMap<AgentId, Program>,
     /// The gigabytes that must stay free on the disk that holds each machine's
-    /// work folders (`disk_free_min`), put in by `crate::Host::set_disk_limits`.
-    /// A machine not listed has no limit.
-    pub disk_limits: BTreeMap<MachineId, u64>,
+    /// work folders, put in by `crate::Host::set_disk_limits`. A machine not listed
+    /// has no limit.
+    pub disk_limits: BTreeMap<MachineId, crate::disk::Limits>,
     /// The latest reading of the free space on the disk that holds each machine's
     /// work folders, put in by the host after each batch and not logged. Below its
-    /// limit a machine starts no new agent (`World::waits_for_disk`).
+    /// limits a machine holds work back (`World::disk_holds`).
     pub disk_free: BTreeMap<MachineId, crate::model::DiskReading>,
     /// Spaces occupied by held worktrees, kept only in memory.
     pub tree_sizes: BTreeMap<FolderId, crate::work_health::TreeSample>,
@@ -3639,8 +3639,8 @@ impl World {
                 } else {
                     self.slots.insert(machine.clone(), limits.clone());
                 }
-                if let Some(n) = limits.disk_free_min {
-                    self.disk_limits.insert(machine.clone(), n);
+                if let Some(disk) = limits.disk() {
+                    self.disk_limits.insert(machine.clone(), disk);
                 } else {
                     self.disk_limits.remove(machine);
                 }

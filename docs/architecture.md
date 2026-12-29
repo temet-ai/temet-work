@@ -176,10 +176,11 @@ reviewing and arbitrating. The core's `World::apply` takes one event and returns
 effects for the daemon to carry out; after every event it takes the next issue for refining
 and starts an author on a ready issue when a work folder is free in every repository it
 changes (on the issue's `machine`, when that setting names one) and the issues it depends
-on are done. No agent starts, and no work folder is prepared, on a machine whose work disk
-has less free space than its `disk_free_min` (`crates/world/src/disk.rs`); the issue is still
-taken or placed. Placement does not depend on the latest reading. `World::missing`
-asks for the start again once the machine has room.
+on are done. On a machine whose work disk has less free space than its `disk_free_min` only
+an issue with a worktree there gets agents and commands, and below its `disk_free_stop` none
+does (`World::disk_holds` in `crates/world/src/disk.rs`); the issue is still taken or placed.
+Placement does not depend on the latest reading. `World::missing` asks for the start again
+once the machine has room.
 
 TemeT's shepherd duties are split between the daemon and scheduled work.
 

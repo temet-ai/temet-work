@@ -464,7 +464,8 @@ machine = "mac"  # the machine an agent runs on: any with a checkout for an auth
 
 [[machine]]
 id = "mac"  # a machine: local for this one, or the machine of a [[project.checkout]]
-disk_free_min = 50  # gigabytes that must stay free on the disk of its work folders; below it no new agent starts there; no limit when left out
+disk_free_min = 50  # gigabytes that must stay free on the disk of its work folders; below it only issues with a worktree there go on; no limit when left out
+disk_free_stop = 20  # gigabytes below which nothing starts there but a low_disk schedule; at most disk_free_min, and 20 or disk_free_min, the smaller, when left out
 sessions = 2  # agent sessions at once across all projects
 commands = 1  # project commands at once
 accept = ["rota", "rota-api"]  # projects accepted here, all when omitted
@@ -936,7 +937,7 @@ path = "/home/vimes/src/rota"  # the person's own checkout of the repository on 
 
 [[machine]]
 id = "local"  # a machine: local for this one, or the machine of a [[project.checkout]]
-disk_free_min = 20  # gigabytes that must stay free on the disk of its work folders; below it no new agent starts there; no limit when left out
+disk_free_min = 20  # gigabytes that must stay free on the disk of its work folders; below it only issues with a worktree there go on; no limit when left out
 
 [[schedule]]
 project = "rota"  # the id of the project for this personal schedule
@@ -2949,7 +2950,9 @@ machine it names, in the daemon's folder for its project, and never waits for a 
 ## Keeping a disk from filling
 
 Authors' worktrees and build folders, and readers' checkouts, can fill the disk that holds a
-machine's work folders. A limit stops new agents from starting there before it is full:
+machine's work folders. Two limits hold work back before it is full. Below `disk_free_min` the
+machine takes no new work and goes on with the issues that already have a worktree there,
+since their merges are what frees the space. Below `disk_free_stop` those wait too:
 
 ```toml
 # ~/.config/temet-work/config.toml
@@ -2961,7 +2964,8 @@ authors = 2  # how many authors work at once, each in a git worktree temet-work 
 
 [[machine]]
 id = "local"  # a machine: local for this one, or the machine of a [[project.checkout]]
-disk_free_min = 20  # gigabytes that must stay free on the disk of its work folders; below it no new agent starts there; no limit when left out
+disk_free_min = 50  # gigabytes that must stay free on the disk of its work folders; below it only issues with a worktree there go on; no limit when left out
+disk_free_stop = 20  # gigabytes below which nothing starts there but a low_disk schedule; at most disk_free_min, and 20 or disk_free_min, the smaller, when left out
 ```
 
 Once a minute the daemon reads the free space on each machine that has a work folder and on
@@ -2971,25 +2975,39 @@ figure counts, since any of those disks filling stops work. A machine whose limi
 read at once. A read that fails, as on a machine that cannot be reached, keeps the last
 figure, and a machine not read yet is not held.
 
-While a machine's free space is below its limit:
+Without a `disk_free_stop` it is 20 GB, or `disk_free_min` when that is smaller, and then the
+machine has the one limit. A `disk_free_stop` above `disk_free_min`, or without one, is refused.
 
-- no new agent starts there: no refiner, author, reviewer, arbiter or investigator, and no
-  fresh agent in place of one that ended. No work folder there is prepared, since a
-  worktree's fetch and the project's `setup` write to the disk;
-- the agents already running there go on, and an author there still hears its fixes and a
-  reviewer its next round;
-- an issue is still taken for refining and given a folder as ever, and its agent starts once
-  the machine has room;
-- Problems lists the machine, as `disk on local: 12.3 GB free on the disk of its work
-  folders, below its disk_free_min of 20 GB; no new agent starts there`, with `, read N
-  minutes ago` once the reading is more than five minutes old.
+| What would start on the machine | Below `disk_free_min` | Below `disk_free_stop` |
+|---|---|---|
+| A reviewer, an arbiter, or an author's next round, of an issue with a worktree there | starts | waits |
+| A stage command, a bug test, the work before a review or a merge check of such an issue | starts | waits |
+| A refiner, or an issue's first author | waits | waits |
+| The preparation of a work folder, which fetches and runs the project's `setup` | waits | waits |
+| An agent or a command of an issue whose worktree is on another machine, or that has none yet | waits | waits |
+| An investigator, an analyst, a warm session, a discussion of a closed issue or an eval case | waits | waits |
+| A command after the merge, whose issue has given its worktree back | waits | waits |
+| A schedule | waits, unless `low_disk` starts it | waits, unless `low_disk` starts it |
+
+An issue has a worktree on a machine once its work folder there is ready and an author of it
+has started there. The merge itself runs on the code host and never waits for a disk. The
+agents already running on a machine go on below either limit: an author there still hears its
+fixes and a reviewer its next round. An issue is still taken for refining and given a folder as
+ever, and its agent starts once the machine has room.
+
+Problems lists the machine with the limit it is below and the issues that wait for it, the
+first ten by name: `disk on local: 40.0 GB free on the disk of its work folders, below its
+disk_free_min of 50 GB; only issues with a worktree there go on; waiting: rota#14, rota#15`,
+with `, read N minutes ago` once the reading is more than five minutes old. An issue's own
+waits name the limit too.
 
 The line goes, and what waited starts, once a reading is back at or above the limit. `temet-work
-status` lists each machine under Machines with its free space and its limit:
+status` lists each machine under Machines with its free space and its limits, and the app
+shows the limit, what still starts and the waiting issues on the machine's row:
 
 ```text
 Machines
-  local  12.3 GB free, limit 20 GB; no agent starts there
+  local  40.0 GB free, disk_free_min 50 GB, disk_free_stop 20 GB; below disk_free_min, only issues with a worktree there go on; waiting: rota#14, rota#15
   mac  41.2 GB free, no limit
 ```
 
@@ -3060,7 +3078,8 @@ id = "pseudopolis"
 sessions = 2
 commands = 1
 accept = ["rota", "watch"]
-disk_free_min = 20
+disk_free_min = 50
+disk_free_stop = 15
 
 [[machine.checkout]]
 project = "rota"
@@ -3074,10 +3093,10 @@ under `[[machine]]` with `id = "local"`. Leave the checkout fields off its proje
 
 Each limit is a positive whole number. Omit a limit to leave that resource unlimited.
 The daemon reads `slots = 3` as `sessions = 3`. Giving both names is an error. Omit
-`accept` to take every project or give `accept = []` to take none. Below the disk
-floor in decimal gigabytes, new sessions and project commands wait. A command
-triggered by `low_disk` can still run to report or resolve the problem. It takes a
-command slot like any other scheduled command.
+`accept` to take every project or give `accept = []` to take none. The two disk
+limits, in decimal gigabytes, hold sessions and project commands back as "Keeping a
+disk from filling" says. A command triggered by `low_disk` can still run to report or
+resolve the problem. It takes a command slot like any other scheduled command.
 
 Every live agent uses a session, including a group investigator, an analyst and a
 resumed agent. An idle agent counts until its terminal ends. When the only session
@@ -3101,7 +3120,8 @@ A stale edit leaves the file untouched. Reducing a limit leaves running work alo
 temet-work machine set pseudopolis sessions 4
 temet-work machine set pseudopolis commands 1
 temet-work machine set pseudopolis accept rota,watch
-temet-work machine set pseudopolis disk_free_min 20
+temet-work machine set pseudopolis disk_free_min 50
+temet-work machine set pseudopolis disk_free_stop 15
 temet-work machine set pseudopolis runtimes claude,codex
 temet-work machine set pseudopolis checkout.rota.authors 3
 temet-work machine set pseudopolis checkout.watch.path /srv/watch

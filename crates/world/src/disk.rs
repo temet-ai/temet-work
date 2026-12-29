@@ -1,16 +1,23 @@
-//! The free space on the disk that holds each machine's work folders, and the
-//! limit a person sets for it (`disk_free_min` in the machine file). Below its
-//! limit a machine starts no new agent; the agents running there go on.
+//! The free space on the disk that holds each machine's work folders, and its two limits in
+//! the machine file: below `disk_free_min` only issues with a worktree there go on, and
+//! below `disk_free_stop` nothing starts there but a `low_disk` schedule.
 
 use temet_work_model::disk::KEY;
-pub use temet_work_model::disk::{GB, STALE_MS, gigabytes, of_disk};
+pub use temet_work_model::disk::{
+    FREE_STOP, GB, Hold, Limits, STALE_MS, WAITING, gigabytes, of_disk, waiting,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::effect::Effect;
-use crate::ids::MachineId;
-use crate::model::{DiskReading, Role};
+use crate::ids::{IssueId, MachineId};
+use crate::model::{DiskReading, Role, Stage};
 use crate::world::World;
+
+#[cfg(any(test, feature = "fixture"))]
+thread_local! {
+    pub static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 impl World {
     /// This machine, listed work folders and the candidates of waiting schedules.
@@ -63,13 +70,63 @@ impl World {
         paths
     }
 
-    /// The free bytes and the limit in gigabytes of `machine`, when it has a
-    /// limit and its latest reading is below it. A machine with no limit, or
-    /// not read yet, is never short.
+    /// The free bytes and the `disk_free_min` of `machine`, when its latest reading
+    /// is below it. A machine with no limit, or not read yet, is never short.
     pub fn disk_short(&self, machine: &MachineId) -> Option<(u64, u64)> {
-        let limit = *self.disk_limits.get(machine)?;
-        let reading = self.disk_free.get(machine)?;
-        (reading.free_bytes < limit.saturating_mul(GB)).then_some((reading.free_bytes, limit))
+        self.disk_hold(machine)?;
+        Some((
+            self.disk_free.get(machine)?.free_bytes,
+            self.disk_limits.get(machine)?.free_min,
+        ))
+    }
+
+    /// What the disk of `machine` holds back; none when it has room, no limit or no reading.
+    pub fn disk_hold(&self, machine: &MachineId) -> Option<Hold> {
+        let limits = self.disk_limits.get(machine)?;
+        limits.hold(self.disk_free.get(machine)?.free_bytes)
+    }
+
+    /// Whether the disk of `machine` keeps an agent of `role` on `issue`, or a command of
+    /// `issue` for no role, from starting there.
+    pub fn disk_holds(
+        &self,
+        machine: &MachineId,
+        issue: Option<&IssueId>,
+        role: Option<Role>,
+    ) -> bool {
+        match self.disk_hold(machine) {
+            None => false,
+            Some(Hold::NewWork) => {
+                let goes_on = matches!(
+                    role,
+                    None | Some(Role::Author | Role::Reviewer | Role::Arbiter)
+                );
+                !(goes_on && issue.is_some_and(|i| self.worktree_on(i, machine)))
+            }
+            Some(Hold::Everything | Hold::Unknown) => true,
+        }
+    }
+
+    /// Whether `issue` holds a folder on `machine` that is ready for it and an author of
+    /// it has started there.
+    fn worktree_on(&self, issue: &IssueId, machine: &MachineId) -> bool {
+        let Some(i) = self.issues.get(issue) else {
+            return false;
+        };
+        i.folder
+            .iter()
+            .chain(&i.other_folders)
+            .filter_map(|id| self.folders.get(id))
+            .any(|f| {
+                &f.machine == machine && f.holder.as_ref() == Some(issue) && f.ready_for(issue)
+            })
+            && self.agents.values().any(|a| {
+                a.role == Role::Author
+                    && a.issue.as_ref() == Some(issue)
+                    && &a.machine == machine
+                    && a.discussion.is_none()
+                    && (!a.not_started || a.resumed_from.is_some())
+            })
     }
 
     pub fn disk_crossings(
@@ -120,7 +177,9 @@ impl World {
             for (m, state) in feed.into_iter().flat_map(|f| &f.disk) {
                 if !machines.contains(m) {
                     update.cleared.insert(m.clone(), None);
-                } else if state.limit.is_some_and(|l| l != self.disk_limits[m])
+                } else if state
+                    .limit
+                    .is_some_and(|l| l != self.disk_limits[m].free_min)
                     && !fresh.contains(m)
                 {
                     update.cleared.insert(m.clone(), Some(now));
@@ -227,27 +286,80 @@ impl World {
         }
     }
 
-    /// Whether `effect` would start something on a machine whose disk is below
-    /// its limit ([`World::disk_short`]). The loop drops it, and
-    /// [`World::missing`] asks again after each batch.
+    /// Whether the disk of the machine `effect` starts on holds it back
+    /// ([`World::disk_holds`]). The loop drops it, and [`World::missing`] asks again
+    /// after each batch.
     pub(crate) fn waits_for_disk(&self, effect: &Effect) -> bool {
         if let Effect::RunSchedule { run, .. } = effect
             && run.low_disk()
         {
             return false;
         }
-        self.start_machine(effect)
-            .is_some_and(|m| self.disk_short(&m).is_some())
+        let Some(machine) = self.start_machine(effect) else {
+            return false;
+        };
+        let (issue, role) = match effect {
+            Effect::StartAgent { issue, role, .. } => (Some(issue), Some(*role)),
+            Effect::StartReview { issue, .. } => (Some(issue), Some(Role::Reviewer)),
+            Effect::ResumeAgent { agent, .. } => {
+                let a = self.agents.get(agent).filter(|a| a.discussion.is_none());
+                (a.and_then(|a| a.issue.as_ref()), a.map(|a| a.role))
+            }
+            Effect::Run { launch, .. } => (launch.disk_issue(), Some(launch.brief.role)),
+            Effect::PrepareReview { issue, .. }
+            | Effect::RunStage { issue, .. }
+            | Effect::RunBugTest { issue, .. }
+            | Effect::RunMergeCheck { issue, .. } => (Some(issue), None),
+            _ => (None, None),
+        };
+        self.disk_holds(&machine, issue, role)
     }
 
-    /// A Problems line for each machine below its limit, by its key
-    /// (`disk on MACHINE`): its free space and its limit, with how old the
-    /// reading is once it is older than [`STALE_MS`] at `now_ms`.
+    /// The open issues whose next start or command each machine's disk holds back; works
+    /// nothing out while no machine is short.
+    pub fn disk_waits(&self) -> BTreeMap<MachineId, Vec<IssueId>> {
+        let mut waits: BTreeMap<MachineId, Vec<IssueId>> = BTreeMap::new();
+        if !self.disk_limits.keys().any(|m| self.disk_hold(m).is_some()) {
+            return waits;
+        }
+        #[cfg(any(test, feature = "fixture"))]
+        PASSES.set(PASSES.get() + 1);
+        let mut pass = crate::workflow::Pass::default();
+        for i in self
+            .issues
+            .values()
+            .filter(|i| !matches!(i.stage, Stage::New | Stage::Done))
+        {
+            let held = self.disk_held(i);
+            if held.is_empty() || pass.blocked(self, i) {
+                continue;
+            }
+            for machine in held {
+                waits.entry(machine).or_default().push(i.id.clone());
+            }
+        }
+        waits
+    }
+
+    /// The name and gigabytes of the limit that holds `machine`, with its free bytes.
+    pub(crate) fn disk_limit_hit(&self, machine: &MachineId) -> Option<(&'static str, u64, u64)> {
+        let (key, gb) = self
+            .disk_limits
+            .get(machine)?
+            .behind(self.disk_hold(machine)?);
+        Some((key, gb, self.disk_free.get(machine)?.free_bytes))
+    }
+
+    /// A Problems line for each machine its disk holds, by its key (`disk on MACHINE`): the
+    /// limit it is below, what still starts and the issues waiting, with how old the reading
+    /// is once it is older than [`STALE_MS`] at `now_ms`.
     pub fn disk_problems(&self, now_ms: u64) -> BTreeMap<String, String> {
+        let waits = self.disk_waits();
         self.disk_machines()
             .into_iter()
             .filter_map(|m| {
-                let (free, limit) = self.disk_short(&m)?;
+                let hold = self.disk_hold(&m)?;
+                let (key, limit, free) = self.disk_limit_hit(&m)?;
                 let age = self
                     .disk_free
                     .get(&m)
@@ -257,34 +369,40 @@ impl World {
                 } else {
                     String::new()
                 };
+                let waiting = waiting(waits.get(&m).map_or(&[][..], Vec::as_slice));
                 Some((
                     format!("{KEY}{m}"),
                     format!(
-                        "{} free on the disk of its work folders, below its disk_free_min of \
-                         {limit} GB; no new agent starts there{old}",
-                        gigabytes(free)
+                        "{} free on the disk of its work folders, below its {key} of \
+                         {limit} GB; {}{waiting}{old}",
+                        gigabytes(free),
+                        hold.says()
                     ),
                 ))
             })
             .collect()
     }
 
-    /// What `temet-work status` says of `machine`'s disk: its free space or
-    /// that it is not read yet, then its limit or that it has none, and that no
-    /// agent starts there while it is below the limit.
-    pub fn disk_line(&self, machine: &MachineId) -> String {
+    /// What `temet-work status` says of `machine`'s disk: its free space, its limits, and
+    /// while it is below one, which, what still starts and the issues `waits` lists.
+    pub fn disk_line(&self, machine: &MachineId, waits: &[String]) -> String {
         let free = self.disk_free.get(machine).map_or_else(
             || "not read yet".to_string(),
             |r: &DiskReading| format!("{} free", gigabytes(r.free_bytes)),
         );
-        let limit = self
-            .disk_limits
-            .get(machine)
-            .map_or_else(|| "no limit".to_string(), |gb| format!("limit {gb} GB"));
-        let held = if self.disk_short(machine).is_some() {
-            "; no agent starts there"
-        } else {
-            ""
+        let limit = match self.disk_limits.get(machine) {
+            None => "no limit".to_string(),
+            Some(l) if l.free_stop == l.free_min => format!("disk_free_min {} GB", l.free_min),
+            Some(l) => format!(
+                "disk_free_min {} GB, disk_free_stop {} GB",
+                l.free_min, l.free_stop
+            ),
+        };
+        let held = match (self.disk_hold(machine), self.disk_limit_hit(machine)) {
+            (Some(hold), Some((key, ..))) => {
+                format!("; below {key}, {}{}", hold.says(), waiting(waits))
+            }
+            _ => String::new(),
         };
         format!("{free}, {limit}{held}")
     }

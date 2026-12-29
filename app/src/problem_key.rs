@@ -216,13 +216,15 @@ pub fn rank(key: &str) -> u8 {
 }
 
 /// Whether the problem `key` still says `now` what it `was`. The text of a disk or a health reading
-/// is the same with other numbers, or with how long ago it was read; any other text only as it is.
+/// is the same with other numbers, with other issues waiting, or with how long ago it was read; any
+/// other text only as it is.
 pub fn same_report(key: &str, was: &str, now: &str) -> bool {
     let reading = disk::of_disk(key) || key.starts_with(health::KEY);
     was == now || (reading && worded(was) == worded(now))
 }
 
-/// The words of a reading: its text without its age, each number in it as `0`.
+/// The words of a reading: its text without its age or the issues it says wait, each number in it
+/// as `0`.
 fn worded(text: &str) -> String {
     let said = text.strip_suffix(')').unwrap_or(text);
     let said = said
@@ -233,6 +235,7 @@ fn worded(text: &str) -> String {
                 .or_else(|| said.strip_suffix(" (last read "))
         })
         .unwrap_or(text);
+    let said = said.split(disk::WAITING).next().unwrap_or(said);
     let mut out = String::new();
     for c in said.chars() {
         match c {
