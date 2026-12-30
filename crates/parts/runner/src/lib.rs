@@ -1076,7 +1076,7 @@ pub struct Runners {
     /// When each machine's disk was last asked to be read, with the limit it
     /// had then: the next read is asked [`READ_DISK_EVERY_MS`] later, or at
     /// once when its limit changed.
-    disk_asked: BTreeMap<MachineId, (u64, Option<u64>)>,
+    disk_asked: BTreeMap<MachineId, (u64, Option<temet_work_world::disk::Limits>)>,
     disk_failed: BTreeMap<MachineId, Failure>,
     /// The machines whose disk a read's work is reading.
     disk_reads: BTreeSet<MachineId>,
@@ -9860,7 +9860,10 @@ mod tests {
         due_here(&mut part, &w, 61_000);
         assert_eq!(disk_reads(&calls).len(), 4);
 
-        w.disk_limits.insert(MachineId::new("mac"), 20);
+        w.disk_limits.insert(
+            MachineId::new("mac"),
+            temet_work_core::disk::Limits::new(20, None),
+        );
         due_here(&mut part, &w, 62_000);
         let reads = disk_reads(&calls);
         assert_eq!(reads.len(), 5, "a changed limit is read at once: {reads:?}");

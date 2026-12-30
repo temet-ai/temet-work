@@ -497,9 +497,10 @@ appears as `review, round 2, with the arbiter`. These are the default names. A p
 with its own `.temet/flow.toml` uses the names in that file. An issue awaiting planning
 says `new`.
 
-Under Machines, `temet-work status` lists free disk space, the disk floor, session
-and command limits, holders and accepted projects. Waiting names the machine and
-holders when an issue needs a place. Use `temet-work machine set NAME KEY VALUE`
+Under Machines, `temet-work status` lists free disk space, the disk limits, which
+of them holds the machine and the issues waiting for it, session and command limits,
+holders and accepted projects. Waiting names the machine and holders when an issue
+needs a place. Use `temet-work machine set NAME KEY VALUE`
 to edit a machine with the version the command reads. For example,
 `temet-work machine set pseudopolis sessions 4` admits four agents at once.
 See [Session and command slots](configuration.md#session-and-command-slots).

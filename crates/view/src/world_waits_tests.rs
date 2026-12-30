@@ -52,7 +52,8 @@ fn a_healthy_eligible_folder_avoids_a_shortage_elsewhere() {
     second.id = FolderId::new("w2");
     second.machine = spare.clone();
     w.folders.insert(second.id.clone(), second);
-    w.disk_limits.insert(short.clone(), 2);
+    w.disk_limits
+        .insert(short.clone(), crate::disk::Limits::new(2, None));
     w.disk_free.insert(
         short.clone(),
         DiskReading {
@@ -238,10 +239,11 @@ fn every_wait_kind_appears_and_clears_when_its_cause_goes() {
         (
             "disk reading recovers",
             Disk,
-            "disk on morpork is below its floor (1.0 GB free, limit 2 GB)",
+            "disk on morpork is below its disk_free_min (1.0 GB free, limit 2 GB)",
             |w, on| {
                 let machine = MachineId::new("morpork");
-                w.disk_limits.insert(machine.clone(), 2);
+                w.disk_limits
+                    .insert(machine.clone(), crate::disk::Limits::new(2, None));
                 w.disk_free.insert(
                     machine,
                     DiskReading {
@@ -257,12 +259,13 @@ fn every_wait_kind_appears_and_clears_when_its_cause_goes() {
         (
             "arbiter disk reading recovers with refiner running",
             Disk,
-            "disk on sto-lat is below its floor (1.0 GB free, limit 2 GB)",
+            "disk on sto-lat is below its disk_free_min (1.0 GB free, limit 2 GB)",
             |w, on| {
                 let issue = wi("12");
                 let machine = MachineId::new("sto-lat");
                 let refiner = AgentId::new("refiner");
-                w.disk_limits.insert(machine.clone(), 2);
+                w.disk_limits
+                    .insert(machine.clone(), crate::disk::Limits::new(2, None));
                 w.disk_free.insert(
                     machine.clone(),
                     DiskReading {

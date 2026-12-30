@@ -1133,12 +1133,22 @@ fn a_machines_disk_free_min_reaches_the_world_and_a_save_without_it_takes_it_awa
         why.contains("[[machine]] local-spare: no checkout is on a machine of that name; a [[machine]] is local"),
         "{why}"
     );
-    let text = format!("{ROTA}{RUNNER}\n[[machine]]\nid = \"local\"\ndisk_free_min = 20\n");
-    apply(&mut host, path, &text, 0).expect("applied");
-    assert_eq!(
-        host.world().disk_limits,
-        BTreeMap::from([(MachineId::new(LOCAL), 20)])
-    );
+    for (keys, free_min, free_stop) in [
+        ("disk_free_min = 50\n", 50, 20),
+        ("disk_free_min = 50\ndisk_free_stop = 30\n", 50, 30),
+        ("disk_free_min = 12\n", 12, 12),
+    ] {
+        let text = format!("{ROTA}{RUNNER}\n[[machine]]\nid = \"local\"\n{keys}");
+        apply(&mut host, path, &text, 0).expect("applied");
+        let limits = Disk {
+            free_min,
+            free_stop,
+        };
+        let expected = BTreeMap::from([(MachineId::new(LOCAL), limits)]);
+        assert_eq!(host.world().disk_limits, expected, "{keys}");
+        let loaded = World::from_loaded(host.world().objects(), BTreeMap::new());
+        assert_eq!(loaded.disk_limits, expected, "{keys}, loaded again");
+    }
     apply(&mut host, path, &format!("{ROTA}{RUNNER}"), 0).expect("applied");
     assert!(host.world().disk_limits.is_empty());
 }
@@ -1156,6 +1166,7 @@ fn a_machines_slots_are_logged_first_and_a_save_without_them_takes_them_away() {
         commands: Some(2),
         accept: Some(vec![ProjectId::new("rota")]),
         disk_free_min: Some(50),
+        disk_free_stop: None,
         runtimes: None,
     };
     let events = parsed.events(host.world());
@@ -1242,7 +1253,7 @@ fn a_machine_table_takes_a_checkouts_machine_and_refuses_a_twin_an_unknown_key_a
     );
     assert_eq!(
         parsed.disk_limits(&MachineId::new(LOCAL)),
-        BTreeMap::from([(MachineId::new("mac"), 50)]),
+        BTreeMap::from([(MachineId::new("mac"), Disk::new(50, None))]),
         "no limit for local"
     );
     for (machines, refusal) in [
@@ -1261,6 +1272,18 @@ fn a_machine_table_takes_a_checkouts_machine_and_refuses_a_twin_an_unknown_key_a
         (
             "[[machine]]\nid = \"mac\"\ndisk_free_min = \"lots\"\n",
             "[[machine]] mac disk_free_min takes a whole number",
+        ),
+        (
+            "[[machine]]\nid = \"mac\"\ndisk_free_min = 50\ndisk_free_stop = 60\n",
+            "[[machine]] mac disk_free_stop of 60 is above its disk_free_min of 50",
+        ),
+        (
+            "[[machine]]\nid = \"mac\"\ndisk_free_min = 50\ndisk_free_stop = 0\n",
+            "[[machine]] mac disk_free_stop is at least 1 gigabyte",
+        ),
+        (
+            "[[machine]]\nid = \"mac\"\ndisk_free_stop = 10\n",
+            "[[machine]] mac disk_free_stop needs a disk_free_min beside it",
         ),
         (
             "[[machine]]\nid = \"mac\"\nslots = 0\n",

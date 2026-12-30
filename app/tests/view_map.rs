@@ -1223,6 +1223,24 @@ fn a_reading_says_the_same_with_other_numbers_and_a_failure_only_word_for_word()
             true,
         ),
         (
+            disk,
+            "9 GB, below its disk_free_min; waiting: watch#3, watch#4",
+            "8 GB, below its disk_free_min; waiting: guild#7 and 2 more, read 6 minutes ago",
+            true,
+        ),
+        (
+            disk,
+            "9 GB, below its disk_free_min; waiting: watch#3",
+            "8 GB, below its disk_free_min, read 6 minutes ago",
+            true,
+        ),
+        (
+            disk,
+            "9 GB, below its disk_free_min; waiting: watch#3",
+            "9 GB, below its disk_free_stop; waiting: watch#3",
+            false,
+        ),
+        (
             work,
             "uses 99 bytes",
             "uses 100 bytes (last read 7 minutes ago)",
@@ -1235,6 +1253,36 @@ fn a_reading_says_the_same_with_other_numbers_and_a_failure_only_word_for_word()
     ] {
         assert_eq!(same_report(key, was, now), same, "{key}: {was} / {now}");
     }
+}
+
+#[test]
+fn a_machine_says_which_disk_limit_holds_it_and_which_issues_wait() {
+    let mut view = parse(CURRENT);
+    sample::status(&mut view, NOW, false);
+    let [ankh, morpork] = &mut view.machines[..] else {
+        panic!("two machines");
+    };
+    let rows = |m: &temet_work_view::view::MachineLine| {
+        view_map::machine_disk(m)
+            .into_iter()
+            .map(|(label, value)| format!("{label}: {value}"))
+            .collect::<Vec<_>>()
+    };
+    assert!(rows(ankh).is_empty());
+    assert_eq!(
+        rows(morpork),
+        [
+            "Below: disk_free_min, 50 GB",
+            "Starts: issues with a worktree there",
+            "Waiting: ankh-morpork/watch#15, ankh-morpork/watch#16",
+        ]
+    );
+    morpork.disk_hold = Some(temet_work_view::disk::Hold::Everything);
+    morpork.disk_waiting.clear();
+    assert_eq!(
+        rows(morpork),
+        ["Below: disk_free_stop, 20 GB", "Starts: low_disk commands"]
+    );
 }
 
 #[test]

@@ -47,8 +47,11 @@ pub fn edit(text: &str, change: &MachineChange) -> Result<Edited, String> {
                 doc.checkout(id, project, field, value)?;
             } else {
                 let replacement = match (key.as_str(),value.as_str()) {
-                    ("sessions" | "commands" | "disk_free_min" | "accept" | "runtimes", "unset") => None,
-                    ("sessions" | "commands" | "disk_free_min", v) => {
+                    (
+                        "sessions" | "commands" | "disk_free_min" | "disk_free_stop" | "accept" | "runtimes",
+                        "unset",
+                    ) => None,
+                    ("sessions" | "commands" | "disk_free_min" | "disk_free_stop", v) => {
                         let n=v.parse::<u64>().map_err(|_|format!("{key} takes a positive number or unset"))?;
                         Some(n.to_string())
                     }
@@ -57,7 +60,7 @@ pub fn edit(text: &str, change: &MachineChange) -> Result<Edited, String> {
                         let names: Vec<_> = v.split(',').map(|s|s.trim().to_string()).collect();
                         Some(list(&names))
                     }
-                    _ => return Err("machine set takes sessions, commands, accept, runtimes, disk_free_min or checkout.PROJECT.FIELD".into()),
+                    _ => return Err("machine set takes sessions, commands, accept, runtimes, disk_free_min, disk_free_stop or checkout.PROJECT.FIELD".into()),
                 };
                 if key == "sessions" {
                     doc.remove_key("machine", id, "slots");

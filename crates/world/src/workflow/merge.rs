@@ -155,7 +155,7 @@ impl World {
         if passed {
             Ok(())
         } else {
-            self.command_place(repo, &run.on)
+            self.command_place(repo, &run.on, Some(&i.id))
         }
     }
 

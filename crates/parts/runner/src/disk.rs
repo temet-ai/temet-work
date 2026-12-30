@@ -1,6 +1,6 @@
 //! The program that reads the free space on the disks holding a machine's
 //! work folders, and what it printed, read against the machine's
-//! `disk_free_min` by [`temet_work_world::World::disk_short`].
+//! limits by [`temet_work_world::World::disk_hold`].
 
 use std::time::Duration;
 

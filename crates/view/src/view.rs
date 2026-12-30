@@ -135,6 +135,15 @@ pub struct MachineLine {
     pub holders: Vec<String>,
     pub disk_limit_gb: Option<u64>,
     pub disk_free_bytes: Option<u64>,
+    /// Its `disk_free_stop`, in gigabytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_stop_gb: Option<u64>,
+    /// What its disk holds back now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_hold: Option<crate::disk::Hold>,
+    /// The issues that wait for its disk.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disk_waiting: Vec<String>,
     pub answered_ms: Option<u64>,
     pub reached: bool,
 }
@@ -156,10 +165,12 @@ pub(crate) fn machines(world: &World) -> Vec<MachineLine> {
             .map(|a| a.machine.clone()),
     );
     names.extend(world.disk_limits.keys().cloned());
+    let waits = world.disk_waits();
     names
         .into_iter()
         .map(|name| {
             let disk = world.disk_free.get(&name);
+            let limits = world.disk_limits.get(&name);
             MachineLine {
                 slots: world.slots.get(&name).and_then(|m| m.sessions),
                 commands: world.slots.get(&name).and_then(|m| m.commands),
@@ -170,8 +181,16 @@ pub(crate) fn machines(world: &World) -> Vec<MachineLine> {
                     .map(|ps| ps.iter().map(ToString::to_string).collect()),
                 holders: world.holders(&name, false),
                 command_holders: world.holders(&name, true),
-                disk_limit_gb: world.disk_limits.get(&name).copied(),
+                disk_limit_gb: limits.map(|l| l.free_min),
                 disk_free_bytes: disk.map(|d| d.free_bytes),
+                disk_stop_gb: limits.map(|l| l.free_stop),
+                disk_hold: world.disk_hold(&name),
+                disk_waiting: waits
+                    .get(&name)
+                    .into_iter()
+                    .flatten()
+                    .map(ToString::to_string)
+                    .collect(),
                 answered_ms: disk.map(|d| d.read_ms),
                 reached: disk.is_some_and(|d| reached(d.read_ms, world.clock.now_ms)),
                 name,
@@ -1916,7 +1935,8 @@ mod tests {
                     ..Default::default()
                 },
             );
-            w.disk_limits.insert(machine.clone(), 8);
+            w.disk_limits
+                .insert(machine.clone(), crate::disk::Limits::new(8, None));
             w.disk_free.insert(
                 machine.clone(),
                 model::DiskReading {

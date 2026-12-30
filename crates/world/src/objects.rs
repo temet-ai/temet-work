@@ -570,8 +570,8 @@ impl World {
                     w.stopped_issues.insert(k, v);
                 }
                 (ObjectKey::MachineSlots(k), Object::MachineSlots(v)) => {
-                    if let Some(n) = v.disk_free_min {
-                        w.disk_limits.insert(k.clone(), n);
+                    if let Some(disk) = v.disk() {
+                        w.disk_limits.insert(k.clone(), disk);
                     }
                     w.slots.insert(k, v);
                 }

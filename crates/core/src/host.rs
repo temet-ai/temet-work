@@ -931,10 +931,12 @@ impl Host {
         self.schedules_changed = true;
     }
 
-    /// Sets the gigabytes that must stay free on each machine's disk
-    /// ([`World::disk_limits`]), from the machine file; a machine left out has
-    /// no limit.
-    pub fn set_disk_limits(&mut self, limits: BTreeMap<crate::ids::MachineId, u64>) {
+    /// Sets the limits on each machine's free disk space ([`World::disk_limits`]),
+    /// from the machine file; a machine left out has no limit.
+    pub fn set_disk_limits(
+        &mut self,
+        limits: BTreeMap<crate::ids::MachineId, crate::disk::Limits>,
+    ) {
         self.disk_scope_changed |= self.world.disk_limits != limits;
         self.world.disk_limits = limits;
     }

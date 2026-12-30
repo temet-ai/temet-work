@@ -2296,13 +2296,16 @@ fn a_machine_below_its_disk_limit_is_listed_under_problems_until_it_has_room_aga
     let disk = Disk::default();
     disk.sample("local", 1, 5 * crate::disk::GB);
     let mut h = Host::new(World::default(), vec![Box::new(disk.clone())]);
-    h.set_disk_limits(BTreeMap::from([(MachineId::new("local"), 20)]));
+    h.set_disk_limits(BTreeMap::from([(
+        MachineId::new("local"),
+        crate::disk::Limits::new(20, None),
+    )]));
     h.advance(1).expect("tick");
     assert_eq!(
         h.problems().get("disk on local").map(String::as_str),
         Some(
             "5.0 GB free on the disk of its work folders, below its disk_free_min of 20 GB; \
-             no new agent starts there"
+             nothing starts there but a low_disk command"
         )
     );
     disk.sample("local", 2, 25 * crate::disk::GB);
@@ -2325,7 +2328,10 @@ fn a_full_disk_rings_once_per_crossing_on_the_claiming_machine() {
     let spec = "[[schedule]]\nname='cellar'\non='low_disk'\nrun='ring'\noverlap='allow'";
     let host = |w| {
         let mut h = Host::new(w, vec![Box::new(disk.clone()), Box::new(runs.clone())]);
-        h.set_disk_limits(BTreeMap::from([(MachineId::new("local"), 2)]));
+        h.set_disk_limits(BTreeMap::from([(
+            MachineId::new("local"),
+            crate::disk::Limits::new(2, None),
+        )]));
         h
     };
     let mut h = host(world(spec));
@@ -2397,7 +2403,10 @@ fn a_full_disk_rings_once_per_crossing_on_the_claiming_machine() {
         }
     }
     assert_ne!(found[0], found[1]);
-    h.set_disk_limits(BTreeMap::from([(MachineId::new("local"), 3)]));
+    h.set_disk_limits(BTreeMap::from([(
+        MachineId::new("local"),
+        crate::disk::Limits::new(3, None),
+    )]));
     h.flush(400_005).unwrap();
     assert!(runs.take().is_empty());
     sample(400_006, GB);
@@ -2435,7 +2444,13 @@ fn a_full_disk_rings_once_per_crossing_on_the_claiming_machine() {
     for event in setup(1).into_iter().take(2) {
         multiple.handle(400_011, event).unwrap();
     }
-    multiple.set_disk_limits([(MachineId::new("local"), 2), (MachineId::new("morpork"), 2)].into());
+    multiple.set_disk_limits(
+        [
+            (MachineId::new("local"), crate::disk::Limits::new(2, None)),
+            (MachineId::new("morpork"), crate::disk::Limits::new(2, None)),
+        ]
+        .into(),
+    );
     disk.sample("local", 400_012, GB);
     disk.sample("morpork", 400_012, GB);
     let events = multiple.flush(400_012).unwrap().batch.events;

@@ -16,6 +16,9 @@ pub struct Limits {
     pub accept: Option<Vec<ProjectId>>,
     #[serde(default)]
     pub disk_free_min: Option<u64>,
+    /// The lower limit, [`crate::disk::FREE_STOP`] when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_free_stop: Option<u64>,
     /// The only runtimes it may start; any when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtimes: Option<Vec<String>>,
@@ -27,6 +30,12 @@ impl Limits {
             sessions,
             ..Self::default()
         }
+    }
+
+    /// The limits on free disk space; none without a `disk_free_min`.
+    pub fn disk(&self) -> Option<crate::disk::Limits> {
+        self.disk_free_min
+            .map(|n| crate::disk::Limits::new(n, self.disk_free_stop))
     }
 }
 

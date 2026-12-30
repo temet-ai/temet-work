@@ -265,7 +265,7 @@ type Viewed = (
     BTreeMap<temet_work_core::ids::FolderId, temet_work_core::work_health::TreeSample>,
     BTreeMap<temet_work_core::ids::ProjectId, temet_work_core::view::TrackerState>,
     BTreeMap<temet_work_core::ids::MachineId, temet_work_core::model::DiskReading>,
-    BTreeMap<temet_work_core::ids::MachineId, u64>,
+    BTreeMap<temet_work_core::ids::MachineId, temet_work_core::disk::Limits>,
     u64,
 );
 
@@ -2495,8 +2495,13 @@ agent = "clerk"
         assert_eq!(batch_ends(&mut d), None, "nothing changed");
         assert!(d.snapshot_out.is_none());
         assert_eq!(d.view_builds, 2);
-        d.host
-            .set_disk_limits([(temet_work_core::ids::MachineId::new("ankh"), 8)].into());
+        d.host.set_disk_limits(
+            [(
+                temet_work_core::ids::MachineId::new("ankh"),
+                temet_work_core::disk::Limits::new(8, None),
+            )]
+            .into(),
+        );
         assert!(d.view_line().is_some());
         let third = d.snapshot_out.take().unwrap();
         assert_eq!(

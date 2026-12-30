@@ -360,6 +360,16 @@ pub struct Launch {
     pub seat: Option<String>,
 }
 
+impl Launch {
+    /// The issue whose worktree lets it start on a disk short of space; none for a discussion.
+    pub fn disk_issue(&self) -> Option<&crate::ids::IssueId> {
+        self.brief
+            .issue
+            .as_ref()
+            .filter(|_| self.discussion.is_none())
+    }
+}
+
 /// The session a new agent is to carry on: that of an agent of the same role
 /// on the same issue, for interrupted work, a later round or a message.
 #[derive(

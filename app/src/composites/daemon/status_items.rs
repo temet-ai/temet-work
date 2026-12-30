@@ -23,7 +23,7 @@ use crate::composites::milestones::MeterList;
 use crate::daemon::Watch;
 use crate::theme::look::{self, State};
 use crate::theme::{colour, shape, space, text};
-use crate::view_map::{clock as time, machine_reach};
+use crate::view_map::{clock as time, machine_disk, machine_reach};
 
 /// A project's tracker, how it was last read, and its channel.
 pub type Tracker = (ProjectId, TrackerState, Option<Channel>);
@@ -353,7 +353,28 @@ fn machine_row(m: &MachineLine, index: usize, cx: &App) -> AnyElement {
         (Some(bytes), _) => row = row.child(format!("{} free", gigabytes(bytes))),
         (None, _) => row = row.child("Disk not read"),
     }
-    row.into_any_element()
+    let held = machine_disk(m).into_iter().map(|(label, value)| {
+        div()
+            .flex()
+            .w_full()
+            .px(space::s2(cx))
+            .child(
+                div()
+                    .w(px(64.))
+                    .flex_none()
+                    .text_color(colour::muted(cx))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(colour::attention(cx))
+                    .child(value),
+            )
+    });
+    row.children(held).into_any_element()
 }
 
 pub fn items(
