@@ -1772,11 +1772,12 @@ impl Host {
         self.world.gathered.retain(|(id, _), _| {
             let keep = issues.get(id).is_some_and(|i| {
                 !i.pulls.is_empty()
-                    && matches!(
-                        i.stage,
-                        crate::model::Stage::InReview { .. }
-                            | crate::model::Stage::Arbitration { .. }
-                    )
+                    && (i.open_question().is_some()
+                        || matches!(
+                            i.stage,
+                            crate::model::Stage::InReview { .. }
+                                | crate::model::Stage::Arbitration { .. }
+                        ))
             });
             if !keep {
                 self.problems.remove(&format!("change for {id}"));

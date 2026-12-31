@@ -747,6 +747,7 @@ fn a_reload_drops_the_batch_and_hands_back_the_work_it_decided_on() {
 #[test]
 fn work_runs_in_place_or_deferred_to_the_earliest_time_asked_and_endless_work_is_stopped() {
     gathering_a_change();
+    an_arbiter_asked_for_by_an_author_reads_the_change_once();
     a_part_that_keeps_asking_for_more_is_stopped();
     a_host_that_does_not_defer_runs_work_in_place_depth_first();
     flush_names_the_earliest_time_a_part_asked_for();
@@ -2746,24 +2747,25 @@ fn budget_review() -> (World, crate::review_requests::ReviewRead) {
     (w, read)
 }
 
-fn gathering_a_change() {
-    struct Reads(Arc<Mutex<usize>>);
-    impl Part for Reads {
-        fn id(&self) -> &'static str {
-            "changes"
-        }
-        fn carry_out(&mut self, _: &Effect, _: &World, _: u64) -> Outcome {
-            Outcome::NotMine
-        }
-        fn gather(&self, _: &World, r: &crate::prompt::Request) -> Option<crate::prompt::Read> {
-            let calls = self.0.clone();
-            let r = r.clone();
-            Some(Box::new(move || {
-                *calls.lock().unwrap() += 1;
-                r.unavailable("copy missing")
-            }))
-        }
+struct Reads(Arc<Mutex<usize>>);
+impl Part for Reads {
+    fn id(&self) -> &'static str {
+        "changes"
     }
+    fn carry_out(&mut self, _: &Effect, _: &World, _: u64) -> Outcome {
+        Outcome::NotMine
+    }
+    fn gather(&self, _: &World, r: &crate::prompt::Request) -> Option<crate::prompt::Read> {
+        let calls = self.0.clone();
+        let r = r.clone();
+        Some(Box::new(move || {
+            *calls.lock().unwrap() += 1;
+            r.unavailable("copy missing")
+        }))
+    }
+}
+
+fn gathering_a_change() {
     let (mut w, read) = budget_review();
     let id = read.issue;
     let i = w.issues.get_mut(&id).unwrap();
@@ -2841,6 +2843,46 @@ fn gathering_a_change() {
     assert!(h.world.gathered.is_empty());
     assert_eq!(*calls.lock().unwrap(), 3);
     assert_eq!(Recorder::offered(&seen, |e| e == &start).len(), 1);
+}
+
+fn an_arbiter_asked_for_by_an_author_reads_the_change_once() {
+    let (mut w, read) = budget_review();
+    let id = read.issue;
+    w.agents.clear();
+    let i = w.issues.get_mut(&id).unwrap();
+    i.stage = crate::model::Stage::Working;
+    i.pulls.insert(id.project.clone(), "57".into());
+    i.questions.push(crate::model::Question {
+        n: 1,
+        from: AgentId::new("author-1"),
+        from_role: Role::Author,
+        text: "May the branch change the bell tower?".into(),
+        options: Vec::new(),
+        stall: false,
+        moved: 0,
+        ruled: None,
+    });
+    let calls = Arc::new(Mutex::new(0));
+    let recorder = Recorder::default();
+    let seen = recorder.seen.clone();
+    let mut h = Host::new(w, vec![Box::new(Reads(calls.clone())), Box::new(recorder)]).defer();
+    for at in 1..=3 {
+        h.recover(at).unwrap();
+        for job in std::mem::take(&mut h.queued) {
+            h.settle(at, job.run()).unwrap();
+        }
+    }
+    assert_eq!(*calls.lock().unwrap(), 1);
+    assert!(
+        !Recorder::offered(&seen, |e| matches!(
+            e,
+            Effect::StartAgent {
+                role: Role::Arbiter,
+                ..
+            }
+        ))
+        .is_empty()
+    );
 }
 
 fn review_budget(scope: crate::settings::Scope, role: Option<Role>, limit: u64) -> Event {
