@@ -2084,8 +2084,9 @@ command and settings match.
 A later stage is refused until the failed one has passed, because it relies on that
 result. The refusal names the failed stage, as in `this command is not due after
 merge: deploy failed, so start deploy again and let it pass first`. If you have put
-a new stage before the failed one, start the new one first, then the failed one. If you have removed the
-failed stage from the list, put it back before you start another.
+a new stage before the failed one, start the new one first, then the failed one.
+If you have removed the failed stage from the list, put it back before you start
+another.
 
 A request can wait behind another command. Check the stage row before trying
 again. A pending or running command cannot be started twice. The request leaves
