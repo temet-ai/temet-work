@@ -25,7 +25,24 @@ pub(crate) mod tests {
     use crate::command::Commands as _;
 
     use super::*;
-    use crate::Event;
+    use crate::{Event, Host, Outcome, Part};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Calls(Arc<AtomicUsize>);
+    impl Part for Calls {
+        fn id(&self) -> &'static str {
+            "after_merge"
+        }
+        fn carry_out(&mut self, effect: &Effect, _: &World, _: u64) -> Outcome {
+            if matches!(effect, Effect::RunAfterMerge { .. }) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Outcome::done()
+            } else {
+                Outcome::NotMine
+            }
+        }
+    }
 
     pub(crate) fn merge(w: &mut World, project: &ProjectId, n: &str) -> Vec<Effect> {
         let issue = sync(w, project, n);
@@ -348,12 +365,13 @@ on="morpork"
         );
         assert_eq!(w.projects[&p].after_merge.active_stage(), Some("status"));
         let problem = &w.after_merge_problems()["after merge of watch"];
-        assert!(
-            problem.starts_with("deploy at c: ")
-                && problem.ends_with("failure")
-                && !problem.contains("hidden")
+        let (again, output) = problem.split_once('\n').unwrap();
+        assert_eq!(
+            again,
+            "deploy at c: start it again with temet-work start \"watch#1\" --stage deploy once the cause is gone"
         );
-        assert!(problem.lines().count() <= 30 && problem.len() <= 4120);
+        assert!(output.ends_with("failure") && !output.contains("hidden"));
+        assert!(output.lines().count() <= 30 && output.len() <= 4096);
         let mut w = World::from_loaded(w.objects(), Default::default());
         assert!(w.apply(&failed).is_empty());
         let success = outcome(&w, &p, true);
@@ -596,6 +614,7 @@ on="morpork"
                     remaining: vec![action],
                     problem: None,
                     fixed: false,
+                    held: None,
                 });
             }
             let mut out = Vec::new();
@@ -616,25 +635,6 @@ on="morpork"
     }
 
     fn claims_and_repositories() {
-        use crate::{Host, Outcome, Part};
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-        struct Calls(Arc<AtomicUsize>);
-        impl Part for Calls {
-            fn id(&self) -> &'static str {
-                "after_merge"
-            }
-            fn carry_out(&mut self, effect: &Effect, _: &World, _: u64) -> Outcome {
-                if matches!(effect, Effect::RunAfterMerge { .. }) {
-                    self.0.fetch_add(1, Ordering::SeqCst);
-                    Outcome::done()
-                } else {
-                    Outcome::NotMine
-                }
-            }
-        }
         let (mut w, p) = start_named();
         let other = project(&mut w, "guild", true);
         let issue = sync(&mut w, &p, "9");
@@ -944,6 +944,240 @@ on="morpork"
             2
         );
         assert!(w.projects[&other].after_merge.is_empty());
+    }
+
+    #[test]
+    fn a_person_starts_a_stage_that_failed_after_the_merge_again() {
+        for runs in [true, false] {
+            a_failed_stage_runs_again(runs);
+        }
+    }
+
+    /// A list of commands after the merge, each named with what it runs.
+    fn commands(list: &[(&str, &str)]) -> serde_json::Value {
+        let land = serde_json::json!({"name":"land","merge":true});
+        let run =
+            |(name, run): &(&str, &str)| serde_json::json!({"name":name,"run":run,"on":"morpork"});
+        std::iter::once(land).chain(list.iter().map(run)).collect()
+    }
+
+    fn a_failed_stage_runs_again(runs: bool) {
+        use crate::follow::tests::compare_start;
+        use crate::view::{StageLook, StageRowState, StatusWord, View, WaitKind};
+        use crate::world::tests::named;
+        use temet_work_view::attention;
+        let (mut w, p) = start_named();
+        checkout(&mut w, &p);
+        let id = IssueId::new("watch", "12");
+        let other = IssueId::new("watch", "13");
+        let list = [
+            ("deploy", "make deploy"),
+            ("evidence", "make evidence"),
+            ("report", "make report"),
+        ];
+        let ran = |w: &World, passed: bool, said: &str| {
+            let mut event = outcome(w, &p, passed);
+            if let Event::AfterMergeRan { tail, .. } = &mut event {
+                *tail = said.into();
+            }
+            event
+        };
+        let start = |w: &World, name: &str| {
+            let mut events = w.events(None, &named(w, &id, name)).unwrap();
+            assert_eq!(events.len(), 1);
+            events.remove(0)
+        };
+        merge_with(&mut w, &p, "12", commands(&list), "cafe");
+        let mut workflow = w.workflows[&id].clone();
+        workflow.runs = runs;
+        workflow.at_ms = 2;
+        w.apply(&Event::WorkflowSet { workflow });
+        w.apply(&ran(&w, true, "ok"));
+        if !runs {
+            w.apply(&start(&w, "evidence"));
+        }
+        w.apply(&ran(&w, false, "the rota is torn"));
+        if !runs {
+            merge_with(&mut w, &p, "13", commands(&list), "fade");
+            w.apply(&ran(&w, true, "ok"));
+            w.apply(&ran(&w, false, "no lamp was lit"));
+        }
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let calls = || count.load(Ordering::SeqCst);
+        SCANS.set(0);
+        let w = World::from_loaded(w.objects(), Default::default());
+        let mut host = Host::new(w, vec![Box::new(Calls(count.clone()))]);
+        for now in [1, 2, 3] {
+            host.recover(now).unwrap();
+        }
+        assert_eq!((calls(), SCANS.get()), (0, 0));
+
+        let failed = |w: &World, said: &str| {
+            assert_eq!(w.issues[&id].stage, Stage::Merging);
+            compare_start(w, &id, "report", "evidence failed");
+            compare_start(w, &id, "deploy", "deploy has already passed");
+            compare_start(w, &id, "evidence", "");
+            let view = View::new(w, &Default::default());
+            let issue = view.issues.iter().find(|i| i.id == id.to_string()).unwrap();
+            assert_eq!(issue.status, StatusWord::Waiting);
+            let row = issue.stages.iter().find(|s| s.stage == "evidence").unwrap();
+            assert!(row.can_start);
+            assert_eq!(
+                (row.state, row.look),
+                (StageRowState::Errored, StageLook::NeedsPerson)
+            );
+            let listed = attention::of(&view, &p);
+            let line = listed.iter().find(|a| a.issue == issue.id).unwrap();
+            assert_eq!(line.kind, attention::AttentionKind::Waits);
+            assert_eq!(line.stage.as_deref(), Some("evidence"));
+            assert_eq!(line.refusal, None);
+            assert_eq!(
+                line.why.as_deref(),
+                Some("evidence failed after the merge; start it again once the cause is gone")
+            );
+            let problems = w.after_merge_problems();
+            let own: Vec<_> = problems.values().filter(|t| t.contains("cafe")).collect();
+            assert_eq!(
+                own,
+                [&format!(
+                    "evidence at cafe: start it again with temet-work start \"watch#12\" --stage evidence once the cause is gone\n{said}"
+                )]
+            );
+        };
+        failed(host.world(), "the rota is torn");
+        if runs {
+            the_latest_list_decides_what_starts_again(host.world(), &id, &p);
+        }
+
+        let request = start(host.world(), "evidence");
+        let mut missed = host.world().clone();
+        let Event::StageStartRequested { request: asked, .. } = &request else {
+            unreachable!()
+        };
+        let selection = &mut missed.issues.get_mut(&id).unwrap().selection;
+        selection.requests += 1;
+        selection.start = Some(asked.clone());
+        let recovered = World::from_loaded(missed.objects(), Default::default());
+        SCANS.set(0);
+        host.handle(4, request).unwrap();
+        assert_eq!((calls(), SCANS.get()), (1, 1));
+        let w = host.world();
+        assert_eq!(
+            w.projects[&p].after_merge,
+            recovered.projects[&p].after_merge
+        );
+        let run = w.projects[&p].after_merge.running.as_ref().unwrap();
+        assert_eq!(run.commit, "cafe");
+        assert_eq!(run.issues, BTreeSet::from([id.clone()]));
+        compare_start(w, &id, "evidence", "running");
+        let issue = crate::view::issue_view(w, &w.issues[&id]);
+        assert_eq!(issue.status, StatusWord::Busy);
+        assert!(issue.waits.iter().all(|w| w.kind != WaitKind::StageFailed));
+
+        host.handle(5, ran(host.world(), false, "the bell is cracked"))
+            .unwrap();
+        host.recover(6).unwrap();
+        assert_eq!(calls(), 1);
+        failed(host.world(), "the bell is cracked");
+
+        host.handle(7, start(host.world(), "evidence")).unwrap();
+        host.handle(8, ran(host.world(), true, "ok")).unwrap();
+        let problems = host.world().after_merge_problems();
+        assert_eq!(problems.len(), usize::from(!runs));
+        assert!(problems.values().all(|t| t.contains("no lamp was lit")));
+        if !runs {
+            assert_eq!(calls(), 2);
+            host.handle(9, start(host.world(), "report")).unwrap();
+        }
+        host.handle(10, ran(host.world(), true, "ok")).unwrap();
+        assert_eq!(calls(), 3);
+        let w = host.world();
+        assert_eq!(w.issues[&id].stage, Stage::Done);
+        assert!(w.issues[&id].closed_by_loop);
+        let due = &w.projects[&p].after_merge.due;
+        assert_eq!(due.len(), usize::from(!runs));
+        assert!(
+            due.iter()
+                .all(|d| d.issue == other && d.commit == "fade" && d.problem.is_some())
+        );
+    }
+
+    fn the_latest_list_decides_what_starts_again(w: &World, id: &IssueId, p: &ProjectId) {
+        use crate::follow::tests::compare_start;
+        use crate::world::tests::named;
+        let deploy = ("deploy", "make deploy");
+        let report = ("report", "make report");
+        let edited = |list: &[(&str, &str)]| {
+            let mut w = w.clone();
+            assert!(
+                w.apply(&crate::flow::tests::saved(id, commands(list), 3))
+                    .is_empty()
+            );
+            w
+        };
+        let start = |w: &mut World, name: &str| {
+            let request = w.events(None, &named(w, id, name)).unwrap();
+            w.apply(&request[0]);
+            let q = &w.projects[p].after_merge;
+            let run = q.running.as_ref().unwrap();
+            assert_eq!(
+                (q.active_stage(), run.commit.as_str()),
+                (Some(name), "cafe")
+            );
+            run.commands[0].command.clone()
+        };
+        let mut corrected = edited(&[deploy, ("evidence", "make proof"), report]);
+        assert_eq!(start(&mut corrected, "evidence"), "make proof");
+
+        let mut mended = edited(&[
+            deploy,
+            ("mend", "make rota"),
+            ("evidence", "make evidence"),
+            report,
+        ]);
+        compare_start(&mended, id, "evidence", "mend has to pass first");
+        compare_start(&mended, id, "report", "evidence failed");
+        assert_eq!(start(&mut mended, "mend"), "make rota");
+        let failed = w.after_merge_problems();
+        let mut worse = World::from_loaded(mended.objects(), Default::default());
+        assert_eq!(worse.after_merge_problems(), failed);
+        let passed = outcome(&mended, p, true);
+        assert!(mended.apply(&passed).is_empty());
+        assert_eq!(mended.after_merge_problems(), failed);
+        compare_start(&mended, id, "mend", "already passed");
+        compare_start(&mended, id, "report", "evidence failed");
+        compare_start(&mended, id, "evidence", "");
+        assert_eq!(start(&mut mended, "evidence"), "make evidence");
+        let passed = outcome(&mended, p, true);
+        mended.apply(&passed);
+        assert!(mended.after_merge_problems().is_empty());
+        assert_eq!(
+            mended.projects[p].after_merge.active_stage(),
+            Some("report")
+        );
+        let broken = outcome(&worse, p, false);
+        worse.apply(&broken);
+        compare_start(&worse, id, "evidence", "mend failed");
+        compare_start(&worse, id, "mend", "");
+        start(&mut worse, "mend");
+        let passed = outcome(&worse, p, true);
+        assert!(worse.apply(&passed).is_empty());
+        assert_eq!(worse.after_merge_problems(), failed);
+        compare_start(&worse, id, "evidence", "");
+
+        let dropped = edited(&[deploy, report]);
+        compare_start(&dropped, id, "report", "put it back in the stage list");
+
+        let mut batch = edited(&[deploy, ("evidence", "make proof"), report]);
+        let due = &mut batch.projects.get_mut(p).unwrap().after_merge.due[0];
+        due.fixed = true;
+        due.completed.clear();
+        compare_start(&batch, id, "deploy", "evidence failed");
+        assert_eq!(start(&mut batch, "evidence"), "make evidence");
+        let passed = outcome(&batch, p, true);
+        batch.apply(&passed);
+        assert_eq!(batch.projects[p].after_merge.active_stage(), Some("report"));
     }
 
     #[test]

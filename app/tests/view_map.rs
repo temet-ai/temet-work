@@ -855,6 +855,33 @@ fn the_panes_facts_are_group_waits_for_pull_request_and_tracker() {
 }
 
 #[test]
+fn the_pane_offers_the_stage_that_failed_after_the_merge() {
+    use temet_work_view::view::{StageLook, StageRowState, StatusWord, Wait, WaitKind};
+    let mut world = parse(CURRENT);
+    let id = "watch#12";
+    let issue = world.issues.iter_mut().find(|i| i.id == id).unwrap();
+    issue.stopped = None;
+    issue.status = StatusWord::Waiting;
+    issue.waits = vec![Wait {
+        kind: WaitKind::StageFailed,
+        words: "evidence failed after the merge; start it again once the cause is gone".into(),
+    }];
+    for row in &mut issue.stages {
+        row.can_start = false;
+    }
+    let row = issue.stages.last_mut().unwrap();
+    row.stage = "evidence".into();
+    row.state = StageRowState::Errored;
+    row.look = StageLook::NeedsPerson;
+    row.can_start = true;
+    row.start_refusal = None;
+    assert_eq!(
+        watch(&world).details[id].start,
+        Some(("evidence".into(), None))
+    );
+}
+
+#[test]
 fn an_issues_checks_keep_their_states() {
     let page = watch(&parse(CURRENT));
     let plan = page.details["watch#5"].plan.as_ref().expect("a plan");

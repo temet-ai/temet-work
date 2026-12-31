@@ -21,6 +21,9 @@ fn run_stage_keys_default_machine_to_local_and_parse_check_and_on_revise() {
             .timeout_minutes,
         7
     );
+    let marked = parse(&format!("{file}started_by = 'person'\n")).unwrap();
+    assert_eq!(marked.unread, [("deploy".into(), "started_by".into())]);
+    assert!(!marked.stage_by_name("deploy").unwrap().started_by_person);
     let local = parse(&file.replace("on = 'morpork'", "check = 'make verify'")).unwrap();
     let command = &local.after_merge()[0];
     assert_eq!(command.on, MachineId::new(crate::world::LOCAL));

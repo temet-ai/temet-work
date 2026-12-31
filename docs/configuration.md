@@ -2277,8 +2277,9 @@ passed in each repository.
 
 A failed or timed-out command or check reopens its issues. Each receives the
 last 30 lines of output, capped at 4 KiB. Problems and the notify channel name
-the failed stage. Its issues wait for a later compatible run to pass. Other
-stages can proceed.
+the failed stage. Its issues wait for a later compatible run to pass, or for a
+person to start the stage again with `temet-work start ISSUE --stage STAGE`. That
+run uses the issue's own merge commit. Other stages can proceed.
 
 After a restart the runner reuses a saved result for the outstanding execution.
 A fresh run at the same commit gets a separate result. A batch saved by an older

@@ -139,12 +139,12 @@ fn only(issue: &Issue, of: fn(WaitKind) -> bool) -> bool {
     issue.waits.iter().all(|w| of(w.kind))
 }
 
-/// A wait for a person to start, merge or take in the issue.
+/// A wait for a person to start, merge or take in the issue, or to start a failed stage again.
 fn persons(kind: WaitKind) -> bool {
     use WaitKind as K;
     matches!(
         kind,
-        K::WorkflowManual | K::WorkflowStop | K::PersonMerge | K::PersonIntake
+        K::WorkflowManual | K::WorkflowStop | K::PersonMerge | K::PersonIntake | K::StageFailed
     )
 }
 

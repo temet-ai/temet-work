@@ -86,6 +86,18 @@ impl Issue {
                 }))
     }
 
+    /// Whether a person asked to start a command after the merge in `project`.
+    pub fn asked_after_merge(&self, project: &crate::ids::ProjectId) -> bool {
+        self.selection
+            .start
+            .as_ref()
+            .and_then(|r| r.command.as_ref())
+            .is_some_and(|c| {
+                c.project == *project
+                    && matches!(c.input, crate::selection::CommandInput::Merged(_))
+            })
+    }
+
     pub fn command_head(&self) -> Option<&String> {
         self.heads
             .get(&self.id.project)

@@ -780,6 +780,26 @@ fn refused_workflow_edits_leave_the_record_and_version_unchanged() {
         ("stage 1", "name", json!([{"kind":"session"}])),
         ("draft", "kind", json!([{"name":"draft","kind":"bogus"}])),
         (
+            "ring",
+            "started_by",
+            json!([{"name":"land","merge":true},{"name":"ring","run":"ring","on":"ankh","started_by":"vimes"}]),
+        ),
+        (
+            "ring",
+            "started_by",
+            json!([{"name":"land","merge":true},{"name":"ring","run":"ring","on":"ankh","started_by":true}]),
+        ),
+        (
+            "ring",
+            "started_by",
+            json!([{"name":"ring","run":"ring","on":"ankh","started_by":"person"},{"name":"land","merge":true}]),
+        ),
+        (
+            "land",
+            "started_by",
+            json!([{"name":"land","merge":true,"started_by":"person"}]),
+        ),
+        (
             "draft",
             "kind",
             json!([{"name":"draft","kind":"session","reviewers":["vimes"]}]),

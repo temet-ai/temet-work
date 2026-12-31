@@ -115,6 +115,12 @@ impl World {
                 },
             );
         }
+        for stage in self.failed_after_merge(issue) {
+            add(
+                WaitKind::StageFailed,
+                format!("{stage} failed after the merge; start it again once the cause is gone"),
+            );
+        }
         if issue.stage == Stage::New && issue.group.is_none() && issue.from_outside {
             add(
                 WaitKind::PersonIntake,

@@ -257,7 +257,8 @@ After `AfterMergeStagesEnabled`, the project queue selects one named stage at
 each merge or settlement that leaves the runner free. Issues with matching next
 stages share the newest commit they cover. Each keeps its own progress. The
 runner and the core match the result to the commit and execution key. A failed
-stage waits for a compatible run to pass. Replay before the marker retains the
+stage waits for a compatible run to pass or for a person's start, which runs it
+again at the issue's own commit. Replay before the marker retains the
 original batch rules. Outstanding batches resume one command at a time in their
 numbered worktrees.
 

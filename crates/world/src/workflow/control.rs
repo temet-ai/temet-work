@@ -15,6 +15,9 @@ impl World {
                 .workflows
                 .get(id)
                 .is_some_and(|w| !w.runs || w.until.is_some())
+            || self
+                .saved_stages(id)
+                .is_some_and(|stages| stages.iter().any(|s| s.started_by_person))
     }
 
     pub(crate) fn workflow_control(
@@ -71,6 +74,12 @@ impl World {
             manual: !w.runs,
             paused: false,
             stop,
+            by_person: flow
+                .stages
+                .iter()
+                .filter(|s| s.started_by_person)
+                .map(|s| s.name.clone())
+                .collect(),
         }
     }
 
@@ -340,10 +349,11 @@ impl World {
         };
         if !i.after_merge.is_empty() {
             for project in &i.after_merge {
-                if let Some(next) = self
-                    .projects
-                    .get(project)
-                    .and_then(|p| p.after_merge.waiting_stage(&i.id))
+                if !i.asked_after_merge(project)
+                    && let Some(next) = self
+                        .projects
+                        .get(project)
+                        .and_then(|p| p.after_merge.waiting_stage(&i.id))
                 {
                     add(next);
                 }

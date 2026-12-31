@@ -126,6 +126,9 @@ pub struct Stage {
     pub run: Option<Run>,
     /// The command to check the submitted, rebased or merged change.
     pub check: Option<Run>,
+    /// Whether a run stage of an issue's own list waits for a person to start it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub started_by_person: bool,
 }
 
 impl Stage {
@@ -593,6 +596,7 @@ fn decode_stage(name: &str, s: &toml::Table, previous: Option<&str>) -> Result<S
         checkout: text("checkout")?,
         model: text("model")?,
         effort: text("effort")?,
+        started_by_person: false,
     })
 }
 

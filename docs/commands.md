@@ -519,7 +519,8 @@ with a single string or `null`. Several reasons can apply at once.
 | Kind | What keeps the issue waiting |
 | --- | --- |
 | `workflow_stop` | “stopped at STAGE” means the next stage lies outside the saved stop and its prerequisites. |
-| `workflow_manual` | “paused” means no stage of the issue starts until a person sets its workflow to run or starts the stage. |
+| `workflow_manual` | “paused” means no stage of the issue starts until a person sets its workflow to run or starts the stage. “STAGE waits for a person to start it” means the issue's own list marks that stage `started_by: person`. |
+| `stage_failed` | “STAGE failed after the merge; start it again once the cause is gone” means the issue is merged and stays open until that stage passes. See [Running one command](#running-one-command). |
 | `held`, `stopped`, `milestone` | The daemon is held, a person stopped the issue or the milestone run limits its progress. |
 | `out_of_scope`, `no_group` | The group no longer covers the issue or no group does its next stage. |
 | `person_intake`, `person_merge` | A person must take in an outside issue or merge a pull request. |
@@ -2070,6 +2071,23 @@ can combine compatible, eligible requests at the newest covered merge commit.
 A failure reopens the issue and names the stage in Problems. The issue closes
 after all required stages in every repository pass.
 
+To run a stage that failed after the merge again, remove the cause and start it by
+name, for example `temet-work start ankh#12 --stage deploy`. It runs at the same
+merge commit, with the command the stage list has now. Problems prints this command
+above the output, the project's list of what needs a person offers the same start,
+and so does the issue's pane in the app. When the run passes, the problem goes and
+the issue moves on to its next stage or closes. When it fails, the issue stays open
+and Problems shows the newer output. Nothing runs a failed stage again by itself,
+but a run of the same stage for a later merge still covers the issue when its
+command and settings match.
+
+A later stage is refused until the failed one has passed, because it relies on that
+result. The refusal names the failed stage, as in `this command is not due after
+merge: deploy failed, so start deploy again and let it pass first`. If you have put
+a new stage before the failed one, start the new one first, then the failed one.
+If you have removed the failed stage from the list, put it back before you start
+another.
+
 A request can wait behind another command. Check the stage row before trying
 again. A pending or running command cannot be started twice. The request leaves
 `runs` and `until` unchanged, so the next gated stage still waits.
@@ -3346,7 +3364,8 @@ The daemon records its result before admitting the next stage.
 A failed stage reopens its issues. For example, if `deploy` fails at `cafe`, the
 issue result and Problems both name `deploy` and `cafe`. Other stages can still
 run. The affected issues wait until a later compatible stage covers them and
-passes. An issue closes once every pull has merged and the last required stage
+passes, or until a person starts the failed stage again with
+`temet-work start ISSUE --stage deploy`. An issue closes once every pull has merged and the last required stage
 in every repository has passed.
 
 The daemon sets `planned` from who wrote the stages. Work runs automatically when
@@ -3381,7 +3400,14 @@ its fields. If you supply `kind`, it must match and the daemon keeps it on reads
   (a positive integer) and `on_revise`. For an issue workflow, `on_revise` must
   name a session among the review's direct or indirect predecessors.
 - A `merge` stage sets `merge` to `true`, `"squash"`, `"merge"` or `"rebase"`.
-- A `run` stage needs both `run` and `on` (the machine).
+- A `run` stage needs both `run` and `on` (the machine). After the merge it can set
+  `started_by` to `"person"`. The daemon then leaves it, and the stages that follow
+  it, until a person runs `temet-work start ISSUE --stage STAGE`. The other stages
+  after the merge still run by themselves. Any other value is refused, and so is the
+  key on another kind of stage or before the merge. In `.temet/flow.toml` the key is
+  reported as unknown and does nothing. A daemon from before this key cannot use a
+  list that has it and runs the issue on the project's stages, so update every daemon
+  on the database before you write it.
 
 Sessions and reviews can set `brief`, `program`, `model`, `effort`, `checkout`
 (`"worktree"` or `"folder"`) and the tool lists `mcp`, `plugins`, `skills` and
